@@ -509,6 +509,9 @@ extension AppModel {
     }
 
     func dismissInput(chatId: String, deviceId: String, requestId: String, store: SessionStore? = nil) {
+        // An MCP server proposal is answered or dismissed only on its host, which refuses one from here.
+        let questions = store.flatMap { QuestionOutcomes.inputPart(requestId, in: $0.entries)?.questions } ?? []
+        guard McpProposalPhone.phoneCanAnswer(requestId: requestId, questions: questions) else { return }
         if demo != nil, let store {
             resolveDemoInput(store: store, chatId: chatId, requestId: requestId)
             return
@@ -537,6 +540,7 @@ extension AppModel {
                 try map.insert(key: "status", v: "pending")
                 store.doc.commit()
             } catch {}
+            store.refreshQuestionCommands()
             store.nudgeHost()
         }
 

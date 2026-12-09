@@ -362,6 +362,7 @@ final class DemoDataset {
             }
         }
         DemoHostOutcomes.seed(store, chatId: chatId)
+        store.refreshQuestionCommands()
         store.demoResponder = { [weak self, weak store] prompt in
             guard let self, let store else { return }
             self.simulateTurn(store: store, chatId: chatId, prompt: prompt)

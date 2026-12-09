@@ -16,7 +16,8 @@ enum RowKind {
     case user(text: String)
     case markdown(block: MDBlock, streaming: Bool)
     case toolGroup(tools: [ToolItem], autoOpen: Bool)
-    case inputChip(header: String, resolved: Bool)
+    /// `proposal`: an MCP server proposal, which the phone shows but never answers (McpProposalPhone).
+    case inputChip(header: String, resolved: Bool, requestId: String = "", proposal: Bool = false)
     case errorChip(message: String, reauth: AgentReauthProvider?, errorClass: RunErrorClass? = nil)
 }
 
@@ -264,13 +265,15 @@ enum TranscriptRowBuilder {
                                           partKey: nil))
                 first = false
 
-            case .input(let partId, _, let questions, let resolved):
+            case .input(let partId, let requestId, let questions, let resolved):
                 flushTools(lastIx: ix - 1)
                 let header = questions.first?.header ?? "Question"
+                let proposal = !McpProposalPhone.phoneCanAnswer(requestId: requestId, questions: questions)
                 rows.append(TranscriptRow(id: "\(entry.id)#\(partId)",
                                           version: fnv1a(header) | (resolved ? 1 : 0),
                                           turnStart: first,
-                                          kind: .inputChip(header: header, resolved: resolved),
+                                          kind: .inputChip(header: header, resolved: resolved,
+                                                           requestId: requestId, proposal: proposal),
                                           entryId: entry.id, timestamp: nil, partKey: nil))
                 first = false
 
@@ -391,7 +394,28 @@ extension RenderToolCall {
         }
     }
 
+    /// An `unknown` call's own chip (transcript.rs `tool_chip_content_raw`): a subagent spawn
+    /// "Agent[: description]", "Jev: …", the compaction chip, an MCP tool named
+    /// `mcp__<server>__<tool>`, and "Load tools". Nil for any other name.
+    private var namedChip: (label: String, detail: String)? {
+        guard tag == "unknown", let name = string("name") else { return nil }
+        if name.hasPrefix("Agent: ") { return ("Agent", String(name.dropFirst(7))) }
+        if name.hasPrefix("Jev: ") { return ("Jev", String(name.dropFirst(5))) }
+        if name == "Agent" { return ("Agent", "") }
+        if name == "Compact context" { return ("Compact", "context") }
+        if name.hasPrefix("mcp__") {
+            let rest = name.dropFirst(5)
+            if let split = rest.range(of: "__") {
+                let server = rest[rest.startIndex..<split.lowerBound], tool = rest[split.upperBound...]
+                if !server.isEmpty, !tool.isEmpty { return ("MCP", "\(server) · \(tool)") }
+            }
+        }
+        if name == "Load tools" { return ("Load", "tools") }
+        return nil
+    }
+
     var chipLabel: String {
+        if let named = namedChip { return named.label }
         if let label = subagentControlLabel { return label }
         switch tag {
         case Self.thoughtTag: return "Thought process"
@@ -410,16 +434,27 @@ extension RenderToolCall {
         }
     }
 
+    /// One line (transcript.rs `tool_chip_content` runs `single_line` over every detail); a
+    /// thought keeps its lines, which its own row previews.
     var chipDetail: String {
+        isThought ? rawChipDetail : singleLine(rawChipDetail)
+    }
+
+    private var rawChipDetail: String {
+        if let named = namedChip { return named.detail }
         if subagentControlLabel != nil { return "subagent" }
         switch tag {
         case Self.thoughtTag: return string("text")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         case "exec": return string("command") ?? ""
         case "readFile", "writeFile", "editFile": return shortPath(string("path") ?? "")
         case "applyPatch":
-            let changes = (fields["changes"] as? [String])?.count ?? 0
-            return changes == 1 ? "1 file" : "\(changes) files"
-        case "search": return string("pattern") ?? ""
+            // The desktop names the patch's path, or the workspace when it has none.
+            if let path = string("path"), !path.isEmpty { return shortPath(path) }
+            return "workspace"
+        case "search":
+            let pattern = string("pattern") ?? ""
+            if let path = string("path"), !path.isEmpty { return "\(pattern) in \(path)" }
+            return pattern
         case "glob": return string("pattern") ?? ""
         case "webFetch": return string("url") ?? ""
         case "webSearch": return string("query") ?? ""
@@ -439,6 +474,8 @@ extension RenderToolCall {
     var expandedDetail: String {
         switch tag {
         case "readFile", "writeFile", "editFile": return string("path") ?? ""
+        // The command as written, line breaks and all; the chip shows it on one line.
+        case "exec": return string("command") ?? ""
         default: return chipDetail
         }
     }
@@ -475,27 +512,51 @@ func thoughtPreview(_ text: String, live: Bool, lines: Int = 2) -> String {
     return (live ? Array(rows.suffix(lines)) : Array(rows.prefix(lines))).joined(separator: "\n")
 }
 
-/// "Thought process · ran 3 commands · edited 2 files · 1 failed"
-/// (transcript.rs tool_group_summary). Thoughts are named first and never
-/// counted as tools.
+/// "Thought process · ran 3 commands · edited 2 files · 1 blocked · 1 failed"
+/// (harness_proto::view::tool_group_summary, pinned by protocol/desktop/rules.json
+/// `toolGroupSummary`). Thoughts are named first and never counted as tools.
+/// Edits count distinct files; a blocked call and a search that found nothing
+/// are counted apart from failures (`ToolOutcomeKind`).
 func toolGroupSummary(_ tools: [ToolItem]) -> String {
+    func plural(_ n: Int, _ one: String, _ many: String) -> String { n == 1 ? "\(n) \(one)" : "\(n) \(many)" }
     var segments: [String] = []
     let thoughts = tools.filter(\.call.isThought).count
     if thoughts > 0 { segments.append(thoughts == 1 ? "thought process" : "thought \(thoughts) times") }
     let calls = tools.filter { !$0.call.isThought }
-    let runs = calls.filter { $0.call.tag == "exec" }.count
-    if runs > 0 { segments.append(runs == 1 ? "ran 1 command" : "ran \(runs) commands") }
-    let edits = calls.filter { ["editFile", "writeFile", "applyPatch"].contains($0.call.tag) }.count
-    if edits > 0 { segments.append(edits == 1 ? "edited 1 file" : "edited \(edits) files") }
-    let reads = calls.filter { $0.call.tag == "readFile" }.count
-    if reads > 0 { segments.append(reads == 1 ? "read 1 file" : "read \(reads) files") }
-    let searches = calls.filter { ["search", "glob", "webSearch", "webFetch"].contains($0.call.tag) }.count
-    if searches > 0 { segments.append(searches == 1 ? "1 search" : "\(searches) searches") }
-    let other = calls.count - runs - edits - reads - searches
-    if other > 0 { segments.append(other == 1 ? "1 tool" : "\(other) tools") }
-    let failed = calls.filter(\.isError).count
+    var runs = 0, reads = 0, searches = 0, fetches = 0, todos = 0, other = 0
+    var edited: [String] = []
+    var blocked = 0, noMatch = 0, failed = 0
+    for tool in calls {
+        switch tool.outcome {
+        case .ok: break
+        case .blocked: blocked += 1
+        case .noMatch: noMatch += 1
+        case .failed: failed += 1
+        }
+        switch tool.call.tag {
+        case "exec": runs += 1
+        case "editFile", "writeFile", "applyPatch":
+            let path = tool.call.string("path") ?? (tool.call.tag == "applyPatch" ? "patch" : "")
+            if !edited.contains(path) { edited.append(path) }
+        case "readFile": reads += 1
+        case "search", "glob", "webSearch": searches += 1
+        case "webFetch": fetches += 1
+        case "todo": todos += 1
+        default: other += 1
+        }
+    }
+    if runs > 0 { segments.append("ran " + plural(runs, "command", "commands")) }
+    if !edited.isEmpty { segments.append("edited " + plural(edited.count, "file", "files")) }
+    if reads > 0 { segments.append("read " + plural(reads, "file", "files")) }
+    if searches > 0 { segments.append("searched " + plural(searches, "time", "times")) }
+    if fetches > 0 { segments.append("fetched " + plural(fetches, "page", "pages")) }
+    if todos > 0 { segments.append("updated todos") }
+    if other > 0 { segments.append("called " + plural(other, "tool", "tools")) }
+    if segments.isEmpty { segments.append(plural(tools.count, "tool", "tools")) }
+    if blocked > 0 { segments.append("\(blocked) blocked") }
+    if noMatch > 0 { segments.append("\(noMatch) no match") }
     if failed > 0 { segments.append("\(failed) failed") }
-    guard var summary = segments.first else { return "\(tools.count) tools" }
+    var summary = segments.joined(separator: " · ")
     summary = summary.prefix(1).uppercased() + summary.dropFirst()
-    return ([summary] + segments.dropFirst()).joined(separator: " · ")
+    return summary
 }

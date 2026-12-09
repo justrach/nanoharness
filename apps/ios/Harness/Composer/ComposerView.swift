@@ -1371,14 +1371,21 @@ struct QuestionPanel: View {
     let questions: [UserInputQuestion]
     let respond: (String, [UserInputAnswer]) -> Void
     var onDismiss: (() -> Void)? = nil
+    /// The computer the chat runs on, for the answer card; empty when the phone doesn't know it.
+    var hostName = ""
+    /// This device's newest answer or Cancel question for the request in the ledger, with the host's status.
+    var sent: LedgerQuestionCommand? = nil
+    /// An MCP server proposal: a read-only card in the panel's place. The phone never answers one.
+    var proposal: McpProposalCardState? = nil
 
     @State private var page = 0
     @State private var picked: [String: Set<String>] = [:]  // questionId → labels
     @State private var typed: [String: String] = [:]
     @State private var autoAdvanceTask: Task<Void, Never>?
     @State private var promptHeight: CGFloat = 0
-    @State private var dismissed = false
     @State private var submittedSummary: [(header: String, labels: [String])]?
+    /// What this panel sent and when, until the ledger shows it (QuestionOutcomes).
+    @State private var sentHere: (requestId: String, kind: QuestionCommandKind, at: Int64)?
     @FocusState private var typing: Bool
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -1393,64 +1400,68 @@ struct QuestionPanel: View {
         // so this crashed the app on any session holding one.
         if questions.isEmpty {
             EmptyView()
-        } else if let submittedSummary {
-            answeredSummaryCard(submittedSummary)
-        } else if dismissed {
-            dismissedCard
+        } else if let proposal {
+            McpProposalCard(state: proposal, title: proposalTitle)
         } else {
-            panel(for: questions[min(max(page, 0), questions.count - 1)])
-        }
-    }
-
-    private func answeredSummaryCard(_ summary: [(header: String, labels: [String])]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                Text("Answered")
-                    .font(Theme.sans(13, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                Spacer()
-            }
-            ForEach(Array(summary.enumerated()), id: \.offset) { _, item in
-                HStack(alignment: .top, spacing: 6) {
-                    Text(item.header)
-                        .font(Theme.sans(11.5, weight: .medium))
-                        .foregroundStyle(Theme.textMuted)
-                    Text(item.labels.joined(separator: ", "))
-                        .font(Theme.sans(12))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(2)
+            // Ticks so an answer that outlives its expiry reads as expired.
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let outcome = shownOutcome(now: Int64(context.date.timeIntervalSince1970 * 1000))
+                VStack(spacing: 8) {
+                    if let outcome {
+                        QuestionOutcomeCard(outcome: outcome, sent: sentText)
+                    }
+                    // Only what can still happen: the options come back only when the host gave the answer back.
+                    if outcome == nil || outcome?.phase == .reopen {
+                        panel(for: questions[min(max(page, 0), questions.count - 1)])
+                    }
+                }
+                .onChange(of: outcome?.phase, initial: true) { _, phase in
+                    if phase == .reopen { restoreSent() }
                 }
             }
         }
-        .padding(14)
-        .modifier(SolidOrGlass(solid: duoChat, shape: RoundedRectangle(cornerRadius: 22)))
-        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(hairline(0.05), lineWidth: 1))
-        .padding(.horizontal, 12)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("question-answered-summary")
-        .transition(.opacity)
     }
 
-    private var dismissedCard: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "xmark.circle")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.textMuted)
-            Text("Question dismissed")
-                .font(Theme.sans(12.5, weight: .medium))
-                .foregroundStyle(Theme.textMuted)
-            Spacer()
+    private var proposalTitle: String {
+        let header = questions.first?.header.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return header.isEmpty ? McpProposalPhone.header : header
+    }
+
+    /// The host's outcome for what this device sent, read from the ledger; waiting while a send
+    /// from this panel hasn't reached the ledger yet. Nil when nothing was sent.
+    private func shownOutcome(now: Int64) -> QuestionOutcome? {
+        if let sentHere, sentHere.requestId == requestId, (sent?.issuedAt ?? .min) < sentHere.at {
+            let pending = LedgerQuestionCommand(id: "", kind: sentHere.kind, requestId: requestId, issuedBy: "",
+                                                issuedAt: sentHere.at, expiresAt: nil, status: "pending",
+                                                resolution: nil, labels: [])
+            return QuestionOutcomes.outcome(for: pending, questionOpen: true, host: hostName, now: now)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .modifier(SolidOrGlass(solid: duoChat, shape: RoundedRectangle(cornerRadius: 22)))
-        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(hairline(0.05), lineWidth: 1))
-        .padding(.horizontal, 12)
-        .accessibilityIdentifier("question-dismissed-summary")
-        .transition(.opacity)
+        guard let sent else { return nil }
+        return QuestionOutcomes.outcome(for: sent, questionOpen: true, host: hostName, now: now)
+    }
+
+    /// "Catalog source: Local device": the answer that was sent.
+    private var sentText: String? {
+        if let submittedSummary, sentHere?.requestId == requestId, sentHere?.kind == .answer {
+            return submittedSummary.map { "\($0.header): \($0.labels.joined(separator: ", "))" }
+                .joined(separator: "\n")
+        }
+        guard let sent, sent.kind == .answer, !sent.labels.isEmpty, let first = questions.first else { return nil }
+        let header = first.header.isEmpty ? first.question : first.header
+        return "\(header): \(sent.labels.joined(separator: ", "))"
+    }
+
+    /// The answer given back, ready to send again: picks restored when the panel has none
+    /// (after a relaunch, say). A typed answer comes back as typed.
+    private func restoreSent() {
+        guard let sent, sent.kind == .answer, questions.count == 1, let question = questions.first,
+              picked[question.id, default: []].isEmpty, (typed[question.id] ?? "").isEmpty,
+              !sent.labels.isEmpty else { return }
+        if sent.labels.allSatisfy(question.options.contains) {
+            picked[question.id] = Set(sent.labels)
+        } else {
+            typed[question.id] = sent.labels.joined(separator: ", ")
+        }
     }
 
     private func panel(for question: UserInputQuestion) -> some View {
@@ -1614,7 +1625,7 @@ struct QuestionPanel: View {
     private func dismissQuestion() {
         autoAdvanceTask?.cancel()
         typing = false
-        dismissed = true
+        sentHere = (requestId, .dismiss, nowMs())
         if let onDismiss {
             onDismiss()
         } else {
@@ -1640,6 +1651,7 @@ struct QuestionPanel: View {
             (header: q.header.isEmpty ? q.question : q.header, labels: ans.labels)
         }
         typing = false
+        sentHere = (requestId, .answer, nowMs())
         respond(requestId, answers)
     }
 }

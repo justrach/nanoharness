@@ -1,9 +1,12 @@
 // The desktop's built-in theme registry, read from `themes.json`.
 //
-// `themes.json` is generated from crates/theme (`harness-theme-export`) and a
-// Rust test fails when it drifts, so every family, variant id and resolved
-// color here is byte-identical to what the desktop app installs. Only the
-// roles the phone paints are decoded; the rest of each variant is ignored.
+// `themes.json` is a hand-kept copy of the desktop's catalog
+// (`apps/nano/themes.json`); nothing generates it. The Codegraff variants are
+// checked against `protocol/desktop/theme.json` and the desktop catalog by
+// ParityTests (`testHostOutcomesCodegraff…`), so a drift there fails CI. The
+// other families are not checked, and the phone lacks the desktop's Harp
+// variants. Only the roles the phone paints are decoded; the rest of each
+// variant is ignored.
 
 import SwiftUI
 

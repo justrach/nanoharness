@@ -7,6 +7,9 @@
 //                                    (pending, applied, rejected, expired, ...)
 //   -demo-mcp-proposal <state>       its question replaced by an agent's MCP
 //                                    server proposal: open, declined or added
+//   -demo-tool-outcomes              a turn whose three commands were blocked,
+//                                    matched nothing and failed (rules.json
+//                                    toolGroupSummary's last case)
 //
 // These only seed the transcript and the ledger, through the same decoding a
 // synced doc goes through; what the phone shows for them is the app's.
@@ -28,6 +31,28 @@ enum DemoHostOutcomes {
         if let status = value(after: "-demo-question-ledger", in: arguments) {
             seedLedger(store, status: status)
         }
+        if arguments.contains("-demo-tool-outcomes") {
+            store.setEntries(store.entries + [toolOutcomesTurn()])
+        }
+    }
+
+    /// One turn of three commands, as the doc holds them with their output.
+    private static func toolOutcomesTurn() -> MessageEntry {
+        let calls: [[String: Any]] = [
+            ["kind": "tool", "id": "blocked", "isError": true,
+             "call": ["kind": "exec", "command": "sed -n '1,1p' sample.txt"],
+             "output": "orchestrator Phase 1 planning is read-only \u{2014} only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2."],
+            ["kind": "tool", "id": "no-match", "isError": true,
+             "call": ["kind": "exec", "command": "grep -nF -- beta sample.txt"], "output": "[exit code 1]"],
+            ["kind": "tool", "id": "failed", "isError": true,
+             "call": ["kind": "exec", "command": "cat missing.txt"],
+             "output": "cat: missing.txt: No such file or directory\n[exit code 1]"],
+        ]
+        let parts = [MessagePart.text(id: "t0", text: "Checking the sample files.")]
+            + calls.compactMap { SessionStore.partFrom(.fromJSON($0)) }
+        // Still streaming with the calls last, so the group opens on its own and its rows show.
+        return MessageEntry(id: "tool-outcomes-turn", role: .assistant, parts: parts,
+                            createdAt: nowMs(), deviceId: "dev-mac", status: .streaming)
     }
 
     private static func value(after flag: String, in arguments: [String]) -> String? {

@@ -514,9 +514,16 @@ struct SessionView: View {
         .accessibilityIdentifier(previous ? "session-page-previous" : "session-page-next")
     }
 
+    /// The computer the chat runs on, as the question and proposal cards name it; empty when unknown.
+    private func questionHost(chat: Chat, store: SessionStore) -> String {
+        model.knownDeviceName(store.hostDeviceId ?? chat.deviceId) ?? ""
+    }
+
     /// Approve answers the open question with its first option; nil while nothing waits for approval.
     private func approveAction(_ store: SessionStore) -> (() -> Void)? {
-        guard let request = store.openInputRequest, let answers = QuickActions.approval(request.questions) else {
+        guard let request = store.openInputRequest,
+              McpProposalPhone.phoneCanAnswer(requestId: request.requestId, questions: request.questions),
+              let answers = QuickActions.approval(request.questions) else {
             return nil
         }
         return { store.respondInput(requestId: request.requestId, answers: answers) }
@@ -544,6 +551,7 @@ struct SessionView: View {
                                onHostLink: { hostLink = $0 },
                                onOpenArtifact: { openedArtifact = $0 }, chat: chat, runLive: running,
                                hostName: model.deviceName(store.hostDeviceId ?? chat.deviceId),
+                               deviceName: { model.knownDeviceName($0) },
                                duoChat: duoChat,
                                inspectDiff: { summary in
                                    inspect.segment = .diff
@@ -573,6 +581,9 @@ struct SessionView: View {
                             requestId: request.requestId,
                             questions: request.questions,
                             respond: { requestId, answers in
+                                // Never an MCP server proposal: only its host may answer it.
+                                guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
+                                                                      questions: request.questions) else { return }
                                 store.respondInput(requestId: requestId, answers: answers)
                             },
                             onDismiss: {
@@ -582,7 +593,12 @@ struct SessionView: View {
                                     requestId: request.requestId,
                                     store: store
                                 )
-                            }
+                            },
+                            hostName: questionHost(chat: chat, store: store),
+                            sent: QuestionOutcomes.latest(for: request.requestId, deviceId: store.deviceId,
+                                                          in: store.questionCommands),
+                            proposal: McpProposalPhone.card(for: request.requestId, in: store.entries,
+                                                            host: questionHost(chat: chat, store: store))
                         )
                     } else {
                         ComposerView(store: store, chat: chat, runLive: running,
@@ -669,6 +685,7 @@ struct SessionView: View {
                            onHostLink: { hostLink = $0 },
                            onOpenArtifact: { openedArtifact = $0 }, chat: chat, runLive: status == .working,
                            hostName: model.deviceName(store.hostDeviceId ?? chat.deviceId),
+                           deviceName: { model.knownDeviceName($0) },
                            duoChat: duoChat,
                            inspectDiff: flat ? { summary in
                                withAnimation(Motion.collapse) {
@@ -722,6 +739,9 @@ struct SessionView: View {
                             requestId: request.requestId,
                             questions: request.questions,
                             respond: { requestId, answers in
+                                // Never an MCP server proposal: only its host may answer it.
+                                guard McpProposalPhone.phoneCanAnswer(requestId: requestId,
+                                                                      questions: request.questions) else { return }
                                 store.respondInput(requestId: requestId, answers: answers)
                             },
                             onDismiss: {
@@ -731,7 +751,12 @@ struct SessionView: View {
                                     requestId: request.requestId,
                                     store: store
                                 )
-                            }
+                            },
+                            hostName: questionHost(chat: chat, store: store),
+                            sent: QuestionOutcomes.latest(for: request.requestId, deviceId: store.deviceId,
+                                                          in: store.questionCommands),
+                            proposal: McpProposalPhone.card(for: request.requestId, in: store.entries,
+                                                            host: questionHost(chat: chat, store: store))
                         )
                     } else {
                         ComposerView(store: store, chat: chat, runLive: status == .working,
