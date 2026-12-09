@@ -1484,7 +1484,9 @@ test "parakeet transcription picker: worker protocol handles ping, transcribe ve
 
     // 2. convert
     const out_dir = try std.fs.path.join(arena, &.{ dir, "converted" });
-    const convert_req = try std.fmt.allocPrint(arena, "{{\"id\":2,\"op\":\"convert\",\"ggufPath\":\"{s}/fake.gguf\",\"outDir\":\"{s}\"}}", .{ dir, out_dir });
+    const gguf_path = try std.fmt.allocPrint(arena, "{s}/fake.gguf", .{dir});
+    // Paths go in as JSON strings: a Windows path's backslashes need escaping.
+    const convert_req = try std.fmt.allocPrint(arena, "{{\"id\":2,\"op\":\"convert\",\"ggufPath\":{f},\"outDir\":{f}}}", .{ std.json.fmt(gguf_path, .{}), std.json.fmt(out_dir, .{}) });
     const conv_v = try runLine(&h, &out, arena, convert_req);
     try testing.expect(conv_v.object.get("ok").?.bool);
     try testing.expectEqual(@as(u32, 1), ConvertTracker.called);
@@ -1499,7 +1501,7 @@ test "parakeet transcription picker: worker protocol handles ping, transcribe ve
         @memset(bytes, 0x20);
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = short_pcm, .data = bytes });
     }
-    const short_req = try std.fmt.allocPrint(arena, "{{\"id\":3,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, short_pcm });
+    const short_req = try std.fmt.allocPrint(arena, "{{\"id\":3,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(short_pcm, .{}) });
     const short_v = try runLine(&h, &out, arena, short_req);
     try testing.expect(short_v.object.get("ok").?.bool);
     try testing.expectEqualStrings("", short_v.object.get("text").?.string);
@@ -1512,7 +1514,7 @@ test "parakeet transcription picker: worker protocol handles ping, transcribe ve
         @memset(bytes, 0);
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = silent_pcm, .data = bytes });
     }
-    const silent_req = try std.fmt.allocPrint(arena, "{{\"id\":4,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, silent_pcm });
+    const silent_req = try std.fmt.allocPrint(arena, "{{\"id\":4,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(silent_pcm, .{}) });
     const sil_v = try runLine(&h, &out, arena, silent_req);
     try testing.expect(sil_v.object.get("ok").?.bool);
     try testing.expectEqualStrings("", sil_v.object.get("text").?.string);
@@ -1529,7 +1531,7 @@ test "parakeet transcription picker: worker protocol handles ping, transcribe ve
         }
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = speech_pcm, .data = samples });
     }
-    const speech_req = try std.fmt.allocPrint(arena, "{{\"id\":5,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const speech_req = try std.fmt.allocPrint(arena, "{{\"id\":5,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(speech_pcm, .{}) });
     const sp_v = try runLine(&h, &out, arena, speech_req);
     try testing.expect(sp_v.object.get("ok").?.bool);
     try testing.expectEqualStrings("hello from parakeet", sp_v.object.get("text").?.string);
@@ -1631,7 +1633,7 @@ test "parakeet transcription picker: worker protocol handles empty, odd-byte, ov
     // 1. Empty 0-byte PCM16 -> verdict: too_short, backend never invoked.
     const empty_pcm = try std.fs.path.join(arena, &.{ dir, "empty.pcm" });
     try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = empty_pcm, .data = "" });
-    const empty_req = try std.fmt.allocPrint(arena, "{{\"id\":10,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, empty_pcm });
+    const empty_req = try std.fmt.allocPrint(arena, "{{\"id\":10,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(empty_pcm, .{}) });
     const empty_v = try runLine(&h, &out, arena, empty_req);
     try testing.expect(empty_v.object.get("ok").?.bool);
     try testing.expectEqualStrings("too_short", empty_v.object.get("verdict").?.string);
@@ -1644,7 +1646,7 @@ test "parakeet transcription picker: worker protocol handles empty, odd-byte, ov
         @memset(bytes, 0x10);
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = odd_pcm, .data = bytes });
     }
-    const odd_req = try std.fmt.allocPrint(arena, "{{\"id\":11,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, odd_pcm });
+    const odd_req = try std.fmt.allocPrint(arena, "{{\"id\":11,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(odd_pcm, .{}) });
     const odd_v = try runLine(&h, &out, arena, odd_req);
     try testing.expect(!odd_v.object.get("ok").?.bool);
 
@@ -1655,7 +1657,7 @@ test "parakeet transcription picker: worker protocol handles empty, odd-byte, ov
         @memset(bytes, 0);
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = huge_pcm, .data = bytes });
     }
-    const huge_req = try std.fmt.allocPrint(arena, "{{\"id\":12,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, huge_pcm });
+    const huge_req = try std.fmt.allocPrint(arena, "{{\"id\":12,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(huge_pcm, .{}) });
     const huge_v = try runLine(&h, &out, arena, huge_req);
     try testing.expect(!huge_v.object.get("ok").?.bool);
 
@@ -1670,15 +1672,15 @@ test "parakeet transcription picker: worker protocol handles empty, odd-byte, ov
         }
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = speech_pcm, .data = samples });
     }
-    const bad_rate = try std.fmt.allocPrint(arena, "{{\"id\":13,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":44100,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const bad_rate = try std.fmt.allocPrint(arena, "{{\"id\":13,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":44100,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(speech_pcm, .{}) });
     try testing.expect(!(try runLine(&h, &out, arena, bad_rate)).object.get("ok").?.bool);
-    const bad_fmt = try std.fmt.allocPrint(arena, "{{\"id\":14,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"wav\"}}", .{ model_dir, speech_pcm });
+    const bad_fmt = try std.fmt.allocPrint(arena, "{{\"id\":14,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"wav\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(speech_pcm, .{}) });
     try testing.expect(!(try runLine(&h, &out, arena, bad_fmt)).object.get("ok").?.bool);
-    const bad_fmt_type = try std.fmt.allocPrint(arena, "{{\"id\":141,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":123}}", .{ model_dir, speech_pcm });
+    const bad_fmt_type = try std.fmt.allocPrint(arena, "{{\"id\":141,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":123}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(speech_pcm, .{}) });
     try testing.expect(!(try runLine(&h, &out, arena, bad_fmt_type)).object.get("ok").?.bool);
 
     // 5. Non-ASCII / Unicode / RTL transcript round-trips cleanly.
-    const uni_req = try std.fmt.allocPrint(arena, "{{\"id\":15,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const uni_req = try std.fmt.allocPrint(arena, "{{\"id\":15,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(speech_pcm, .{}) });
     const uni_v = try runLine(&h, &out, arena, uni_req);
     try testing.expect(uni_v.object.get("ok").?.bool);
     try testing.expectEqualStrings("café résumé 🚀 مرحبا", uni_v.object.get("text").?.string);
@@ -1686,7 +1688,7 @@ test "parakeet transcription picker: worker protocol handles empty, odd-byte, ov
 
     // 6. Whitespace-only backend response maps to silent + empty text.
     echo.answer = "  \t\n ";
-    const ws_req = try std.fmt.allocPrint(arena, "{{\"id\":16,\"op\":\"transcribe\",\"modelDir\":\"{s}\",\"audioPath\":\"{s}\",\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ model_dir, speech_pcm });
+    const ws_req = try std.fmt.allocPrint(arena, "{{\"id\":16,\"op\":\"transcribe\",\"modelDir\":{f},\"audioPath\":{f},\"sampleRate\":16000,\"format\":\"pcm_s16le\"}}", .{ std.json.fmt(model_dir, .{}), std.json.fmt(speech_pcm, .{}) });
     const ws_v = try runLine(&h, &out, arena, ws_req);
     try testing.expect(ws_v.object.get("ok").?.bool);
     try testing.expectEqualStrings("", ws_v.object.get("text").?.string);

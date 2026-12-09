@@ -340,6 +340,8 @@ pub const Parakeet = struct {
     fn load(ctx: *anyopaque, dir: []const u8) anyerror!void {
         const x: *Parakeet = @ptrCast(@alignCast(ctx));
         unload(ctx);
+        // Without the speech engine there is nothing to load, whatever the folder holds.
+        if (!supported) return error.Unsupported;
         if (try isCohereCheckpoint(x.gpa, x.io, dir)) {
             x.model = .{ .cohere = try cohere_asr.Model.load(x.gpa, dir) };
         } else {
