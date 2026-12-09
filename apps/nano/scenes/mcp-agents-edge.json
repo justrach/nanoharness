@@ -1,0 +1,195 @@
+{
+  "width": 1280,
+  "height": 800,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Plan the board layout",
+      "archived": false,
+      "spaceId": "s"
+    }
+  ],
+  "open": "a",
+  "dark": false,
+  "replies": {
+    "ListMcpServers": [
+      {
+        "name": "acme-nobody",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "acme-nobody-mcp",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "withhold",
+            "reason": "a_later_reason"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "a_later_reason"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "a_later_reason"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "a_later_reason"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "a_later_reason"
+          }
+        ]
+      },
+      {
+        "name": "acme-unsure",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "acme-unsure-mcp",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold"
+          }
+        ]
+      },
+      {
+        "name": "acme-synthetic-field-notes-calendar-and-board-integration",
+        "source": "global",
+        "transport": "http",
+        "origin": "https://mcp.a-very-long-subdomain-for-synthetic-field-notes.example.test/v1",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "give"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "give"
+          }
+        ],
+        "hasApps": false
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "Used by no agent"
+    },
+    {
+      "expect": "Used by graff only: Harness can't tell why"
+    },
+    {
+      "snap": "mcp-agents-edge"
+    },
+    {
+      "click": "acme-unsure"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+    },
+    {
+      "snap": "mcp-agents-edge-unsure"
+    },
+    {
+      "click": "acme-unsure"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "resize": [
+        760,
+        800
+      ]
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "Used by no agent"
+    },
+    {
+      "expect": "acme-syn"
+    },
+    {
+      "expectNot": "acme-synthetic-field-notes-calendar-and-board-integration"
+    },
+    {
+      "snap": "mcp-agents-edge-narrow"
+    }
+  ]
+}

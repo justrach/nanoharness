@@ -1,0 +1,156 @@
+{
+  "width": 1280,
+  "height": 820,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "transcriptCompactMode": false,
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "space-syn",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes"
+    }
+  ],
+  "chats": [
+    {
+      "id": "chat-syn",
+      "deviceId": "dev-syn",
+      "title": "Synthetic field notes with Grok",
+      "spaceId": "space-syn",
+      "cwd": "/work/fieldnotes",
+      "archived": false,
+      "config": {
+        "harness": "grok",
+        "model": "gpt-6.1-sol"
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "chatId": "chat-syn",
+      "status": "awaitingInput",
+      "updatedAt": 1000
+    }
+  ],
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "ListCommands": [],
+    "ListSkills": [],
+    "FetchToolBlob": {},
+    "QueueCommand": {}
+  },
+  "open": "chat-syn",
+  "transcripts": {
+    "chat-syn": [
+      {
+        "id": "u1",
+        "role": "user",
+        "parts": [
+          {
+            "id": "up",
+            "kind": "text",
+            "text": "Keep the synthetic field notes somewhere the agents can read them."
+          }
+        ]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "streaming",
+        "createdAt": 10000,
+        "parts": [
+          {
+            "id": "t1",
+            "kind": "text",
+            "text": "A notes server would let me read and write them. I'll ask you first."
+          },
+          {
+            "id": "mcp-proposal-syn-1",
+            "kind": "input",
+            "requestId": "mcp-proposal-syn-1",
+            "resolved": false,
+            "questions": [
+              {
+                "id": "mcp-proposal",
+                "header": "Add an MCP server?",
+                "question": "**notes-mcp** · a command on this computer\n\n`npx -y @acme/notes-mcp --api-key •••`\n\nSettings: `ACME_TOKEN` (value hidden)\n\nSaves to `~/.codegraff/mcp.json`, for all your projects\n\nAdding it starts this command on this computer, with your permissions, to check that it works. Agents start it again in each chat.\n\nIn the agent's words: “To keep the synthetic field notes in one place.”",
+                "options": [
+                  "Add",
+                  "Don't add"
+                ],
+                "multiSelect": false,
+                "multiline": false,
+                "requiresHumanUi": true,
+                "mcpProposal": {
+                  "scope": "user",
+                  "savedTo": "~/.codegraff/mcp.json",
+                  "servers": [
+                    {
+                      "name": "notes-mcp",
+                      "transport": "stdio",
+                      "command": "npx",
+                      "args": [
+                        "-y",
+                        "@acme/notes-mcp",
+                        "--api-key",
+                        "•••"
+                      ],
+                      "envNames": [
+                        "ACME_TOKEN"
+                      ]
+                    }
+                  ],
+                  "notes": [
+                    "runs_command"
+                  ],
+                  "reason": "To keep the synthetic field notes in one place."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.4
+    },
+    {
+      "expectNot": "synthetic-env-secret"
+    },
+    {
+      "expect": "Add notes-mcp"
+    },
+    {
+      "expect": "Saves to ~/.codegraff/mcp.json"
+    },
+    {
+      "expectNot": "/work/fieldnotes/.mcp.json"
+    },
+    {
+      "snap": "mcp-agents-propose-card"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "expect": "Saves to ~/.codegraff/mcp.json"
+    },
+    {
+      "snap": "mcp-agents-propose-card-fullscreen"
+    }
+  ]
+}

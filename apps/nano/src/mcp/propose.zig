@@ -103,6 +103,12 @@ fn added(a: Allocator, reply: Value) ![]const u8 {
         const n = u.str(s, "name") orelse continue;
         try out.print(a, " {s}: {s}.", .{ n, stateWords(u.str(s, "state") orelse "") });
     }
+    // An agent Harness restarts to hand servers (not graff): the engine's
+    // words for when they reach it, or why one doesn't (mcp-agents A8).
+    if (u.str(reply, "reach")) |reach| {
+        try out.print(a, " {s}", .{reach});
+        return out.items;
+    }
     try out.appendSlice(a, if (one)
         " Its tools reach you once it connects, from your next step."
     else

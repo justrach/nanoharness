@@ -45,7 +45,9 @@ pub fn draw(c: *ui.Context, k: theme.Colors, pv: json.Value, w: f32, o: Options)
     {
         const col = ui.div(c).column().w(w).gap(2);
         defer col.end();
-        ui.text(c, c.print("Saves to {s}", .{str(pv, "savedTo")}), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+        // The path in the mono face, as the drawer's "Saved to" (one text,
+        // so it wraps and selects as one line).
+        ui.richText(c, c.print("Saves to {s}", .{str(pv, "savedTo")}), monoAfter(c, "Saves to ".len, str(pv, "savedTo").len), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
         if (o.worktree_note) |note| ui.text(c, note, .{ .size = 12, .line_height = 18, .wrap = true, .color = k.text });
     }
     for (list(pv, "notes")) |n| {
@@ -62,6 +64,13 @@ pub fn draw(c: *ui.Context, k: theme.Colors, pv: json.Value, w: f32, o: Options)
         defer col.end();
         ui.text(c, note.words, .{ .size = 12, .line_height = 18, .wrap = true, .color = if (note.warn) k.text else k.muted });
     }
+}
+
+/// One mono span over `len` bytes from `start`: a path after its words.
+pub fn monoAfter(c: *ui.Context, start: usize, len: usize) []const ui.Span {
+    const spans = c.alloc().alloc(ui.Span, 1) catch return &.{};
+    spans[0] = .{ .start = @intCast(start), .end = @intCast(start + len), .mono = true };
+    return spans;
 }
 
 pub fn field(pv: json.Value, key: []const u8) ?json.Value {

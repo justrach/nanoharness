@@ -45,7 +45,10 @@ pub use remote_control::{
     admit_relay_caller, admit_relay_rpc, admit_remote_command, relay_allow_once_method,
     relay_caller_identified, relay_first_action_method, relay_refusal_reason, relay_refusal_text,
 };
-pub use server::{IpcAuth, serve_connection, serve_ws_listener, serve_ws_listener_authenticated};
+pub use server::{
+    IpcAuth, RunTokens, constant_time_eq, serve_connection, serve_ws_listener,
+    serve_ws_listener_authenticated,
+};
 
 /// RPC method names — single source of truth for both ends.
 /// Full surface: docs/research/feature-inventory.md §2.
@@ -957,6 +960,7 @@ mod tests {
                 admin_service: Arc::new(ScopedEcho("admin")),
                 mcp_token: "mcp-tok".into(),
                 mcp_service: Arc::new(ScopedEcho("mcp")),
+                run_tokens: None,
             },
         ));
 
@@ -998,6 +1002,80 @@ mod tests {
                 .await
                 .unwrap(),
             serde_json::json!({ "tier": "admin", "method": "AdminOnly" })
+        );
+    }
+
+    /// mcp-agents ER-1 (docs/test-plans/mcp-agents.md, A7): a token minted
+    /// for one agent run reaches that run's own service, and only while the
+    /// engine still knows it; the admin and MCP tiers are unchanged.
+    #[tokio::test]
+    async fn authenticated_ipc_routes_a_run_token_to_its_own_service_until_it_is_forgotten() {
+        struct Tier(&'static str);
+        #[async_trait]
+        impl RpcService for Tier {
+            async fn handle(
+                &self,
+                method: &str,
+                _params: serde_json::Value,
+            ) -> Result<RpcReply, RpcError> {
+                RpcReply::value(&serde_json::json!({ "tier": self.0, "method": method }))
+            }
+        }
+        struct Live(std::sync::Mutex<Vec<(String, Arc<dyn RpcService>)>>);
+        impl RunTokens for Live {
+            fn service(&self, token: &str) -> Option<Arc<dyn RpcService>> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(t, _)| t == token)
+                    .map(|(_, s)| s.clone())
+            }
+        }
+        let live = Arc::new(Live(std::sync::Mutex::new(vec![(
+            "run-tok-synthetic".to_string(),
+            Arc::new(Tier("run")) as Arc<dyn RpcService>,
+        )])));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_ws_listener_authenticated(
+            listener,
+            IpcAuth {
+                admin_token: "admin-tok".into(),
+                admin_service: Arc::new(Tier("admin")),
+                mcp_token: "mcp-tok".into(),
+                mcp_service: Arc::new(Tier("mcp")),
+                run_tokens: Some(live.clone()),
+            },
+        ));
+        let url = format!("ws://127.0.0.1:{port}");
+
+        let run = connect_ws_with_bearer(&url, Some("run-tok-synthetic"))
+            .await
+            .expect("a live run token is accepted");
+        assert_eq!(
+            run.call("Read", serde_json::json!({})).await.unwrap(),
+            serde_json::json!({ "tier": "run", "method": "Read" })
+        );
+        // The other tiers are as they were.
+        let mcp = connect_ws_with_bearer(&url, Some("mcp-tok")).await.unwrap();
+        assert_eq!(
+            mcp.call("Read", serde_json::json!({})).await.unwrap(),
+            serde_json::json!({ "tier": "mcp", "method": "Read" })
+        );
+        // A token the engine doesn't know, or no longer knows, is refused.
+        assert!(
+            connect_ws_with_bearer(&url, Some("run-tok-other"))
+                .await
+                .is_err()
+        );
+        live.0.lock().unwrap().clear();
+        assert!(
+            connect_ws_with_bearer(&url, Some("run-tok-synthetic"))
+                .await
+                .is_err(),
+            "a run's token dies with its run"
         );
     }
 }

@@ -101,6 +101,8 @@ test {
     _ = @import("view_settings_mcp.zig");
     _ = @import("tests_ui_mcp_add.zig");
     _ = @import("tests_ui_mcp_propose.zig");
+    _ = @import("tests_ui_mcp_agents.zig");
+    _ = @import("mcp_agents_tests.zig");
     _ = @import("extension_panel.zig");
     _ = @import("view_settings_extensions.zig");
     _ = @import("tests_ui_extensions.zig");
@@ -302,5 +304,6 @@ test {
         _ = @import("engine_cli.zig");
         _ = @import("engine_daemon.zig");
         _ = @import("cli_main.zig");
+        _ = @import("mcp/agents_tests.zig");
     }
 }

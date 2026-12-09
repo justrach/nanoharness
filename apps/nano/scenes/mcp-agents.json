@@ -1,0 +1,490 @@
+{
+  "width": 1280,
+  "height": 800,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "mcp",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "s",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "a",
+      "deviceId": "dev-syn",
+      "title": "Plan the board layout",
+      "archived": false,
+      "spaceId": "s"
+    }
+  ],
+  "open": "a",
+  "dark": false,
+  "replies": {
+    "ListMcpServers": [
+      {
+        "name": "acme-wiki",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "acme-wiki-mcp",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 1,
+        "tools": [
+          {
+            "name": "search_pages",
+            "description": "Search the synthetic wiki"
+          }
+        ],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "give"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "give"
+          }
+        ]
+      },
+      {
+        "name": "acme-board",
+        "source": "global",
+        "transport": "http",
+        "origin": "https://board.example.test",
+        "enabled": true,
+        "state": "ready",
+        "auth": "bearer",
+        "toolCount": 2,
+        "tools": [
+          {
+            "name": "list_cards",
+            "description": "List cards"
+          },
+          {
+            "name": "move_card",
+            "description": "Move a card"
+          }
+        ],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "no_http"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "no_http"
+          }
+        ]
+      },
+      {
+        "name": "acme-calendar",
+        "source": "global",
+        "transport": "http",
+        "origin": "https://calendar.example.test",
+        "enabled": true,
+        "state": "needs_login",
+        "auth": "oauth",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "sign_in"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "sign_in"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "sign_in"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "sign_in"
+          }
+        ]
+      },
+      {
+        "name": "acme-project",
+        "source": "project",
+        "transport": "stdio",
+        "origin": "acme-project-mcp",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 1,
+        "tools": [
+          {
+            "name": "lint",
+            "description": "Lint the synthetic notes"
+          }
+        ],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "project_scope"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "project_scope"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "project_scope"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "project_scope"
+          }
+        ]
+      },
+      {
+        "name": "acme-off",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "acme-off-mcp",
+        "enabled": false,
+        "state": "off",
+        "auth": "none",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "grok",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "devin",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "off"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "off"
+          }
+        ]
+      },
+      {
+        "name": "stdio-acme-synthetic-field-notes-calendar-and-board-integration",
+        "source": "global",
+        "transport": "stdio",
+        "origin": "npx -y @acme/synthetic-field-notes-mcp-server-with-a-long-package-name --workspace /work/fieldnotes",
+        "enabled": true,
+        "state": "on_demand",
+        "auth": "none",
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "give"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "give"
+          }
+        ]
+      },
+      {
+        "name": "apps-acme-synthetic-field-notes-calendar-and-board-integration",
+        "source": "global",
+        "transport": "http",
+        "origin": "https://mcp.a-very-long-subdomain-for-synthetic-field-notes.example.test/v1/calendar/events",
+        "enabled": true,
+        "state": "ready",
+        "auth": "bearer",
+        "hasApps": true,
+        "toolCount": 0,
+        "tools": [],
+        "agents": [
+          {
+            "agent": "graff",
+            "decision": "reads_itself"
+          },
+          {
+            "agent": "grok",
+            "decision": "give"
+          },
+          {
+            "agent": "devin",
+            "decision": "give"
+          },
+          {
+            "agent": "hermes",
+            "decision": "withhold",
+            "reason": "no_http"
+          },
+          {
+            "agent": "antigravity",
+            "decision": "withhold",
+            "reason": "no_http"
+          }
+        ]
+      }
+    ],
+    "McpAppList": [
+      {
+        "resourceUri": "ui://acme-board/board.html",
+        "title": "Acme board",
+        "toolNames": [
+          "list_cards"
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "acme-wiki"
+    },
+    {
+      "snap": "mcp-agents-window"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "snap": "mcp-agents-fullscreen"
+    },
+    {
+      "expect": "MCP servers set up for fieldnotes: this project's .mcp.json plus your user-level and imported servers. Each row says which agents use it."
+    },
+    {
+      "expect": "graff, Grok, Devin, Hermes and Antigravity can propose a server in a chat; only you can add it. Exo, Claude Code, Codex, Cursor, OpenCode and Pi don't get these servers."
+    },
+    {
+      "expectNot": "Reconnect refreshes"
+    },
+    {
+      "expectNot": "graff starts"
+    },
+    {
+      "expectNot": "for now"
+    },
+    {
+      "expect": "Used by graff, Grok, Devin, Hermes and Antigravity"
+    },
+    {
+      "expect": "Used by graff, Grok and Devin · not Hermes or Antigravity"
+    },
+    {
+      "expect": "Used by graff once you sign in · not Grok, Devin, Hermes or Antigravity"
+    },
+    {
+      "expect": "Used by graff only: it's saved in this project"
+    },
+    {
+      "expectNot": "Not given to Exo"
+    },
+    {
+      "click": "acme-board"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Other agents"
+    },
+    {
+      "expect": "Acme board"
+    },
+    {
+      "expect": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    },
+    {
+      "snap": "mcp-agents-drawer-fullscreen"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expect": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
+    },
+    {
+      "snap": "mcp-agents-drawer-window"
+    },
+    {
+      "click": "acme-board"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "click": "acme-calendar"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Not given to Grok or Devin: each keeps its own sign-in. Add acme-calendar to each, then run:"
+    },
+    {
+      "expect": "grok mcp login acme-calendar"
+    },
+    {
+      "expect": "devin mcp login acme-calendar"
+    },
+    {
+      "expect": "Not given to Hermes and Antigravity: they keep their own sign-in. Add it in their own settings and sign in there."
+    },
+    {
+      "expectNot": "sign in with grok mcp login"
+    },
+    {
+      "snap": "mcp-agents-signin-drawer"
+    },
+    {
+      "click": "acme-calendar"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "click": "acme-project"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+    },
+    {
+      "expect": "Saved to /work/fieldnotes/.mcp.json"
+    },
+    {
+      "snap": "mcp-agents-project-drawer"
+    },
+    {
+      "click": "acme-project"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "click": "Off"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "expect": "acme-off"
+    },
+    {
+      "expectNot": "Used by"
+    },
+    {
+      "expectNot": "4 tools"
+    },
+    {
+      "snap": "mcp-agents-off"
+    },
+    {
+      "click": "All"
+    },
+    {
+      "wait": 0.4
+    },
+    {
+      "resize": [
+        760,
+        800
+      ]
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expect": "acme-wiki"
+    },
+    {
+      "snap": "mcp-agents-narrow"
+    }
+  ]
+}

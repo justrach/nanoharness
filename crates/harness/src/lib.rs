@@ -62,14 +62,64 @@ pub struct SteerMessage {
     pub attachments: Vec<String>,
 }
 
-/// An MCP server the host adds to a run, over HTTP (Harness's browse relay).
-/// Agents that advertise `mcpCapabilities.http` get it at session start.
+/// An MCP server the host adds to a run: over HTTP (Harness's browse relay,
+/// a person's remote server), which agents that advertise
+/// `mcpCapabilities.http` get at session start; or a command the agent
+/// starts (`stdio`, a person's user-level server, `command`). See
+/// docs/test-plans/mcp-agents.md.
 #[derive(Clone, PartialEq)]
 pub struct McpServer {
     pub name: String,
+    /// The remote server's address; empty for a command.
     pub url: String,
     /// May carry the run's bearer token: never logged ([`Debug`] hides values).
     pub headers: Vec<(String, String)>,
+    /// A command the agent starts; none for a remote server.
+    pub command: Option<McpCommand>,
+}
+
+/// A `stdio` server's command. Its env values and arguments may be secret
+/// (a key-like flag's value): never logged ([`Debug`] hides them).
+#[derive(Clone, PartialEq)]
+pub struct McpCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl McpServer {
+    /// A remote server.
+    pub fn http(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            headers,
+            command: None,
+        }
+    }
+
+    /// A command the agent starts.
+    pub fn stdio(
+        name: impl Into<String>,
+        program: impl Into<String>,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            url: String::new(),
+            headers: Vec::new(),
+            command: Some(McpCommand {
+                program: program.into(),
+                args,
+                env,
+            }),
+        }
+    }
 }
 
 impl std::fmt::Debug for McpServer {
@@ -81,6 +131,24 @@ impl std::fmt::Debug for McpServer {
                 "headers",
                 &self
                     .headers
+                    .iter()
+                    .map(|(name, _)| (name.as_str(), "<redacted>"))
+                    .collect::<Vec<_>>(),
+            )
+            .field("command", &self.command)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for McpCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpCommand")
+            .field("program", &self.program)
+            .field("args", &format_args!("<{} redacted>", self.args.len()))
+            .field(
+                "env",
+                &self
+                    .env
                     .iter()
                     .map(|(name, _)| (name.as_str(), "<redacted>"))
                     .collect::<Vec<_>>(),
@@ -394,9 +462,20 @@ fn composed_path<'a>(
 /// the proper background-crash message old harness showed (user requirement).
 #[derive(Clone, Default)]
 pub(crate) struct StderrTail(
-    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<TailLine>>>,
     std::sync::Arc<tokio::sync::Notify>,
+    /// Values the run was handed (mcp-agents): masked in the snapshot,
+    /// including any part a cut left at a line's or the tail's edge.
+    std::sync::Arc<std::sync::Mutex<std::sync::Arc<Vec<String>>>>,
 );
+
+/// One kept stderr line, and whether its beginning or end was cut off.
+#[derive(Clone)]
+pub(crate) struct TailLine {
+    text: String,
+    head_cut: bool,
+    tail_cut: bool,
+}
 
 impl StderrTail {
     pub(crate) fn close(&self) {
@@ -409,18 +488,39 @@ impl StderrTail {
     }
 
     const KEEP_LINES: usize = 6;
-    const KEEP_BYTES: usize = 700;
+    pub(crate) const KEEP_BYTES: usize = 700;
+
+    /// Masks `values` (and what a cut leaves of one) in every snapshot,
+    /// lines already kept included.
+    pub(crate) fn hide(&self, values: Vec<String>) {
+        *self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(values);
+    }
 
     pub(crate) fn push(&self, line: &str) {
-        let line = line.trim();
-        if line.is_empty() {
+        self.push_cut(line, false);
+    }
+
+    /// Keeps `line`; `head_cut` when the reader already dropped its
+    /// beginning.
+    pub(crate) fn push_cut(&self, line: &str, head_cut: bool) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             return;
         }
+        let text: String = trimmed.chars().take(Self::KEEP_BYTES).collect();
+        let tail_cut = text.len() < trimmed.len();
         let mut tail = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tail.push_back(line.chars().take(Self::KEEP_BYTES).collect());
+        tail.push_back(TailLine {
+            text,
+            head_cut,
+            tail_cut,
+        });
         while tail.len() > Self::KEEP_LINES {
             tail.pop_front();
         }
@@ -435,13 +535,39 @@ impl StderrTail {
         if tail.is_empty() {
             return None;
         }
-        let mut joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let hidden = self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mask = |text: &str, head_cut: bool, tail_cut: bool| {
+            if hidden.is_empty() {
+                text.to_string()
+            } else {
+                harness_proto::mcp_paste::mask_secret_values_cut(
+                    text,
+                    hidden.iter().map(String::as_str),
+                    head_cut,
+                    tail_cut,
+                )
+            }
+        };
+        // Masked before the joined tail is cut, then its new edge again.
+        let mut joined = tail
+            .iter()
+            .map(|line| mask(&line.text, line.head_cut, line.tail_cut))
+            .collect::<Vec<_>>()
+            .join("\n");
         let mut start = joined.len().saturating_sub(Self::KEEP_BYTES * 2);
         while !joined.is_char_boundary(start) {
             start += 1;
         }
         joined.drain(..start);
-        Some(joined)
+        Some(if start > 0 {
+            mask(&joined, true, false)
+        } else {
+            joined
+        })
     }
 }
 

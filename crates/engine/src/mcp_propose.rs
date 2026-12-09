@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use harness_proto::UserInputQuestion;
 use harness_proto::mcp_paste::{McpAddPreviewReply, McpServerScope, parse_mcp_paste};
 use harness_proto::mcp_propose::{
     ADD_LABEL, CLOSES_BEFORE_PAUSE, DECLINE_LABEL, HEADER, McpProposalCard, McpProposalProblem,
     McpProposalReply, McpProposalServer, QUESTION_ID, REQUEST_PREFIX, WAIT_MS, answer_adds,
     clean_reason, codes, proposal_key, proposal_words, wait_ms, words,
 };
+use harness_proto::{HarnessId, UserInputQuestion};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
@@ -262,10 +262,17 @@ fn refused(code: &str, message: &str) -> McpProposalReply {
 
 /// `ProposeMcpServer`: asks the person in `p.chat_id` and returns how it
 /// ended. The chat has been checked to be this device's.
+///
+/// `agent` is the chat's run's agent. One Harness hands servers in its
+/// frame (Grok, Devin, Hermes, Antigravity) saves for all projects unless
+/// it asks for the project (mcp-agents B1): Harness hands those agents
+/// only user-level servers, so a project save would never reach the agent
+/// that asked. graff (and the test agent) are unchanged.
 pub async fn propose(
     sessions: &SessionsEngine,
     graff_home: PathBuf,
     place: Place,
+    agent: Option<HarnessId>,
     p: ProposeParams,
 ) -> Result<McpProposalReply, EngineError> {
     let state = sessions.mcp_proposals();
@@ -303,7 +310,8 @@ pub async fn propose(
         Ok(reason) => reason,
         Err(problem) => return Ok(McpProposalReply::Refused { problem }),
     };
-    let scope = p.scope.unwrap_or(if place.has_project {
+    let handed_in_frame = agent.is_some_and(harness_proto::mcp_agents::hands_in_frame);
+    let scope = p.scope.unwrap_or(if place.has_project && !handed_in_frame {
         McpServerScope::Project
     } else {
         McpServerScope::User
@@ -415,6 +423,7 @@ pub async fn propose(
         question,
         open,
         wait,
+        agent.zip(Some(place.folder)),
     ));
     Ok(caller.outcome().await)
 }
@@ -436,6 +445,7 @@ async fn drive(
     question: crate::sessions::EngineQuestion,
     open: Arc<Open>,
     wait: Duration,
+    agent: Option<(HarnessId, Option<PathBuf>)>,
 ) {
     let mut question = question;
     let ended = tokio::select! {
@@ -457,10 +467,20 @@ async fn drive(
         }
         Ended::Answers(Some(answers)) if !answers.is_empty() => {
             if answer_adds(&answers) {
-                match crate::mcp_servers::add(&graff_home, &preview_id, &pending).await {
+                let added = crate::mcp_servers::add(&graff_home, &preview_id, &pending).await;
+                if let Some(sets) = sessions.mcp_agents() {
+                    sets.forget_states();
+                }
+                match added {
                     Ok(rows) => McpProposalReply::Added {
                         scope,
                         saved_to,
+                        reach: match (agent, sessions.mcp_agents()) {
+                            (Some((agent, folder)), Some(sets)) => {
+                                sets.reach(agent, &rows, folder.as_deref()).await
+                            }
+                            _ => None,
+                        },
                         servers: rows
                             .into_iter()
                             .map(|row| McpProposalServer {
@@ -633,6 +653,7 @@ mod tests {
             scope: McpServerScope::Project,
             saved_to: "/synthetic/fieldnotes/.mcp.json".into(),
             servers: Vec::new(),
+            reach: None,
         }
     }
 

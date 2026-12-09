@@ -844,6 +844,7 @@ async fn the_persons_add_writes_exactly_the_previewed_servers_and_tells_the_agen
                 name: "notes-mcp".into(),
                 state: McpServerState::Ready,
             }],
+            reach: None,
         }
     );
     assert_no_secret(
