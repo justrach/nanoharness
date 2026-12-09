@@ -117,9 +117,9 @@ pub struct RelayRemoteControlStatus {
     pub device_allowed: Option<bool>,
 }
 
-/// The [`RelayRemoteControlStatus`] for one relay caller. `caller_approved`
-/// is what the relay admission already computes (a sandbox host, or an
-/// identified caller on the Always allow list).
+/// The [`RelayRemoteControlStatus`] for the supplied chat2 display label.
+/// `caller_approved` is the chat2 courtesy check (a sandbox host, or the
+/// label appears on the chat2 Always allow list). Not direct-control consent.
 ///
 /// A caller that names no device this computer could approve (no id, or
 /// [`UNKNOWN_CALLER`]) learns the setting only.
@@ -169,8 +169,8 @@ fn allow_once_default() -> bool {
 /// device; short enough that a forgotten approval doesn't linger.
 pub const RELAY_ALLOW_ONCE_TTL: Duration = Duration::from_secs(5 * 60);
 
-/// "Allow once" on a parked relayed action: the one retry it admits. Held in
-/// memory only (never in prefs), spent by its first use.
+/// Legacy identifier-only grant model for policy fixtures. Direct-control
+/// admission uses the verifier's binding, not a `RelayOnceGrant`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayOnceGrant {
     pub device_id: String,
@@ -251,6 +251,11 @@ fn relay_local_only_method(method: &str) -> bool {
             | methods::APPROVE_REMOTE_ACTION
             | methods::DENY_REMOTE_ACTION
             | methods::SWEEP_WORKTREE_CACHES
+            | "BeginControlPairing"
+            | "GetControlPairing"
+            | "ConfirmControlPairing"
+            | "CancelControlPairing"
+            | "RevokeControlPairing"
     )
 }
 
@@ -262,6 +267,7 @@ pub fn relay_first_action_method(method: &str) -> bool {
         methods::QUEUE_COMMAND
             | methods::RELAY_COMMAND
             | methods::OPEN_TERMINAL
+            | methods::SUBSCRIBE_TERMINAL
             | methods::WRITE_TERMINAL
             | methods::RESIZE_TERMINAL
             | methods::CLOSE_TERMINAL
@@ -377,6 +383,7 @@ pub fn relay_allow_once_method(method: &str) -> bool {
         && !matches!(
             method,
             methods::OPEN_TERMINAL
+                | methods::SUBSCRIBE_TERMINAL
                 | methods::WRITE_TERMINAL
                 | methods::RESIZE_TERMINAL
                 | methods::CLOSE_TERMINAL

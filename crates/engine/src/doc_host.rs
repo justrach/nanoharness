@@ -3883,6 +3883,50 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         arrival: Option<Arrival>,
     ) -> Result<String, EngineError> {
+        if arrival == Some(Arrival::Relay) {
+            return Err(EngineError::Other(
+                "Direct control verification failed.".into(),
+            ));
+        }
+        self.queue_command_inner(chat_id, payload, transfers, arrival, None)
+    }
+
+    pub(crate) fn queue_command_verified(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        caller: &crate::direct_control::VerifiedCaller,
+    ) -> Result<String, EngineError> {
+        self.require_direct_chat_target(chat_id)?;
+        self.queue_command_inner(
+            chat_id,
+            payload,
+            Vec::new(),
+            Some(Arrival::Relay),
+            Some(caller),
+        )
+    }
+
+    pub(crate) fn require_direct_chat_target(&self, chat_id: &str) -> Result<(), EngineError> {
+        if let Some(workspace) = self.workspace()
+            && let Some(chat) = workspace.chat(chat_id)?
+            && chat.device_id != self.device_id()
+        {
+            return Err(EngineError::Other(
+                "remote relay cannot re-forward a command to another computer".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn queue_command_inner(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        arrival: Option<Arrival>,
+        caller: Option<&crate::direct_control::VerifiedCaller>,
+    ) -> Result<String, EngineError> {
         // An archived chat takes no peer mail (#498): refuse it here, before
         // anything is staged, so it neither starts a turn nor restores the chat.
         if let SessionCommandPayload::Run {
@@ -3919,7 +3963,9 @@ impl DocHost {
         let entry = SessionCommandEntry {
             id: id.clone(),
             payload,
-            issued_by: self.inner.config.device_id.clone(),
+            issued_by: caller
+                .map_or(self.device_id(), |caller| caller.device_id())
+                .into(),
             issued_at: now,
             based_on,
             expires_at: Some(now + COMMAND_DEFAULT_TTL_MS),
@@ -3958,8 +4004,10 @@ impl DocHost {
         // room so a cold host opens the doc and drains the queue. Fire-and-forget —
         // the command is durable in the doc either way (a host that opens the chat
         // for any other reason still executes it).
-        self.nudge_remote_host(chat_id);
-        self.spawn_command_delivery(chat_id, entry, transfers);
+        if caller.is_none() {
+            self.nudge_remote_host(chat_id);
+            self.spawn_command_delivery(chat_id, entry, transfers);
+        }
         Ok(id)
     }
 
@@ -5281,6 +5329,7 @@ impl DocHost {
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
+        self.require_direct_chat_target(chat_id)?;
         let handle = self.open_async(chat_id).await?;
         // The sender sequences attachment transfers BEFORE the relay; refuse
         // (retryably) rather than run without the images.

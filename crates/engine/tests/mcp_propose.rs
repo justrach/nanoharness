@@ -17,6 +17,11 @@
 //! here reads a real config. Synthetic values only.
 #![cfg(unix)]
 
+#[path = "support/direct_controls.rs"]
+mod direct_controls;
+
+use direct_controls::{ACCOUNT, ORG, Peer, development_auth, resolve};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -30,7 +35,7 @@ use harness_doc::{
 };
 use harness_engine::mcp_servers::{PendingAdds, preview_add};
 use harness_engine::rpc::{McpScopedRpc, RemoteRelayRpc};
-use harness_engine::{EngineCore, HarnessRegistry};
+use harness_engine::{EngineCore, EngineProfile, HarnessRegistry};
 use harness_proto::mcp_paste::{
     MASK, McpAddPreview, McpAddPreviewReply, McpServerScope, parse_mcp_paste,
 };
@@ -679,8 +684,14 @@ impl World {
 fn assemble(data_dir: &Path, agent: Arc<ScriptedAgent>) -> EngineCore {
     let registry = HarnessRegistry::new();
     registry.register(agent);
-    let core = EngineCore::assemble(data_dir, Arc::new(registry), HarnessId::Mock, None)
-        .expect("engine core assembles");
+    let core = EngineCore::assemble_with_profile(
+        EngineProfile::development(data_dir, ORG, ACCOUNT),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine core assembles");
+    core.set_auth(development_auth(data_dir, ACCOUNT));
     // Another device's commands are admitted, so only the proposal's own
     // rule can refuse them.
     core.registry.set_remote_control(true);
@@ -2325,37 +2336,23 @@ async fn another_device_cannot_approve_a_proposal_through_a_relayed_queue_comman
     ]));
     let call = w.propose(params(NOTES));
     let (request_id, q) = w.question(&call).await;
-    // Remote control is on and this phone is approved (O3: still refused).
-    w.core.registry.approve_remote_device(VIEWER);
-    let relay = w.core.relay_rpc_service();
-    let v = relay
-        .handle(
-            methods::QUEUE_COMMAND,
-            json!({
-                "chatId": CHAT,
-                "relayDeviceId": VIEWER,
-                "command": {
-                    "kind": "respondInput",
-                    "requestId": request_id,
-                    "answers": [{ "questionId": q.id, "labels": [ADD_LABEL] }],
-                },
-            }),
-        )
-        .await
-        .and_then(|r| r.into_value());
-    if let Ok(v) = &v
-        && let Some(id) = v["commandId"].as_str()
-    {
-        let (status, why) = w.settled(CHAT, id).await;
-        assert_eq!(
-            (status, why.as_deref()),
-            (
-                SessionCommandStatus::Rejected,
-                Some(words("answerRefusals", "remote").as_str())
-            ),
-            "another device's relayed Add"
-        );
-    }
+    let (status, why) = relayed_command(
+        &w,
+        json!({
+            "kind": "respondInput",
+            "requestId": request_id,
+            "answers": [{ "questionId": q.id, "labels": [ADD_LABEL] }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, why.as_deref()),
+        (
+            SessionCommandStatus::Rejected,
+            Some(words("answerRefusals", "remote").as_str())
+        ),
+        "another device's verified and approved relayed Add"
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         graff_adds().is_empty(),
@@ -2543,21 +2540,43 @@ async fn a_turn_cut_short_by_a_restart_with_only_a_proposal_open_says_so() {
 
 // ------------------------------------------ the implementer's tests (first)
 
-/// A `QueueCommand` from another device through the device relay, as this
-/// engine's host relay hands it over (remote control on, `VIEWER` approved).
+/// A verified, locally approved `QueueCommand` through the real host relay.
+/// Only the host-arrival restriction can refuse its proposal response now.
 async fn relayed_command(w: &World, command: Value) -> (SessionCommandStatus, Option<String>) {
-    w.core.registry.approve_remote_device(VIEWER);
-    let v = w
-        .core
-        .relay_rpc_service()
-        .handle(
-            methods::QUEUE_COMMAND,
-            json!({ "chatId": CHAT, "relayDeviceId": VIEWER, "command": command }),
-        )
+    let viewer = Peer::new(VIEWER, 3);
+    let relay = w.core.relay_rpc_service();
+    let admin = w.core.rpc_service();
+    viewer.pair(admin.as_ref(), relay.as_ref()).await;
+    let body = json!({ "chatId": CHAT, "relayDeviceId": w.core.device_id, "command": command });
+    let refusal = viewer
+        .call(relay.as_ref(), methods::QUEUE_COMMAND, body.clone())
         .await
-        .and_then(|r| r.into_value())
-        .expect("the relay takes the command");
-    w.settled(CHAT, v["commandId"].as_str().unwrap()).await
+        .unwrap_err();
+    assert!(refusal.to_string().contains("needs approval"), "{refusal}");
+    let pending = w.core.registry.pending_remote_approvals().pop().unwrap();
+    assert_eq!(pending.device_id, VIEWER);
+    resolve(admin.as_ref(), &pending.id, true, true)
+        .await
+        .unwrap();
+    let result = viewer
+        .call(relay.as_ref(), methods::QUEUE_COMMAND, body)
+        .await
+        .expect("the verified relay takes the command");
+    let command_id = result["commandId"].as_str().unwrap();
+    let settled = w.settled(CHAT, command_id).await;
+    let handle = w.core.doc_host.open(CHAT).unwrap();
+    let entry = handle
+        .doc()
+        .read_commands()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id == command_id)
+        .unwrap();
+    assert_eq!(
+        entry.issued_by, VIEWER,
+        "verification must not stamp the host as issuer"
+    );
+    settled
 }
 
 /// BR-P1 (ruling 1, the relay): another device can't close a proposal
