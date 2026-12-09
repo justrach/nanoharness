@@ -252,8 +252,11 @@ struct AsleepShelf: View {
         .listRowSeparator(.hidden)
         .listRowInsets(Self.rowInsets)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                withAnimation(Motion.resort) {
+            // The woken row moves up into the active list. A resort animation
+            // left a second copy of the title beside it; the destructive role
+            // left the shelf drawn under it, so neither (#452, SwipeRemoval).
+            Button(role: SwipeRemoval.role(for: .movesUp)) {
+                SwipeRemoval.perform {
                     sleepStore.wake(chatId: chat.id)
                 }
             } label: {
@@ -262,9 +265,12 @@ struct AsleepShelf: View {
             .tint(Theme.accent)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: canArchive) {
-            Button {
+            // The guard can decline, so no destructive role: List would take
+            // the row off screen before the guard runs (SwipeRemoval). The
+            // change still runs without a resort animation of its own (#452).
+            Button(role: SwipeRemoval.role(for: .mayStay)) {
                 guard ActivitySleepRules.canManualArchive(indicator: model.indicator(for: chat)) else { return }
-                withAnimation(Motion.resort) {
+                SwipeRemoval.perform {
                     sleepStore.wake(chatId: chat.id, markWokeRecently: false)
                     model.archive(chatId: chat.id)
                 }
