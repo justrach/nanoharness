@@ -184,6 +184,8 @@ pub const Engine = struct {
     results: std.ArrayList(Result) = .empty,
     /// A job is out of the queue and running.
     busy: bool = false,
+    /// Queued + in-flight transcription takes (so live partial previews yield to real takes).
+    pending: std.atomic.Value(usize) = .init(0),
     quit: bool = false,
     thread: ?std.Thread = null,
 
@@ -209,6 +211,7 @@ pub const Engine = struct {
         e.thread = null;
         for (e.jobs.items) |j| e.drop(j);
         e.jobs.deinit(e.gpa);
+        e.pending.store(0, .release);
         for (e.results.items) |r| e.gpa.free(r.text);
         e.results.deinit(e.gpa);
     }
@@ -261,6 +264,7 @@ pub const Engine = struct {
         e.mu.lockUncancelable(e.io);
         defer e.mu.unlock(e.io);
         e.jobs.append(e.gpa, job) catch return e.drop(job);
+        if (job == .take) _ = e.pending.fetchAdd(1, .release);
         e.cv.signal(e.io);
     }
 
@@ -307,6 +311,7 @@ pub const Engine = struct {
                 e.status.store(.empty, .release);
             },
             .take => |t| {
+                defer _ = e.pending.fetchSub(1, .release);
                 var result: Result = .{ .id = t.id, .text = &.{} };
                 if (e.backend.transcribe(e.backend.ctx, e.gpa, t.samples)) |text| {
                     result.text = text;

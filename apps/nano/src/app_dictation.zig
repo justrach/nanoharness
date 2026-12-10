@@ -20,11 +20,14 @@ pub const State = struct {
     probed: std.atomic.Value(u8) = .init(0),
     /// On-device dictation (Apple Silicon Macs).
     local: Local = .{},
+    /// System-wide dictation & speak-to-translate (Apple Silicon macOS).
+    global: @import("app_dictation_global.zig").Global = .{},
 
-    /// Stops every producer: the existing path's session, the speech
-    /// engine's thread and the download's (joined, before the workers'
-    /// inbox is drained).
+    /// Stops every producer: the existing path's session, global shortcuts/tap,
+    /// the speech engine's thread and the download's (joined, before the
+    /// workers' inbox is drained).
     pub fn stopRunning(s: *State) void {
+        s.global.stop();
         if (s.running) |r| {
             r.cancel();
             r.destroy();
@@ -35,6 +38,7 @@ pub const State = struct {
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.stopRunning();
+        s.global.deinit(gpa);
         s.local.deinit(gpa);
         s.partial.deinit(gpa);
         if (s.probed.load(.acquire) == 1) {
@@ -123,6 +127,7 @@ pub fn shown(a: *const App) bool {
 /// The mic clicked.
 pub fn toggle(a: *App) void {
     const s = &a.dictation;
+    if (s.global.isBusy()) return;
     if (s.running) |r| {
         if (s.listening and !s.finishing) {
             r.finish();
@@ -314,7 +319,7 @@ pub const Local = struct {
 
     /// Where takes come from: a test's, else the Mac's microphone (never
     /// in a test build: no test may open it).
-    fn captureOf(l: *Local) ?local.Capture {
+    pub fn captureOf(l: *Local) ?local.Capture {
         if (l.capture) |c| return c;
         if (comptime !local.supported or builtin.is_test) return null;
         const gpa = l.gpa orelse return null;
@@ -327,7 +332,7 @@ pub const Local = struct {
         return r.capture();
     }
 
-    fn micOf(l: *const Local) ?local.Mic {
+    pub fn micOf(l: *const Local) ?local.Mic {
         if (l.mic) |m| return m;
         if (comptime !local.supported or builtin.is_test) return null;
         return mac.mic;
@@ -499,6 +504,7 @@ pub fn tick(a: *App, now: f64) ?f64 {
         next = soonest(next, now + 0.5);
         a.redraw();
     };
+    if (@import("app_dictation_global.zig").tick(a, now)) |t| next = soonest(next, t);
     return next;
 }
 
@@ -563,11 +569,13 @@ fn beginTake(a: *App) void {
     cap.start(cap.ctx) catch return micRefused(a);
     // Lazily, on the first press: loaded (and warmed) while the person
     // speaks; the take waits behind it on the engine's queue.
-    if (l.model_state != .ready or l.unloading) {
+    const global_loaded = a.dictation.global.loaded_provider;
+    if (l.model_state != .ready or l.unloading or (global_loaded != null and global_loaded.? != l.provider)) {
         l.model_state = .loading;
         // Queued behind any unload, it supersedes it: the idle clock
         // starts again from this take.
         l.unloading = false;
+        a.dictation.global.loaded_provider = l.provider;
         e.load(folder);
     }
     l.session = .listening;
@@ -642,6 +650,22 @@ fn ensureEngine(a: *App) ?*local.Engine {
     return e;
 }
 
+/// Ensures the shared on-device engine is running and has `folder` queued for `provider`.
+pub fn ensureGlobalEngine(a: *App, provider: local.Provider, model: models.Model, folder: []const u8) ?*local.Engine {
+    _ = model;
+    const e = ensureEngine(a) orelse return null;
+    const l = &a.dictation.local;
+    const g = &a.dictation.global;
+    const loaded = g.loaded_provider orelse l.provider;
+    if (l.model_state != .ready or l.unloading or loaded != provider) {
+        l.model_state = .loading;
+        l.unloading = false;
+        g.loaded_provider = provider;
+        e.load(folder);
+    }
+    return e;
+}
+
 /// From the engine's or the download's thread: look again, on the main one.
 const Wake = struct {
     a: *App,
@@ -681,6 +705,10 @@ fn pump(a: *App) void {
             },
         }
         while (e.take()) |r| {
+            if (@import("app_dictation_global.zig").ownsResultId(r.id)) {
+                @import("app_dictation_global.zig").onEngineResult(a, r);
+                continue;
+            }
             defer a.gpa.free(r.text);
             // Cancelled, or a take from before.
             if (r.id != l.take_id or l.session != .transcribing) continue;

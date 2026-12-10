@@ -1,0 +1,232 @@
+import Foundation
+
+enum KeyboardAppGroup {
+    static let suiteName = "group.harness.codegraff.ios"
+
+    static var containerURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)
+    }
+
+    static var tempAudioDirectory: URL {
+        let base = containerURL ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("KeyboardAudio", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+}
+
+enum KeyboardDarwinNotification {
+    static let startDictation = "group.harness.codegraff.ios.keyboard.start"
+    static let stopDictation = "group.harness.codegraff.ios.keyboard.stop"
+    static let cancelDictation = "group.harness.codegraff.ios.keyboard.cancel"
+    static let resultUpdated = "group.harness.codegraff.ios.keyboard.result"
+
+    private final class HandlerBox: @unchecked Sendable {
+        let lock = NSLock()
+        var handlers: [String: [UUID: @Sendable () -> Void]] = [:]
+
+        func add(name: String, handler: @escaping @Sendable () -> Void) -> UUID {
+            let id = UUID()
+            lock.lock()
+            let needsRegistration = handlers[name] == nil
+            handlers[name, default: [:]][id] = handler
+            lock.unlock()
+
+            if needsRegistration {
+                let center = CFNotificationCenterGetDarwinNotifyCenter()
+                CFNotificationCenterAddObserver(
+                    center,
+                    Unmanaged.passUnretained(self).toOpaque(),
+                    { _, observer, nameRef, _, _ in
+                        guard let observer, let nameRef else { return }
+                        let box = Unmanaged<HandlerBox>.fromOpaque(observer).takeUnretainedValue()
+                        let key = nameRef.rawValue as String
+                        box.fire(name: key)
+                    },
+                    name as CFString,
+                    nil,
+                    .deliverImmediately
+                )
+            }
+            return id
+        }
+
+        func remove(name: String, token: UUID) {
+            lock.lock()
+            handlers[name]?.removeValue(forKey: token)
+            lock.unlock()
+        }
+
+        func fire(name: String) {
+            lock.lock()
+            let callbacks = Array((handlers[name] ?? [:]).values)
+            lock.unlock()
+            for cb in callbacks {
+                cb()
+            }
+        }
+    }
+
+    private static let box = HandlerBox()
+
+    static func post(_ name: String) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(name as CFString), nil, nil, true)
+    }
+
+    @discardableResult
+    static func observe(_ name: String, handler: @escaping @Sendable () -> Void) -> UUID {
+        box.add(name: name, handler: handler)
+    }
+
+    static func removeObserver(name: String, token: UUID) {
+        box.remove(name: name, token: token)
+    }
+}
+
+enum KeyboardDictationState: Equatable, Codable, Sendable {
+    case idle
+    case warmReady
+    case recording
+    case transcribing
+    case error(String)
+}
+
+struct KeyboardPendingTranscript: Equatable, Codable, Sendable {
+    var id: String
+    var text: String
+    var rawText: String
+    var createdAt: TimeInterval
+    var translatedTarget: String?
+}
+
+struct KeyboardDictationSettings: Equatable, Codable, Sendable {
+    var translateEnabled: Bool = false
+    var translateTargetCode: String = "es"
+    var replacements: String = ""
+    var stripFinalPeriod: Bool = false
+    var lowercase: Bool = false
+    var preferCohereWhenWarm: Bool = true
+    var keepWarmSession: Bool = true
+}
+
+struct KeyboardDictationHistoryItem: Equatable, Codable, Identifiable, Sendable {
+    var id: String
+    var text: String
+    var rawText: String
+    var createdAt: TimeInterval
+    var model: String
+    var translatedTarget: String?
+}
+
+final class KeyboardBridge: @unchecked Sendable {
+    static let shared = KeyboardBridge()
+
+    static let warmLifetimeSeconds: TimeInterval = 180
+    static let maxHistoryCount = 50
+
+    private enum Keys {
+        static let state = "kb.dictation.state.v1"
+        static let warmHeartbeat = "kb.dictation.warmHeartbeat.v1"
+        static let pendingTranscript = "kb.dictation.pendingTranscript.v1"
+        static let settings = "kb.dictation.settings.v1"
+        static let history = "kb.dictation.history.v1"
+        static let fullAccess = "kb.dictation.fullAccess.v1"
+        static let keyboardSeenAt = "kb.dictation.keyboardSeenAt.v1"
+        static let liveLevel = "kb.dictation.liveLevel.v1"
+    }
+
+    private let defaults: UserDefaults
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults ?? UserDefaults(suiteName: KeyboardAppGroup.suiteName) ?? .standard
+    }
+
+    var state: KeyboardDictationState {
+        get { decode(KeyboardDictationState.self, forKey: Keys.state) ?? .idle }
+        set { encode(newValue, forKey: Keys.state) }
+    }
+
+    var warmHeartbeat: TimeInterval {
+        get { defaults.double(forKey: Keys.warmHeartbeat) }
+        set { defaults.set(newValue, forKey: Keys.warmHeartbeat) }
+    }
+
+    func isWarmActive(now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        let hb = warmHeartbeat
+        guard hb > 0 else { return false }
+        return (now - hb) <= Self.warmLifetimeSeconds
+    }
+
+    var lastObservedFullAccess: Bool {
+        get { defaults.bool(forKey: Keys.fullAccess) }
+        set { defaults.set(newValue, forKey: Keys.fullAccess) }
+    }
+
+    var lastKeyboardSeenAt: TimeInterval {
+        get { defaults.double(forKey: Keys.keyboardSeenAt) }
+        set { defaults.set(newValue, forKey: Keys.keyboardSeenAt) }
+    }
+
+    var liveLevel: Double {
+        get { defaults.double(forKey: Keys.liveLevel) }
+        set { defaults.set(newValue, forKey: Keys.liveLevel) }
+    }
+
+    var settings: KeyboardDictationSettings {
+        get { decode(KeyboardDictationSettings.self, forKey: Keys.settings) ?? KeyboardDictationSettings() }
+        set { encode(newValue, forKey: Keys.settings) }
+    }
+
+    func updateSettings(_ transform: (inout KeyboardDictationSettings) -> Void) {
+        var current = settings
+        transform(&current)
+        settings = current
+    }
+
+    func publishPendingTranscript(_ transcript: KeyboardPendingTranscript) {
+        encode(transcript, forKey: Keys.pendingTranscript)
+        KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
+    }
+
+    func peekPendingTranscript() -> KeyboardPendingTranscript? {
+        decode(KeyboardPendingTranscript.self, forKey: Keys.pendingTranscript)
+    }
+
+    @discardableResult
+    func consumePendingTranscript() -> KeyboardPendingTranscript? {
+        guard let item = peekPendingTranscript() else { return nil }
+        defaults.removeObject(forKey: Keys.pendingTranscript)
+        return item
+    }
+
+    var history: [KeyboardDictationHistoryItem] {
+        get { decode([KeyboardDictationHistoryItem].self, forKey: Keys.history) ?? [] }
+        set {
+            let trimmed = Array(newValue.prefix(Self.maxHistoryCount))
+            encode(trimmed, forKey: Keys.history)
+        }
+    }
+
+    func appendHistory(_ item: KeyboardDictationHistoryItem) {
+        var list = history
+        list.insert(item, at: 0)
+        history = list
+    }
+
+    func clearHistory() {
+        defaults.removeObject(forKey: Keys.history)
+    }
+
+    private func encode<T: Encodable>(_ value: T, forKey key: String) {
+        guard let data = try? encoder.encode(value) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, forKey key: String) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? decoder.decode(type, from: data)
+    }
+}

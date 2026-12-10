@@ -261,6 +261,24 @@ pub fn build(b: *std.Build) void {
         if (target.result.abi == .msvc) exe.entry = .{ .symbol_name = "mainCRTStartup" };
     }
     b.installArtifact(exe);
+    if (local_dictation and b.graph.host.result.os.tag == .macos and b.graph.host.result.cpu.arch == .aarch64) {
+        const translate_cmd = b.addSystemCommand(&.{
+            "xcrun",
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-O",
+            "-parse-as-library",
+            "-framework",
+            "Translation",
+            "-framework",
+            "NaturalLanguage",
+            "-o",
+        });
+        const translate_bin = translate_cmd.addOutputFileArg("harness-translate");
+        translate_cmd.addFileArg(b.path("src/dictation_translate_mac.swift"));
+        b.getInstallStep().dependOn(&b.addInstallBinFile(translate_bin, "harness-translate").step);
+    }
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run harness-nano").dependOn(&run.step);
@@ -370,9 +388,9 @@ pub fn build(b: *std.Build) void {
         // Rust's catch_unwind boundary needs the platform unwinder. Zig
         // supplies libunwind on Linux; libc alone does not export _Unwind_*.
         if (target.result.os.tag == .linux) artifact.root_module.linkSystemLibrary("unwind", .{});
-        // On-device dictation's microphone (AudioQueue, its device list)
-        // and its permission (AVCaptureDevice).
-        if (local_dictation) for ([_][]const u8{ "AudioToolbox", "CoreAudio", "AVFoundation" }) |name| artifact.root_module.linkFramework(name, .{});
+        // On-device dictation's microphone (AudioQueue, its device list),
+        // permissions/Accessibility/global shortcuts (AVFoundation, Carbon, ApplicationServices).
+        if (local_dictation) for ([_][]const u8{ "AudioToolbox", "CoreAudio", "AVFoundation", "Carbon", "ApplicationServices" }) |name| artifact.root_module.linkFramework(name, .{});
         if (target.result.os.tag == .windows) {
             // Rust's native-static-libs, in addition to the matching CRT.
             for ([_][]const u8{ "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp" }) |library| artifact.root_module.linkSystemLibrary(library, .{});

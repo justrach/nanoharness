@@ -62,6 +62,7 @@ final class AppModel {
     /// The edge rejected the stored sign-in (it was revoked or spent). The app keeps everything it has
     /// and asks for a fresh sign-in, instead of redialing a dead credential behind "connecting".
     var sessionExpired = false
+    var showKeyboardSetup = false
     var workspace: WorkspaceStore?
     var demo: DemoDataset?
     var demoPinnedSessionIds: [String] = []
@@ -751,13 +752,24 @@ final class AppModel {
     }
 
     /// `harness://chat/<id>` (a Live Activity tap) opens that session;
+    /// `harness://keyboard` opens the CodeGraff Keyboard setup sheet;
+    /// `harness://dictate` activates warm background Cohere dictation for the keyboard;
     /// `harness://callback` finishes a sign-in that ended in Safari.
     func openDeepLink(_ url: URL) {
         if PendingSignIn.isCallback(url) {
             handleSignInCallback(url)
             return
         }
-        guard url.scheme == "harness", url.host == "chat" else { return }
+        guard url.scheme == "harness" else { return }
+        if url.host == "keyboard" {
+            showKeyboardSetup = true
+            return
+        }
+        if url.host == "dictate" {
+            KeyboardDictationCoordinator.shared.handleDictateDeepLink()
+            return
+        }
+        guard url.host == "chat" else { return }
         let chatId = url.lastPathComponent
         guard !chatId.isEmpty, chatId != "/" else { return }
         if let chat = (demo?.chats ?? workspace?.chats)?.first(where: { $0.id == chatId }),
