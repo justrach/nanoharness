@@ -9,8 +9,14 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
     weak var view: UITextView?
     var textChanged: (String) -> Void = { _ in }
     var focusChanged: (Bool) -> Void = { _ in }
+    var onManualEdit: (() -> Void)?
     private var applying = false
+    private var lastDimmedRange: NSRange?
     var attachmentDraft: AttachmentDraft?
+
+    var selectedUTF16Offset: Int {
+        view?.selectedRange.location ?? (view?.text.utf16.count ?? 0)
+    }
 
     // UITextView owns a native drop interaction which wins over SwiftUI's
     // session-wide target. Route images to attachments, never into text storage.
@@ -58,12 +64,59 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
         textChanged(view.text)
     }
 
-    func apply(text: String) {
-        guard let view, view.text != text else { return }
+    func apply(text: String, selectedOffset: Int? = nil, dimmedRange: NSRange? = nil) {
+        guard let view else { return }
+        let total = text.utf16.count
+        if let dimmedRange {
+            let loc = min(max(dimmedRange.location, 0), total)
+            let len = min(max(dimmedRange.length, 0), total - loc)
+            let clamped = NSRange(location: loc, length: len)
+            if view.text == text && lastDimmedRange == clamped && selectedOffset == nil {
+                return
+            }
+            let baseFont = view.font ?? Theme.sansUI(17)
+            let baseColor = UIColor(Theme.text)
+            let baseAttrs: [NSAttributedString.Key: Any] = [
+                .font: baseFont,
+                .foregroundColor: baseColor,
+            ]
+            let attributed = NSMutableAttributedString(string: text, attributes: baseAttrs)
+            if clamped.length > 0 {
+                attributed.addAttribute(.foregroundColor, value: baseColor.withAlphaComponent(0.55), range: clamped)
+            }
+            applying = true
+            view.unmarkText()
+            view.attributedText = attributed
+            view.typingAttributes = baseAttrs
+            lastDimmedRange = clamped
+            let targetCursor = min(max(selectedOffset ?? NSMaxRange(clamped), 0), total)
+            view.selectedRange = NSRange(location: targetCursor, length: 0)
+            view.invalidateIntrinsicContentSize()
+            applying = false
+            return
+        }
+
+        if view.text == text && lastDimmedRange == nil {
+            if let selectedOffset {
+                let targetCursor = min(max(selectedOffset, 0), total)
+                if view.selectedRange.location != targetCursor || view.selectedRange.length != 0 {
+                    view.selectedRange = NSRange(location: targetCursor, length: 0)
+                }
+            }
+            return
+        }
+
         applying = true
         view.unmarkText()
+        lastDimmedRange = nil
         view.text = text
-        view.selectedRange = NSRange(location: text.utf16.count, length: 0)
+        let baseColor = UIColor(Theme.text)
+        view.textColor = baseColor
+        if let baseFont = view.font {
+            view.typingAttributes = [.font: baseFont, .foregroundColor: baseColor]
+        }
+        let targetCursor = min(max(selectedOffset ?? total, 0), total)
+        view.selectedRange = NSRange(location: targetCursor, length: 0)
         if text.isEmpty { view.undoManager?.removeAllActions() }
         view.invalidateIntrinsicContentSize()
         applying = false
@@ -71,7 +124,9 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
 
     func textViewDidChange(_ textView: UITextView) {
         guard !applying else { return }
+        lastDimmedRange = nil
         textChanged(textView.text)
+        onManualEdit?()
         textView.invalidateIntrinsicContentSize()
     }
 
@@ -141,8 +196,10 @@ struct ComposerEditor: UIViewRepresentable {
     let maxLines: Int
     let controller: ComposerEditorController
     var attachmentDraft: AttachmentDraft? = nil
+    var dimmedRange: NSRange? = nil
     var onModifiedSubmit: () -> Void = {}
     var onPasteImages: (([Data]) -> Void)? = nil
+    var onManualEdit: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func makeUIView(context: Context) -> UITextView {
@@ -174,16 +231,23 @@ struct ComposerEditor: UIViewRepresentable {
         (view as? ComposerTextView)?.modifiedSubmit = onModifiedSubmit
         (view as? ComposerTextView)?.pasteImages = onPasteImages
         controller.attachmentDraft = attachmentDraft
+        controller.onManualEdit = onManualEdit
         controller.textChanged = { if text != $0 { text = $0 } }
         controller.focusChanged = { if focused != $0 { focused = $0 } }
         view.font = UIFontMetrics(forTextStyle: .body).scaledFont(
             for: Theme.sansUI(17),
             compatibleWith: UITraitCollection(preferredContentSizeCategory: dynamicTypeSize.uiCategory))
-        view.textColor = UIColor(Theme.text)
+        if dimmedRange == nil {
+            view.textColor = UIColor(Theme.text)
+        }
         // The caret takes the theme caret, as on the desktop.
         view.tintColor = UIColor(Theme.caret)
         view.accessibilityLabel = placeholder
-        controller.apply(text: text)
+        controller.apply(
+            text: text,
+            selectedOffset: dimmedRange.map { NSMaxRange($0) },
+            dimmedRange: dimmedRange
+        )
         if focused, !view.isFirstResponder { view.becomeFirstResponder() }
         else if !focused, view.isFirstResponder { view.resignFirstResponder() }
     }

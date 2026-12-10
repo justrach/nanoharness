@@ -147,6 +147,15 @@ final class OnDeviceCohereRuntime: @unchecked Sendable {
         }
     }
 
+    func warmUp(checkpointDir: URL, modelId: String) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async { [weak self] in
+                _ = try? self?.ensureLoadedOnQueue(checkpointDir: checkpointDir, modelId: modelId)
+                cont.resume()
+            }
+        }
+    }
+
     func transcribe(
         pcm16Data: Data,
         checkpointDir: URL,
@@ -336,6 +345,11 @@ final class OnDeviceCohereManager: OnDeviceDictationEngine {
         await runtime.unload()
         lastBackendSummary = nil
         return await store.removeModel(modelId: modelId)
+    }
+
+    func warmUp(modelId: String) async {
+        guard let dir = store.installedCheckpointDirectory(for: modelId) else { return }
+        await runtime.warmUp(checkpointDir: dir, modelId: modelId)
     }
 
     func transcribeAudio(pcm16Data: Data, modelId: String) async throws -> OnDeviceTranscriptionResult {

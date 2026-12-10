@@ -81,6 +81,12 @@ struct ComposerShell<Chips: View>: View {
     var onExpand: (() -> Void)? = nil
     /// Open hands-free Voice Mode when nothing is typed; nil hides the button.
     var onVoice: (() -> Void)? = nil
+    /// Inline Hex / Claude Code voice dictation controller; nil hides inline mic.
+    var dictation: InlineDictationController? = nil
+    /// UTF-16 range of live unfinalized partial dictation in `draft`.
+    var dimmedRange: NSRange? = nil
+    var onBeginDictation: (() -> Void)? = nil
+    var onSendWhileRecording: (() -> Void)? = nil
     @ViewBuilder var chips: Chips
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -92,7 +98,8 @@ struct ComposerShell<Chips: View>: View {
     @Environment(\.foldComposerFocus) private var foldComposerFocus
 
     private var expanded: Bool {
-        alwaysExpanded || keepExpanded || focused || !attachments.isEmpty || !fileAttachments.isEmpty
+        alwaysExpanded || keepExpanded || focused || dictation?.isActive == true
+            || !attachments.isEmpty || !fileAttachments.isEmpty
             || draft.contains("\n") || draft.count > 26
     }
 
@@ -260,6 +267,7 @@ struct ComposerShell<Chips: View>: View {
         ComposerEditor(text: $draft, focused: $focused, placeholder: placeholder,
                        maxLines: compact ? 2 : (singleLine ? 4 : 7), controller: editor,
                        attachmentDraft: attachmentDraft,
+                       dimmedRange: dimmedRange,
                        onModifiedSubmit: {
                            guard !busy else { return }
                            editor.commit()
@@ -270,7 +278,8 @@ struct ComposerShell<Chips: View>: View {
                            }
                            editor.apply(text: draft)
                        },
-                       onPasteImages: onPasteImages)
+                       onPasteImages: onPasteImages,
+                       onManualEdit: { dictation?.userEditedDraftManually() })
             // Room for the Write button, so text never runs under it.
             .padding(.trailing, showsExpand ? 34 : 0)
             .overlay(alignment: .topLeading) {
@@ -328,7 +337,10 @@ struct ComposerShell<Chips: View>: View {
 
     private var actionButton: some View {
         Button {
-            if showStop, !hasContent {
+            if dictation?.isRecording == true {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onSendWhileRecording?()
+            } else if showStop, !hasContent {
                 guard StopGuard.allows(nowMs: nowMs(), questionClosedAtMs: questionClosedAtMs) else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 onStop()
@@ -344,7 +356,7 @@ struct ComposerShell<Chips: View>: View {
                     ProgressView()
                         .controlSize(.small)
                         .tint(Theme.onAccent)
-                } else if showStop, !hasContent {
+                } else if showStop, !hasContent, dictation?.isRecording != true {
                     RoundedRectangle(cornerRadius: 3.5)
                         .fill(Theme.onAccent)
                         .frame(width: 12, height: 12)
@@ -361,35 +373,54 @@ struct ComposerShell<Chips: View>: View {
             .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.92))
-        .accessibilityLabel(showStop && !hasContent ? "Stop response" : sendLabel)
-        .accessibilityHint(showStop && !hasContent ? "" : (sendHint ?? ""))
+        .accessibilityLabel(showStop && !hasContent && dictation?.isRecording != true ? "Stop response" : sendLabel)
+        .accessibilityHint(showStop && !hasContent && dictation?.isRecording != true ? "" : (sendHint ?? ""))
         .accessibilityIdentifier("composer-send")
         .disabled(!buttonActive)
         .motionAnimation(Motion.fadeQuick, value: showStop)
     }
 
     private var showsVoiceButton: Bool {
-        onVoice != nil && !hasContent && !showStop && !busy
+        if dictation != nil {
+            return !busy
+        }
+        return onVoice != nil && !hasContent && !showStop && !busy
     }
 
+    @ViewBuilder
     private var voiceButton: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onVoice?()
-        } label: {
-            Image(systemName: "waveform")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.text)
-                .frame(width: singleLine ? 40 : 44, height: singleLine ? 40 : 44)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .contentShape(Circle())
+        if let dictation {
+            InlineDictationMicButton(
+                phase: dictation.phase,
+                slidingToCancel: dictation.slidingToCancel,
+                singleLine: singleLine,
+                busy: busy,
+                onBeginHoldOrTap: { onBeginDictation?() },
+                onPromoteToTap: { dictation.promoteToTapMode() },
+                onSlideCancelChanged: { dictation.setSlidingToCancel($0) },
+                onFinish: { dictation.finishRecording(autoSend: false) },
+                onCancel: { dictation.cancel() }
+            )
+        } else {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onVoice?()
+            } label: {
+                Image(systemName: "waveform")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: singleLine ? 40 : 44, height: singleLine ? 40 : 44)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScaleButtonStyle(scale: 0.94))
+            .accessibilityLabel("Start Voice Mode")
+            .accessibilityIdentifier("composer-voice")
         }
-        .buttonStyle(PressScaleButtonStyle(scale: 0.94))
-        .accessibilityLabel("Start Voice Mode")
-        .accessibilityIdentifier("composer-voice")
     }
 
     private var buttonActive: Bool {
+        if dictation?.isRecording == true { return sendEnabled && !busy }
         if showStop, !hasContent { return true }
         return sendEnabled && hasContent && !busy
     }
@@ -437,6 +468,8 @@ struct ComposerView: View {
     @State private var steerOverride: Bool? = nil
     /// The draft open on the full-height Write page.
     @State private var showWrite = false
+    /// Inline Hex / Claude Code dictation directly into the composer draft.
+    @State private var dictation = InlineDictationController()
     /// Hands-free Voice Mode sheet (`-demo-voice` opens it directly for headless verification).
     @State private var showVoiceMode = ProcessInfo.processInfo.arguments.contains("-demo")
         && ProcessInfo.processInfo.arguments.contains("-demo-voice")
@@ -718,6 +751,10 @@ struct ComposerView: View {
                 )
             }
             remoteControlNotice
+            InlineDictationBanner(
+                controller: dictation,
+                onOpenHandsFreeVoice: { showVoiceMode = true }
+            )
             ComposerShell(
                 draft: $text,
                 placeholder: editingQueuedId != nil ? "Edit queued message"
@@ -758,7 +795,14 @@ struct ComposerView: View {
                 token: duoChat ? AnyView(chipToken) : nil,
                 focusTick: DuoComposerFocus.shared.tick(chat.id),
                 onExpand: { showWrite = true },
-                onVoice: editingQueuedId == nil && !gateBlocksSend ? { showVoiceMode = true } : nil
+                dictation: editingQueuedId == nil && !gateBlocksSend ? dictation : nil,
+                dimmedRange: dictation.livePreviewRange,
+                onBeginDictation: {
+                    dictation.beginHoldOrTap(currentDraft: text, cursorUTF16: editor.selectedUTF16Offset)
+                },
+                onSendWhileRecording: {
+                    dictation.finishRecording(autoSend: true)
+                }
             ) {
                 if showsGitChrome, let pullRequest = model.changeRequest(for: chat) {
                     PullRequestBadge(
@@ -939,6 +983,19 @@ struct ComposerView: View {
         }
         .onAppear {
             model.remoteControlComposerVisible(gateHost, true)
+            dictation.configureHost(
+                transport: model,
+                chatHostId: chat.deviceId,
+                devices: model.devices,
+                deviceOnline: { model.deviceOnline($0) }
+            )
+            dictation.onApplyDraft = { updatedText, cursor, previewRange in
+                text = updatedText
+                editor.apply(text: updatedText, selectedOffset: cursor, dimmedRange: previewRange)
+            }
+            dictation.onAutoSendAfterFinalize = {
+                send()
+            }
             // Back on screen (a pushed view popped): `onChange(initial:)` does
             // not run again, so the store takes the gate here too.
             store.remoteControlGate = gate
@@ -955,7 +1012,16 @@ struct ComposerView: View {
                 showWrite = true
             }
         }
+        .onChange(of: chat.deviceId) { _, _ in
+            dictation.configureHost(
+                transport: model,
+                chatHostId: chat.deviceId,
+                devices: model.devices,
+                deviceOnline: { model.deviceOnline($0) }
+            )
+        }
         .onDisappear {
+            dictation.teardown()
             model.remoteControlComposerVisible(gateHost, false)
             // Off screen, nothing explains a refusal: other senders keep
             // today's behaviour (the host parks, and says so on the computer).

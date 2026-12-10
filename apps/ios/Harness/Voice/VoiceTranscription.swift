@@ -275,8 +275,13 @@ protocol OnDeviceDictationEngine: AnyObject {
     func downloadDictationModel(modelId: String) async throws -> HostDictationStatus
     func cancelDictationDownload(modelId: String) async -> HostDictationStatus
     func removeDictationModel(modelId: String) async -> HostDictationStatus
+    func warmUp(modelId: String) async
     func transcribeAudio(pcm16Data: Data, modelId: String) async throws -> OnDeviceTranscriptionResult
     func unloadModel()
+}
+
+extension OnDeviceDictationEngine {
+    func warmUp(modelId: String) async {}
 }
 
 @MainActor
