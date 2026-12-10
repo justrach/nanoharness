@@ -272,15 +272,21 @@ final class NetworkReliabilityTests: XCTestCase {
         store.start(holdDial: true)
         defer { store.stop() }
         store.respondInput(requestId: "q1", answers: [])
-        for _ in 0..<20 where !store.nudgeWhenOutboxDrains { await Task.yield() }
-        XCTAssertTrue(store.nudgeWhenOutboxDrains)
+        // start() may still be projecting: the command write and the outbox
+        // callback need real executor time, not a fixed number of yields.
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while (!store.nudgeWhenOutboxDrains || store.outbox.isEmpty), clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(store.nudgeWhenOutboxDrains, "the command must arm the follow-up nudge")
         let batches = store.outbox.map(\.batchId)
-        XCTAssertFalse(batches.isEmpty, "the command's batch is in the outbox before arming")
+        let last = try XCTUnwrap(batches.last, "the held outbox never received the command's batch")
         for batch in batches.dropLast() {
             store.retirePush(batchId: batch)
             XCTAssertTrue(store.nudgeWhenOutboxDrains, "still waiting on the command's batch")
         }
-        store.retirePush(batchId: batches.last!)
+        store.retirePush(batchId: last)
         XCTAssertFalse(store.nudgeWhenOutboxDrains, "nudged once the outbox drained")
     }
 
