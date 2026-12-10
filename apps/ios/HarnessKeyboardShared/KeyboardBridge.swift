@@ -100,6 +100,22 @@ struct KeyboardPendingTranscript: Equatable, Codable, Sendable {
     var translatedTarget: String?
 }
 
+enum KeyHapticStrength: String, Codable, CaseIterable, Equatable, Sendable {
+    case off
+    case light
+    case medium
+    case strong
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .light: "Light"
+        case .medium: "Medium"
+        case .strong: "Strong"
+        }
+    }
+}
+
 struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var translateEnabled: Bool = false
     var translateTargetCode: String = "es"
@@ -108,6 +124,51 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var lowercase: Bool = false
     var preferCohereWhenWarm: Bool = true
     var keepWarmSession: Bool = true
+    var swipeTypingEnabled: Bool = true
+    var hapticStrength: KeyHapticStrength = .medium
+    var keyClicksEnabled: Bool = true
+    var autoCorrectEnabled: Bool = true
+
+    init(
+        translateEnabled: Bool = false,
+        translateTargetCode: String = "es",
+        replacements: String = "",
+        stripFinalPeriod: Bool = false,
+        lowercase: Bool = false,
+        preferCohereWhenWarm: Bool = true,
+        keepWarmSession: Bool = true,
+        swipeTypingEnabled: Bool = true,
+        hapticStrength: KeyHapticStrength = .medium,
+        keyClicksEnabled: Bool = true,
+        autoCorrectEnabled: Bool = true
+    ) {
+        self.translateEnabled = translateEnabled
+        self.translateTargetCode = translateTargetCode
+        self.replacements = replacements
+        self.stripFinalPeriod = stripFinalPeriod
+        self.lowercase = lowercase
+        self.preferCohereWhenWarm = preferCohereWhenWarm
+        self.keepWarmSession = keepWarmSession
+        self.swipeTypingEnabled = swipeTypingEnabled
+        self.hapticStrength = hapticStrength
+        self.keyClicksEnabled = keyClicksEnabled
+        self.autoCorrectEnabled = autoCorrectEnabled
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        translateEnabled = try container.decodeIfPresent(Bool.self, forKey: .translateEnabled) ?? false
+        translateTargetCode = try container.decodeIfPresent(String.self, forKey: .translateTargetCode) ?? "es"
+        replacements = try container.decodeIfPresent(String.self, forKey: .replacements) ?? ""
+        stripFinalPeriod = try container.decodeIfPresent(Bool.self, forKey: .stripFinalPeriod) ?? false
+        lowercase = try container.decodeIfPresent(Bool.self, forKey: .lowercase) ?? false
+        preferCohereWhenWarm = try container.decodeIfPresent(Bool.self, forKey: .preferCohereWhenWarm) ?? true
+        keepWarmSession = try container.decodeIfPresent(Bool.self, forKey: .keepWarmSession) ?? true
+        swipeTypingEnabled = try container.decodeIfPresent(Bool.self, forKey: .swipeTypingEnabled) ?? true
+        hapticStrength = try container.decodeIfPresent(KeyHapticStrength.self, forKey: .hapticStrength) ?? .medium
+        keyClicksEnabled = try container.decodeIfPresent(Bool.self, forKey: .keyClicksEnabled) ?? true
+        autoCorrectEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoCorrectEnabled) ?? true
+    }
 }
 
 struct KeyboardDictationHistoryItem: Equatable, Codable, Identifiable, Sendable {

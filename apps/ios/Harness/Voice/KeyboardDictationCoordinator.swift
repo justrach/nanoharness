@@ -26,6 +26,7 @@ final class KeyboardDictationCoordinator {
 
     @ObservationIgnored private let bridge: KeyboardBridge
     @ObservationIgnored private let audioEngine = AVAudioEngine()
+    @ObservationIgnored private var silentKeepaliveNode: AVAudioSourceNode?
     @ObservationIgnored private var pcm16Data = Data()
     @ObservationIgnored private var isCapturing = false
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
@@ -66,6 +67,7 @@ final class KeyboardDictationCoordinator {
     func activateWarmSession() async {
         do {
             try configureBackgroundAudioSession()
+            startSilentKeepaliveGraph()
             touchWarmHeartbeat()
             bridge.state = .warmReady
             phase = .readyWarm
@@ -117,6 +119,10 @@ final class KeyboardDictationCoordinator {
         _ = stopAndDrainPcm()
         liveLevel = 0
         bridge.liveLevel = 0
+        if bridge.isWarmActive() {
+            try? configureBackgroundAudioSession()
+            startSilentKeepaliveGraph()
+        }
         bridge.state = bridge.isWarmActive() ? .warmReady : .idle
         KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
         phase = bridge.isWarmActive() ? .readyWarm : .idle
@@ -230,11 +236,35 @@ final class KeyboardDictationCoordinator {
         try audioEngine.start()
     }
 
+    private func startSilentKeepaliveGraph() {
+        stopAudioEngine()
+        let mainMixer = audioEngine.mainMixerNode
+        let format = mainMixer.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 else { return }
+        let silent = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList in
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            for buffer in abl {
+                guard let ptr = buffer.mData else { continue }
+                memset(ptr, 0, Int(buffer.mDataByteSize))
+            }
+            return noErr
+        }
+        silentKeepaliveNode = silent
+        audioEngine.attach(silent)
+        audioEngine.connect(silent, to: mainMixer, format: format)
+        mainMixer.outputVolume = 0
+        try? audioEngine.start()
+    }
+
     private func stopAudioEngine() {
         if audioEngine.isRunning {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
+        if let silent = silentKeepaliveNode {
+            audioEngine.detach(silent)
+            silentKeepaliveNode = nil
+        }
     }
 
     private func stopAndDrainPcm() -> Data {
@@ -280,22 +310,93 @@ final class KeyboardDictationCoordinator {
     }
 
     private func transcribeWavWithAppleSpeech(_ url: URL) async throws -> String {
-        let transcriber = SpeechTranscriber(locale: .current, preset: .transcription)
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        let file = try AVAudioFile(forReading: url)
-        async let text: String = {
-            var parts: [String] = []
-            for try await result in transcriber.results {
-                if result.isFinal {
-                    let s = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty { parts.append(s) }
+        let preferred = Locale.current
+        if let resolved = await resolveSpeechLocale(preferred: preferred) {
+            let file = try AVAudioFile(forReading: url)
+            if resolved.isSpeechModule {
+                let transcriber = SpeechTranscriber(locale: resolved.locale, preset: .transcription)
+                let analyzer = SpeechAnalyzer(
+                    modules: [transcriber],
+                    options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse)
+                )
+                async let text: String = {
+                    var parts: [String] = []
+                    for try await result in transcriber.results where result.isFinal {
+                        let s = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !s.isEmpty { parts.append(s) }
+                    }
+                    return parts.joined(separator: " ")
+                }()
+                try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
+                let joined = try await text
+                if !joined.isEmpty { return joined }
+            } else {
+                let transcriber = DictationTranscriber(locale: resolved.locale, preset: .longDictation)
+                let analyzer = SpeechAnalyzer(
+                    modules: [transcriber],
+                    options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse)
+                )
+                async let text: String = {
+                    var parts: [String] = []
+                    for try await result in transcriber.results where result.isFinal {
+                        let s = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !s.isEmpty { parts.append(s) }
+                    }
+                    return parts.joined(separator: " ")
+                }()
+                try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
+                let joined = try await text
+                if !joined.isEmpty { return joined }
+            }
+        }
+        return try await transcribeWavWithSFSpeechFallback(url, locale: preferred)
+    }
+
+    private func resolveSpeechLocale(preferred: Locale) async -> (locale: Locale, isSpeechModule: Bool)? {
+        let candidates = [preferred, Locale(identifier: "en-US")]
+        if SpeechTranscriber.isAvailable {
+            for candidate in candidates {
+                if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: candidate) {
+                    return (supported, true)
                 }
             }
-            return parts.joined(separator: " ")
-        }()
-        _ = try await analyzer.analyzeSequence(from: file)
-        try await analyzer.finalizeAndFinishThroughEndOfInput()
-        return try await text
+        }
+        for candidate in candidates {
+            if let supported = await DictationTranscriber.supportedLocale(equivalentTo: candidate) {
+                return (supported, false)
+            }
+        }
+        return nil
+    }
+
+    private func transcribeWavWithSFSpeechFallback(_ url: URL, locale: Locale) async throws -> String {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              recognizer.isAvailable else {
+            return ""
+        }
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.shouldReportPartialResults = false
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        return try await withCheckedThrowingContinuation { cont in
+            var done = false
+            let lock = NSLock()
+            recognizer.recognitionTask(with: request) { result, error in
+                lock.lock()
+                defer { lock.unlock() }
+                guard !done else { return }
+                if let error {
+                    done = true
+                    cont.resume(throwing: error)
+                    return
+                }
+                guard let result, result.isFinal else { return }
+                done = true
+                cont.resume(returning: result.bestTranscription.formattedString)
+            }
+        }
     }
 
     private func deliverTranscript(rawText: String, modelUsed: String) async {
@@ -352,6 +453,10 @@ final class KeyboardDictationCoordinator {
             translatedTarget: translatedTarget
         ))
         touchWarmHeartbeat()
+        if settings.keepWarmSession {
+            try? configureBackgroundAudioSession()
+            startSilentKeepaliveGraph()
+        }
         bridge.state = settings.keepWarmSession ? .warmReady : .idle
         KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
         phase = settings.keepWarmSession ? .readyWarm : .idle
@@ -371,9 +476,12 @@ final class KeyboardDictationCoordinator {
             while !Task.isCancelled, Date().timeIntervalSince(start) < KeyboardBridge.warmLifetimeSeconds {
                 guard let self, self.bridge.settings.keepWarmSession else { return }
                 self.bridge.warmHeartbeat = Date().timeIntervalSince1970
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(5))
             }
             self?.bridge.warmHeartbeat = 0
+            if self?.isCapturing == false {
+                self?.stopAudioEngine()
+            }
             if self?.phase == .readyWarm {
                 self?.phase = .idle
                 self?.bridge.state = .idle
