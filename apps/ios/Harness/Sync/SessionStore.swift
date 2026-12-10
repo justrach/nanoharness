@@ -854,6 +854,13 @@ final class SessionStore {
         return nil
     }
 
+    /// The commands once every write already asked for has landed, read off main.
+    private func readCommands() async -> [LoroValue] {
+        await deferredWriteTail?.value
+        let doc = self.doc
+        return await docJob { doc.getList(id: "commands").getDeepValue().listValue ?? [] }
+    }
+
     /// What a write the doc hasn't taken yet will make the queue.
     func showQueue(_ next: [QueuedMessage]) {
         if next != queue { queue = next }
