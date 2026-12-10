@@ -73,6 +73,9 @@ final class SessionStore {
     var remoteControlGate: ComposerGate = .open
     /// Presentation state survives navigation with the warm session store.
     var expandedUserMessages: Set<String> = []
+    /// The outcome of this store's latest Stop tap, not the status of the run.
+    private(set) var stopFailure: String?
+    @ObservationIgnored private var latestStopId: String?
     /// Every device's answers and dismissals in the doc's command ledger, with
     /// the host's status for each (QuestionOutcomes): what the question card
     /// and chip say about who answered and what the host did with it.
@@ -684,14 +687,18 @@ final class SessionStore {
         }
         projecting = true
         let doc = self.doc
+        let stopId = latestStopId
+        let deviceId = config.deviceId
         let cache = started ? entryCache : nil
         let generation = lifecycleGeneration
         let epoch = queueEpoch
         docJobs += 1
         Task { @MainActor [weak self] in
-            let (decoded, usage, asked) = await Task.detached(priority: .userInitiated) {
-                (Self.decodeEntries(from: doc, cache: cache), Self.contextUsage(from: doc),
-                 Self.questionCommands(from: doc))
+            let (decoded, usage, asked, stop) = await Task.detached(priority: .userInitiated) {
+                let ledger = doc.getList(id: "commands").getDeepValue().listValue ?? []
+                return (Self.decodeEntries(from: doc, cache: cache), Self.contextUsage(from: doc),
+                        QuestionOutcomes.commands(in: ledger),
+                        stopId.flatMap { ConfirmedStopOutcome.read(in: ledger, id: $0, deviceId: deviceId) })
             }.value
             self?.docJobs -= 1
             guard let self, !self.stopped,
@@ -706,6 +713,11 @@ final class SessionStore {
             }
             if usage != self.contextUsage { self.contextUsage = usage }
             if asked != self.questionCommands { self.questionCommands = asked }
+            // A second tap may have queued another Stop while this read was in flight.
+            if let stop, self.latestStopId == stopId {
+                self.stopFailure = stop.notice
+                self.latestStopId = nil
+            }
             if self.projectPending {
                 if self.viewAttached {
                     self.projectPending = false
@@ -1128,7 +1140,8 @@ final class SessionStore {
     }
 
     func sendInterrupt() {
-        queueCommand(kind: "interrupt", payload: ["kind": "interrupt"])
+        stopFailure = nil
+        latestStopId = queueCommand(kind: "interrupt", payload: ["kind": "interrupt"])
     }
 
     func respondInput(requestId: String, answers: [UserInputAnswer]) {
@@ -1155,7 +1168,8 @@ final class SessionStore {
     }
 
     /// schema.rs queue_command, field for field.
-    private func queueCommand(kind: String, payload: [String: Any]) {
+    @discardableResult
+    private func queueCommand(kind: String, payload: [String: Any]) -> String {
         let id = UUID().uuidString.lowercased()
         let payloadValue = LoroValue.fromJSON(payload)
         let deviceId = config.deviceId
@@ -1198,6 +1212,7 @@ final class SessionStore {
             self?.refreshQuestionCommands()
         })
         nudgeHost()
+        return id
     }
 
     /// Durable-nudge the host device so a cold host opens the doc and drains
