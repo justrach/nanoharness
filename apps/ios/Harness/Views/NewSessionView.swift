@@ -33,6 +33,8 @@ struct NewSessionView: View {
     @State private var pickerItems: [PickedPhoto] = []
     @State private var showPhotoPicker = false
     @State private var attachError: String?
+    @State private var editor = ComposerEditorController()
+    @State private var dictation = InlineDictationController()
     /// Only agents actually discovered on this device are offered.
     @State private var liveHarnesses: [HarnessInfo]?
     /// Live or cached metadata, scoped to the execution device.
@@ -495,6 +497,19 @@ struct NewSessionView: View {
         }
         .onAppear {
             focused = true
+            dictation.configureHost(
+                transport: model,
+                chatHostId: deviceId,
+                devices: model.devices,
+                deviceOnline: { model.deviceOnline($0) }
+            )
+            dictation.onApplyDraft = { updatedText, cursor, previewRange in
+                draft = updatedText
+                editor.apply(text: updatedText, selectedOffset: cursor, dimmedRange: previewRange)
+            }
+            dictation.onAutoSendAfterFinalize = {
+                send()
+            }
             if model.launchAutosend {
                 model.launchAutosend = false
                 draft = model.launchAutosendPrompt ?? "Sketch the plan for porting the diff pane."
@@ -504,6 +519,17 @@ struct NewSessionView: View {
                     send()
                 }
             }
+        }
+        .onChange(of: deviceId) { _, _ in
+            dictation.configureHost(
+                transport: model,
+                chatHostId: deviceId,
+                devices: model.devices,
+                deviceOnline: { model.deviceOnline($0) }
+            )
+        }
+        .onDisappear {
+            dictation.teardown()
         }
     }
 
@@ -536,6 +562,7 @@ struct NewSessionView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("session-ref-error")
             }
+            InlineDictationBanner(controller: dictation)
             ComposerShell(
                 draft: $draft,
                 placeholder: isChat ? "Ask anything…" : "Do anything…",
@@ -547,12 +574,21 @@ struct NewSessionView: View {
                 onSend: send,
                 attachments: attachments,
                 onAttach: { showPhotoPicker = true },
+                externalEditor: editor,
                 onPasteImages: { images in
                     let (staged, failed) = StagedAttachment.stage(images: images)
                     attachments.append(contentsOf: staged)
                     attachError = StagedAttachment.failureMessage(failed)
                 },
-                onRemoveAttachment: { id in attachments.removeAll { $0.id == id } }
+                onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+                dictation: dictation,
+                dimmedRange: dictation.livePreviewRange,
+                onBeginDictation: {
+                    dictation.beginHoldOrTap(currentDraft: draft, cursorUTF16: editor.selectedUTF16Offset)
+                },
+                onSendWhileRecording: {
+                    dictation.finishRecording(autoSend: true)
+                }
             ) {
                 // Zeron-style unified model + thinking-tier capsule, keeping
                 // independent button accessibility identities for both parts.

@@ -494,7 +494,7 @@ pub const Store = struct {
     /// The GPUI app's `openTabs`: chats opened as tabs, in visual order.
     open_tabs: std.ArrayList([]const u8) = .empty,
     doc_arena: ?std.heap.ArenaAllocator = null,
-    /// Saved `dictationProvider` key (`"parakeet"`, `"cohere"`, or `"codex"`), or null if unchosen.
+    /// Saved `dictationProvider` key (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`), or null if unchosen.
     dictation_provider: ?[]const u8 = null,
     /// The file wasn't there to read: a first run (view_setup.zig).
     fresh: bool = false,
@@ -598,12 +598,12 @@ pub const Store = struct {
         s.setNumber("customThemeOpacity", clamped);
     }
 
-    /// Saved dictation provider (`"parakeet"`, `"cohere"`, or `"codex"`), if explicitly chosen.
+    /// Saved dictation provider (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`), if explicitly chosen.
     pub fn dictationProvider(s: *const Store) ?[]const u8 {
         return s.dictation_provider orelse s.text("dictationProvider");
     }
 
-    /// Persists the dictation provider (`"parakeet"`, `"cohere"`, or `"codex"`).
+    /// Persists the dictation provider (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`).
     pub fn setDictationProvider(s: *Store, provider: []const u8) void {
         s.setText("dictationProvider", provider);
         s.dictation_provider = s.text("dictationProvider");

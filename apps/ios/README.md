@@ -17,9 +17,7 @@ xcodebuild -project Harness.xcodeproj -scheme Harness \
 ```
 
 Or open `Harness.xcodeproj` in Xcode and run. Dependencies (SPM, resolved
-automatically): [loro-swift 1.13.x](https://github.com/loro-dev/loro-swift)
-(matches the engine's loro 1.13), [swift-markdown](https://github.com/swiftlang/swift-markdown)
-(cmark-gfm: tables, strikethrough and task lists).
+automatically): [loro-swift 1.13.x](https://github.com/loro-dev/loro-swift) (matches the engine's loro 1.13), [swift-markdown](https://github.com/swiftlang/swift-markdown) (cmark-gfm: tables, strikethrough and task lists), and [nanoattention](https://github.com/justrach/nanoattention) (`CohereASRKit` for on-device Cohere Transcribe 2.0 Metal inference).
 
 The Xcode project, scheme, and bundle id still use the Harness name so existing installs upgrade in place. The home-screen name is CodeGraff.
 

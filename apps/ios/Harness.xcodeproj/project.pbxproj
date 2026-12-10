@@ -10,6 +10,7 @@
 		A1000000000000000000B001 /* Loro in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000P002 /* Loro */; };
 		A1000000000000000000B002 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000P004 /* Markdown */; };
 		A1000000000000000000B003 /* CLuau in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000P006 /* CLuau */; };
+		A1000000000000000000B004 /* CohereASRKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000P008 /* CohereASRKit */; };
 		AB9C174743381D5C067EE245 /* HarnessWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C99B889A3F9FE78185F10F4E /* HarnessWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D2E2115BBF69BED0B4439FC4 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DB88999CE90755C33D472091 /* Foundation.framework */; };
 		A4000000000000000000B001 /* HarnessWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A4000000000000000000PR01 /* HarnessWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -233,6 +234,7 @@
 				A1000000000000000000B001 /* Loro in Frameworks */,
 				A1000000000000000000B002 /* Markdown in Frameworks */,
 				A1000000000000000000B003 /* CLuau in Frameworks */,
+				A1000000000000000000B004 /* CohereASRKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -331,6 +333,7 @@
 				A1000000000000000000P002 /* Loro */,
 				A1000000000000000000P004 /* Markdown */,
 				A1000000000000000000P006 /* CLuau */,
+				A1000000000000000000P008 /* CohereASRKit */,
 			);
 			productName = Harness;
 			productReference = A1000000000000000000PR01 /* Harness.app */;
@@ -464,6 +467,7 @@
 				A1000000000000000000P001 /* XCRemoteSwiftPackageReference "loro-swift" */,
 				A1000000000000000000P003 /* XCRemoteSwiftPackageReference "swift-markdown" */,
 				A1000000000000000000P005 /* XCLocalSwiftPackageReference "Packages/CLuau" */,
+				A1000000000000000000P007 /* XCRemoteSwiftPackageReference "nanoattention" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1000000000000000000G002 /* Products */;
@@ -624,6 +628,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
@@ -657,6 +662,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				HARNESS_APP_BUNDLE_ID = harness.codegraff.ios;
 				HARNESS_DISPLAY_NAME = CodeGraff;
@@ -1024,6 +1030,14 @@
 				minimumVersion = 0.4.0;
 			};
 		};
+		A1000000000000000000P007 /* XCRemoteSwiftPackageReference "nanoattention" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/justrach/nanoattention.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.3.83;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1041,6 +1055,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000P005 /* XCLocalSwiftPackageReference "Packages/CLuau" */;
 			productName = CLuau;
+		};
+		A1000000000000000000P008 /* CohereASRKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000P007 /* XCRemoteSwiftPackageReference "nanoattention" */;
+			productName = CohereASRKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

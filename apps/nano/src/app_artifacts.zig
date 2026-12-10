@@ -156,7 +156,7 @@ pub fn open(a: *App, chat_id: []const u8, artifact_id: []const u8, title: []cons
     }
     if (!a.engine.up()) {
         replaceOpt(a.gpa, &e.err, "Engine not connected");
-        a.setNotice("Sign in or start Harness engine to preview this artifact.");
+        a.setNotice("Sign in or start CodeGraff engine to preview this artifact.");
         a.redraw();
         return;
     }

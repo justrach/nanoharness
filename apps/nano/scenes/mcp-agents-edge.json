@@ -147,7 +147,7 @@
       "expect": "Used by no agent"
     },
     {
-      "expect": "Used by graff only: Harness can't tell why"
+      "expect": "Used by graff only: CodeGraff can't tell why"
     },
     {
       "snap": "mcp-agents-edge"
@@ -159,7 +159,7 @@
       "wait": 0.4
     },
     {
-      "expect": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+      "expect": "Not given to Grok, Devin, Hermes and Antigravity: CodeGraff can't tell why."
     },
     {
       "snap": "mcp-agents-edge-unsure"

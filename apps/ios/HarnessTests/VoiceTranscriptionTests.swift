@@ -137,6 +137,113 @@ private final class MockDesktopDictationTransport: DesktopDictationTransport {
 }
 
 @MainActor
+private final class MockOnDeviceDictationEngine: OnDeviceDictationEngine {
+    var hardwareSummary: String = "Apple A19 Pro GPU · Metal 4 + MPP ready"
+    var statusQueue: [HostDictationStatus] = []
+    var downloadReply: Result<HostDictationStatus, Error>?
+    var cancelReply: HostDictationStatus?
+    var removeReply: HostDictationStatus?
+    var transcribeReply: Result<OnDeviceTranscriptionResult, Error> = .success(
+        OnDeviceTranscriptionResult(
+            text: "local metal 4 transcript",
+            verdict: "speech",
+            backendName: "metal4+mpp",
+            deviceName: "Apple A19 Pro GPU",
+            elapsedMs: 18
+        )
+    )
+
+    var statusModelIds: [String] = []
+    var downloadModelIds: [String] = []
+    var cancelModelIds: [String] = []
+    var removeModelIds: [String] = []
+    var transcribeModelIds: [String] = []
+    var unloadCount = 0
+
+    func dictationStatus(modelId: String) -> HostDictationStatus {
+        statusModelIds.append(modelId)
+        if !statusQueue.isEmpty {
+            return statusQueue.removeFirst()
+        }
+        return HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: modelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: OnDeviceCohereModelSpec.forId(modelId)?.totalBytes ?? 472_661_821,
+            convertedBytes: OnDeviceCohereModelSpec.forId(modelId)?.totalBytes ?? 472_661_821,
+            failure: nil
+        )
+    }
+
+    func downloadDictationModel(modelId: String) async throws -> HostDictationStatus {
+        downloadModelIds.append(modelId)
+        if let downloadReply { return try downloadReply.get() }
+        let total = OnDeviceCohereModelSpec.forId(modelId)?.totalBytes ?? 472_661_821
+        return HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: modelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "downloading",
+            partBytes: 120_000_000,
+            totalBytes: total,
+            convertedBytes: total,
+            failure: nil
+        )
+    }
+
+    func cancelDictationDownload(modelId: String) async -> HostDictationStatus {
+        cancelModelIds.append(modelId)
+        if let cancelReply { return cancelReply }
+        let total = OnDeviceCohereModelSpec.forId(modelId)?.totalBytes ?? 472_661_821
+        return HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: modelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "paused",
+            partBytes: 120_000_000,
+            totalBytes: total,
+            convertedBytes: total,
+            failure: nil
+        )
+    }
+
+    func removeDictationModel(modelId: String) async -> HostDictationStatus {
+        removeModelIds.append(modelId)
+        if let removeReply { return removeReply }
+        let total = OnDeviceCohereModelSpec.forId(modelId)?.totalBytes ?? 472_661_821
+        return HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: modelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: total,
+            convertedBytes: total,
+            failure: nil
+        )
+    }
+
+    func transcribeAudio(pcm16Data: Data, modelId: String) async throws -> OnDeviceTranscriptionResult {
+        transcribeModelIds.append(modelId)
+        return try transcribeReply.get()
+    }
+
+    func unloadModel() {
+        unloadCount += 1
+    }
+}
+
+@MainActor
 final class VoiceTranscriptionTests: XCTestCase {
     private let mac1 = DeviceRow(id: "mac-1", name: "Mac mini", platform: "macos")
     private let mac2 = DeviceRow(id: "mac-2", name: "Studio Mac", platform: "macos")
@@ -163,12 +270,24 @@ final class VoiceTranscriptionTests: XCTestCase {
         )
     }
 
-    func testDefaultProviderIsDesktopParakeetAndSavedAppleOverrides() {
-        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: nil), .desktopParakeet)
-        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: ""), .desktopParakeet)
+    func testDefaultProviderIsLocalCohereAndSavedOverrides() {
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: nil), .localCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: ""), .localCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "unknown"), .localCohere)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "parakeet"), .desktopParakeet)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere"), .desktopCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-2b"), .desktopCohere2B)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-local"), .localCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-2b-local"), .localCohere2B)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "apple"), .appleSpeech)
+    }
+
+    func testModelSizeAndProgressFormatting() {
+        XCTAssertEqual(VoiceTranscriptionRules.formatBytes(472_493_568), "472 MB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatBytes(731_357_568), "731 MB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatBytes(2_398_041_920), "2.4 GB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatProgress(partBytes: 200_000_000, totalBytes: 472_493_568), "200 of 472 MB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatProgress(partBytes: 1_200_000_000, totalBytes: 2_398_041_920), "1.20 of 2.4 GB")
     }
 
     func testHostSelectionPrefersOnlineChatMac() {
@@ -213,7 +332,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captureStarted = true },
             startAppleSpeech: { appleSpeechStarted = true },
@@ -250,7 +369,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captureStarted = true },
             stopRemoteCapture: { Data() },
@@ -285,7 +404,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
@@ -316,7 +435,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captured = true },
             stopRemoteCapture: { pcm },
@@ -354,7 +473,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { bigPcm },
@@ -386,7 +505,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captureStarts += 1 },
             stopRemoteCapture: { Data(repeating: 0, count: 6400) },
@@ -414,7 +533,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { savedRaw = $0 },
             requestMicPermission: { true },
             startAppleSpeech: { appleSpeechStarted = true },
@@ -438,7 +557,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { _ in false },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
@@ -460,7 +579,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { _ in true },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
@@ -480,13 +599,13 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { _ in true },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
         await olderMgr.start(entries: [], runLive: false) { _ in }
         if case .error(let msg) = olderMgr.phase {
-            XCTAssertTrue(msg.contains("Update Harness") && msg.contains("Studio Mac"), msg)
+            XCTAssertTrue(msg.contains("Update CodeGraff") && msg.contains("Studio Mac"), msg)
         } else {
             XCTFail("expected update error, got \(olderMgr.phase)")
         }
@@ -510,7 +629,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x22, count: VoiceCaptureRules.maxChunkBytes) },
@@ -533,7 +652,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x22, count: VoiceCaptureRules.maxChunkBytes + 2) },
@@ -570,7 +689,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { capturedBuffer },
@@ -608,7 +727,7 @@ final class VoiceTranscriptionTests: XCTestCase {
     }
 
     func testTranscribeRpcErrorsAndConcurrentFinishGuard() async {
-        // 1. Legacy Mac returning unknown method on TranscribeAudio surfaces Update Harness error.
+        // 1. Legacy Mac returning unknown method on TranscribeAudio surfaces Update CodeGraff error.
         let legacyTransport = MockDesktopDictationTransport()
         legacyTransport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
         legacyTransport.transcribeReply = .failure(RelayError.rpc("unknown method TranscribeAudio"))
@@ -618,7 +737,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
@@ -627,7 +746,7 @@ final class VoiceTranscriptionTests: XCTestCase {
         await legacyMgr.start(entries: [], runLive: false) { _ in }
         await legacyMgr.finishRemoteTake()
         if case .error(let msg) = legacyMgr.phase {
-            XCTAssertTrue(msg.contains("Update Harness") && msg.contains("Studio Mac"), msg)
+            XCTAssertTrue(msg.contains("Update CodeGraff") && msg.contains("Studio Mac"), msg)
         } else {
             XCTFail("expected update error, got \(legacyMgr.phase)")
         }
@@ -647,7 +766,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
@@ -683,7 +802,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             sleep: { _ in }
@@ -721,7 +840,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { _ in },
             requestMicPermission: { true },
             startRemoteCapture: {},
@@ -766,7 +885,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
@@ -805,7 +924,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { _ in },
             requestMicPermission: { true },
             startRemoteCapture: {},
@@ -876,7 +995,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { _ in },
             requestMicPermission: { true },
             startRemoteCapture: {},
@@ -972,5 +1091,282 @@ final class VoiceTranscriptionTests: XCTestCase {
         await manager.finishRemoteTake()
         XCTAssertEqual(transport.transcribeModelIds, [VoiceTranscriptionRules.cohereModelId])
         XCTAssertEqual(sentPrompts, ["Bonjour tout le monde"])
+    }
+
+    func testCohere2BProviderForwardsCohere2BModelIdOnStatusDownloadCancelAndTranscribe() async {
+        let transport = MockDesktopDictationTransport()
+        let cohere2BIdle = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohere2BModelId,
+            title: VoiceTranscriptionRules.cohere2BModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: 2_398_041_920,
+            convertedBytes: 2_398_209_519,
+            failure: nil
+        )
+        let cohere2BDownloading = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohere2BModelId,
+            title: VoiceTranscriptionRules.cohere2BModelTitle,
+            installed: false,
+            phase: "downloading",
+            partBytes: 400_000_000,
+            totalBytes: 2_398_041_920,
+            convertedBytes: 2_398_209_519,
+            failure: nil
+        )
+        let cohere2BInstalled = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohere2BModelId,
+            title: VoiceTranscriptionRules.cohere2BModelTitle,
+            installed: true,
+            phase: "installed",
+            partBytes: 0,
+            totalBytes: 2_398_041_920,
+            convertedBytes: 2_398_209_519,
+            failure: nil
+        )
+        transport.statusQueue = [
+            .success(cohere2BIdle),
+            .success(cohere2BInstalled),
+        ]
+        transport.downloadReply = .success(cohere2BDownloading)
+        transport.transcribeReply = .success(TranscribeAudioReply(text: "Guten Tag allerseits", verdict: "speech"))
+
+        let pcm = Data(repeating: 0x2A, count: 32_000)
+        var sentPrompts: [String] = []
+        let manager = SessionVoiceManager(
+            chatId: "chat-cohere-2b",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { "cohere-2b" },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { pcm },
+            sleep: { _ in }
+        )
+
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+        XCTAssertEqual(manager.provider, .desktopCohere2B)
+        XCTAssertEqual(manager.phase, .needsDownload(hostId: "mac-2", hostName: "Studio Mac", totalBytes: 2_398_041_920))
+        XCTAssertEqual(transport.statusModelIds, [VoiceTranscriptionRules.cohere2BModelId])
+
+        await manager.downloadModelOnHost()
+        XCTAssertEqual(transport.downloadModelIds, [VoiceTranscriptionRules.cohere2BModelId])
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        await manager.finishRemoteTake()
+        XCTAssertEqual(transport.transcribeModelIds, [VoiceTranscriptionRules.cohere2BModelId])
+        XCTAssertEqual(sentPrompts, ["Guten Tag allerseits"])
+    }
+
+    func testOnDeviceCohereRuntimeLinksVersion() {
+        XCTAssertEqual(OnDeviceCohereRuntime.libraryVersion, "0.3.82")
+        let cap = OnDeviceMetalCapability.current()
+        let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
+        let availMiB = cap.availableMemoryBytes / (1024 * 1024)
+        print("METAL_CAPABILITY device=\(cap.deviceName) workingSetMiB=\(wssMiB) availMemMiB=\(availMiB) metal4=\(cap.supportsMetal4) apple10=\(cap.supportsApple10) summary=\(cap.summaryLabel)")
+        XCTAssertFalse(cap.deviceName.isEmpty)
+        XCTAssertFalse(cap.summaryLabel.isEmpty)
+    }
+
+    func testOnDeviceCohereStoreCatalogMarkerAndStagingTransitions() throws {
+        let nano = try XCTUnwrap(OnDeviceCohereModelSpec.forId(VoiceTranscriptionRules.cohereModelId))
+        XCTAssertEqual(nano.weights.sha256, "32f9d8a6f586f5972cc31357ef2125c3f9e48d97b935bd5c834154883da48c62")
+        XCTAssertEqual(nano.weights.bytes, 472_493_568)
+        XCTAssertEqual(nano.config.bytes, 154_797)
+        XCTAssertEqual(nano.engineTag, "nanoattention-cohere-1")
+
+        let b2 = try XCTUnwrap(OnDeviceCohereModelSpec.forId(VoiceTranscriptionRules.cohere2BModelId))
+        XCTAssertEqual(b2.weights.sha256, "a63681352815930f00908af476b94e99c1813e0f9067be6f131626bc30c364f9")
+        XCTAssertEqual(b2.weights.bytes, 2_398_041_920)
+        XCTAssertEqual(b2.config.bytes, 154_794)
+        XCTAssertEqual(b2.engineTag, "nanoattention-cohere-2")
+
+        let validMarker = "sha256 \(nano.weights.sha256)\nweights \(nano.weights.bytes)\nconfig \(nano.config.bytes)\nengine \(nano.engineTag)\n"
+        XCTAssertTrue(OnDeviceCohereStore.verifyMarkerText(validMarker, weightsBytes: nano.weights.bytes, configBytes: nano.config.bytes, spec: nano))
+        XCTAssertFalse(OnDeviceCohereStore.verifyMarkerText(validMarker + "extra 1\n", weightsBytes: nano.weights.bytes, configBytes: nano.config.bytes, spec: nano))
+        XCTAssertFalse(OnDeviceCohereStore.verifyMarkerText(validMarker, weightsBytes: nano.weights.bytes + 1, configBytes: nano.config.bytes, spec: nano))
+
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("cohere-store-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let store = OnDeviceCohereStore(baseDirectory: tempRoot)
+        let idle = store.status(modelId: nano.id)
+        XCTAssertFalse(idle.installed)
+        XCTAssertEqual(idle.phase, "idle")
+        XCTAssertEqual(idle.partBytes, 0)
+        XCTAssertEqual(idle.totalBytes, nano.totalBytes)
+
+        let stagingDir = store.stagingDirectory(for: nano.id)
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        try Data(repeating: 0xAA, count: 4096).write(to: stagingDir.appendingPathComponent("model.safetensors.part"))
+
+        let paused = store.status(modelId: nano.id)
+        XCTAssertFalse(paused.installed)
+        XCTAssertEqual(paused.phase, "paused")
+        XCTAssertEqual(paused.partBytes, 4096)
+    }
+
+    func testOnDeviceCohereManagerLifecycleWithoutMacHost() async {
+        let engine = MockOnDeviceDictationEngine()
+        let nanoTotal = OnDeviceCohereModelSpec.cohereNano.totalBytes
+        let idle = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: nanoTotal,
+            convertedBytes: nanoTotal,
+            failure: nil
+        )
+        let downloading = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "downloading",
+            partBytes: 150_000_000,
+            totalBytes: nanoTotal,
+            convertedBytes: nanoTotal,
+            failure: nil
+        )
+        let installed = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: true,
+            phase: "installed",
+            partBytes: nanoTotal,
+            totalBytes: nanoTotal,
+            convertedBytes: nanoTotal,
+            failure: nil
+        )
+        engine.statusQueue = [idle, downloading, installed]
+        engine.downloadReply = .success(downloading)
+
+        let pcm = Data(repeating: 0x2A, count: 32_000)
+        var sentPrompts: [String] = []
+        let manager = SessionVoiceManager(
+            chatId: "chat-cohere-local",
+            transport: nil,
+            onDeviceEngine: engine,
+            chatHostId: nil,
+            devices: [],
+            deviceOnline: { _ in false },
+            loadProviderRaw: { "cohere-local" },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { pcm },
+            sleep: { _ in }
+        )
+
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+        XCTAssertEqual(manager.provider, .localCohere)
+        XCTAssertEqual(
+            manager.phase,
+            .needsDownload(
+                hostId: SessionVoiceManager.localDeviceHostId,
+                hostName: SessionVoiceManager.localDeviceHostName,
+                totalBytes: nanoTotal
+            )
+        )
+        XCTAssertEqual(engine.statusModelIds, [VoiceTranscriptionRules.cohereModelId])
+
+        await manager.downloadModelOnHost()
+        XCTAssertEqual(engine.downloadModelIds, [VoiceTranscriptionRules.cohereModelId])
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        await manager.finishRemoteTake()
+        XCTAssertEqual(engine.transcribeModelIds, [VoiceTranscriptionRules.cohereModelId])
+        XCTAssertEqual(manager.activeBackendSummary, "Metal 4 + MPP")
+        XCTAssertEqual(sentPrompts, ["local metal 4 transcript"])
+
+        await manager.switchProvider(.localCohere2B)
+        XCTAssertEqual(manager.provider, .localCohere2B)
+        XCTAssertNil(manager.activeBackendSummary)
+        XCTAssertEqual(engine.statusModelIds.last, VoiceTranscriptionRules.cohere2BModelId)
+    }
+
+    func testOnDeviceCohereLiveMetal4SmokeIfTriggered() async throws {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            throw XCTSkip("Documents directory unavailable")
+        }
+        let triggerURL = docs.appendingPathComponent("harness_live_cohere_test.pcm16")
+        guard fm.fileExists(atPath: triggerURL.path) else {
+            throw XCTSkip("Live device clip not staged")
+        }
+        defer { try? fm.removeItem(at: triggerURL) }
+
+        let pcmData = try Data(contentsOf: triggerURL)
+        XCTAssertGreaterThanOrEqual(pcmData.count, VoiceCaptureRules.minTakeSamples * 2)
+
+        let manager = OnDeviceCohereManager.shared
+        let modelId = VoiceTranscriptionRules.cohereModelId
+        var status = manager.dictationStatus(modelId: modelId)
+        XCTAssertTrue(status.platformSupported, "Metal GPU must be supported")
+
+        if !status.installed {
+            status = try await manager.downloadDictationModel(modelId: modelId)
+            let deadline = Date().addingTimeInterval(180)
+            while !status.installed && status.failure == nil && Date() < deadline {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                status = manager.dictationStatus(modelId: modelId)
+            }
+        }
+        XCTAssertNil(status.failure)
+        XCTAssertTrue(status.installed, "Cohere Nano must finish installing before live transcribe")
+
+        let cold = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+        let warm = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+        let cap = OnDeviceMetalCapability.current()
+        let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
+        let availMiB = cap.availableMemoryBytes / (1024 * 1024)
+        print("LIVE_COHERE_METAL4 device=\(warm.deviceName) backend=\(warm.backendName) workingSetMiB=\(wssMiB) availMemMiB=\(availMiB) coldMs=\(cold.elapsedMs) warmMs=\(warm.elapsedMs) coldText=\"\(cold.text)\" warmText=\"\(warm.text)\"")
+
+        XCTAssertEqual(cold.verdict, "speech")
+        XCTAssertEqual(warm.verdict, "speech")
+        XCTAssertFalse(cold.text.isEmpty)
+        XCTAssertFalse(warm.text.isEmpty)
+        XCTAssertFalse(warm.backendName.isEmpty)
+
+        await manager.runtime.unload()
+
+        let b2Id = VoiceTranscriptionRules.cohere2BModelId
+        if manager.dictationStatus(modelId: b2Id).installed {
+            let capBefore2B = OnDeviceMetalCapability.current()
+            let availBefore2BMiB = capBefore2B.availableMemoryBytes / (1024 * 1024)
+            print("LIVE_COHERE_2B_PREFLIGHT availMemMiB=\(availBefore2BMiB)")
+            let cold2b = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: b2Id)
+            let warm2b = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: b2Id)
+            let availAfter2BMiB = OnDeviceMetalCapability.current().availableMemoryBytes / (1024 * 1024)
+            print("LIVE_COHERE_2B_METAL4 device=\(warm2b.deviceName) backend=\(warm2b.backendName) workingSetMiB=\(wssMiB) availMemAfterMiB=\(availAfter2BMiB) coldMs=\(cold2b.elapsedMs) warmMs=\(warm2b.elapsedMs) coldText=\"\(cold2b.text)\" warmText=\"\(warm2b.text)\"")
+            XCTAssertEqual(cold2b.verdict, "speech")
+            XCTAssertEqual(warm2b.verdict, "speech")
+            XCTAssertFalse(cold2b.text.isEmpty)
+            XCTAssertFalse(warm2b.text.isEmpty)
+            await manager.runtime.unload()
+
+            // Verify switching back from 2B to Nano and repeated unloads stay crash-free.
+            let reloadNano = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+            XCTAssertEqual(reloadNano.verdict, "speech")
+            XCTAssertFalse(reloadNano.text.isEmpty)
+            await manager.runtime.unload()
+            await manager.runtime.unload()
+        }
     }
 }

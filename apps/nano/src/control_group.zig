@@ -8,10 +8,12 @@ const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const behavior = @import("control_behavior.zig");
+const max_options = 4;
+
 const State = struct {
-    ids: [3]u64 = @splat(0),
-    active: usize = 0,
-    selected: usize = 0,
+    ids: [max_options]u64 = @splat(0),
+    active: u8 = 0,
+    selected: u8 = 0,
     recover: bool = false,
 };
 
@@ -55,16 +57,16 @@ const text_size: f32 = 12;
 const compact_text_size: f32 = 11.5;
 
 pub fn choices(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const []const u8, selected: usize, enabled: bool, role: ui.A11yRole) ?usize {
-    std.debug.assert(labels.len > 0 and labels.len <= 3);
-    var opts: [3]Option = undefined;
+    std.debug.assert(labels.len > 0 and labels.len <= max_options);
+    var opts: [max_options]Option = undefined;
     for (labels, 0..) |label, i| opts[i] = .{ .label = label };
     return pick(c, k, key, opts[0..labels.len], selected, enabled, role, .compact);
 }
 
 /// `choices` in another look.
 pub fn choicesLook(c: *ui.Context, k: theme.Colors, key: []const u8, labels: []const []const u8, selected: usize, enabled: bool, role: ui.A11yRole, look: Look) ?usize {
-    std.debug.assert(labels.len > 0 and labels.len <= 3);
-    var opts: [3]Option = undefined;
+    std.debug.assert(labels.len > 0 and labels.len <= max_options);
+    var opts: [max_options]Option = undefined;
     for (labels, 0..) |label, i| opts[i] = .{ .label = label };
     return pick(c, k, key, opts[0..labels.len], selected, enabled, role, look);
 }
@@ -98,7 +100,7 @@ pub fn pickFit(c: *ui.Context, k: theme.Colors, key: []const u8, options: []cons
 }
 
 fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const Option, selected: usize, enabled: bool, role: ui.A11yRole, look: Look, max_w: ?f32) ?usize {
-    std.debug.assert(options.len > 0 and options.len <= 3 and selected < options.len);
+    std.debug.assert(options.len > 0 and options.len <= max_options and selected < options.len);
     const stacked = if (max_w) |mw| look == .settings and width(c, options) > mw else false;
     ui.key(c, key);
     const well = if (stacked)
@@ -112,9 +114,10 @@ fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
     };
     defer group.end();
     c.addA11y(group.index, .group, key, "", false, true);
+    const sel_u8: u8 = @intCast(selected);
     const s = c.state(State, "roving-focus");
-    if (s.ids[0] == 0 or s.selected != selected or s.active >= options.len) s.active = selected;
-    s.selected = selected;
+    if (s.ids[0] == 0 or s.selected != sel_u8 or s.active >= options.len) s.active = sel_u8;
+    s.selected = sel_u8;
     const focused = std.mem.indexOfScalar(u64, s.ids[0..options.len], c.focus);
     if (!enabled and focused != null) s.recover = true;
     if (enabled) {
@@ -123,7 +126,7 @@ fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
             s.recover = false;
         }
         if (focused) |at| {
-            s.active = at;
+            s.active = @intCast(at);
             var next = at;
             if (keyPress(c, .left, ui.Shortcut.left) or (stacked and keyPress(c, .up, ui.Shortcut.up))) {
                 next = (at + options.len - 1) % options.len;
@@ -133,7 +136,7 @@ fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
             }
             if (keyPress(c, .home, ui.Shortcut.home)) next = 0;
             if (keyPress(c, .end, ui.Shortcut.end)) next = options.len - 1;
-            s.active = next;
+            s.active = @intCast(next);
             if (next != at) {
                 c.focus = s.ids[next];
                 c.changed = true;
@@ -170,10 +173,10 @@ fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
         c.addA11y(b.index, role, o.label, "", is_selected, enabled);
         if (enabled) {
             if (!is_selected and look != .tabs) _ = b.hover(k.ink(if (k.dark) 0.05 else 0.045));
-            const interaction = c.interact(b.index, .{ .focusable = i == s.active });
+            const interaction = c.interact(b.index, .{ .focusable = i == @as(usize, s.active) });
             behavior.indicate(c, b, k, interaction.focused);
             if (interaction.clicked) {
-                s.active = i;
+                s.active = @intCast(i);
                 c.focus = b.id();
                 chosen = i;
                 c.changed = true;

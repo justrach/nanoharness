@@ -75,7 +75,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>CodeGraff uses the microphone when you talk with an agent in Voice Mode.</string>
+	<string>CodeGraff uses the microphone for voice dictation and Voice Mode.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>CodeGraff writes out what you record on your Apple Watch, so it can send it to a chat as text.</string>
 	<key>NSCameraUsageDescription</key>
