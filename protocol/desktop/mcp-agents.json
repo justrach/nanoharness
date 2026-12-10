@@ -1,5 +1,5 @@
 {
- "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. unreadable is the engine's alone (decide never gives it): a user-level server graff lists whose entry Harness can't read is withheld so, never said to be used. Synthetic values only.",
+ "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. unreadable is the engine's alone (decide never gives it): a user-level server graff lists whose entry CodeGraff can't read is withheld so, never said to be used. Synthetic values only.",
  "version": 1,
  "agents": [
   {
@@ -118,26 +118,26 @@
   ]
  },
  "clauses": {
-  "no_mechanism": "Harness can't hand MCP servers to {agent}",
-  "not_yet": "Harness doesn't hand {agent} MCP servers yet",
+  "no_mechanism": "CodeGraff can't hand MCP servers to {agent}",
+  "not_yet": "CodeGraff doesn't hand {agent} MCP servers yet",
   "off": "it's switched off",
-  "project_scope": "it's saved in a project, and Harness gives agents other than graff only your user-level servers",
+  "project_scope": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers",
   "imported": "graff brought it in from another agent's settings",
   "session": "graff added it for one session only",
-  "unknown_source": "Harness can't tell where it's saved",
-  "reserved_name": "Harness already gives agents a server called {name}",
+  "unknown_source": "CodeGraff can't tell where it's saved",
+  "reserved_name": "CodeGraff already gives agents a server called {name}",
   "sign_in": "it needs a sign-in, which {agent} keeps itself; add it to {agent} and sign in with {login}",
   "sign_in_no_login": "it needs a sign-in, which {agent} keeps itself; add it in {agent}'s own settings and sign in there",
   "no_http": "it's reached over HTTP, which {agent} doesn't take",
   "agent_has_own": "{agent} has its own server called {name} and uses that one",
-  "unreadable": "Harness can't read how it's set up, so it can't hand it on"
+  "unreadable": "CodeGraff can't read how it's set up, so it can't hand it on"
  },
  "words": {
   "withheld": "Not given to {agents}: {clause}.",
   "usedBy": "Used by {agents}",
-  "reachOne": "Its tools reach you from the next message in this chat, when Harness starts you again.",
-  "reachMany": "Their tools reach you from the next message in this chat, when Harness starts you again.",
-  "reachSome": "The tools of {names} reach you from the next message in this chat, when Harness starts you again.",
+  "reachOne": "Its tools reach you from the next message in this chat, when CodeGraff starts you again.",
+  "reachMany": "Their tools reach you from the next message in this chat, when CodeGraff starts you again.",
+  "reachSome": "The tools of {names} reach you from the next message in this chat, when CodeGraff starts you again.",
   "reachWithheld": "{name} isn't given to you: {clause}.",
   "usedByOnly": "Used by {agents} only: {why}",
   "usedByNot": "Used by {agents} · not {withheld}",
@@ -2183,7 +2183,7 @@
    "agent": "grok",
    "server": "acme-project",
    "reason": "project_scope",
-   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+   "clause": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers"
   },
   {
    "agent": "grok",
@@ -2201,19 +2201,19 @@
    "agent": "grok",
    "server": "acme-mystery",
    "reason": "unknown_source",
-   "clause": "Harness can't tell where it's saved"
+   "clause": "CodeGraff can't tell where it's saved"
   },
   {
    "agent": "grok",
    "server": "harness",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called harness"
+   "clause": "CodeGraff already gives agents a server called harness"
   },
   {
    "agent": "grok",
    "server": "browse",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called browse"
+   "clause": "CodeGraff already gives agents a server called browse"
   },
   {
    "agent": "devin",
@@ -2231,7 +2231,7 @@
    "agent": "devin",
    "server": "acme-project",
    "reason": "project_scope",
-   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+   "clause": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers"
   },
   {
    "agent": "devin",
@@ -2249,19 +2249,19 @@
    "agent": "devin",
    "server": "acme-mystery",
    "reason": "unknown_source",
-   "clause": "Harness can't tell where it's saved"
+   "clause": "CodeGraff can't tell where it's saved"
   },
   {
    "agent": "devin",
    "server": "harness",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called harness"
+   "clause": "CodeGraff already gives agents a server called harness"
   },
   {
    "agent": "devin",
    "server": "browse",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called browse"
+   "clause": "CodeGraff already gives agents a server called browse"
   },
   {
    "agent": "hermes",
@@ -2291,7 +2291,7 @@
    "agent": "hermes",
    "server": "acme-project",
    "reason": "project_scope",
-   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+   "clause": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers"
   },
   {
    "agent": "hermes",
@@ -2309,19 +2309,19 @@
    "agent": "hermes",
    "server": "acme-mystery",
    "reason": "unknown_source",
-   "clause": "Harness can't tell where it's saved"
+   "clause": "CodeGraff can't tell where it's saved"
   },
   {
    "agent": "hermes",
    "server": "harness",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called harness"
+   "clause": "CodeGraff already gives agents a server called harness"
   },
   {
    "agent": "hermes",
    "server": "browse",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called browse"
+   "clause": "CodeGraff already gives agents a server called browse"
   },
   {
    "agent": "antigravity",
@@ -2351,7 +2351,7 @@
    "agent": "antigravity",
    "server": "acme-project",
    "reason": "project_scope",
-   "clause": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+   "clause": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers"
   },
   {
    "agent": "antigravity",
@@ -2369,481 +2369,481 @@
    "agent": "antigravity",
    "server": "acme-mystery",
    "reason": "unknown_source",
-   "clause": "Harness can't tell where it's saved"
+   "clause": "CodeGraff can't tell where it's saved"
   },
   {
    "agent": "antigravity",
    "server": "harness",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called harness"
+   "clause": "CodeGraff already gives agents a server called harness"
   },
   {
    "agent": "antigravity",
    "server": "browse",
    "reason": "reserved_name",
-   "clause": "Harness already gives agents a server called browse"
+   "clause": "CodeGraff already gives agents a server called browse"
   },
   {
    "agent": "exo",
    "server": "acme-wiki",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-board",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-calendar",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-feed",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-off",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-project",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-imported",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-session",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "acme-mystery",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "harness",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "exo",
    "server": "browse",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Exo"
+   "clause": "CodeGraff can't hand MCP servers to Exo"
   },
   {
    "agent": "claude-code",
    "server": "acme-wiki",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-board",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-calendar",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-feed",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-off",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-project",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-imported",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-session",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "acme-mystery",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "harness",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "claude-code",
    "server": "browse",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Claude Code MCP servers yet"
+   "clause": "CodeGraff doesn't hand Claude Code MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-wiki",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-board",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-calendar",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-feed",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-off",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-project",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-imported",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-session",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "acme-mystery",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "harness",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "codex",
    "server": "browse",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Codex MCP servers yet"
+   "clause": "CodeGraff doesn't hand Codex MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-wiki",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-board",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-calendar",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-feed",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-off",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-project",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-imported",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-session",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "acme-mystery",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "harness",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "cursor",
    "server": "browse",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Cursor MCP servers yet"
+   "clause": "CodeGraff doesn't hand Cursor MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-wiki",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-board",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-calendar",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-feed",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-off",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-project",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-imported",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-session",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "acme-mystery",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "harness",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "opencode",
    "server": "browse",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand OpenCode MCP servers yet"
+   "clause": "CodeGraff doesn't hand OpenCode MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-wiki",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-board",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-calendar",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-feed",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-off",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-project",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-imported",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-session",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "acme-mystery",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "harness",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "pi",
    "server": "browse",
    "reason": "not_yet",
-   "clause": "Harness doesn't hand Pi MCP servers yet"
+   "clause": "CodeGraff doesn't hand Pi MCP servers yet"
   },
   {
    "agent": "mock",
    "server": "acme-wiki",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-board",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-calendar",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-feed",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-off",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-project",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-imported",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-session",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "acme-mystery",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "harness",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "mock",
    "server": "browse",
    "reason": "no_mechanism",
-   "clause": "Harness can't hand MCP servers to Mock"
+   "clause": "CodeGraff can't hand MCP servers to Mock"
   },
   {
    "agent": "grok",
@@ -2885,25 +2885,25 @@
    "agent": "grok",
    "server": "acme-lan",
    "reason": "unreadable",
-   "clause": "Harness can't read how it's set up, so it can't hand it on"
+   "clause": "CodeGraff can't read how it's set up, so it can't hand it on"
   },
   {
    "agent": "devin",
    "server": "acme-lan",
    "reason": "unreadable",
-   "clause": "Harness can't read how it's set up, so it can't hand it on"
+   "clause": "CodeGraff can't read how it's set up, so it can't hand it on"
   },
   {
    "agent": "hermes",
    "server": "acme-lan",
    "reason": "unreadable",
-   "clause": "Harness can't read how it's set up, so it can't hand it on"
+   "clause": "CodeGraff can't read how it's set up, so it can't hand it on"
   },
   {
    "agent": "antigravity",
    "server": "acme-lan",
    "reason": "unreadable",
-   "clause": "Harness can't read how it's set up, so it can't hand it on"
+   "clause": "CodeGraff can't read how it's set up, so it can't hand it on"
   }
  ],
  "rows": [
@@ -3142,7 +3142,7 @@
    "usedBy": "Used by graff only: it's saved in this project",
    "withheld": [
     {
-     "text": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers."
     }
    ]
   },
@@ -3262,10 +3262,10 @@
      "reason": "unknown_source"
     }
    ],
-   "usedBy": "Used by graff only: Harness can't tell where it's saved",
+   "usedBy": "Used by graff only: CodeGraff can't tell where it's saved",
    "withheld": [
     {
-     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell where it's saved."
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: CodeGraff can't tell where it's saved."
     }
    ]
   },
@@ -3303,10 +3303,10 @@
      "reason": "reserved_name"
     }
    ],
-   "usedBy": "Used by graff only: Harness already gives agents a server called harness",
+   "usedBy": "Used by graff only: CodeGraff already gives agents a server called harness",
    "withheld": [
     {
-     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called harness."
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: CodeGraff already gives agents a server called harness."
     }
    ]
   },
@@ -3344,10 +3344,10 @@
      "reason": "reserved_name"
     }
    ],
-   "usedBy": "Used by graff only: Harness already gives agents a server called browse",
+   "usedBy": "Used by graff only: CodeGraff already gives agents a server called browse",
    "withheld": [
     {
-     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness already gives agents a server called browse."
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: CodeGraff already gives agents a server called browse."
     }
    ]
   },
@@ -3438,7 +3438,7 @@
     "auth": "none",
     "enabled": true
    },
-   "note": "graff lists it, but Harness can't read its entry in the user file (plain http off this machine): never handed, never said to be used",
+   "note": "graff lists it, but CodeGraff can't read its entry in the user file (plain http off this machine): never handed, never said to be used",
    "agents": [
     {
      "agent": "graff",
@@ -3468,7 +3468,7 @@
    "usedBy": "Used by graff · not Grok, Devin, Hermes or Antigravity",
    "withheld": [
     {
-     "text": "Not given to Grok and Devin: Harness can't read how it's set up, so it can't hand it on."
+     "text": "Not given to Grok and Devin: CodeGraff can't read how it's set up, so it can't hand it on."
     },
     {
      "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
@@ -3483,7 +3483,7 @@
     "auth": "none",
     "enabled": true
    },
-   "note": "a command Harness can't read in the user file",
+   "note": "a command CodeGraff can't read in the user file",
    "agents": [
     {
      "agent": "graff",
@@ -3510,10 +3510,10 @@
      "reason": "unreadable"
     }
    ],
-   "usedBy": "Used by graff only: Harness can't read how it's set up",
+   "usedBy": "Used by graff only: CodeGraff can't read how it's set up",
    "withheld": [
     {
-     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't read how it's set up, so it can't hand it on."
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: CodeGraff can't read how it's set up, so it can't hand it on."
     }
    ]
   }
@@ -3548,7 +3548,7 @@
      "decision": "give"
     }
    ],
-   "words": "Its tools reach you from the next message in this chat, when Harness starts you again."
+   "words": "Its tools reach you from the next message in this chat, when CodeGraff starts you again."
   },
   {
    "agent": "grok",
@@ -3562,7 +3562,7 @@
      "decision": "give"
     }
    ],
-   "words": "Their tools reach you from the next message in this chat, when Harness starts you again."
+   "words": "Their tools reach you from the next message in this chat, when CodeGraff starts you again."
   },
   {
    "agent": "devin",
@@ -3572,7 +3572,7 @@
      "decision": "give"
     }
    ],
-   "words": "Its tools reach you from the next message in this chat, when Harness starts you again."
+   "words": "Its tools reach you from the next message in this chat, when CodeGraff starts you again."
   },
   {
    "agent": "hermes",
@@ -3582,7 +3582,7 @@
      "decision": "give"
     }
    ],
-   "words": "Its tools reach you from the next message in this chat, when Harness starts you again."
+   "words": "Its tools reach you from the next message in this chat, when CodeGraff starts you again."
   },
   {
    "agent": "hermes",
@@ -3608,7 +3608,7 @@
      "reason": "no_http"
     }
    ],
-   "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
+   "words": "The tools of acme-wiki reach you from the next message in this chat, when CodeGraff starts you again. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
   },
   {
    "agent": "antigravity",
@@ -3628,7 +3628,7 @@
      "reason": "no_http"
     }
    ],
-   "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-board isn't given to you: it's reached over HTTP, which Antigravity doesn't take. acme-feed isn't given to you: it's reached over HTTP, which Antigravity doesn't take."
+   "words": "The tools of acme-wiki reach you from the next message in this chat, when CodeGraff starts you again. acme-board isn't given to you: it's reached over HTTP, which Antigravity doesn't take. acme-feed isn't given to you: it's reached over HTTP, which Antigravity doesn't take."
   },
   {
    "agent": "grok",
@@ -3650,7 +3650,7 @@
      "reason": "project_scope"
     }
    ],
-   "words": "acme-project isn't given to you: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+   "words": "acme-project isn't given to you: it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers."
   },
   {
    "agent": "hermes",
@@ -3670,7 +3670,7 @@
      "reason": "no_http"
     }
    ],
-   "words": "The tools of acme-wiki reach you from the next message in this chat, when Harness starts you again. acme-feed isn't given to you: it's reached over HTTP, which Hermes doesn't take. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
+   "words": "The tools of acme-wiki reach you from the next message in this chat, when CodeGraff starts you again. acme-feed isn't given to you: it's reached over HTTP, which Hermes doesn't take. acme-board isn't given to you: it's reached over HTTP, which Hermes doesn't take."
   }
  ],
  "settingsClauses": {
@@ -3679,8 +3679,8 @@
    "many": "it's switched off"
   },
   "project_scope": {
-   "one": "it's saved in a project, and Harness gives agents other than graff only your user-level servers",
-   "many": "it's saved in a project, and Harness gives agents other than graff only your user-level servers"
+   "one": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers",
+   "many": "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers"
   },
   "imported": {
    "one": "graff brought it in from another agent's settings",
@@ -3691,20 +3691,20 @@
    "many": "graff added it for one session only"
   },
   "unknown_source": {
-   "one": "Harness can't tell where it's saved",
-   "many": "Harness can't tell where it's saved"
+   "one": "CodeGraff can't tell where it's saved",
+   "many": "CodeGraff can't tell where it's saved"
   },
   "reserved_name": {
-   "one": "Harness already gives agents a server called {name}",
-   "many": "Harness already gives agents a server called {name}"
+   "one": "CodeGraff already gives agents a server called {name}",
+   "many": "CodeGraff already gives agents a server called {name}"
   },
   "no_mechanism": {
-   "one": "Harness can't hand MCP servers to {agent}",
-   "many": "Harness can't hand them MCP servers"
+   "one": "CodeGraff can't hand MCP servers to {agent}",
+   "many": "CodeGraff can't hand them MCP servers"
   },
   "not_yet": {
-   "one": "Harness doesn't hand {agent} MCP servers yet",
-   "many": "Harness doesn't hand them MCP servers yet"
+   "one": "CodeGraff doesn't hand {agent} MCP servers yet",
+   "many": "CodeGraff doesn't hand them MCP servers yet"
   },
   "no_http": {
    "one": "{agent} can only start local servers, and this one is reached over HTTP",
@@ -3713,7 +3713,7 @@
   "sign_in": {
    "one": "{agent} keeps its own sign-in. Add it to {agent}, then run:",
    "many": null,
-   "note": "agents whose sign-in command Harness knows share one line, its commands drawn under it in the mono face, one chip each (words.withheldCommands; words.withheldCommand when there is one); never shared with an agent whose command Harness doesn't know"
+   "note": "agents whose sign-in command Harness knows share one line, its commands drawn under it in the mono face, one chip each (words.withheldCommands; words.withheldCommand when there is one); never shared with an agent whose command CodeGraff doesn't know"
   },
   "sign_in_no_login": {
    "one": "{agent} keeps its own sign-in. Add it in {agent}'s own settings and sign in there",
@@ -3724,13 +3724,13 @@
    "many": "they each have their own server called {name} and use that one"
   },
   "unreadable": {
-   "one": "Harness can't read how it's set up, so it can't hand it on",
-   "many": "Harness can't read how it's set up, so it can't hand it on",
-   "note": "the engine's: graff lists it as a user-level server, but Harness can't read its entry in the user file, so it never hands it on"
+   "one": "CodeGraff can't read how it's set up, so it can't hand it on",
+   "many": "CodeGraff can't read how it's set up, so it can't hand it on",
+   "note": "the engine's: graff lists it as a user-level server, but CodeGraff can't read its entry in the user file, so it never hands it on"
   },
   "unknown": {
-   "one": "Harness can't tell why",
-   "many": "Harness can't tell why",
+   "one": "CodeGraff can't tell why",
+   "many": "CodeGraff can't tell why",
    "note": "a withhold with no reason, or a reason this build doesn't know"
   }
  },
@@ -3738,10 +3738,10 @@
   "project_scope": "it's saved in this project",
   "imported": "graff brought it in from another agent's settings",
   "session": "graff added it for one session only",
-  "unknown_source": "Harness can't tell where it's saved",
-  "reserved_name": "Harness already gives agents a server called {name}",
-  "unreadable": "Harness can't read how it's set up",
-  "unknown": "Harness can't tell why"
+  "unknown_source": "CodeGraff can't tell where it's saved",
+  "reserved_name": "CodeGraff already gives agents a server called {name}",
+  "unreadable": "CodeGraff can't read how it's set up",
+  "unknown": "CodeGraff can't tell why"
  },
  "foreignRows": [
   {
@@ -3775,10 +3775,10 @@
      "decision": "withhold"
     }
    ],
-   "usedBy": "Used by graff only: Harness can't tell why",
+   "usedBy": "Used by graff only: CodeGraff can't tell why",
    "withheld": [
     {
-     "text": "Not given to Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+     "text": "Not given to Grok, Devin, Hermes and Antigravity: CodeGraff can't tell why."
     }
    ]
   },
@@ -3819,7 +3819,7 @@
    "usedBy": "Used by graff and Devin · not Grok, Hermes or Antigravity",
    "withheld": [
     {
-     "text": "Not given to Grok: Harness can't tell why."
+     "text": "Not given to Grok: CodeGraff can't tell why."
     },
     {
      "text": "Not given to Hermes and Antigravity: they can only start local servers, and this one is reached over HTTP."
@@ -3865,7 +3865,7 @@
    "usedBy": "Used by no agent",
    "withheld": [
     {
-     "text": "Not given to graff, Grok, Devin, Hermes and Antigravity: Harness can't tell why."
+     "text": "Not given to graff, Grok, Devin, Hermes and Antigravity: CodeGraff can't tell why."
     }
    ]
   },

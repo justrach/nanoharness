@@ -1855,6 +1855,56 @@ mod tests {
         assert_eq!(cat["convertedBytes"].as_u64().unwrap(), def.converted_bytes);
         assert_eq!(cat["engineTag"].as_str().unwrap(), def.engine_tag);
 
+        let cohere_cat = &v["cohereCatalog"];
+        let cohere_def = DictationCatalog::cohere();
+        assert_eq!(cohere_cat["modelId"].as_str().unwrap(), cohere_def.model_id);
+        assert_eq!(cohere_cat["title"].as_str().unwrap(), cohere_def.title);
+        assert_eq!(
+            cohere_cat["fileName"].as_str().unwrap(),
+            cohere_def.file_name
+        );
+        assert_eq!(cohere_cat["sha256"].as_str().unwrap(), cohere_def.sha256);
+        assert_eq!(cohere_cat["bytes"].as_u64().unwrap(), cohere_def.bytes);
+        assert_eq!(
+            cohere_cat["convertedBytes"].as_u64().unwrap(),
+            cohere_def.converted_bytes
+        );
+        assert_eq!(
+            cohere_cat["engineTag"].as_str().unwrap(),
+            cohere_def.engine_tag
+        );
+
+        let cohere_2b_cat = &v["cohere2BCatalog"];
+        let cohere_2b_def = DictationCatalog::cohere_2b();
+        assert_eq!(
+            cohere_2b_cat["modelId"].as_str().unwrap(),
+            cohere_2b_def.model_id
+        );
+        assert_eq!(
+            cohere_2b_cat["title"].as_str().unwrap(),
+            cohere_2b_def.title
+        );
+        assert_eq!(
+            cohere_2b_cat["fileName"].as_str().unwrap(),
+            cohere_2b_def.file_name
+        );
+        assert_eq!(
+            cohere_2b_cat["sha256"].as_str().unwrap(),
+            cohere_2b_def.sha256
+        );
+        assert_eq!(
+            cohere_2b_cat["bytes"].as_u64().unwrap(),
+            cohere_2b_def.bytes
+        );
+        assert_eq!(
+            cohere_2b_cat["convertedBytes"].as_u64().unwrap(),
+            cohere_2b_def.converted_bytes
+        );
+        assert_eq!(
+            cohere_2b_cat["engineTag"].as_str().unwrap(),
+            cohere_2b_def.engine_tag
+        );
+
         let lim = &v["audioLimits"];
         assert_eq!(lim["sampleRate"].as_u64().unwrap(), u64::from(SAMPLE_RATE));
         assert_eq!(

@@ -433,7 +433,7 @@
       "wait": 0.4
     },
     {
-      "expect": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and Harness gives agents other than graff only your user-level servers."
+      "expect": "Not given to Grok, Devin, Hermes and Antigravity: it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers."
     },
     {
       "expect": "Saved to /work/fieldnotes/.mcp.json"

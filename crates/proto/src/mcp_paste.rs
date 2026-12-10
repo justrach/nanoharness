@@ -609,7 +609,7 @@ fn shell_syntax(op: &str) -> McpPasteError {
     problem(
         McpPasteErrorCode::ShellSyntax,
         format!(
-            "The command line uses “{op}”, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+            "The command line uses “{op}”, which needs a shell. CodeGraff starts the command directly: put the rest in a script and paste the script's path."
         ),
     )
 }

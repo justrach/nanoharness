@@ -139,11 +139,11 @@ struct InlineDictationBanner: View {
     }
 
     private func needsDownloadCard(hostId: String, hostName: String, totalBytes: UInt64) -> some View {
-        let mb = max(totalBytes, 1) / 1_000_000
+        let sizeLabel = VoiceTranscriptionRules.formatBytes(totalBytes)
         let target = hostId == SessionVoiceManager.localDeviceHostId ? "this device" : hostName
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("\(controller.provider.shortName) model needed on \(target) (\(mb) MB)")
+                Text("\(controller.provider.shortName) model needed on \(target) (\(sizeLabel))")
                     .font(Theme.sans(12.5, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(2)
@@ -154,7 +154,7 @@ struct InlineDictationBanner: View {
                 Button {
                     Task { await controller.downloadModel() }
                 } label: {
-                    Text("Download (\(mb) MB)")
+                    Text("Download (\(sizeLabel))")
                         .font(Theme.sans(12.5, weight: .semibold))
                         .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 12)
@@ -181,9 +181,10 @@ struct InlineDictationBanner: View {
 
     private func downloadingCard(hostName: String, partBytes: UInt64, totalBytes: UInt64) -> some View {
         let total = max(totalBytes, 1)
+        let progress = VoiceTranscriptionRules.formatProgress(partBytes: partBytes, totalBytes: total)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("Downloading \(controller.provider.shortName) (\(partBytes / 1_000_000)/\(total / 1_000_000) MB)…")
+                Text("Downloading \(controller.provider.shortName) (\(progress))…")
                     .font(Theme.sans(12, weight: .medium))
                     .foregroundStyle(Theme.text)
                     .monospacedDigit()
@@ -355,6 +356,7 @@ struct InlineDictationMicButton: View {
 
     @State private var touchStartTime: Date?
     @State private var didTriggerTouchDown = false
+    @GestureState private var isPressing = false
 
     private var diameter: CGFloat { singleLine ? 40 : 44 }
 
@@ -401,6 +403,9 @@ struct InlineDictationMicButton: View {
                     .contentShape(Circle())
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .updating($isPressing) { _, state, _ in
+                                state = true
+                            }
                             .onChanged { value in
                                 guard !busy else { return }
                                 if !didTriggerTouchDown {
@@ -438,6 +443,28 @@ struct InlineDictationMicButton: View {
                                 }
                             }
                     )
+                    .onChange(of: isPressing) { _, pressing in
+                        if !pressing && didTriggerTouchDown {
+                            let startedAt = touchStartTime
+                            touchStartTime = nil
+                            didTriggerTouchDown = false
+                            if slidingToCancel {
+                                onSlideCancelChanged(false)
+                                onCancel()
+                                return
+                            }
+                            let heldFor = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+                            if case .starting = phase {
+                                onPromoteToTap()
+                            } else if case .recording(.hold, _, _) = phase {
+                                if heldFor >= InlineDictationRules.holdThresholdSec {
+                                    onFinish()
+                                } else {
+                                    onPromoteToTap()
+                                }
+                            }
+                        }
+                    }
             }
         }
         .accessibilityElement(children: .ignore)
@@ -454,6 +481,15 @@ struct InlineDictationMicButton: View {
             }
         }
         .disabled(busy || (!canStartNewTake && !isTapRecording && !isHoldRecording))
+        .onChange(of: phase) { _, next in
+            switch next {
+            case .idle, .needsDownload, .error, .downloading:
+                touchStartTime = nil
+                didTriggerTouchDown = false
+            case .starting, .recording, .transcribing:
+                break
+            }
+        }
     }
 
     @ViewBuilder

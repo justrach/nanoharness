@@ -68,7 +68,7 @@ On Apple Silicon Macs, on-device dictation supports two selectable local models:
 
 2. **Cohere Transcribe 2.0 Nano** ([`CohereLabs/cohere-transcribe-2.0-nano`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
    revision `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8`, 14 languages). When
-   selected, Harness downloads the pre-converted affine Q8_0 (`group_size=64`,
+   selected, CodeGraff downloads the pre-converted affine Q8_0 (`group_size=64`,
    472,661,154 bytes across `model.safetensors`, `config.json`, `LICENSE`, and
    `NOTICE`) from [codegraff.com/cohere-transcribe](https://codegraff.com/cohere-transcribe).
    Licensed under the Apache License, Version 2.0; a complete copy is
@@ -76,7 +76,7 @@ On Apple Silicon Macs, on-device dictation supports two selectable local models:
 
 3. **Cohere Transcribe 2.0 (2B)** ([`CohereLabs/cohere-transcribe-2.0`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
    revision `48365bd792a8542f8a833ee468c261106a9dc80d`, 14 languages). When
-   selected, Harness downloads the pre-converted affine Q8_0 (`group_size=32`,
+   selected, CodeGraff downloads the pre-converted affine Q8_0 (`group_size=32`,
    2,398,209,519 bytes across `model.safetensors`, `config.json`, `LICENSE`,
    `NOTICE`, and `README.md`) from
    [codegraff.com/cohere-transcribe](https://codegraff.com/cohere-transcribe).
@@ -84,10 +84,11 @@ On Apple Silicon Macs, on-device dictation supports two selectable local models:
    retained in [`third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt`](third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt).
 
 The engines are [nanoattention](https://github.com/justrach/nanoattention)
-`v0.3.78`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
-compiled into the macOS Apple Silicon build. Its own notices are in that release's
-`THIRD_PARTY_NOTICES.md`. The download, staged install, engine thread and
-microphone capture are adapted from
+`v0.3.82`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
+compiled into the macOS Apple Silicon build, and `v0.3.83`'s `CohereASRKit`
+Swift package (`CohereASR.xcframework`) on iOS. Its own notices are in that
+release's `THIRD_PARTY_NOTICES.md`. The download, staged install, engine thread
+and microphone capture are adapted from
 [nanowhisper](https://github.com/justrach/nanowhisper) (MIT, Copyright (c)
 2026 justrach); the files that carry them say so.
 

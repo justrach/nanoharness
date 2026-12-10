@@ -159,7 +159,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var audioLevel: Double = 0
     var autoSpeakReplies: Bool = true
     private(set) var lastSpokenEntryId: String?
-    private(set) var provider: TranscriptionProvider = .appleSpeech
+    private(set) var provider: TranscriptionProvider = .localCohere
     private(set) var notice: String?
     private(set) var activeHostName: String?
     private(set) var activeBackendSummary: String?
@@ -194,7 +194,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var remoteMonitorTask: Task<Void, Never>?
     @ObservationIgnored private var isFinishingRemoteTake = false
     @ObservationIgnored private var isRemoteCapturing = false
-    @ObservationIgnored private var audioSessionActive = false
+    @ObservationIgnored private var activeAudioSessionToken: UInt64?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private var speechRecognizer = SFSpeechRecognizer()
@@ -671,12 +671,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
-        if audioSessionActive {
-            audioSessionActive = false
-            DispatchQueue.global(qos: .utility).async {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
-        }
+        deactivateAudioSessionIfNeeded()
         audioLevel = 0
         phase = .idle
         if provider == .localCohere2B {
@@ -885,7 +880,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             } else if !status.platformSupported {
                 phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
             } else {
-                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update Harness on \(hostName) or switch to Apple Speech.")
+                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update CodeGraff on \(hostName) or switch to Apple Speech.")
             }
             syncRegistry(detail: nil)
         case .needsDownload:
@@ -1029,24 +1024,23 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
+            activeAudioSessionToken = try VoiceAudioSessionCoordinator.shared.activate(mode: .voiceChat)
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let inputFormat = inputNode.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
                 isRemoteCapturing = false
+                deactivateAudioSessionIfNeeded()
                 phase = .error("No microphone input is available on this device.")
                 syncRegistry(detail: nil)
                 return
             }
             guard let converterBox = RemotePcmConverter(from: inputFormat) else {
+                deactivateAudioSessionIfNeeded()
                 phase = .error("Could not configure 16 kHz microphone converter.")
                 syncRegistry(detail: nil)
                 return
             }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            audioSessionActive = true
 
             remoteAudioData = Data()
             hasRemoteSpeech = false
@@ -1072,6 +1066,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             armRemoteMonitorTimer()
         } catch {
             isRemoteCapturing = false
+            deactivateAudioSessionIfNeeded()
             phase = .error("Could not start microphone capture: \(error.localizedDescription)")
             syncRegistry(detail: nil)
         }
@@ -1146,18 +1141,16 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
+            activeAudioSessionToken = try VoiceAudioSessionCoordinator.shared.activate(mode: .voiceChat)
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
+                deactivateAudioSessionIfNeeded()
                 phase = .error("No microphone input is available on this device.")
                 syncRegistry(detail: nil)
                 return
             }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            audioSessionActive = true
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -1197,6 +1190,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                 }
             }
         } catch {
+            deactivateAudioSessionIfNeeded()
             phase = .error("Could not start microphone capture: \(error.localizedDescription)")
             syncRegistry(detail: nil)
         }
@@ -1255,6 +1249,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
         }
+    }
+
+    private func deactivateAudioSessionIfNeeded() {
+        guard let token = activeAudioSessionToken else { return }
+        activeAudioSessionToken = nil
+        VoiceAudioSessionCoordinator.shared.deactivateAsync(token: token)
     }
 
     private static func nowMs() -> Int64 {

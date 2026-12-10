@@ -270,15 +270,24 @@ final class VoiceTranscriptionTests: XCTestCase {
         )
     }
 
-    func testDefaultProviderIsDesktopParakeetAndSavedAppleOverrides() {
-        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: nil), .desktopParakeet)
-        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: ""), .desktopParakeet)
+    func testDefaultProviderIsLocalCohereAndSavedOverrides() {
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: nil), .localCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: ""), .localCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "unknown"), .localCohere)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "parakeet"), .desktopParakeet)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere"), .desktopCohere)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-2b"), .desktopCohere2B)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-local"), .localCohere)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-2b-local"), .localCohere2B)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "apple"), .appleSpeech)
+    }
+
+    func testModelSizeAndProgressFormatting() {
+        XCTAssertEqual(VoiceTranscriptionRules.formatBytes(472_493_568), "472 MB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatBytes(731_357_568), "731 MB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatBytes(2_398_041_920), "2.4 GB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatProgress(partBytes: 200_000_000, totalBytes: 472_493_568), "200 of 472 MB")
+        XCTAssertEqual(VoiceTranscriptionRules.formatProgress(partBytes: 1_200_000_000, totalBytes: 2_398_041_920), "1.20 of 2.4 GB")
     }
 
     func testHostSelectionPrefersOnlineChatMac() {
@@ -323,7 +332,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captureStarted = true },
             startAppleSpeech: { appleSpeechStarted = true },
@@ -360,7 +369,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captureStarted = true },
             stopRemoteCapture: { Data() },
@@ -395,7 +404,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
@@ -426,7 +435,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captured = true },
             stopRemoteCapture: { pcm },
@@ -464,7 +473,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { bigPcm },
@@ -496,7 +505,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: { captureStarts += 1 },
             stopRemoteCapture: { Data(repeating: 0, count: 6400) },
@@ -524,7 +533,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { savedRaw = $0 },
             requestMicPermission: { true },
             startAppleSpeech: { appleSpeechStarted = true },
@@ -548,7 +557,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { _ in false },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
@@ -570,7 +579,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { _ in true },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
@@ -590,13 +599,13 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { _ in true },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             sleep: { _ in }
         )
         await olderMgr.start(entries: [], runLive: false) { _ in }
         if case .error(let msg) = olderMgr.phase {
-            XCTAssertTrue(msg.contains("Update Harness") && msg.contains("Studio Mac"), msg)
+            XCTAssertTrue(msg.contains("Update CodeGraff") && msg.contains("Studio Mac"), msg)
         } else {
             XCTFail("expected update error, got \(olderMgr.phase)")
         }
@@ -620,7 +629,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x22, count: VoiceCaptureRules.maxChunkBytes) },
@@ -643,7 +652,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x22, count: VoiceCaptureRules.maxChunkBytes + 2) },
@@ -680,7 +689,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { capturedBuffer },
@@ -718,7 +727,7 @@ final class VoiceTranscriptionTests: XCTestCase {
     }
 
     func testTranscribeRpcErrorsAndConcurrentFinishGuard() async {
-        // 1. Legacy Mac returning unknown method on TranscribeAudio surfaces Update Harness error.
+        // 1. Legacy Mac returning unknown method on TranscribeAudio surfaces Update CodeGraff error.
         let legacyTransport = MockDesktopDictationTransport()
         legacyTransport.statusQueue = [.success(makeStatus(installed: true, phase: "installed"))]
         legacyTransport.transcribeReply = .failure(RelayError.rpc("unknown method TranscribeAudio"))
@@ -728,7 +737,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
@@ -737,7 +746,7 @@ final class VoiceTranscriptionTests: XCTestCase {
         await legacyMgr.start(entries: [], runLive: false) { _ in }
         await legacyMgr.finishRemoteTake()
         if case .error(let msg) = legacyMgr.phase {
-            XCTAssertTrue(msg.contains("Update Harness") && msg.contains("Studio Mac"), msg)
+            XCTAssertTrue(msg.contains("Update CodeGraff") && msg.contains("Studio Mac"), msg)
         } else {
             XCTFail("expected update error, got \(legacyMgr.phase)")
         }
@@ -757,7 +766,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
@@ -793,7 +802,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             sleep: { _ in }
@@ -831,7 +840,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { _ in },
             requestMicPermission: { true },
             startRemoteCapture: {},
@@ -876,7 +885,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             requestMicPermission: { true },
             startRemoteCapture: {},
             stopRemoteCapture: { Data(repeating: 0x2A, count: 16_000) },
@@ -915,7 +924,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { _ in },
             requestMicPermission: { true },
             startRemoteCapture: {},
@@ -986,7 +995,7 @@ final class VoiceTranscriptionTests: XCTestCase {
             chatHostId: mac2.id,
             devices: [mac2],
             deviceOnline: { $0 == "mac-2" },
-            loadProviderRaw: { nil },
+            loadProviderRaw: { "parakeet" },
             saveProviderRaw: { _ in },
             requestMicPermission: { true },
             startRemoteCapture: {},

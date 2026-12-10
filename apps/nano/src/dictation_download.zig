@@ -91,7 +91,7 @@ pub fn noSpaceText(buf: []u8, space: Space) []const u8 {
 }
 
 pub const failed_check_text = "The download failed its check and was deleted.";
-pub const not_found_text = "The speech model isn't at its download address any more (HTTP 404). A newer Harness points to a current copy.";
+pub const not_found_text = "The speech model isn't at its download address any more (HTTP 404). A newer CodeGraff points to a current copy.";
 pub const wrong_copy_text = "The speech model in that folder isn't the expected version. Choose a folder with an unchanged copy, or download it.";
 pub const missing_text = "That folder has no copy of the speech model. Choose a folder with parakeet-unified-en-0.6b-Q8_0.gguf, or a converted copy of it.";
 

@@ -263,16 +263,16 @@ pub fn decide(server: &ServerFacts<'_>, agent: HarnessId, ctx: &AgentContext<'_>
 pub fn clause(agent: HarnessId, server: &str, reason: Reason) -> String {
     let who = agent_name(agent);
     match reason {
-        Reason::NoMechanism => format!("Harness can't hand MCP servers to {who}"),
-        Reason::NotYet => format!("Harness doesn't hand {who} MCP servers yet"),
+        Reason::NoMechanism => format!("CodeGraff can't hand MCP servers to {who}"),
+        Reason::NotYet => format!("CodeGraff doesn't hand {who} MCP servers yet"),
         Reason::Off => "it's switched off".to_string(),
-        Reason::ProjectScope => "it's saved in a project, and Harness gives agents other than \
+        Reason::ProjectScope => "it's saved in a project, and CodeGraff gives agents other than \
              graff only your user-level servers"
             .to_string(),
         Reason::Imported => "graff brought it in from another agent's settings".to_string(),
         Reason::Session => "graff added it for one session only".to_string(),
-        Reason::UnknownSource => "Harness can't tell where it's saved".to_string(),
-        Reason::ReservedName => format!("Harness already gives agents a server called {server}"),
+        Reason::UnknownSource => "CodeGraff can't tell where it's saved".to_string(),
+        Reason::ReservedName => format!("CodeGraff already gives agents a server called {server}"),
         Reason::SignIn => match support(agent).login {
             Some(login) => format!(
                 "it needs a sign-in, which {who} keeps itself; add it to {who} and sign in \
@@ -288,7 +288,7 @@ pub fn clause(agent: HarnessId, server: &str, reason: Reason) -> String {
         Reason::AgentHasOwn => {
             format!("{who} has its own server called {server} and uses that one")
         }
-        Reason::Unreadable => "Harness can't read how it's set up, so it can't hand it on".into(),
+        Reason::Unreadable => "CodeGraff can't read how it's set up, so it can't hand it on".into(),
     }
 }
 
@@ -309,7 +309,7 @@ pub fn join_words<S: AsRef<str>>(items: &[S]) -> String {
 }
 
 const REACH_TAIL: &str =
-    "reach you from the next message in this chat, when Harness starts you again.";
+    "reach you from the next message in this chat, when CodeGraff starts you again.";
 
 /// What the tool tells `agent` after the person added `servers` (each
 /// with what that agent gets of it): the words that replace "from your

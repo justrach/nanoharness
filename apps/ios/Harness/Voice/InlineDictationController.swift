@@ -120,7 +120,7 @@ final class InlineDictationController {
     private(set) var phase: InlineDictationRules.Phase = .idle
     private(set) var audioLevels: [Double] = Array(repeating: 0, count: InlineDictationRules.waveformBarCount)
     private(set) var audioLevel: Double = 0
-    private(set) var provider: TranscriptionProvider = .appleSpeech
+    private(set) var provider: TranscriptionProvider = .localCohere
     private(set) var activeHostName: String?
     private(set) var activeBackendSummary: String?
     private(set) var notice: String?
@@ -191,7 +191,9 @@ final class InlineDictationController {
     @ObservationIgnored private var noticeDismissTask: Task<Void, Never>?
     @ObservationIgnored private var idleUnloadTask: Task<Void, Never>?
     @ObservationIgnored private var downloadPollTask: Task<Void, Never>?
-    @ObservationIgnored private var audioSessionActive = false
+    @ObservationIgnored private var activeAudioSessionToken: UInt64?
+    @ObservationIgnored private var awaitingMicPermissionDepth = 0
+    private var awaitingMicPermission: Bool { awaitingMicPermissionDepth > 0 }
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private var speechRecognizer = SFSpeechRecognizer()
@@ -226,7 +228,7 @@ final class InlineDictationController {
         self.stopPcmCaptureOverride = stopPcmCapture
         self.startAppleSpeechOverride = startAppleSpeech
         self.sleepOverride = sleep
-        self.provider = VoiceTranscriptionRules.resolveProvider(storedRaw: loadProviderRaw?() ?? UserDefaults.standard.string(forKey: TranscriptionProvider.storageKey))
+        self.provider = VoiceTranscriptionRules.resolveProvider(storedRaw: Self.providerRaw(using: loadProviderRaw))
     }
 
     func configureHost(
@@ -259,6 +261,7 @@ final class InlineDictationController {
         hasSnapshot = true
         pendingMode = .hold
         pendingCancelOnStart = false
+        awaitingMicPermissionDepth = 0
         slidingToCancel = false
         notice = nil
         livePreviewRange = nil
@@ -300,8 +303,12 @@ final class InlineDictationController {
 
     func finishRecording(autoSend: Bool = false) {
         if case .starting = phase {
-            pendingCancelOnStart = true
-            cancel()
+            if awaitingMicPermission {
+                promoteToTapMode()
+            } else {
+                pendingCancelOnStart = true
+                cancel()
+            }
             return
         }
         guard case .recording(_, _, let partialText) = phase else { return }
@@ -714,7 +721,7 @@ final class InlineDictationController {
             } else if !status.platformSupported {
                 phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it).")
             } else {
-                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update Harness on \(hostName).")
+                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update CodeGraff on \(hostName).")
             }
         case .needsDownload:
             if let failure = status.failure, !failure.isEmpty {
@@ -832,24 +839,23 @@ final class InlineDictationController {
         }
 
         do {
+            activeAudioSessionToken = try VoiceAudioSessionCoordinator.shared.activate(mode: .spokenAudio)
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let inputFormat = inputNode.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
                 isCapturingPcm = false
+                deactivateAudioSessionIfNeeded()
                 hasSnapshot = false
                 phase = .error("No microphone input is available on this device.")
                 return
             }
             guard let converterBox = InlinePcmConverter(from: inputFormat) else {
+                deactivateAudioSessionIfNeeded()
                 hasSnapshot = false
                 phase = .error("Could not configure 16 kHz microphone converter.")
                 return
             }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            audioSessionActive = true
 
             isCapturingPcm = true
             inputNode.removeTap(onBus: 0)
@@ -905,18 +911,16 @@ final class InlineDictationController {
         }
 
         do {
+            activeAudioSessionToken = try VoiceAudioSessionCoordinator.shared.activate(mode: .spokenAudio)
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
+                deactivateAudioSessionIfNeeded()
                 hasSnapshot = false
                 phase = .error("No microphone input is available on this device.")
                 return
             }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            audioSessionActive = true
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -1196,11 +1200,9 @@ final class InlineDictationController {
     }
 
     private func deactivateAudioSessionIfNeeded() {
-        guard audioSessionActive else { return }
-        audioSessionActive = false
-        DispatchQueue.global(qos: .utility).async {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        guard let token = activeAudioSessionToken else { return }
+        activeAudioSessionToken = nil
+        VoiceAudioSessionCoordinator.shared.deactivateAsync(token: token)
     }
 
     private func restoreSnapshot() {
@@ -1233,7 +1235,14 @@ final class InlineDictationController {
     }
 
     private func resolvedProviderRaw() -> String? {
-        loadProviderRaw?() ?? UserDefaults.standard.string(forKey: TranscriptionProvider.storageKey)
+        Self.providerRaw(using: loadProviderRaw)
+    }
+
+    private static func providerRaw(using loadProviderRaw: (() -> String?)?) -> String? {
+        if let loadProviderRaw {
+            return loadProviderRaw()
+        }
+        return UserDefaults.standard.string(forKey: TranscriptionProvider.storageKey)
     }
 
     private func saveProvider(_ value: TranscriptionProvider) {
@@ -1266,6 +1275,8 @@ final class InlineDictationController {
     }
 
     private func requestMicPermissionOnly() async -> Bool {
+        awaitingMicPermissionDepth += 1
+        defer { awaitingMicPermissionDepth -= 1 }
         if let requestMicPermissionOverride {
             return await requestMicPermissionOverride()
         }
@@ -1273,6 +1284,8 @@ final class InlineDictationController {
     }
 
     private func requestAppleSpeechPermissions() async -> Bool {
+        awaitingMicPermissionDepth += 1
+        defer { awaitingMicPermissionDepth -= 1 }
         let speechStatus = await withCheckedContinuation { (cont: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
             SFSpeechRecognizer.requestAuthorization { status in
                 cont.resume(returning: status)

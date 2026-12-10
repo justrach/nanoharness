@@ -40,7 +40,7 @@ pub const Action = enum {
     choose_folder,
 
     pub fn label(x: Action) []const u8 {
-        return x.labelFor(.parakeet);
+        return x.labelFor(.cohere);
     }
 
     pub fn labelFor(x: Action, p: local.Provider) []const u8 {
@@ -61,7 +61,7 @@ pub const Action = enum {
 
     /// Where it leads, before it is pressed.
     pub fn tip(x: Action) []const u8 {
-        return x.tipFor(.parakeet);
+        return x.tipFor(.cohere);
     }
 
     pub fn tipFor(x: Action, p: local.Provider) []const u8 {
@@ -80,11 +80,11 @@ pub const Action = enum {
 };
 
 pub const Input = struct {
-    provider: local.Provider = .parakeet,
+    provider: local.Provider = .cohere,
     installed: bool = false,
     phase: dl.Phase = .idle,
     part_bytes: u64 = 0,
-    total_bytes: u64 = models.parakeet.bytes,
+    total_bytes: u64 = models.cohere.bytes,
     /// A refused start's words ("" for none).
     refusal: []const u8 = "",
     /// A failed conversion's error name.
@@ -92,7 +92,7 @@ pub const Input = struct {
 };
 
 pub const Card = struct {
-    provider: local.Provider = .parakeet,
+    provider: local.Provider = .cohere,
     pill: ?[]const u8 = null,
     note: []const u8 = "",
     failure: ?[]const u8 = null,

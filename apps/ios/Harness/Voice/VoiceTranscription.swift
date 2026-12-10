@@ -125,16 +125,47 @@ enum VoiceTranscriptionRules {
 
     static let cohereModelId = "cohere-transcribe-2.0-nano"
     static let cohereModelTitle = "Cohere Transcribe 2.0 Nano (14 languages)"
+    static let cohereModelFileName = "model.safetensors"
+    static let cohereWeightsSha256 = "32f9d8a6f586f5972cc31357ef2125c3f9e48d97b935bd5c834154883da48c62"
     static let cohereModelBytes: UInt64 = 472_493_568
+    static let cohereConvertedBytes: UInt64 = 472_661_154
+    static let cohereEngineTag = "nanoattention-cohere-1"
 
     static let cohere2BModelId = "cohere-transcribe-2.0"
     static let cohere2BModelTitle = "Cohere Transcribe 2.0 (2B, 14 languages)"
+    static let cohere2BModelFileName = "model.safetensors"
+    static let cohere2BWeightsSha256 = "a63681352815930f00908af476b94e99c1813e0f9067be6f131626bc30c364f9"
     static let cohere2BModelBytes: UInt64 = 2_398_041_920
+    static let cohere2BConvertedBytes: UInt64 = 2_398_209_519
+    static let cohere2BEngineTag = "nanoattention-cohere-2"
+
+    static func formatBytes(_ bytes: UInt64) -> String {
+        if bytes >= 1_000_000_000 {
+            let gb = Double(bytes) / 1_000_000_000.0
+            return String(format: "%.1f GB", gb)
+        }
+        let mb = max(1, Int((bytes + 500_000) / 1_000_000))
+        return "\(mb) MB"
+    }
+
+    static func formatProgress(partBytes: UInt64, totalBytes: UInt64) -> String {
+        let total = max(totalBytes, 1)
+        if total >= 1_000_000_000 {
+            let partGb = Double(partBytes) / 1_000_000_000.0
+            let totalGb = Double(total) / 1_000_000_000.0
+            return String(format: "%.2f of %.1f GB", partGb, totalGb)
+        }
+        let partMb = partBytes / 1_000_000
+        let totalMb = max(1, Int((total + 500_000) / 1_000_000))
+        return "\(partMb) of \(totalMb) MB"
+    }
 
     static func resolveProvider(storedRaw: String?) -> TranscriptionProvider {
         switch storedRaw {
         case TranscriptionProvider.appleSpeech.rawValue:
             return .appleSpeech
+        case TranscriptionProvider.desktopParakeet.rawValue:
+            return .desktopParakeet
         case TranscriptionProvider.desktopCohere.rawValue:
             return .desktopCohere
         case TranscriptionProvider.desktopCohere2B.rawValue:
@@ -144,7 +175,7 @@ enum VoiceTranscriptionRules {
         case TranscriptionProvider.localCohere2B.rawValue:
             return .localCohere2B
         default:
-            return .desktopParakeet
+            return .localCohere
         }
     }
 
@@ -202,7 +233,7 @@ enum VoiceTranscriptionRules {
                 return "\(deviceName) didn't respond in time. Try again or switch to Apple Speech."
             case .rpc(let message):
                 if message.localizedCaseInsensitiveContains("unknown method") {
-                    return "Update Harness on \(deviceName) to use \(name) transcription, or switch to Apple Speech."
+                    return "Update CodeGraff on \(deviceName) to use \(name) transcription, or switch to Apple Speech."
                 }
                 return message
             }

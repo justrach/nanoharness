@@ -244,8 +244,8 @@ pub const ModelState = enum { unloaded, loading, ready, failed };
 pub const Local = struct {
     /// `{data_dir}/models/dictation`, once known (owned).
     root: ?[]u8 = null,
-    provider: local.Provider = .parakeet,
-    model: models.Model = models.parakeet,
+    provider: local.Provider = .cohere,
+    model: models.Model = models.cohere,
     /// The model's folder is whole and verified (as of the last look).
     installed: bool = false,
     /// The download's phase and size, as the main thread last saw them.
@@ -340,7 +340,7 @@ const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
 pub const setup_text = "Parakeet speech model isn't downloaded yet (731 MB). Download it to dictate on this Mac.";
 pub const cohere_setup_text = "Cohere Transcribe speech model isn't downloaded yet (472 MB). Download it to dictate on this Mac.";
 pub const cohere_2b_setup_text = "Cohere Transcribe 2.0 (2B) speech model isn't downloaded yet (2.4 GB). Download it to dictate on this Mac.";
-const microphone_text = "The microphone could not be opened. Check that Harness may use it in System Settings.";
+const microphone_text = "The microphone could not be opened. Check that CodeGraff may use it in System Settings.";
 const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long "Didn't catch anything." stays.
 const nothing_s: f64 = 3;
@@ -427,7 +427,7 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
 /// Starts downloading the active on-device model directly from the composer notice action.
 pub fn startDownloadFromComposer(a: *App) void {
     const l = &a.dictation.local;
-    const target: local.Provider = if (currentProvider(a).isLocal()) currentProvider(a) else .parakeet;
+    const target: local.Provider = if (currentProvider(a).isLocal()) currentProvider(a) else .cohere;
     a.settings.setDictationProvider(target.key());
     a.settings.set(.local_dictation, true);
     if (l.provider != target) {
@@ -787,7 +787,7 @@ fn startDownload(a: *App) void {
     l.refusal_len = 0;
     const env = @import("privacy.zig").Env.fromMap(a.env);
     if (@import("privacy.zig").modelDownloadsOff(env)) |why| return setCardFailure(a, why);
-    const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
+    const d = ensureDownload(a) orelse return setCardFailure(a, "CodeGraff couldn't find its data folder to keep the speech model in.");
     d.env = env;
     if (d.start()) |refusal| return refused(a, refusal);
     if (a.noticeAction() == .download_dictation) a.clearNotice();
@@ -851,7 +851,7 @@ pub fn removeModel(a: *App) void {
 pub fn importFolder(a: *App, folder: []const u8) void {
     const l = &a.dictation.local;
     l.refusal_len = 0;
-    const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
+    const d = ensureDownload(a) orelse return setCardFailure(a, "CodeGraff couldn't find its data folder to keep the speech model in.");
     if (d.importFrom(folder)) |refusal| return refused(a, refusal);
     l.enable_on_install = true;
     l.phase = .checking;

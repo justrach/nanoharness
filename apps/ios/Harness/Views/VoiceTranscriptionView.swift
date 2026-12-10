@@ -6,7 +6,7 @@ import SwiftUI
 
 struct VoiceTranscriptionView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(TranscriptionProvider.storageKey) private var providerRaw = TranscriptionProvider.desktopParakeet.rawValue
+    @AppStorage(TranscriptionProvider.storageKey) private var providerRaw = TranscriptionProvider.localCohere.rawValue
     @State private var selectedDeviceId: String?
     @State private var state: LoadState = .idle
     @State private var loadedDeviceId: String?
@@ -81,7 +81,7 @@ struct VoiceTranscriptionView: View {
                         ContentUnavailableView(
                             "No Mac computers yet",
                             systemImage: "desktopcomputer",
-                            description: Text("Open Harness on an Apple Silicon Mac and sign in to download an on-device speech model, or choose Cohere Transcribe (On-device) above.")
+                            description: Text("Open CodeGraff on an Apple Silicon Mac and sign in to download an on-device speech model, or choose Cohere Transcribe (On-device) above.")
                         )
                     }
                     .harnessListRow()
@@ -125,7 +125,7 @@ struct VoiceTranscriptionView: View {
                 : OnDeviceCohereManager.shared.dictationStatus(modelId: modelId)
             let action = VoiceTranscriptionRules.hostAction(status: current)
             let totalBytes = current.totalBytes > 0 ? current.totalBytes : activeProvider.defaultBytes
-            let mb = max(totalBytes, 1) / 1_000_000
+            let sizeLabel = VoiceTranscriptionRules.formatBytes(totalBytes)
             let fallbackTitle = activeProvider == .localCohere2B
                 ? VoiceTranscriptionRules.cohere2BModelTitle
                 : VoiceTranscriptionRules.cohereModelTitle
@@ -181,7 +181,7 @@ struct VoiceTranscriptionView: View {
                 case .needsDownload:
                     Button(current.phase == "paused" && current.partBytes > 0
                         ? "Resume download"
-                        : "Download on this device (\(mb) MB)") {
+                        : "Download on this device (\(sizeLabel))") {
                         Task {
                             busy = true
                             defer { busy = false }
@@ -232,12 +232,12 @@ struct VoiceTranscriptionView: View {
         case .listen:
             return "Ready on this device"
         case .waitDownload:
-            return "Downloading… \(status.partBytes / 1_000_000) of \(totalBytes / 1_000_000) MB"
+            return "Downloading… \(VoiceTranscriptionRules.formatProgress(partBytes: status.partBytes, totalBytes: totalBytes))"
         case .needsDownload:
             if status.phase == "paused" && status.partBytes > 0 {
-                return "Paused at \(status.partBytes / 1_000_000) of \(totalBytes / 1_000_000) MB"
+                return "Paused at \(VoiceTranscriptionRules.formatProgress(partBytes: status.partBytes, totalBytes: totalBytes))"
             }
-            return "Not downloaded (\(totalBytes / 1_000_000) MB)"
+            return "Not downloaded (\(VoiceTranscriptionRules.formatBytes(totalBytes)))"
         }
     }
 
@@ -291,7 +291,7 @@ struct VoiceTranscriptionView: View {
             let action = VoiceTranscriptionRules.hostAction(status: status)
             let fallbackBytes = activeProvider.defaultBytes > 0 ? activeProvider.defaultBytes : VoiceTranscriptionRules.modelBytes
             let totalBytes = status.totalBytes > 0 ? status.totalBytes : fallbackBytes
-            let mb = max(totalBytes, 1) / 1_000_000
+            let sizeLabel = VoiceTranscriptionRules.formatBytes(totalBytes)
             let fallbackTitle: String = switch activeProvider {
             case .desktopCohere: VoiceTranscriptionRules.cohereModelTitle
             case .desktopCohere2B: VoiceTranscriptionRules.cohere2BModelTitle
@@ -336,7 +336,7 @@ struct VoiceTranscriptionView: View {
                 case .needsDownload:
                     Button(status.phase == "paused" && status.partBytes > 0
                         ? "Resume download"
-                        : "Download on \(hostName) (\(mb) MB)") {
+                        : "Download on \(hostName) (\(sizeLabel))") {
                         Task {
                             await runAction { try await model.downloadDictationModel(deviceId: $0, modelId: activeModelId) }
                             await reloadAndPollIfDownloading()
@@ -361,11 +361,11 @@ struct VoiceTranscriptionView: View {
             } footer: {
                 let footerText: String = switch activeProvider {
                 case .desktopCohere:
-                    "Cohere Transcribe 2.0 Nano (14 languages, Q8_0, Apache-2.0) runs locally in Harness on Apple Silicon Macs."
+                    "Cohere Transcribe 2.0 Nano (14 languages, Q8_0, Apache-2.0) runs locally in CodeGraff on Apple Silicon Macs."
                 case .desktopCohere2B:
-                    "Cohere Transcribe 2.0 (2B, 14 languages, Q8_0, Apache-2.0) runs locally in Harness on Apple Silicon Macs."
+                    "Cohere Transcribe 2.0 (2B, 14 languages, Q8_0, Apache-2.0) runs locally in CodeGraff on Apple Silicon Macs."
                 default:
-                    "Parakeet Unified English 0.6B (NVIDIA Open Model License) runs locally in Harness on Apple Silicon Macs."
+                    "Parakeet Unified English 0.6B (NVIDIA Open Model License) runs locally in CodeGraff on Apple Silicon Macs."
                 }
                 Text(footerText)
             }
@@ -381,19 +381,19 @@ struct VoiceTranscriptionView: View {
             if !status.platformSupported {
                 return "\(hostName) is not an Apple Silicon Mac."
             }
-            return "Update Harness on \(hostName) to enable the speech worker."
+            return "Update CodeGraff on \(hostName) to enable the speech worker."
         case .listen:
             return "Ready on \(hostName)"
         case .waitDownload:
             if status.phase == "converting" || status.phase == "installing" {
                 return "Preparing model on \(hostName)…"
             }
-            return "Downloading… \(status.partBytes / 1_000_000) of \(total / 1_000_000) MB"
+            return "Downloading… \(VoiceTranscriptionRules.formatProgress(partBytes: status.partBytes, totalBytes: total))"
         case .needsDownload:
             if status.phase == "paused" && status.partBytes > 0 {
-                return "Paused at \(status.partBytes / 1_000_000) of \(total / 1_000_000) MB"
+                return "Paused at \(VoiceTranscriptionRules.formatProgress(partBytes: status.partBytes, totalBytes: total))"
             }
-            return "Not downloaded (\(total / 1_000_000) MB)"
+            return "Not downloaded (\(VoiceTranscriptionRules.formatBytes(total)))"
         }
     }
 

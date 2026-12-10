@@ -33,8 +33,8 @@
   "reason_too_long": "The reason is limited to 280 characters."
  },
  "answerRefusals": {
-  "agent": "this prompt requires human approval in the Harness UI",
-  "remote": "An MCP server can only be added from Harness on the computer the agent runs on. Answer it there.",
+  "agent": "this prompt requires human approval in the CodeGraff UI",
+  "remote": "An MCP server can only be added from CodeGraff on the computer the agent runs on. Answer it there.",
   "closed": "This proposal is no longer open, so nothing was added.",
   "agentDismiss": "not permitted on MCP token"
  },
@@ -254,11 +254,11 @@
     "outcome": "refused",
     "problem": {
      "code": "shell_syntax",
-     "message": "The command line uses \u201c;\u201d, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+     "message": "The command line uses \u201c;\u201d, which needs a shell. CodeGraff starts the command directly: put the rest in a script and paste the script's path."
     }
    },
    "isError": true,
-   "toolText": "The command line uses \u201c;\u201d, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+   "toolText": "The command line uses \u201c;\u201d, which needs a shell. CodeGraff starts the command directly: put the rest in a script and paste the script's path."
   },
   {
    "name": "refused while another proposal is open",

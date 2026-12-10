@@ -56,9 +56,9 @@ pub mod words {
         "Pick a project first: a project-level server is saved in its .mcp.json.";
     pub const REASON_TOO_LONG: &str = "The reason is limited to 280 characters.";
     /// An answer from an agent (the existing human-only words).
-    pub const AGENT_ANSWER: &str = "this prompt requires human approval in the Harness UI";
+    pub const AGENT_ANSWER: &str = "this prompt requires human approval in the CodeGraff UI";
     /// An answer or a dismissal from another device.
-    pub const REMOTE_ANSWER: &str = "An MCP server can only be added from Harness on the computer the agent runs on. Answer it there.";
+    pub const REMOTE_ANSWER: &str = "An MCP server can only be added from CodeGraff on the computer the agent runs on. Answer it there.";
     /// An answer to a proposal that is no longer open.
     pub const CLOSED: &str = "This proposal is no longer open, so nothing was added.";
     /// The turn was stopped while the person was deciding.

@@ -28,7 +28,7 @@ pub fn userMessage(e: anyerror) []const u8 {
     return switch (e) {
         error.Unavailable => "Dictation needs the Codex CLI 0.159 or newer.",
         error.RuntimeUnavailable => "Codex's voice runtime would not start.",
-        error.DeviceUnavailable => "The microphone could not be opened. Check that Harness may use it in System Settings.",
+        error.DeviceUnavailable => "The microphone could not be opened. Check that CodeGraff may use it in System Settings.",
         else => "Codex's voice helper stopped responding.",
     };
 }
@@ -38,7 +38,7 @@ pub fn unavailableMessage(e: anyerror) []const u8 {
     return switch (e) {
         error.Unavailable => "Dictation uses Codex's voice: install the Codex CLI 0.159 or newer and sign in with `codex login`.",
         error.RuntimeUnavailable => "Codex's voice runtime would not start. Updating the Codex CLI may help.",
-        error.DeviceUnavailable => "The microphone could not be opened. Check that Harness may use it in System Settings.",
+        error.DeviceUnavailable => "The microphone could not be opened. Check that CodeGraff may use it in System Settings.",
         else => "Codex's voice helper stopped responding.",
     };
 }
@@ -1222,5 +1222,5 @@ test "a dictation: listening, levels, the person's words as they come, then thei
 
 test "a microphone that won't open says what to do" {
     const r = try runFake("refused");
-    try testing.expectEqualStrings("The microphone could not be opened. Check that Harness may use it in System Settings.", r.failure.?);
+    try testing.expectEqualStrings("The microphone could not be opened. Check that CodeGraff may use it in System Settings.", r.failure.?);
 }

@@ -219,10 +219,10 @@ struct VoiceSessionSheet: View {
     private var phaseActionControls: some View {
         switch manager.phase {
         case .needsDownload(let hostId, let hostName, let totalBytes):
-            let mb = max(totalBytes, 1) / 1_000_000
+            let sizeLabel = VoiceTranscriptionRules.formatBytes(totalBytes)
             let downloadLabel = hostId == SessionVoiceManager.localDeviceHostId
-                ? "Download on this device (\(mb) MB)"
-                : "Download on \(hostName) (\(mb) MB)"
+                ? "Download on this device (\(sizeLabel))"
+                : "Download on \(hostName) (\(sizeLabel))"
             VStack(spacing: 10) {
                 Button {
                     Task { await manager.downloadModelOnHost() }
@@ -252,7 +252,7 @@ struct VoiceSessionSheet: View {
             VStack(spacing: 10) {
                 ProgressView(value: Double(partBytes), total: Double(total))
                     .tint(orbTint)
-                Text("\(partBytes / 1_000_000) of \(total / 1_000_000) MB")
+                Text(VoiceTranscriptionRules.formatProgress(partBytes: partBytes, totalBytes: total))
                     .font(Theme.sans(12, weight: .medium))
                     .foregroundStyle(Theme.textMuted)
                     .monospacedDigit()

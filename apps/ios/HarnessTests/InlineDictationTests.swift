@@ -449,4 +449,135 @@ final class InlineDictationTests: XCTestCase {
 
         await manager.runtime.unload()
     }
+
+    func testFreshControllerDefaultsToOnDeviceCohereWithoutMacHost() async {
+        let engine = InlineMockOnDeviceEngine()
+        let controller = InlineDictationController(
+            transport: nil,
+            onDeviceEngine: engine,
+            devices: [],
+            deviceOnline: { _ in false },
+            loadProviderRaw: { nil },
+            requestMicPermission: { true },
+            startPcmCapture: {},
+            sleep: { _ in try? await Task.sleep(nanoseconds: 5_000_000) }
+        )
+        XCTAssertEqual(controller.provider, .localCohere)
+        controller.beginHoldOrTap(currentDraft: "", cursorUTF16: 0)
+        await Self.waitUntil { controller.isRecording }
+        XCTAssertTrue(controller.isRecording)
+        controller.cancel()
+    }
+
+    func testReleasingWhileAwaitingMicPermissionPromotesToTapInsteadOfCancelling() async {
+        let engine = InlineMockOnDeviceEngine()
+        var permCont: CheckedContinuation<Bool, Never>?
+        let controller = InlineDictationController(
+            onDeviceEngine: engine,
+            loadProviderRaw: { TranscriptionProvider.localCohere.rawValue },
+            requestMicPermission: {
+                await withCheckedContinuation { cont in
+                    permCont = cont
+                }
+            },
+            startPcmCapture: {},
+            sleep: { _ in try? await Task.sleep(nanoseconds: 5_000_000) }
+        )
+
+        controller.beginHoldOrTap(currentDraft: "", cursorUTF16: 0)
+        await Self.waitUntil { permCont != nil }
+        XCTAssertEqual(controller.phase, .starting)
+
+        // Simulates lifting finger (>= 0.28s) while OS microphone permission dialog is open.
+        controller.finishRecording(autoSend: false)
+        XCTAssertEqual(controller.phase, .starting, "must not cancel take while permission sheet is open")
+
+        permCont?.resume(returning: true)
+        await Self.waitUntil {
+            if case .recording(.tap, _, _) = controller.phase { return true }
+            return false
+        }
+        controller.cancel()
+    }
+
+    func testMissingDesktopWorkerSaysUpdateCodeGraff() async {
+        let transport = InlineMockDesktopTransport()
+        let unsupportedTransport = InlineUnsupportedDesktopTransport()
+        _ = transport
+        let controller = InlineDictationController(
+            transport: unsupportedTransport,
+            chatHostId: "mac-1",
+            devices: [DeviceRow(id: "mac-1", name: "Studio Mac", platform: "macos")],
+            deviceOnline: { $0 == "mac-1" },
+            loadProviderRaw: { TranscriptionProvider.desktopCohere.rawValue },
+            requestMicPermission: { true },
+            sleep: { _ in }
+        )
+        controller.beginHoldOrTap(currentDraft: "", cursorUTF16: 0)
+        await Self.waitUntil {
+            if case .error = controller.phase { return true }
+            return false
+        }
+        if case .error(let msg) = controller.phase {
+            XCTAssertTrue(msg.contains("Update CodeGraff on Studio Mac"), msg)
+        } else {
+            XCTFail("expected error phase")
+        }
+    }
+
+    func testVoiceAudioSessionCoordinatorGuardsStaleDeactivation() throws {
+        var events: [String] = []
+        let coordinator = VoiceAudioSessionCoordinator(
+            activateHandler: { mode in
+                events.append("activate:\(mode.rawValue)")
+            },
+            deactivateHandler: {
+                events.append("deactivate")
+            }
+        )
+
+        let token1 = try coordinator.activate(mode: .spokenAudio)
+        let token2 = try coordinator.activate(mode: .voiceChat)
+
+        // Stale token1 deactivation must be ignored because token2 is now active.
+        coordinator.deactivateAsync(token: token1)
+        coordinator.waitForPendingWorkForTesting()
+        XCTAssertEqual(events, ["activate:AVAudioSessionModeSpokenAudio", "activate:AVAudioSessionModeVoiceChat"])
+
+        // Current token2 deactivation must execute.
+        coordinator.deactivateAsync(token: token2)
+        coordinator.waitForPendingWorkForTesting()
+        XCTAssertEqual(events.last, "deactivate")
+    }
+}
+
+@MainActor
+private final class InlineUnsupportedDesktopTransport: DesktopDictationTransport {
+    func dictationStatus(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
+        HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: false,
+            modelId: modelId ?? VoiceTranscriptionRules.cohereModelId,
+            title: VoiceTranscriptionRules.cohereModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: VoiceTranscriptionRules.cohereModelBytes,
+            convertedBytes: VoiceTranscriptionRules.cohereConvertedBytes,
+            failure: nil
+        )
+    }
+    func downloadDictationModel(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
+        try await dictationStatus(deviceId: deviceId, modelId: modelId)
+    }
+    func cancelDictationDownload(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
+        try await dictationStatus(deviceId: deviceId, modelId: modelId)
+    }
+    func removeDictationModel(deviceId: String, modelId: String?) async throws -> HostDictationStatus {
+        try await dictationStatus(deviceId: deviceId, modelId: modelId)
+    }
+    func stageAudioChunk(deviceId: String, takeId: String, seq: Int, audioBase64: String) async throws {}
+    func transcribeAudio(deviceId: String, takeId: String?, audioBase64: String?, format: String, sampleRate: Int, modelId: String?) async throws -> TranscribeAudioReply {
+        TranscribeAudioReply(text: "", verdict: "silent")
+    }
 }

@@ -77,7 +77,7 @@ pub fn resolveProvider(apple_silicon: bool, saved: ?[]const u8, legacy_local_dic
     if (Provider.fromKey(saved)) |p| {
         return p;
     }
-    return .parakeet;
+    return .cohere;
 }
 
 /// Where a mic press goes.
