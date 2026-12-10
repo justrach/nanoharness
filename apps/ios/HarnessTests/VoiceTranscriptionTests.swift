@@ -1161,6 +1161,8 @@ final class VoiceTranscriptionTests: XCTestCase {
     func testOnDeviceCohereRuntimeLinksVersion() {
         XCTAssertEqual(OnDeviceCohereRuntime.libraryVersion, "0.3.79")
         let cap = OnDeviceMetalCapability.current()
+        let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
+        print("METAL_CAPABILITY device=\(cap.deviceName) workingSetMiB=\(wssMiB) metal4=\(cap.supportsMetal4) apple10=\(cap.supportsApple10) summary=\(cap.summaryLabel)")
         XCTAssertFalse(cap.deviceName.isEmpty)
         XCTAssertFalse(cap.summaryLabel.isEmpty)
     }
@@ -1287,5 +1289,48 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(manager.provider, .localCohere2B)
         XCTAssertNil(manager.activeBackendSummary)
         XCTAssertEqual(engine.statusModelIds.last, VoiceTranscriptionRules.cohere2BModelId)
+    }
+
+    func testOnDeviceCohereLiveMetal4SmokeIfTriggered() async throws {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            throw XCTSkip("Documents directory unavailable")
+        }
+        let triggerURL = docs.appendingPathComponent("harness_live_cohere_test.pcm16")
+        guard fm.fileExists(atPath: triggerURL.path) else {
+            throw XCTSkip("Live device clip not staged")
+        }
+        defer { try? fm.removeItem(at: triggerURL) }
+
+        let pcmData = try Data(contentsOf: triggerURL)
+        XCTAssertGreaterThanOrEqual(pcmData.count, VoiceCaptureRules.minTakeSamples * 2)
+
+        let manager = OnDeviceCohereManager.shared
+        let modelId = VoiceTranscriptionRules.cohereModelId
+        var status = manager.dictationStatus(modelId: modelId)
+        XCTAssertTrue(status.platformSupported, "Metal GPU must be supported")
+
+        if !status.installed {
+            status = try await manager.downloadDictationModel(modelId: modelId)
+            let deadline = Date().addingTimeInterval(180)
+            while !status.installed && status.failure == nil && Date() < deadline {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                status = manager.dictationStatus(modelId: modelId)
+            }
+        }
+        XCTAssertNil(status.failure)
+        XCTAssertTrue(status.installed, "Cohere Nano must finish installing before live transcribe")
+
+        let cold = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+        let warm = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+        let cap = OnDeviceMetalCapability.current()
+        let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
+        print("LIVE_COHERE_METAL4 device=\(warm.deviceName) backend=\(warm.backendName) workingSetMiB=\(wssMiB) coldMs=\(cold.elapsedMs) warmMs=\(warm.elapsedMs) coldText=\"\(cold.text)\" warmText=\"\(warm.text)\"")
+
+        XCTAssertEqual(cold.verdict, "speech")
+        XCTAssertEqual(warm.verdict, "speech")
+        XCTAssertFalse(cold.text.isEmpty)
+        XCTAssertFalse(warm.text.isEmpty)
+        XCTAssertFalse(warm.backendName.isEmpty)
     }
 }
