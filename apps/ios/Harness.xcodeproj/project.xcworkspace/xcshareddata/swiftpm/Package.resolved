@@ -1,5 +1,5 @@
 {
-  "originHash" : "380352fac03a7214383e6d1d9e08892ba627e39d90edf146409a5ecc5842bfe8",
+  "originHash" : "a68e345d517ecdafe5f810ba2d362a496606ff5091a8872e9be2850678d970a9",
   "pins" : [
     {
       "identity" : "loro-swift",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "625f3e696fca4be3ae77de8b3404fa6753554f21",
         "version" : "1.13.3"
+      }
+    },
+    {
+      "identity" : "nanoattention",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/justrach/nanoattention.git",
+      "state" : {
+        "revision" : "25b1bd662c3316724efb33e85d6aa198143f39ed",
+        "version" : "0.3.83"
       }
     },
     {

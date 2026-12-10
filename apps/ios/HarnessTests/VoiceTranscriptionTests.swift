@@ -1159,7 +1159,7 @@ final class VoiceTranscriptionTests: XCTestCase {
     }
 
     func testOnDeviceCohereRuntimeLinksVersion() {
-        XCTAssertEqual(OnDeviceCohereRuntime.libraryVersion, "0.3.81")
+        XCTAssertEqual(OnDeviceCohereRuntime.libraryVersion, "0.3.82")
         let cap = OnDeviceMetalCapability.current()
         let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
         let availMiB = cap.availableMemoryBytes / (1024 * 1024)
