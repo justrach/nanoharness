@@ -63,6 +63,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 install -m 755 "$ENGINE_BINARY" "$APP/Contents/MacOS/harness-engine"
 install -m 755 "$ROOT/apps/nano/zig-out/bin/harness" "$APP/Contents/MacOS/harness"
 install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-nano" "$APP/Contents/MacOS/harness-nano"
+if [[ -f "$ROOT/apps/nano/zig-out/bin/harness-translate" ]]; then
+  install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-translate" "$APP/Contents/MacOS/harness-translate"
+fi
 install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-github-runners" "$APP/Contents/Resources/bin/harness-github-runners"
 sed "s/__VERSION__/$VERSION/" "$ROOT/dist/macos/Info.plist" >"$APP/Contents/Info.plist"
 # ADR 0008: Verify both binaries inside the bundle carry the exact Cargo.toml
@@ -179,6 +182,9 @@ sys.exit(0 if parse(sys.argv[1]) <= parse(sys.argv[2]) else 1)
 check_macho_minos "$APP/Contents/MacOS/harness" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/MacOS/harness-nano" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/MacOS/harness-engine" "$MIN_MACOS"
+if [[ -f "$APP/Contents/MacOS/harness-translate" ]]; then
+  check_macho_minos "$APP/Contents/MacOS/harness-translate" "$MIN_MACOS"
+fi
 check_macho_minos "$APP/Contents/Resources/bin/harness-github-runners" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/Resources/bin/graff" "15.0"
 check_macho_minos "$APP/Contents/Resources/bin/codedb" "15.0"
@@ -252,6 +258,10 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/harness-engine"
   codesign --force --options runtime --timestamp \
     --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/harness"
+  if [[ -f "$APP/Contents/MacOS/harness-translate" ]]; then
+    codesign --force --options runtime --timestamp \
+      --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/harness-translate"
+  fi
   codesign --force --options runtime --timestamp \
     --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP"
 else

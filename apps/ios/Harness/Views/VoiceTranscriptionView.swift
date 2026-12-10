@@ -12,6 +12,10 @@ struct VoiceTranscriptionView: View {
     @State private var loadedDeviceId: String?
     @State private var onDeviceStatus: HostDictationStatus?
     @State private var busy = false
+    @State private var keyboardMonitor = KeyboardSetupMonitor.shared
+    @State private var keyboardCoordinator = KeyboardDictationCoordinator.shared
+    @State private var showKeyboardSetup = false
+    @State private var keepWarm = KeyboardBridge.shared.settings.keepWarmSession
 
     enum LoadState: Equatable {
         case idle
@@ -75,6 +79,9 @@ struct VoiceTranscriptionView: View {
                 onDeviceStatusSection
             }
 
+            keyboardSection
+            TranslateDictationSection()
+
             if macHosts.isEmpty {
                 if !selectedProvider.isOnDeviceLocal {
                     Section {
@@ -112,8 +119,70 @@ struct VoiceTranscriptionView: View {
         }
         .task(id: "local:\(selectedProvider.rawValue)") { await pollOnDeviceIfDownloading() }
         .task(id: "\(deviceId ?? ""):\(managedModelId)") { await reloadAndPollIfDownloading() }
+        .onAppear { keyboardMonitor.refresh() }
+        .sheet(isPresented: $showKeyboardSetup) {
+            KeyboardSetupSheet()
+        }
         .navigationTitle("Transcription")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var keyboardSection: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("CodeGraff QWERTY + Voice Keyboard")
+                        .font(Theme.sans(15, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Text(keyboardStatusLine)
+                        .font(Theme.sans(13))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                Spacer()
+                Button("Set up") {
+                    showKeyboardSetup = true
+                }
+                .accessibilityIdentifier("keyboard-setup-button")
+            }
+            .padding(.vertical, 2)
+
+            Toggle("Keep background session warm (Cohere)", isOn: Binding(
+                get: { keepWarm },
+                set: { next in
+                    keepWarm = next
+                    KeyboardBridge.shared.updateSettings { $0.keepWarmSession = next }
+                    if next {
+                        Task {
+                            await keyboardCoordinator.activateWarmSession()
+                            keyboardMonitor.refresh()
+                        }
+                    } else {
+                        keyboardCoordinator.deactivateWarmSession()
+                        keyboardMonitor.refresh()
+                    }
+                }
+            ))
+            .accessibilityIdentifier("keyboard-warm-session-toggle")
+        } header: {
+            Text("System Keyboard")
+        } footer: {
+            Text("Use the CodeGraff keyboard in any iOS app for full QWERTY typing plus one-tap Hex-style voice dictation and on-device translation.")
+        }
+        .harnessListRow()
+    }
+
+    private var keyboardStatusLine: String {
+        if !keyboardMonitor.isKeyboardEnabled {
+            return "Not enabled in iOS Settings yet"
+        }
+        if !keyboardMonitor.hasObservedFullAccess {
+            return "Enabled · Enable Allow Full Access for voice"
+        }
+        if keyboardMonitor.isWarmSessionActive {
+            return "Ready · Warm Cohere session active"
+        }
+        return "Ready · In-keyboard speech active"
     }
 
     @ViewBuilder

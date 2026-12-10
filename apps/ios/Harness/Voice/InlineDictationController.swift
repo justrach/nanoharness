@@ -323,15 +323,36 @@ final class InlineDictationController {
             deactivateAudioSessionIfNeeded()
             resetLevels()
 
-            let finalText = (latestApplePartial.isEmpty ? partialText : latestApplePartial)
+            let rawFinal = (latestApplePartial.isEmpty ? partialText : latestApplePartial)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !finalText.isEmpty else {
+            guard !rawFinal.isEmpty else {
                 restoreSnapshot()
                 showTransientNotice("Didn't catch anything.")
                 phase = .idle
                 return
             }
 
+            let shared = KeyboardBridge.shared.settings
+            if shared.translateEnabled {
+                phase = .transcribing(partialText: rawFinal)
+                Task { @MainActor [weak self] in
+                    guard let self, generation == gen else { return }
+                    let finalText = await applySharedFormattingAndTranslationIfEnabled(rawFinal)
+                    guard generation == gen else { return }
+                    let spliced = InlineDictationRules.splice(base: baseText, atUTF16: insertionUTF16, inserted: finalText)
+                    livePreviewRange = nil
+                    hasSnapshot = false
+                    phase = .idle
+                    onApplyDraft?(spliced.text, spliced.cursorUTF16, nil)
+                    playSuccessHaptic()
+                    if autoSend {
+                        onAutoSendAfterFinalize?()
+                    }
+                }
+                return
+            }
+
+            let finalText = applySharedFormattingSyncIfEnabled(rawFinal, settings: shared)
             let spliced = InlineDictationRules.splice(base: baseText, atUTF16: insertionUTF16, inserted: finalText)
             livePreviewRange = nil
             hasSnapshot = false
@@ -1098,8 +1119,8 @@ final class InlineDictationController {
                 finalTextRaw = reply.verdict == "silent" ? "" : reply.text
             }
 
-            let finalText = finalTextRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !finalText.isEmpty else {
+            let rawFinal = finalTextRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawFinal.isEmpty else {
                 if !partialFallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let spliced = InlineDictationRules.splice(base: baseText, atUTF16: insertionUTF16, inserted: partialFallback)
                     livePreviewRange = nil
@@ -1117,6 +1138,8 @@ final class InlineDictationController {
                 return
             }
 
+            let finalText = await applySharedFormattingAndTranslationIfEnabled(rawFinal)
+            guard generation == gen, case .transcribing = phase else { return }
             let spliced = InlineDictationRules.splice(base: baseText, atUTF16: insertionUTF16, inserted: finalText)
             livePreviewRange = nil
             hasSnapshot = false
@@ -1150,6 +1173,47 @@ final class InlineDictationController {
             guard !Task.isCancelled, !self.isActive, self.provider == .localCohere2B else { return }
             self.resolvedOnDeviceEngine().unloadModel()
         }
+    }
+
+    private func applySharedFormattingSyncIfEnabled(
+        _ raw: String,
+        settings: KeyboardDictationSettings
+    ) -> String {
+        guard !settings.replacements.isEmpty || settings.lowercase || settings.stripFinalPeriod else {
+            return raw
+        }
+        let formatted = DictationTextFormatter.formatForInsertion(
+            raw: raw,
+            settings: settings,
+            beforeCursor: nil,
+            appendSmartLeadingSpace: false
+        )
+        return formatted.isEmpty ? raw : formatted
+    }
+
+    private func applySharedFormattingAndTranslationIfEnabled(_ raw: String) async -> String {
+        let settings = KeyboardBridge.shared.settings
+        guard settings.translateEnabled || !settings.replacements.isEmpty || settings.lowercase || settings.stripFinalPeriod else {
+            return raw
+        }
+        let rules = DictationTextFormatter.parseReplacements(settings.replacements)
+        let tidied = DictationTextFormatter.tidy(raw)
+        var working = DictationTextFormatter.applyReplacements(tidied.isEmpty ? raw : tidied, rules: rules)
+        if settings.translateEnabled {
+            switch await DictationTranslation.translateIfInstalled(working, targetCode: settings.translateTargetCode) {
+            case .translated(let out):
+                working = out
+            case .unchanged, .packNotInstalled, .failed:
+                break
+            }
+        }
+        let out = DictationTextFormatter.formatForInsertion(
+            raw: working,
+            settings: settings,
+            beforeCursor: nil,
+            appendSmartLeadingSpace: false
+        )
+        return out.isEmpty ? raw : out
     }
 
     private func appendCapturedPcm(_ chunk: Data, level: Double, captureGen capGen: Int) {
