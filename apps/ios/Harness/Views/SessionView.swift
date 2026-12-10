@@ -666,6 +666,13 @@ struct SessionView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("run-status-row")
         }
+        // A refusal still matters after the run pill goes away or a question replaces the composer.
+        if let message = store.stopFailure {
+            ComposerErrorNotice(message: message)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 6)
+                .accessibilityIdentifier("stop-outcome-notice")
+        }
     }
 
     private func content(chat: Chat, store: SessionStore) -> some View {
