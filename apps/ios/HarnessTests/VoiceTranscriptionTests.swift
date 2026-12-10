@@ -1159,10 +1159,11 @@ final class VoiceTranscriptionTests: XCTestCase {
     }
 
     func testOnDeviceCohereRuntimeLinksVersion() {
-        XCTAssertEqual(OnDeviceCohereRuntime.libraryVersion, "0.3.79")
+        XCTAssertEqual(OnDeviceCohereRuntime.libraryVersion, "0.3.81")
         let cap = OnDeviceMetalCapability.current()
         let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
-        print("METAL_CAPABILITY device=\(cap.deviceName) workingSetMiB=\(wssMiB) metal4=\(cap.supportsMetal4) apple10=\(cap.supportsApple10) summary=\(cap.summaryLabel)")
+        let availMiB = cap.availableMemoryBytes / (1024 * 1024)
+        print("METAL_CAPABILITY device=\(cap.deviceName) workingSetMiB=\(wssMiB) availMemMiB=\(availMiB) metal4=\(cap.supportsMetal4) apple10=\(cap.supportsApple10) summary=\(cap.summaryLabel)")
         XCTAssertFalse(cap.deviceName.isEmpty)
         XCTAssertFalse(cap.summaryLabel.isEmpty)
     }
@@ -1325,12 +1326,38 @@ final class VoiceTranscriptionTests: XCTestCase {
         let warm = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
         let cap = OnDeviceMetalCapability.current()
         let wssMiB = cap.recommendedWorkingSetBytes / (1024 * 1024)
-        print("LIVE_COHERE_METAL4 device=\(warm.deviceName) backend=\(warm.backendName) workingSetMiB=\(wssMiB) coldMs=\(cold.elapsedMs) warmMs=\(warm.elapsedMs) coldText=\"\(cold.text)\" warmText=\"\(warm.text)\"")
+        let availMiB = cap.availableMemoryBytes / (1024 * 1024)
+        print("LIVE_COHERE_METAL4 device=\(warm.deviceName) backend=\(warm.backendName) workingSetMiB=\(wssMiB) availMemMiB=\(availMiB) coldMs=\(cold.elapsedMs) warmMs=\(warm.elapsedMs) coldText=\"\(cold.text)\" warmText=\"\(warm.text)\"")
 
         XCTAssertEqual(cold.verdict, "speech")
         XCTAssertEqual(warm.verdict, "speech")
         XCTAssertFalse(cold.text.isEmpty)
         XCTAssertFalse(warm.text.isEmpty)
         XCTAssertFalse(warm.backendName.isEmpty)
+
+        await manager.runtime.unload()
+
+        let b2Id = VoiceTranscriptionRules.cohere2BModelId
+        if manager.dictationStatus(modelId: b2Id).installed {
+            let capBefore2B = OnDeviceMetalCapability.current()
+            let availBefore2BMiB = capBefore2B.availableMemoryBytes / (1024 * 1024)
+            print("LIVE_COHERE_2B_PREFLIGHT availMemMiB=\(availBefore2BMiB)")
+            let cold2b = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: b2Id)
+            let warm2b = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: b2Id)
+            let availAfter2BMiB = OnDeviceMetalCapability.current().availableMemoryBytes / (1024 * 1024)
+            print("LIVE_COHERE_2B_METAL4 device=\(warm2b.deviceName) backend=\(warm2b.backendName) workingSetMiB=\(wssMiB) availMemAfterMiB=\(availAfter2BMiB) coldMs=\(cold2b.elapsedMs) warmMs=\(warm2b.elapsedMs) coldText=\"\(cold2b.text)\" warmText=\"\(warm2b.text)\"")
+            XCTAssertEqual(cold2b.verdict, "speech")
+            XCTAssertEqual(warm2b.verdict, "speech")
+            XCTAssertFalse(cold2b.text.isEmpty)
+            XCTAssertFalse(warm2b.text.isEmpty)
+            await manager.runtime.unload()
+
+            // Verify switching back from 2B to Nano and repeated unloads stay crash-free.
+            let reloadNano = try await manager.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+            XCTAssertEqual(reloadNano.verdict, "speech")
+            XCTAssertFalse(reloadNano.text.isEmpty)
+            await manager.runtime.unload()
+            await manager.runtime.unload()
+        }
     }
 }

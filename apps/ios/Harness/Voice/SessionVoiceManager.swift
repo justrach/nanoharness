@@ -679,6 +679,9 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
         audioLevel = 0
         phase = .idle
+        if provider == .localCohere2B {
+            resolvedOnDeviceEngine().unloadModel()
+        }
         SessionVoiceRegistry.shared.update(chatId: chatId, state: nil, detail: nil)
     }
 

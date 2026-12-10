@@ -4,11 +4,13 @@
 import CCohereASR
 import Foundation
 import Metal
+import os
 import UIKit
 
 struct OnDeviceMetalCapability: Equatable, Sendable {
     let deviceName: String
     let recommendedWorkingSetBytes: UInt64
+    let availableMemoryBytes: UInt64
     let supportsMetal4: Bool
     let supportsApple10: Bool
 
@@ -16,11 +18,20 @@ struct OnDeviceMetalCapability: Equatable, Sendable {
         MTLCreateSystemDefaultDevice() != nil
     }
 
+    static func processAvailableMemoryBytes() -> UInt64 {
+        #if !targetEnvironment(simulator)
+        return UInt64(os_proc_available_memory())
+        #else
+        return 0
+        #endif
+    }
+
     static func current() -> OnDeviceMetalCapability {
         guard let device = MTLCreateSystemDefaultDevice() else {
             return OnDeviceMetalCapability(
                 deviceName: "Unavailable",
                 recommendedWorkingSetBytes: 0,
+                availableMemoryBytes: 0,
                 supportsMetal4: false,
                 supportsApple10: false
             )
@@ -40,6 +51,7 @@ struct OnDeviceMetalCapability: Equatable, Sendable {
         return OnDeviceMetalCapability(
             deviceName: device.name,
             recommendedWorkingSetBytes: UInt64(device.recommendedMaxWorkingSetSize),
+            availableMemoryBytes: processAvailableMemoryBytes(),
             supportsMetal4: m4,
             supportsApple10: apple10
         )
@@ -89,6 +101,7 @@ final class OnDeviceCohereRuntime: @unchecked Sendable {
     private var activeDeviceName: String = ""
     private var activeBackendName: String = ""
     private var activeWorkingSetBytes: UInt64 = 0
+    private var lastUnloadTimeNs: UInt64 = 0
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -166,6 +179,7 @@ final class OnDeviceCohereRuntime: @unchecked Sendable {
         if let ptr = modelPtr {
             cohere_asr_close(ptr)
             modelPtr = nil
+            lastUnloadTimeNs = DispatchTime.now().uptimeNanoseconds
         }
         loadedModelId = nil
         activeDeviceName = ""
@@ -178,6 +192,33 @@ final class OnDeviceCohereRuntime: @unchecked Sendable {
             return ptr
         }
         closeLoadedModelOnQueue()
+
+        let weightsPath = checkpointDir.appendingPathComponent("model.safetensors").path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: weightsPath)
+        let weightsBytes = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        if weightsBytes > 0 {
+            let requiredBytes = weightsBytes + 300_000_000
+            var available = OnDeviceMetalCapability.processAvailableMemoryBytes()
+            let recentlyUnloaded = lastUnloadTimeNs > 0 &&
+                (DispatchTime.now().uptimeNanoseconds &- lastUnloadTimeNs) < 1_000_000_000
+            if recentlyUnloaded && available > 0 && available < requiredBytes {
+                for _ in 0..<20 {
+                    Thread.sleep(forTimeInterval: 0.025)
+                    available = OnDeviceMetalCapability.processAvailableMemoryBytes()
+                    if available >= requiredBytes {
+                        break
+                    }
+                }
+            }
+            if available > 0 && available < requiredBytes {
+                let needMiB = requiredBytes / (1024 * 1024)
+                let availMiB = available / (1024 * 1024)
+                throw OnDeviceCohereRuntimeError.openFailed(
+                    "Not enough free memory on this device to load this model (need ~\(needMiB) MiB free, \(availMiB) MiB available; try Cohere Transcribe Nano)."
+                )
+            }
+        }
+
         guard let opened = checkpointDir.path.withCString({ cohere_asr_open($0) }) else {
             let detail = String(cString: cohere_asr_last_error())
             throw OnDeviceCohereRuntimeError.openFailed(detail)
@@ -186,7 +227,7 @@ final class OnDeviceCohereRuntime: @unchecked Sendable {
         loadedModelId = modelId
         activeDeviceName = String(cString: cohere_asr_device_name(opened))
         activeBackendName = String(cString: cohere_asr_backend_name(opened))
-        activeWorkingSetBytes = cohere_asr_working_set_bytes(opened)
+        activeWorkingSetBytes = cohere_asr_available_memory_bytes(opened)
         return opened
     }
 

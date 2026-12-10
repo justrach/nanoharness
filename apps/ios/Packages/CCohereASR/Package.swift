@@ -10,8 +10,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "CohereASR",
-            url: "https://github.com/justrach/nanoattention/releases/download/v0.3.79/CohereASR.xcframework.zip",
-            checksum: "eb50a72453f51c2a76e6bf672f9c0adfc2b6611cb6c2c52adef103e5fcf88953"
+            url: "https://github.com/justrach/nanoattention/releases/download/v0.3.81/CohereASR.xcframework.zip",
+            checksum: "f7b74cf63b0c24f4a31a5b569d9c19be8661a3fa7cbb5690b9ac0158f6da7658"
         ),
         .target(
             name: "CCohereASR",
