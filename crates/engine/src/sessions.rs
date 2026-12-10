@@ -166,6 +166,7 @@ impl RuntimeConfig {
 
 struct RunHandle {
     run_id: String,
+    agent_terminal_token: Option<String>,
     steerable: bool,
     /// The harness delivers a steer's image attachments to the live run.
     steers_attachments: bool,
@@ -455,6 +456,7 @@ struct Inner {
     /// Scoped MCP IPC bearer passed only to Harness's own MCP server process,
     /// never to agent environments.
     ipc_mcp_token: OnceLock<String>,
+    agent_terminals_enabled: OnceLock<()>,
     /// The version this boot updated Harness to, when the last boot recorded
     /// an older one (`RunJournal::note_boot_version`). Names the update in
     /// the note on a run the restart cut short.
@@ -524,6 +526,7 @@ impl SessionsEngine {
                 turn_listener: OnceLock::new(),
                 browse_link: OnceLock::new(),
                 ipc_mcp_token: OnceLock::new(),
+                agent_terminals_enabled: OnceLock::new(),
                 boot_update: OnceLock::new(),
             }),
         }
@@ -533,6 +536,27 @@ impl SessionsEngine {
     /// child processes (`RunOrigin::ipc_token`).
     pub fn set_ipc_mcp_token(&self, token: String) {
         let _ = self.inner.ipc_mcp_token.set(token);
+    }
+
+    pub(crate) fn enable_agent_terminals(&self) {
+        let _ = self.inner.agent_terminals_enabled.set(());
+    }
+
+    pub(crate) fn agent_terminal_cwd(&self, chat: &str, token: &str) -> Option<String> {
+        use subtle::ConstantTimeEq;
+        let runs = lock(&self.inner.runs);
+        let run = runs.get(chat)?;
+        if run.interrupt_token.is_cancelled()
+            || !bool::from(
+                run.agent_terminal_token
+                    .as_ref()?
+                    .as_bytes()
+                    .ct_eq(token.as_bytes()),
+            )
+        {
+            return None;
+        }
+        Some(run.runtime_config.cwd.clone())
     }
 
     /// Wire the doc host (called once at engine assembly; the two services are mutually
@@ -1089,11 +1113,17 @@ impl SessionsEngine {
             Some(link) => link.mcp_server_for_run(&run_id).await.into_iter().collect(),
             None => Vec::new(),
         };
+        let agent_terminal_token = (self.inner.agent_terminals_enabled.get().is_some()
+            && harness_id == HarnessId::Graff
+            && request.sandbox == harness_proto::SandboxLevel::DangerFullAccess
+            && request.worktree.is_none())
+        .then(crate::new_ipc_token);
         let controls = RunControls {
             origin: Some(harness_adapters::RunOrigin {
                 chat_id: chat_id.to_string(),
                 submission_id: Some(user_id.clone()),
                 ipc_token: self.inner.ipc_mcp_token.get().cloned(),
+                agent_terminal_token: agent_terminal_token.clone(),
                 ..Default::default()
             }),
             request_input,
@@ -1108,6 +1138,7 @@ impl SessionsEngine {
             chat_id.to_string(),
             RunHandle {
                 run_id: run_id.clone(),
+                agent_terminal_token,
                 steerable: harness.supports_steering_for(&request),
                 steers_attachments: harness.steers_attachments(),
                 runtime_config: RuntimeConfig::from_request(harness_id, &request)

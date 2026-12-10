@@ -7,6 +7,7 @@ use crate::{RunOrigin, process};
 /// receives its own scoped token explicitly via `RunOrigin.ipc_token`.
 pub(crate) fn apply_run_environment(cmd: &mut process::Command, origin: Option<&RunOrigin>) {
     cmd.env_remove("HARNESS_IPC_TOKEN");
+    cmd.env_remove("HARNESS_AGENT_TERMINAL_TOKEN");
     cmd.env_remove("HARNESS_SANDBOX_TOKEN_FILE");
     cmd.env_remove("HARNESS_EDGE_TOKEN");
     if let Some(dir) = origin.and_then(|origin| origin.build_wait_dir.as_ref()) {
@@ -64,6 +65,7 @@ mod tests {
         let mut cmd = process::Command::new("synthetic-agent");
         for key in [
             "HARNESS_IPC_TOKEN",
+            "HARNESS_AGENT_TERMINAL_TOKEN",
             "HARNESS_SANDBOX_TOKEN_FILE",
             "HARNESS_EDGE_TOKEN",
         ] {
@@ -72,6 +74,7 @@ mod tests {
         apply_run_environment(&mut cmd, Some(&origin));
         for key in [
             "HARNESS_IPC_TOKEN",
+            "HARNESS_AGENT_TERMINAL_TOKEN",
             "HARNESS_SANDBOX_TOKEN_FILE",
             "HARNESS_EDGE_TOKEN",
         ] {

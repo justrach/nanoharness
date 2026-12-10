@@ -464,6 +464,26 @@ pub fn openCommandTerminal(chat: []const u8, cwd: []const u8, command: TerminalC
     return .{ .method = "OpenLocalCommandTerminal", .params = .{ .chatId = chat, .cwd = cwd, .command = command, .cols = 80, .rows = 24 } };
 }
 
+pub fn getAgentHandoff(chat: []const u8) Request(struct { chatId: []const u8 }) {
+    return .{ .method = "GetAgentTerminalHandoff", .params = .{ .chatId = chat } };
+}
+
+pub fn approveAgentHandoff(chat: []const u8, id: []const u8) Request(struct { chatId: []const u8, id: []const u8 }) {
+    return .{ .method = "ApproveAgentTerminalHandoff", .params = .{ .chatId = chat, .id = id } };
+}
+
+pub fn writeAgentTerminal(chat: []const u8, id: []const u8, data: []const u8) Request(struct { chatId: []const u8, terminalId: []const u8, data: []const u8 }) {
+    return .{ .method = "WriteAgentTerminal", .params = .{ .chatId = chat, .terminalId = id, .data = data } };
+}
+
+pub fn subscribeAgentTerminal(chat: []const u8, id: []const u8, seq: ?u64) Request(struct { chatId: []const u8, terminalId: []const u8, afterSeq: ?u64 }) {
+    return .{ .method = "SubscribeAgentTerminal", .params = .{ .chatId = chat, .terminalId = id, .afterSeq = seq } };
+}
+
+pub fn closeAgentTerminal(chat: []const u8, id: []const u8) Request(struct { chatId: []const u8, terminalId: []const u8 }) {
+    return .{ .method = "CloseAgentTerminal", .params = .{ .chatId = chat, .terminalId = id } };
+}
+
 pub fn writeTerminal(terminal_id: []const u8, data: []const u8) Request(struct { terminalId: []const u8, data: []const u8 }) {
     return .{ .method = "WriteTerminal", .params = .{ .terminalId = terminal_id, .data = data } };
 }

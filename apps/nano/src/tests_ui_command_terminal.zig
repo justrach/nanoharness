@@ -148,3 +148,74 @@ test "transcript command review, input, and reopening use the same local termina
     actions.closeRun(&f.a, 0);
     try testing.expectEqual(@as(usize, 1), try methodCount(&f.a, "CloseTerminal"));
 }
+
+test "agent terminal handoff is reviewed and uses only the local PTY dock" {
+    if (builtin.os.tag != .macos and builtin.os.tag != .linux) return error.SkipZigTest;
+    @import("theme.zig").registerFonts();
+    var f: Fixture = .{ .a = .init(testing.allocator, testing.io, 1), .capability = false };
+    defer f.a.deinit();
+    f.a.offscreen = true;
+    f.a.device_id = try f.a.gpa.dupe(u8, "local");
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[ {"id":"chat","spaceId":"project","deviceId":"local","title":"Synthetic","cwd":"/synthetic/project"},
+        \\  {"id":"other","spaceId":"project","deviceId":"local","title":"Other","cwd":"/synthetic/project"} ]
+    , .{});
+    defer chats.deinit();
+    try f.a.chats.replace(chats.value);
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"project","deviceId":"local","path":"/synthetic/project"}]
+    , .{});
+    defer spaces.deinit();
+    try f.a.spaces.replace(spaces.value);
+    f.a.openChat("chat", null);
+    f.a.engine.scene = try std.json.parseFromSlice(std.json.Value, f.a.gpa,
+        \\{"GetAgentTerminalHandoff":{"chatId":"chat","id":"proposal","cwd":"/synthetic/project","command":"[\"/bin/sh\",\"-c\",\"synthetic\"]","prompt":"Now: "},
+        \\ "ApproveAgentTerminalHandoff":{"id":"synthetic-pty"},"SubscribeAgentTerminal":{},"WriteAgentTerminal":{},"CloseAgentTerminal":{}}
+    , .{});
+    f.a.engine.state = .connected;
+    _ = f.a.tick(1);
+    _ = f.a.engine.pump();
+
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 800, .height = 650, .dark = false });
+    defer t.deinit();
+    t.settle(0.25);
+    try t.clickText("Review terminal request");
+    try testing.expect(t.hasText("Review agent terminal request"));
+    try testing.expectEqual(@as(usize, 0), try methodCount(&f.a, "ApproveAgentTerminalHandoff"));
+    t.key(.escape);
+    try testing.expect(!t.hasText("Review agent terminal request"));
+    try t.clickText("Review terminal request");
+    try t.clickText("Run in terminal");
+    _ = f.a.engine.pump();
+    t.settle(0.1);
+    try testing.expect(t.hasText("Running"));
+    const watch = f.a.actions.runs.items[0].watch orelse return error.NoTerminalSubscription;
+    var buf: [256]u8 = undefined;
+    try f.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":{{\"type\":\"data\",\"data\":\"Tm8=\"}}}}", .{watch}));
+    try f.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":{{\"type\":\"data\",\"data\":\"dzog\"}}}}", .{watch}));
+    t.settle(0.1);
+    try testing.expect(t.hasText("Waiting for input"));
+    try testing.expect(t.hasText("Now: "));
+    t.typeText("sample");
+    t.key(.enter);
+    _ = f.a.engine.pump();
+    _ = f.a.engine.pump();
+    t.settle(0.1);
+    try testing.expect(t.hasText("Running"));
+    try testing.expectEqual(@as(usize, 2), try methodCount(&f.a, "WriteAgentTerminal"));
+    try testing.expectEqual(@as(usize, 0), try methodCount(&f.a, "WriteTerminal"));
+    try testing.expect(!t.hasText("sample"));
+    try f.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":{{\"type\":\"exit\",\"exitCode\":0}}}}", .{watch}));
+    t.settle(0.1);
+    try testing.expect(t.hasText("Done"));
+    f.a.openChat("other", null);
+    t.settle(0.1);
+    try testing.expect(!t.hasText("Review terminal request"));
+    try testing.expect(!t.hasText("Now: "));
+    f.a.openChat("chat", null);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Done"));
+    try testing.expectEqual(@as(usize, 1), try methodCount(&f.a, "ApproveAgentTerminalHandoff"));
+    try testing.expectEqual(@as(usize, 0), try methodCount(&f.a, "OpenLocalCommandTerminal"));
+}
