@@ -20,7 +20,7 @@ fn fake_graff(dir: &Path) -> PathBuf {
     std::fs::write(
         &path,
         r#"#!/usr/bin/env python3
-import http.server, os, shutil, sys, time, urllib.parse
+import http.server, os, shutil, socketserver, sys, time, urllib.parse
 if sys.argv[1:2] == ["--version"]:
     print("graff 0.0.302.18"); sys.exit(0)
 if sys.argv[1:3] != ["login", "chatgpt-new"]:
@@ -29,6 +29,10 @@ home = os.environ["HOME"]
 with open(os.path.join(home, "open-resolved"), "w") as f:
     f.write(shutil.which("open") or "")
 outcome = {}
+class LoopbackServer(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 class Callback(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -41,7 +45,7 @@ class Callback(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(b"done")
     def log_message(self, *args):
         pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Callback)
+server = LoopbackServer(("127.0.0.1", 0), Callback)
 redirect = "http://127.0.0.1:%d/auth/callback" % server.server_address[1]
 page = "https://auth.openai.com/api/accounts/authorize?" + urllib.parse.urlencode({
     "client_id": "dynamic_agent_client", "response_type": "code", "redirect_uri": redirect,

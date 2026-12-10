@@ -593,7 +593,7 @@ test "mcp graff cli: the deadline covers a stdin the child never reads, and too 
     const big = try a.alloc(u8, 1024 * 1024);
     @memset(big, 'x');
     const t0 = awakeMs();
-    const stuck = try runCli(a, testing.io, &.{ "/bin/sh", "-c", "sleep 5" }, null, big, 300);
+    const stuck = try runCli(a, testing.io, &.{ "/bin/sh", "-c", "exec sleep 5" }, null, big, 300);
     try testing.expect(stuck == .failed);
     try testing.expectEqualStrings("timeout", stuck.failed);
     try testing.expect(awakeMs() - t0 < 3000);

@@ -65,4 +65,12 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: ./scripts/heavy-build.sh cargo test --workspace --locked --no-fail-fast
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - name: Build native visual validator
+        working-directory: apps/nano
+        run: ../../scripts/heavy-build.sh zig build -Doptimize=ReleaseSafe cli
+      - env:
+          HARNESS_ZIG_CLI: ${{ github.workspace }}/apps/nano/zig-out/bin/harness
+        run: ./scripts/heavy-build.sh cargo test --workspace --locked --no-fail-fast
