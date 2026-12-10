@@ -262,6 +262,8 @@ pub fn build(b: *std.Build) void {
     }
     b.installArtifact(exe);
     if (local_dictation and b.graph.host.result.os.tag == .macos and b.graph.host.result.cpu.arch == .aarch64) {
+        const min_ver = target.result.os.version_range.semver.min;
+        const swift_target = b.fmt("arm64-apple-macos{d}.{d}", .{ min_ver.major, min_ver.minor });
         const translate_cmd = b.addSystemCommand(&.{
             "xcrun",
             "--sdk",
@@ -269,7 +271,11 @@ pub fn build(b: *std.Build) void {
             "swiftc",
             "-O",
             "-parse-as-library",
-            "-framework",
+            "-target",
+            swift_target,
+            "-Xlinker",
+            "-weak_framework",
+            "-Xlinker",
             "Translation",
             "-framework",
             "NaturalLanguage",

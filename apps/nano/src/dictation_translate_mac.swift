@@ -3,7 +3,9 @@
 // (macOS 26+) for offline on-device translation without any cloud calls.
 import Foundation
 import NaturalLanguage
+#if canImport(Translation) && compiler(>=6.2)
 import Translation
+#endif
 
 enum HelperError: Error {
     case usage(String)
@@ -22,9 +24,13 @@ func detectedLanguageCode(for text: String) -> String {
     if let code = recognizer.dominantLanguage?.rawValue, !code.isEmpty, code != "und" {
         return code
     }
-    return Locale.current.language.languageCode?.identifier ?? "en"
+    if #available(macOS 13.0, *) {
+        return Locale.current.language.languageCode?.identifier ?? "en"
+    }
+    return Locale.current.languageCode ?? "en"
 }
 
+#if canImport(Translation) && compiler(>=6.2)
 @available(macOS 26.0, *)
 func availabilityStatus(from sourceCode: String, to targetCode: String) async -> LanguageAvailability.Status {
     let source = Locale.Language(identifier: sourceCode)
@@ -87,6 +93,7 @@ func runTranslate(explicitSource: String?, targetCode: String) async -> Int32 {
         return 4
     }
 }
+#endif
 
 @main
 struct HarnessTranslateCLI {
@@ -129,6 +136,7 @@ struct HarnessTranslateCLI {
             exit(1)
         }
 
+        #if canImport(Translation) && compiler(>=6.2)
         guard #available(macOS 26.0, *) else {
             if mode == "check" {
                 print("unsupported")
@@ -145,5 +153,14 @@ struct HarnessTranslateCLI {
             code = await runTranslate(explicitSource: source, targetCode: target)
         }
         exit(code)
+        #else
+        _ = source
+        if mode == "check" {
+            print("unsupported")
+            exit(0)
+        }
+        stderrPrint("Requires macOS 26 or newer for Apple Translation")
+        exit(5)
+        #endif
     }
 }
