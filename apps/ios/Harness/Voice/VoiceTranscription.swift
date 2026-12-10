@@ -8,6 +8,7 @@ import Foundation
 enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
     case desktopParakeet = "parakeet"
     case desktopCohere = "cohere"
+    case desktopCohere2B = "cohere-2b"
     case appleSpeech = "apple"
 
     static let storageKey = "voiceTranscriptionProvider.v1"
@@ -16,6 +17,7 @@ enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
         switch self {
         case .desktopParakeet: return "Parakeet (Mac)"
         case .desktopCohere: return "Cohere Transcribe (Mac)"
+        case .desktopCohere2B: return "Cohere Transcribe 2.0 · 2B (Mac)"
         case .appleSpeech: return "Apple Speech"
         }
     }
@@ -24,6 +26,7 @@ enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
         switch self {
         case .desktopParakeet: return "Parakeet"
         case .desktopCohere: return "Cohere Transcribe"
+        case .desktopCohere2B: return "Cohere 2.0 (2B)"
         case .appleSpeech: return "Apple Speech"
         }
     }
@@ -32,6 +35,7 @@ enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
         switch self {
         case .desktopParakeet: return VoiceTranscriptionRules.modelId
         case .desktopCohere: return VoiceTranscriptionRules.cohereModelId
+        case .desktopCohere2B: return VoiceTranscriptionRules.cohere2BModelId
         case .appleSpeech: return nil
         }
     }
@@ -40,13 +44,14 @@ enum TranscriptionProvider: String, CaseIterable, Codable, Sendable, Equatable {
         switch self {
         case .desktopParakeet: return VoiceTranscriptionRules.modelBytes
         case .desktopCohere: return VoiceTranscriptionRules.cohereModelBytes
+        case .desktopCohere2B: return VoiceTranscriptionRules.cohere2BModelBytes
         case .appleSpeech: return 0
         }
     }
 
     var isDesktopHost: Bool {
         switch self {
-        case .desktopParakeet, .desktopCohere: return true
+        case .desktopParakeet, .desktopCohere, .desktopCohere2B: return true
         case .appleSpeech: return false
         }
     }
@@ -105,12 +110,18 @@ enum VoiceTranscriptionRules {
     static let cohereModelTitle = "Cohere Transcribe 2.0 Nano (14 languages)"
     static let cohereModelBytes: UInt64 = 472_493_568
 
+    static let cohere2BModelId = "cohere-transcribe-2.0"
+    static let cohere2BModelTitle = "Cohere Transcribe 2.0 (2B, 14 languages)"
+    static let cohere2BModelBytes: UInt64 = 2_398_041_920
+
     static func resolveProvider(storedRaw: String?) -> TranscriptionProvider {
         switch storedRaw {
         case TranscriptionProvider.appleSpeech.rawValue:
             return .appleSpeech
         case TranscriptionProvider.desktopCohere.rawValue:
             return .desktopCohere
+        case TranscriptionProvider.desktopCohere2B.rawValue:
+            return .desktopCohere2B
         default:
             return .desktopParakeet
         }

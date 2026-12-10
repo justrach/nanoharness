@@ -17,13 +17,15 @@ const dictate = @import("app_dictation.zig");
 const App = @import("app.zig").App;
 
 pub const title = "Transcription";
-pub const body = "Recognize speech in the composer. Parakeet (English) and Cohere Transcribe (14 languages) run on this Mac with audio kept on device; Codex voice uses your Codex account.";
+pub const body = "Recognize speech in the composer. Parakeet (English) and Cohere Transcribe 2.0 Nano / 2B (14 languages) run on this Mac with audio kept on device; Codex voice uses your Codex account.";
 pub const licence = "Speech model: NVIDIA Parakeet Unified English 0.6B, licensed by NVIDIA Corporation under the NVIDIA Open Model License.";
 pub const cohere_licence = "Speech model: CohereLabs Cohere Transcribe 2.0 Nano (14 languages, Q8_0), licensed under the Apache-2.0 License.";
+pub const cohere_2b_licence = "Speech model: CohereLabs Cohere Transcribe 2.0 (2B, 14 languages, Q8_0), licensed under the Apache-2.0 License.";
 
 pub fn licenceText(p: local.Provider) []const u8 {
     return switch (p) {
         .cohere => cohere_licence,
+        .cohere_2b => cohere_2b_licence,
         else => licence,
     };
 }
@@ -49,6 +51,7 @@ pub const Action = enum {
             .remove_model => "Remove model",
             .download => switch (p) {
                 .cohere => "Download (472 MB)",
+                .cohere_2b => "Download (2.4 GB)",
                 else => "Download (731 MB)",
             },
             .download_again => "Download again",
@@ -69,7 +72,7 @@ pub const Action = enum {
             .remove_model => "Delete the speech model from this Mac",
             .download, .download_again => "Download the speech model",
             .choose_folder => switch (p) {
-                .cohere => "Use a copy you already have: a folder with model.safetensors and config.json",
+                .cohere, .cohere_2b => "Use a copy you already have: a folder with model.safetensors and config.json",
                 else => "Use a copy you already have: a folder with parakeet-unified-en-0.6b-Q8_0.gguf, or a converted copy of it",
             },
         };
@@ -229,19 +232,21 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     page.subtitleIn(c, k, body, w);
 
-    // Provider segmented picker (`Parakeet (On-device)` | `Cohere Transcribe` | `Codex voice`),
+    // Provider segmented picker (`Parakeet (On-device)` | `Cohere Transcribe` | `Cohere 2.0 (2B)` | `Codex voice`),
     // using the shared `.settings` segmented control matching DESIGN.md.
     {
         set.space(c, 12);
         const opts = [_]groups.Option{
             .{ .label = local.Provider.parakeet.label() },
             .{ .label = local.Provider.cohere.label() },
+            .{ .label = local.Provider.cohere_2b.label() },
             .{ .label = local.Provider.codex.label() },
         };
         const selected_ix: usize = switch (d.provider) {
             .parakeet => 0,
             .cohere => 1,
-            .codex => 2,
+            .cohere_2b => 2,
+            .codex => 3,
         };
         const picker_w = groups.width(c, &opts);
         const fits_inline = w >= picker_w + 88;
@@ -254,6 +259,7 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             dictate.setProvider(a, switch (ix) {
                 0 => .parakeet,
                 1 => .cohere,
+                2 => .cohere_2b,
                 else => .codex,
             });
         }

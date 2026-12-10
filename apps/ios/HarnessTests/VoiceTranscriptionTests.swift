@@ -168,6 +168,7 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: ""), .desktopParakeet)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "parakeet"), .desktopParakeet)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere"), .desktopCohere)
+        XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "cohere-2b"), .desktopCohere2B)
         XCTAssertEqual(VoiceTranscriptionRules.resolveProvider(storedRaw: "apple"), .appleSpeech)
     }
 
@@ -972,5 +973,79 @@ final class VoiceTranscriptionTests: XCTestCase {
         await manager.finishRemoteTake()
         XCTAssertEqual(transport.transcribeModelIds, [VoiceTranscriptionRules.cohereModelId])
         XCTAssertEqual(sentPrompts, ["Bonjour tout le monde"])
+    }
+
+    func testCohere2BProviderForwardsCohere2BModelIdOnStatusDownloadCancelAndTranscribe() async {
+        let transport = MockDesktopDictationTransport()
+        let cohere2BIdle = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohere2BModelId,
+            title: VoiceTranscriptionRules.cohere2BModelTitle,
+            installed: false,
+            phase: "idle",
+            partBytes: 0,
+            totalBytes: 2_398_041_920,
+            convertedBytes: 2_398_209_519,
+            failure: nil
+        )
+        let cohere2BDownloading = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohere2BModelId,
+            title: VoiceTranscriptionRules.cohere2BModelTitle,
+            installed: false,
+            phase: "downloading",
+            partBytes: 400_000_000,
+            totalBytes: 2_398_041_920,
+            convertedBytes: 2_398_209_519,
+            failure: nil
+        )
+        let cohere2BInstalled = HostDictationStatus(
+            platformSupported: true,
+            workerAvailable: true,
+            modelId: VoiceTranscriptionRules.cohere2BModelId,
+            title: VoiceTranscriptionRules.cohere2BModelTitle,
+            installed: true,
+            phase: "installed",
+            partBytes: 0,
+            totalBytes: 2_398_041_920,
+            convertedBytes: 2_398_209_519,
+            failure: nil
+        )
+        transport.statusQueue = [
+            .success(cohere2BIdle),
+            .success(cohere2BInstalled),
+        ]
+        transport.downloadReply = .success(cohere2BDownloading)
+        transport.transcribeReply = .success(TranscribeAudioReply(text: "Guten Tag allerseits", verdict: "speech"))
+
+        let pcm = Data(repeating: 0x2A, count: 32_000)
+        var sentPrompts: [String] = []
+        let manager = SessionVoiceManager(
+            chatId: "chat-cohere-2b",
+            transport: transport,
+            chatHostId: mac2.id,
+            devices: [mac2],
+            deviceOnline: { $0 == "mac-2" },
+            loadProviderRaw: { "cohere-2b" },
+            requestMicPermission: { true },
+            startRemoteCapture: {},
+            stopRemoteCapture: { pcm },
+            sleep: { _ in }
+        )
+
+        await manager.start(entries: [], runLive: false) { sentPrompts.append($0) }
+        XCTAssertEqual(manager.provider, .desktopCohere2B)
+        XCTAssertEqual(manager.phase, .needsDownload(hostId: "mac-2", hostName: "Studio Mac", totalBytes: 2_398_041_920))
+        XCTAssertEqual(transport.statusModelIds, [VoiceTranscriptionRules.cohere2BModelId])
+
+        await manager.downloadModelOnHost()
+        XCTAssertEqual(transport.downloadModelIds, [VoiceTranscriptionRules.cohere2BModelId])
+        XCTAssertEqual(manager.phase, .listening(transcript: ""))
+
+        await manager.finishRemoteTake()
+        XCTAssertEqual(transport.transcribeModelIds, [VoiceTranscriptionRules.cohere2BModelId])
+        XCTAssertEqual(sentPrompts, ["Guten Tag allerseits"])
     }
 }

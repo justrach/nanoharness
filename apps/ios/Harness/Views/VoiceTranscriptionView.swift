@@ -55,6 +55,7 @@ struct VoiceTranscriptionView: View {
                 )) {
                     Text("Parakeet (Mac)").tag(TranscriptionProvider.desktopParakeet)
                     Text("Cohere Transcribe (Mac)").tag(TranscriptionProvider.desktopCohere)
+                    Text("Cohere Transcribe 2.0 · 2B (Mac)").tag(TranscriptionProvider.desktopCohere2B)
                     Text("Apple Speech").tag(TranscriptionProvider.appleSpeech)
                 }
                 .pickerStyle(.inline)
@@ -63,7 +64,7 @@ struct VoiceTranscriptionView: View {
             } header: {
                 Text("Transcription")
             } footer: {
-                Text("Parakeet (English) and Cohere Transcribe (14 languages) run privately on your Apple Silicon Mac over the encrypted relay when Voice Mode is active. Apple Speech transcribes directly on this device.")
+                Text("Parakeet (English) and Cohere Transcribe 2.0 Nano / 2B (14 languages) run privately on your Apple Silicon Mac over the encrypted relay when Voice Mode is active. Apple Speech transcribes directly on this device.")
             }
             .harnessListRow()
 
@@ -134,9 +135,11 @@ struct VoiceTranscriptionView: View {
             let fallbackBytes = activeProvider.defaultBytes > 0 ? activeProvider.defaultBytes : VoiceTranscriptionRules.modelBytes
             let totalBytes = status.totalBytes > 0 ? status.totalBytes : fallbackBytes
             let mb = max(totalBytes, 1) / 1_000_000
-            let fallbackTitle = activeProvider == .desktopCohere
-                ? VoiceTranscriptionRules.cohereModelTitle
-                : VoiceTranscriptionRules.modelTitle
+            let fallbackTitle: String = switch activeProvider {
+            case .desktopCohere: VoiceTranscriptionRules.cohereModelTitle
+            case .desktopCohere2B: VoiceTranscriptionRules.cohere2BModelTitle
+            default: VoiceTranscriptionRules.modelTitle
+            }
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(status.title ?? fallbackTitle)
@@ -199,9 +202,15 @@ struct VoiceTranscriptionView: View {
             } header: {
                 Text("On-device model on \(hostName)")
             } footer: {
-                Text(activeProvider == .desktopCohere
-                    ? "Cohere Transcribe 2.0 Nano (14 languages, Q8_0, Apache-2.0) runs locally in Harness on Apple Silicon Macs."
-                    : "Parakeet Unified English 0.6B (NVIDIA Open Model License) runs locally in Harness on Apple Silicon Macs.")
+                let footerText: String = switch activeProvider {
+                case .desktopCohere:
+                    "Cohere Transcribe 2.0 Nano (14 languages, Q8_0, Apache-2.0) runs locally in Harness on Apple Silicon Macs."
+                case .desktopCohere2B:
+                    "Cohere Transcribe 2.0 (2B, 14 languages, Q8_0, Apache-2.0) runs locally in Harness on Apple Silicon Macs."
+                default:
+                    "Parakeet Unified English 0.6B (NVIDIA Open Model License) runs locally in Harness on Apple Silicon Macs."
+                }
+                Text(footerText)
             }
             .harnessListRow()
         }

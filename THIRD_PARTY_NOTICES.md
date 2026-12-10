@@ -74,8 +74,17 @@ On Apple Silicon Macs, on-device dictation supports two selectable local models:
    Licensed under the Apache License, Version 2.0; a complete copy is
    retained in [`third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt`](third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt).
 
+3. **Cohere Transcribe 2.0 (2B)** ([`CohereLabs/cohere-transcribe-2.0`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
+   revision `48365bd792a8542f8a833ee468c261106a9dc80d`, 14 languages). When
+   selected, Harness downloads the pre-converted affine Q8_0 (`group_size=32`,
+   2,398,209,519 bytes across `model.safetensors`, `config.json`, `LICENSE`,
+   `NOTICE`, and `README.md`) from
+   [codegraff.com/cohere-transcribe](https://codegraff.com/cohere-transcribe).
+   Licensed under the Apache License, Version 2.0; a complete copy is
+   retained in [`third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt`](third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt).
+
 The engines are [nanoattention](https://github.com/justrach/nanoattention)
-`v0.3.76`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
+`v0.3.78`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
 compiled into the macOS Apple Silicon build. Its own notices are in that release's
 `THIRD_PARTY_NOTICES.md`. The download, staged install, engine thread and
 microphone capture are adapted from

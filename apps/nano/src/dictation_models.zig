@@ -54,6 +54,8 @@ pub const Model = struct {
 pub const engine_tag = "nanoattention-0.3.5";
 /// Marker engine tag for self-hosted quantized Cohere Transcribe 2.0 Nano.
 pub const cohere_engine_tag = "nanoattention-cohere-1";
+/// Marker engine tag for self-hosted quantized Cohere Transcribe 2.0 (2B).
+pub const cohere_2b_engine_tag = "nanoattention-cohere-2";
 
 pub const parakeet: Model = .{
     .id = "parakeet-unified-en-0.6b",
@@ -91,9 +93,32 @@ pub const cohere: Model = .{
     .engine_tag_override = cohere_engine_tag,
 };
 
+pub const cohere_2b: Model = .{
+    .id = "cohere-transcribe-2.0",
+    .title = "Cohere Transcribe 2.0 (2B, 14 languages)",
+    .file_name = "model.safetensors",
+    .url = "https://codegraff.com/cohere-transcribe/files/weights-2b/model.safetensors",
+    .sha256 = "a63681352815930f00908af476b94e99c1813e0f9067be6f131626bc30c364f9",
+    .bytes = 2_398_041_920,
+    .converted_bytes = 2_398_209_519,
+    .weights_sha256 = "a63681352815930f00908af476b94e99c1813e0f9067be6f131626bc30c364f9",
+    .config_sha256 = "c8f2a71ecacd588349db0a4fa97bb012e2a63b09d3943cff812ecbe26b8eb8ca",
+    .format = .prebuilt,
+    .config_url = "https://codegraff.com/cohere-transcribe/files/weights-2b/config.json",
+    .config_bytes = 154_794,
+    .license_url = "https://codegraff.com/cohere-transcribe/files/weights-2b/LICENSE",
+    .license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    .license_bytes = 11_358,
+    .notice_url = "https://codegraff.com/cohere-transcribe/files/weights-2b/NOTICE",
+    .notice_sha256 = "32686ea3adf7d81bc05fdc4c92e6f6aa8bd7e2ec711faf74de2775ea08149e84",
+    .notice_bytes = 692,
+    .engine_tag_override = cohere_2b_engine_tag,
+};
+
 pub fn forId(id: []const u8) ?Model {
     if (std.mem.eql(u8, id, parakeet.id)) return parakeet;
     if (std.mem.eql(u8, id, cohere.id)) return cohere;
+    if (std.mem.eql(u8, id, cohere_2b.id)) return cohere_2b;
     return null;
 }
 
@@ -422,4 +447,16 @@ test "on-device dictation: Cohere catalog pins prebuilt Q8_0 weights, config and
     try testing.expect(!installed(io, p.folder, m));
     try writeCheckpoint(io, p.folder, "cohere weights", "{}", .{ .sha256 = m.sha256, .weights_bytes = 14, .config_bytes = 2, .engine = cohere_engine_tag });
     try testing.expect(installed(io, p.folder, m));
+
+    const m2 = cohere_2b;
+    try testing.expectEqualStrings("cohere-transcribe-2.0", m2.id);
+    try testing.expectEqual(Format.prebuilt, m2.format);
+    try testing.expectEqualStrings(cohere_2b_engine_tag, m2.engineTag());
+    try testing.expectEqual(@as(u64, 2_398_041_920), m2.bytes);
+    try testing.expectEqual(@as(u64, 2_398_209_519), m2.converted_bytes);
+    for ([_][]const u8{ m2.sha256, m2.weights_sha256, m2.config_sha256, m2.license_sha256, m2.notice_sha256 }) |sha| {
+        try testing.expectEqual(@as(usize, 64), sha.len);
+        for (sha) |ch| try testing.expect(std.ascii.isDigit(ch) or (ch >= 'a' and ch <= 'f'));
+    }
+    try testing.expect(forId(m2.id) != null);
 }

@@ -119,6 +119,11 @@ struct VoiceSessionSheet: View {
                 return "Cohere · \(host)"
             }
             return "Cohere Transcribe (Mac)"
+        case .desktopCohere2B:
+            if let host = manager.activeHostName, !host.isEmpty {
+                return "Cohere 2B · \(host)"
+            }
+            return "Cohere 2.0 · 2B (Mac)"
         case .appleSpeech:
             return "Apple Speech"
         }
@@ -145,6 +150,16 @@ struct VoiceSessionSheet: View {
                 )
             }
             .accessibilityIdentifier("voice-provider-cohere")
+
+            Button {
+                Task { await manager.switchProvider(.desktopCohere2B) }
+            } label: {
+                Label(
+                    manager.activeHostName.map { "Cohere 2B · \($0)" } ?? "Cohere Transcribe 2.0 · 2B (Mac)",
+                    systemImage: manager.provider == .desktopCohere2B ? "checkmark" : "globe"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-cohere-2b")
 
             Button {
                 Task { await manager.switchProvider(.appleSpeech) }
@@ -263,7 +278,7 @@ struct VoiceSessionSheet: View {
     private var statusTitle: String {
         switch manager.phase {
         case .idle, .requestingPermission: return "Starting Voice Mode…"
-        case .needsDownload(_, let hostName, _): return "Parakeet on \(hostName)"
+        case .needsDownload(_, let hostName, _): return "\(manager.provider.shortName) on \(hostName)"
         case .downloading(_, let hostName, _, _): return "Downloading on \(hostName)…"
         case .listening: return runLive ? "Agent working · Listening" : "Listening…"
         case .transcribing: return "Transcribing…"

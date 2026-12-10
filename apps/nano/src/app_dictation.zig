@@ -339,6 +339,7 @@ const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
 
 pub const setup_text = "Parakeet speech model isn't downloaded yet (731 MB). Download it to dictate on this Mac.";
 pub const cohere_setup_text = "Cohere Transcribe speech model isn't downloaded yet (472 MB). Download it to dictate on this Mac.";
+pub const cohere_2b_setup_text = "Cohere Transcribe 2.0 (2B) speech model isn't downloaded yet (2.4 GB). Download it to dictate on this Mac.";
 const microphone_text = "The microphone could not be opened. Check that Harness may use it in System Settings.";
 const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long "Didn't catch anything." stays.
@@ -347,6 +348,7 @@ const nothing_s: f64 = 3;
 pub fn setupText(a: *const App) []const u8 {
     return switch (currentProvider(a)) {
         .cohere => cohere_setup_text,
+        .cohere_2b => cohere_2b_setup_text,
         else => setup_text,
     };
 }
@@ -354,6 +356,7 @@ pub fn setupText(a: *const App) []const u8 {
 pub fn downloadButtonLabel(a: *const App) []const u8 {
     return switch (currentProvider(a)) {
         .cohere => "Download (472 MB)",
+        .cohere_2b => "Download (2.4 GB)",
         else => "Download (731 MB)",
     };
 }
@@ -381,7 +384,7 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
             }
             if (a.noticeAction() == .download_dictation) a.clearNotice();
         },
-        .parakeet, .cohere => {
+        .parakeet, .cohere, .cohere_2b => {
             const switching_model = l.provider != provider;
             if (switching_model) {
                 const target_model = provider.model().?;

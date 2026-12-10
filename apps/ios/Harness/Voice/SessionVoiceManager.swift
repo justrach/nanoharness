@@ -623,7 +623,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func startCurrentProvider() async {
         switch provider {
-        case .desktopParakeet, .desktopCohere:
+        case .desktopParakeet, .desktopCohere, .desktopCohere2B:
             await startDesktopDictation(for: provider)
         case .appleSpeech:
             await startAppleSpeech()
@@ -632,7 +632,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func resumeListening() {
         switch provider {
-        case .desktopParakeet, .desktopCohere:
+        case .desktopParakeet, .desktopCohere, .desktopCohere2B:
             beginRemoteListening()
         case .appleSpeech:
             beginListening()
