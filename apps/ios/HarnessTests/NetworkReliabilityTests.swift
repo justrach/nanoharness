@@ -276,12 +276,12 @@ final class NetworkReliabilityTests: XCTestCase {
         // callback need real executor time, not a fixed number of yields.
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
-        while (!store.nudgeWhenOutboxDrains || store.outbox.isEmpty), clock.now < deadline {
+        while !store.nudgeWhenOutboxDrains, clock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(store.nudgeWhenOutboxDrains, "the command must arm the follow-up nudge")
         let batches = store.outbox.map(\.batchId)
-        let last = try XCTUnwrap(batches.last, "the held outbox never received the command's batch")
+        let last = try XCTUnwrap(batches.last, "the command's batch must already be in the outbox when armed")
         for batch in batches.dropLast() {
             store.retirePush(batchId: batch)
             XCTAssertTrue(store.nudgeWhenOutboxDrains, "still waiting on the command's batch")
