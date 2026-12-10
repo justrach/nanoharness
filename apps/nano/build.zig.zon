@@ -22,8 +22,8 @@
         // its build accepts no other target. The bundled flint/nano binaries
         // (scripts/package-macos.sh) stay pinned separately.
         .nanoattention = .{
-            .url = "git+https://github.com/justrach/nanoattention?ref=v0.3.78#ec47bfb50f3961116f63af5e97abf85691540bf3",
-            .hash = "nanoattention-0.3.78-H38coNNwfAD9pS0XLynj46XmKPFwT3sI98tMawqdPnXu",
+            .url = "git+https://github.com/justrach/nanoattention?ref=v0.3.79#3b04e30ce57bb5724a5f0429d475774f6454c841",
+            .hash = "nanoattention-0.3.79-H38coOGKfABwPxEvCPn-ffpjCFZEHq_7F-DWZwkLkGNt",
             .lazy = true,
         },
     },
