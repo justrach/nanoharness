@@ -8,6 +8,8 @@ on:
     paths:
       - 'scripts/*.sh'
       - 'scripts/test_dev_scripts.py'
+      - 'scripts/test_testflight_routing.rb'
+      - '.github/workflows/testflight.yml'
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
       - 'crates/*/src/main.rs'
@@ -19,6 +21,8 @@ on:
     paths:
       - 'scripts/*.sh'
       - 'scripts/test_dev_scripts.py'
+      - 'scripts/test_testflight_routing.rb'
+      - '.github/workflows/testflight.yml'
       - 'Cargo.toml'
       - 'crates/*/Cargo.toml'
       - 'crates/*/src/main.rs'
@@ -37,3 +41,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Scripts name real Cargo targets
         run: python3 scripts/test_dev_scripts.py -v
+      - name: TestFlight runner routing
+        run: ruby scripts/test_testflight_routing.rb

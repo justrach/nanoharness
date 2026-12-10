@@ -43,9 +43,9 @@ jobs:
           HEARTBEAT: ${{ vars.HARNESS_MAC_HEARTBEAT }}
         run: |
           now=$(date +%s)
-          if [[ "$HEARTBEAT" =~ ^[0-9]+$ ]] && [ $((now - HEARTBEAT)) -lt 150 ]; then
+          if [[ "$HEARTBEAT" =~ ^[1-9][0-9]{0,9}$ ]] && (( HEARTBEAT <= now && now - HEARTBEAT < 150 )); then
             echo "label=harness-macos-arm64" >> "$GITHUB_OUTPUT"
-            echo "Routing iOS TestFlight job to local M3 worker (heartbeat $((now - HEARTBEAT))s old)"
+            echo "Checking local disk before iOS verification (heartbeat $((now - HEARTBEAT))s old)"
           else
             echo "label=xcode-27" >> "$GITHUB_OUTPUT"
             echo "Routing iOS TestFlight job to GitHub cloud xcode-27 (heartbeat=${HEARTBEAT:-unset})"
@@ -53,63 +53,82 @@ jobs:
 
   verify:
     needs: macos-runner
-    if: github.ref == 'refs/heads/main' && inputs.ci_certificates != 'list'
-    runs-on: ${{ needs.macos-runner.outputs.label || 'xcode-27' }}
+    if: github.ref == 'refs/heads/main' && inputs.ci_certificates != 'list' && needs.macos-runner.outputs.label == 'harness-macos-arm64'
+    runs-on: harness-macos-arm64
+    timeout-minutes: 30
+    outputs:
+      verified: ${{ steps.checks.outputs.verified }}
+    steps:
+      # Run on the same worker as Xcode, before checkout, without writing a probe file.
+      - name: Check space for the checkout and DerivedData
+        id: space
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          for volume in GITHUB_WORKSPACE RUNNER_TEMP; do
+            available=$(LC_ALL=C df -Pk "${!volume}" | awk 'NR == 2 { print $4 }') || available=
+            if ! [[ "$available" =~ ^[0-9]+$ ]]; then
+              echo "::warning::Cannot measure space for $volume; queuing on xcode-27."
+              exit 1
+            fi
+            echo "$volume: $((10#$available / 1024 / 1024)) GiB available (30 GiB required)."
+            if (( 10#$available < 30 * 1024 * 1024 )); then
+              echo "::warning::Insufficient space for $volume; queuing on xcode-27."
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@v4
+        id: checkout
+        if: steps.space.outcome == 'success'
+        continue-on-error: true
+
+      - name: Verify on the local Mac
+        id: checks
+        if: steps.checkout.outcome == 'success'
+        shell: bash
+        run: |
+          # Stream diagnostics; a full disk is the last place to save another build log.
+          set +e
+          scripts/testflight-verify.sh 2>&1 | awk '
+            { print; fflush() }
+            /(XCTAssert[[:alnum:]_]*|XCTUnwrap) failed|: failed -|[Ee]xpectation failed|Test [Cc]ase .* failed/ { test_failed=1 }
+            /[Nn]o space left on device|(^|: )ENOSPC(:|$)|NSPOSIXErrorDomain Code=28([^0-9]|$)|NSCocoaErrorDomain Code=640([^0-9]|$)/ { full=1 }
+            END { if (full && !test_failed) exit 28 }'
+          status=("${PIPESTATUS[@]}")
+          set -e
+          if (( status[1] != 0 && status[1] != 28 )); then exit "${status[1]}"; fi
+          if (( status[0] == 0 )); then
+            echo 'verified=true' >> "$GITHUB_OUTPUT" || echo '::warning::Cannot record the local pass; queuing on xcode-27.'
+          elif (( status[0] < 128 && status[1] == 28 )); then
+            echo '::warning::Local verification ran out of space; queuing on xcode-27.'
+          else
+            exit "${status[0]}"
+          fi
+
+  verify-cloud:
+    needs: [macos-runner, verify]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.ci_certificates != 'list' &&
+      (needs.macos-runner.outputs.label != 'harness-macos-arm64' ||
+       (needs.verify.result == 'success' && needs.verify.outputs.verified != 'true'))
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
-      - name: Xcode version
-        run: |
-          if [ -d /Applications/Xcode_27.1.app ]; then
-            sudo xcode-select -s /Applications/Xcode_27.1.app
-          fi
-          xcodebuild -version
-          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
-          echo "iOS SDK $sdk"
-          case "$sdk" in
-            2[7-9].[1-9]*|2[8-9].*|[3-9][0-9].*) ;;
-            *) echo "::error::iOS SDK $sdk predates iPhone Duo (27.1)"; exit 1 ;;
-          esac
-
-      - name: Compile iOS app and tests
-        working-directory: apps/ios
-        run: |
-          ../../scripts/heavy-build.sh xcodebuild -project Harness.xcodeproj -scheme Harness \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -IDEPackageSupportDisableManifestSandbox=YES \
-            -IDEPackageSupportDisablePluginExecutionSandbox=YES \
-            SWIFTC_DISABLE_SANDBOX=YES CODE_SIGNING_ALLOWED=NO build-for-testing
-
-      - name: Verify mobile contracts and privacy consent
-        working-directory: apps/ios
-        shell: bash
-        run: |
-          set -euo pipefail
-          simulator_id="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for runtime,group in d["devices"].items() if "iOS" in runtime for v in group if v["name"].startswith("iPhone")))')"
-          ../../scripts/heavy-build.sh xcodebuild -project Harness.xcodeproj -scheme Harness \
-            -destination "platform=iOS Simulator,id=$simulator_id" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -IDEPackageSupportDisableManifestSandbox=YES \
-            -IDEPackageSupportDisablePluginExecutionSandbox=YES \
-            -only-testing:HarnessTests/ParityTests \
-            -only-testing:HarnessTests/PerfMonitorTests \
-            -only-testing:HarnessTests/PerfResourcesTests \
-            -only-testing:HarnessTests/PerfOTLPTests \
-            -only-testing:HarnessTests/PerfFramesTests \
-            -only-testing:HarnessTests/LivePerfTests \
-            -only-testing:HarnessTests/TranscriptScrollMatrixTests \
-            -only-testing:HarnessTests/BrandMarkTests \
-            SWIFTC_DISABLE_SANDBOX=YES CODE_SIGNING_ALLOWED=NO test
+      - name: Verify on the hosted Mac
+        run: scripts/testflight-verify.sh
 
   upload:
-    needs: [macos-runner, verify]
-    if: always() && github.ref == 'refs/heads/main' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
-    # Always GitHub's xcode-27 image, never the self-hosted Mac runner:
-    # automatic signing installs a development certificate in the default
-    # keychain, and the self-hosted runner has none ("A default keychain could
-    # not be found."). verify does no signing and still prefers that runner.
+    needs: [verify, verify-cloud]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.ci_certificates == 'list' ||
+       (needs.verify.result == 'success' && needs.verify.outputs.verified == 'true') ||
+       needs.verify-cloud.result == 'success')
+    # Automatic signing needs the hosted runner's default keychain. Only the
+    # explicit list-only dispatch may enter this job without passing verification.
     runs-on: xcode-27
     timeout-minutes: 45
     env:

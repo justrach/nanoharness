@@ -48,8 +48,14 @@ to upload an externally distributable build, add it to the external beta
 group, and submit it for TestFlight review. Internal-only builds cannot later
 be made external; upload a new build with the correct audience.
 
-The workflow executes the mobile contract/parity and performance tests before
-archiving. No CI job runs the full iOS unit suite or the UI tests
+Before archiving, the workflow runs the mobile contract/parity and performance
+tests. It uses the local Mac only with a fresh heartbeat and at least 30 GiB
+available on both the checkout and DerivedData volumes. If the space check
+fails, or Xcode reports disk exhaustion during verification, GitHub queues the
+same checks on the hosted `xcode-27` runner until a slot opens. An ordinary
+test failure still blocks the release. Archive, signing and upload stay hosted.
+
+No CI job runs the full iOS unit suite or the UI tests
 (`HarnessUITests`); passing this narrow release check does not establish that
 every layout/UI test passes.
 
