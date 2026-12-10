@@ -2956,7 +2956,9 @@ impl EngineRpc {
                     .get("targetDeviceId")
                     .and_then(serde_json::Value::as_str)
                     .filter(|id| !id.trim().is_empty() && *id != self.doc_host.device_id())
-                    .ok_or_else(|| RpcError::BadParams("Choose another device to pair with.".into()))?;
+                    .ok_or_else(|| {
+                        RpcError::BadParams("Choose another device to pair with.".into())
+                    })?;
                 let links = self.links.as_ref().ok_or_else(|| {
                     RpcError::Failed("Cannot pair: remote routing unavailable (offline).".into())
                 })?;
