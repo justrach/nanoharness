@@ -347,6 +347,218 @@ final class KeyboardDictationTests: XCTestCase {
         XCTAssertEqual(String(decoding: fileData[8..<12], as: UTF8.self), "WAVE")
         XCTAssertEqual(Data(fileData[44..<50]), samples)
     }
+
+    @MainActor
+    func testAutocorrectContractionsSpatialRankingGuardsAndRevert() {
+        let suiteName = "KeyboardAutocorrectTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let learned = LearnedWordsStore(defaults: defaults)
+        let checker = MockSpellChecker(validWords: ["hello", "world", "tree", "bat", "bar", "bam", "the", "quick"])
+        let engine = AutocorrectEngine(checker: checker, lexicon: .shared, learnedWords: learned)
+
+        // Unambiguous contractions & high-frequency typos
+        XCTAssertEqual(engine.autoReplacement(for: "dont", in: "dont"), "don't")
+        XCTAssertEqual(engine.autoReplacement(for: "im", in: "im"), "I'm")
+        XCTAssertEqual(engine.autoReplacement(for: "teh", in: "teh"), "the")
+
+        // Ambiguous contractions are suggest-only (never auto-replaced)
+        XCTAssertNil(engine.autoReplacement(for: "well", in: "well"))
+        let wellSuggestions = engine.suggestions(beforeInput: "well")
+        XCTAssertTrue(
+            wellSuggestions.contains { $0.replacement == "we'll" && !$0.willAutoReplace },
+            "Expected suggest-only 'we\\'ll' candidate, got \(wellSuggestions)"
+        )
+
+        // Weighted QWERTY edit-distance costs
+        XCTAssertEqual(AutocorrectEngine.singleEditKeyboardCost(from: "teh", to: "the") ?? -1, 0.60, accuracy: 0.001)
+        XCTAssertEqual(AutocorrectEngine.singleEditKeyboardCost(from: "bat", to: "bar") ?? -1, 0.65, accuracy: 0.001)
+        XCTAssertEqual(AutocorrectEngine.singleEditKeyboardCost(from: "bat", to: "bam") ?? -1, 1.15, accuracy: 0.001)
+        XCTAssertEqual(AutocorrectEngine.singleEditKeyboardCost(from: "thge", to: "the") ?? -1, 0.70, accuracy: 0.001)
+        XCTAssertEqual(AutocorrectEngine.singleEditKeyboardCost(from: "qthe", to: "the") ?? -1, 0.90, accuracy: 0.001)
+
+        // Code/path/handle/camelCase/acronym guards
+        XCTAssertNil(engine.autoReplacement(for: "teh", in: "src/teh"))
+        XCTAssertNil(engine.autoReplacement(for: "dont", in: "@dont"))
+        XCTAssertNil(engine.autoReplacement(for: "SwiftUI", in: "Use SwiftUI"))
+        XCTAssertNil(engine.autoReplacement(for: "API", in: "The API"))
+
+        // UILexicon shortcuts & custom terms
+        engine.updateLexicon(terms: ["nanoharness"], shortcuts: ["omw": "On my way!"])
+        XCTAssertEqual(engine.autoReplacement(for: "omw", in: "omw"), "On my way!")
+        XCTAssertNil(engine.autoReplacement(for: "nanoharness", in: "nanoharness"))
+
+        // Keep-literal persistence stops repeated corrections
+        engine.suppressAndKeep("fubar")
+        XCTAssertTrue(learned.containsKept("fubar"))
+        XCTAssertTrue(LearnedWordsStore(defaults: defaults).containsKept("fubar"))
+        XCTAssertNil(engine.autoReplacement(for: "fubar", in: "fubar"))
+
+        // Backspace revert lifecycle preserves anchor across delimiter and rejects on revert
+        engine.recordAppliedCorrection(
+            original: "dont",
+            corrected: "don't",
+            textBeforeAfterReplacement: "I don't"
+        )
+        engine.clearAppliedCorrectionIfMoved(beforeInput: "I don't ")
+        XCTAssertNotNil(engine.appliedCorrection)
+        engine.clearAppliedCorrectionIfMoved(beforeInput: "I don't.")
+        XCTAssertNotNil(engine.appliedCorrection)
+
+        engine.clearAppliedCorrectionIfMoved(beforeInput: "I don't")
+        let revertSuggestions = engine.suggestions(beforeInput: "I don't")
+        XCTAssertEqual(revertSuggestions.first?.kind, .revert)
+        XCTAssertEqual(revertSuggestions.first?.replacement, "dont")
+
+        let reverted = engine.consumeRevert()
+        XCTAssertEqual(reverted?.original, "dont")
+        XCTAssertTrue(learned.isRejected("dont"))
+        XCTAssertNil(engine.autoReplacement(for: "dont", in: "I dont"))
+    }
+
+    func testVoiceKeyGestureAndDictationStyleChoice() {
+        var gesture = VoiceKeyGesture()
+
+        gesture.touchDown(at: CGPoint(x: 10, y: 10))
+        XCTAssertEqual(gesture.state, .pressing)
+        XCTAssertEqual(gesture.touchUp(), .tap)
+        XCTAssertEqual(gesture.state, .idle)
+
+        gesture.touchDown(at: CGPoint(x: 10, y: 10))
+        XCTAssertEqual(gesture.holdElapsed(), .hold)
+        XCTAssertEqual(gesture.state, .fired)
+        XCTAssertEqual(gesture.touchUp(), .release)
+        XCTAssertEqual(gesture.state, .idle)
+
+        gesture.touchDown(at: CGPoint(x: 10, y: 10))
+        XCTAssertEqual(gesture.touchMoved(to: CGPoint(x: 13, y: 12)), .ignored)
+        XCTAssertEqual(gesture.touchMoved(to: CGPoint(x: 24, y: 10)), .openMenu)
+        XCTAssertEqual(gesture.state, .menu)
+        XCTAssertEqual(gesture.touchMoved(to: CGPoint(x: 28, y: -16)), .dragMenu)
+        XCTAssertEqual(gesture.touchUp(), .releaseMenu)
+        XCTAssertEqual(gesture.state, .idle)
+
+        gesture.touchDown(at: .zero)
+        XCTAssertEqual(gesture.cancel(), .abandon)
+        XCTAssertEqual(gesture.state, .idle)
+
+        for choice in DictationStyleChoice.allCases {
+            var settings = KeyboardDictationSettings()
+            choice.apply(to: &settings)
+            XCTAssertEqual(DictationStyleChoice.from(settings: settings), choice)
+        }
+    }
+
+    func testKeyboardPresenceAndCrossProcessMicBridge() {
+        XCTAssertFalse(KeyboardPresence.isShown(shownAt: nil, hiddenAt: nil, heartbeat: nil, now: 100))
+        XCTAssertTrue(KeyboardPresence.isShown(shownAt: 100, hiddenAt: nil, heartbeat: 104, now: 109))
+        XCTAssertFalse(KeyboardPresence.isShown(shownAt: 100, hiddenAt: nil, heartbeat: 104, now: 112))
+        XCTAssertFalse(KeyboardPresence.isShown(shownAt: 100, hiddenAt: 100, heartbeat: 104, now: 105))
+
+        let suiteName = "KeyboardPresenceTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bridge = KeyboardBridge(defaults: defaults)
+        bridge.recordKeyboardShown(hasFullAccess: false, now: 1_000)
+        XCTAssertTrue(bridge.isKeyboardCurrentlyShown(now: 1_002))
+        XCTAssertFalse(bridge.lastObservedFullAccess)
+
+        bridge.heartbeatKeyboardPresence(hasFullAccess: true, now: 1_005)
+        XCTAssertTrue(bridge.isKeyboardCurrentlyShown(now: 1_009))
+        XCTAssertTrue(bridge.lastObservedFullAccess)
+
+        bridge.recordKeyboardHidden(now: 1_010)
+        XCTAssertFalse(bridge.isKeyboardCurrentlyShown(now: 1_011))
+
+        bridge.appMicrophoneAllowed = true
+        bridge.successfulDictationCount = 3
+        bridge.lastEmptyDictationAt = 999
+
+        let reloaded = KeyboardBridge(defaults: defaults)
+        XCTAssertTrue(reloaded.appMicrophoneAllowed)
+        XCTAssertEqual(reloaded.successfulDictationCount, 3)
+        XCTAssertEqual(reloaded.lastEmptyDictationAt, 999)
+    }
+
+    @MainActor
+    func testKeyboardStatsStoreAndFolderBackup() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyboardStatsTests-\(UUID().uuidString)", isDirectory: true)
+        let backupDir = tempDir.appendingPathComponent("Backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "KeyboardStatsBackupTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let statsURL = tempDir.appendingPathComponent("KeyboardStats.json")
+        let store = KeyboardStatsStore(fileURL: statsURL)
+
+        let today = Date()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+
+        store.recordCharacter(at: yesterday, debounced: false)
+        store.recordTypedWord(at: yesterday)
+        store.recordSwipedWord(at: yesterday)
+
+        store.recordTypedWord(at: today)
+        store.recordSwipedWord(at: today)
+        store.recordAutocorrectionApplied(at: today)
+        store.recordAutocorrectionApplied(at: today)
+        store.recordAutocorrectionReverted(at: today)
+        store.recordDictation(words: 14, durationSeconds: 6.0, translated: true, at: today)
+        store.flush()
+
+        let snap = store.snapshot(reloadFromDisk: true)
+        XCTAssertEqual(snap.totalWords, 18)
+        XCTAssertEqual(snap.totals.wordsTyped, 2)
+        XCTAssertEqual(snap.totals.wordsSwiped, 2)
+        XCTAssertEqual(snap.totals.wordsDictated, 14)
+        XCTAssertEqual(snap.totals.translationsCount, 1)
+        XCTAssertEqual(snap.currentStreakDays(referenceDate: today), 2)
+        XCTAssertGreaterThan(snap.estimatedMinutesSaved, 0)
+        XCTAssertEqual(snap.autocorrectAcceptRate ?? -1, 0.5, accuracy: 0.001)
+
+        let exportedJSON = try store.exportJSONData(reloadFromDisk: true)
+        let csv = store.exportCSVString(reloadFromDisk: false)
+        let markdown = store.exportMarkdownSummary(reloadFromDisk: false)
+        XCTAssertTrue(csv.contains("date,total_words"))
+        XCTAssertTrue(markdown.contains("Total words:"))
+
+        // Restore/merge into another store & reject unsupported schemas
+        let otherStore = KeyboardStatsStore(fileURL: tempDir.appendingPathComponent("OtherStats.json"))
+        otherStore.recordTypedWord(at: today)
+        let merged = try otherStore.importJSONData(exportedJSON, merge: true)
+        XCTAssertEqual(merged.totalWords, 18)
+
+        var badSnap = snap
+        badSnap.schemaVersion = 99
+        let badSchemaJSON = try JSONEncoder().encode(badSnap)
+        XCTAssertThrowsError(try otherStore.importJSONData(badSchemaJSON, merge: false))
+
+        // Folder backup & auto-backup lifecycle
+        let backup = KeyboardStatsBackup(defaults: defaults, statsStore: store)
+        XCTAssertFalse(backup.isFolderLinked)
+        try backup.linkFolder(url: backupDir)
+        XCTAssertTrue(backup.isFolderLinked)
+
+        let jsonBackupURL = backupDir.appendingPathComponent(KeyboardStatsBackup.jsonFilename)
+        let csvBackupURL = backupDir.appendingPathComponent(KeyboardStatsBackup.csvFilename)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: jsonBackupURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: csvBackupURL.path))
+
+        XCTAssertFalse(backup.autoBackupIfNeeded())
+
+        store.recordSwipedWord(at: today)
+        XCTAssertTrue(backup.autoBackupIfNeeded())
+
+        backup.unlinkFolder()
+        XCTAssertFalse(backup.isFolderLinked)
+        XCTAssertNil(backup.linkedFolderName)
+    }
 }
 
 @MainActor
@@ -385,5 +597,25 @@ private final class MockKeyboardTextTarget: KeyboardTextEditingTarget {
             after.removeFirst(n)
             before.append(contentsOf: moved)
         }
+    }
+}
+
+private final class MockSpellChecker: KeyboardSpellChecking {
+    private let validWords: Set<String>
+
+    init(validWords: Set<String>) {
+        self.validWords = Set(validWords.map { $0.lowercased() })
+    }
+
+    func isWordValid(_ word: String) -> Bool {
+        validWords.contains(word.lowercased())
+    }
+
+    func guesses(for word: String) -> [String] {
+        []
+    }
+
+    func completions(for prefix: String) -> [String] {
+        []
     }
 }

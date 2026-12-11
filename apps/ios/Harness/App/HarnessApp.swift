@@ -47,6 +47,10 @@ struct HarnessApp: App {
                     } else if phase == .active {
                         ThemeStore.shared.refreshSystemAppearance()
                         KeyboardSetupMonitor.shared.refresh()
+                        KeyboardStatsBackup.shared.autoBackupIfNeeded()
+                        if KeyboardSetupMonitor.shared.isKeyboardEnabled {
+                            KeyboardSpeechPreparation.shared.prepareIfNeeded()
+                        }
                         // Suspension kills sockets without running any
                         // failure path — without this kick the workspace
                         // room stays dead after foregrounding while chat

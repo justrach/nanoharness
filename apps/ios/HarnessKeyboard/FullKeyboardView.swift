@@ -2,8 +2,9 @@
 
 import UIKit
 
-/// Root UIKit keyboard surface coordinating the Liquid Glass backdrop, top suggestion/Hex
-/// strip, animated recording bar, tactile key plane, swipe typing, haptics, and clicks.
+/// Root UIKit keyboard surface coordinating the Liquid Glass backdrop, top suggestion & voice strip,
+/// style/translation popup menu, animated recording strip, tactile key plane, autocorrect,
+/// swipe typing, stats recording, haptics, and clicks.
 @MainActor
 final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     var model = FullKeyboardModel() {
@@ -38,6 +39,22 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
     }
 
+    var keyboardType: UIKeyboardType = .default {
+        didSet {
+            if keyboardType != oldValue {
+                refreshSuggestions()
+            }
+        }
+    }
+
+    var autocorrectionType: UITextAutocorrectionType = .default {
+        didSet {
+            if autocorrectionType != oldValue {
+                refreshSuggestions()
+            }
+        }
+    }
+
     /// Real `UIButton` wired directly to `UIInputViewController.handleInputModeList(from:with:)`
     /// so iOS presents the native globe keyboard switcher menu on long press.
     let globeButton: UIButton = {
@@ -58,12 +75,13 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     private let textProxyProvider: () -> (any KeyboardTextEditingTarget)
     private let keyTickDriver = CoreHapticsKeyTickDriver()
     private let trackpadHaptics = TrackpadHapticFeedback()
-    private let textChecker = UITextChecker()
+    private let autocorrect = AutocorrectEngine()
 
     private let backdropView = KeyboardBackdropView()
     private let stripView = KeyboardStripView()
     private let recordingStripView = KeyboardRecordingStripView()
     private let keyPlaneView = KeyboardKeyPlaneView()
+    private let styleMenuView = DictationStyleMenuView()
 
     private var palette: FullKeyboardPalette
     private var lastSwipedCandidates: [SwipeDecoder.Candidate] = []
@@ -90,6 +108,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         addSubview(recordingStripView)
         addSubview(keyPlaneView)
         addSubview(globeButton)
+        addSubview(styleMenuView)
 
         recordingStripView.isHidden = true
         recordingStripView.alpha = 0
@@ -97,6 +116,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         keyPlaneView.delegate = self
 
         wireCallbacks()
+        syncSettings()
         applyPalette(FullKeyboardPalette(isDark: FullKeyboardPalette.isDark(traits: traitCollection)))
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FullKeyboardView, _) in
@@ -114,8 +134,33 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     }
 
     func tearDownHaptics() {
+        styleMenuView.dismiss()
         keyTickDriver.tearDown()
         trackpadHaptics.tearDown()
+    }
+
+    func syncSettings() {
+        let s = dictation.settings
+        autocorrect.isEnabled = s.autoCorrectEnabled
+        let customTargets = DictationTextFormatter.parseReplacements(s.replacements)
+            .map(\.to)
+            .filter { !$0.isEmpty }
+        autocorrect.setCustomVocabulary(customTargets)
+        if !customTargets.isEmpty {
+            SwipeLexicon.shared.registerCustomWords(customTargets)
+        }
+        styleMenuView.currentStyle = DictationStyleChoice.from(settings: s)
+        styleMenuView.translateEnabled = s.translateEnabled
+        styleMenuView.translateTargetCode = s.translateTargetCode
+    }
+
+    func updateSupplementaryLexicon(terms: [String], shortcuts: [String: String]) {
+        autocorrect.updateLexicon(terms: terms, shortcuts: shortcuts)
+        let singleWords = (terms + Array(shortcuts.values)).filter { !$0.contains(" ") }
+        if !singleWords.isEmpty {
+            SwipeLexicon.shared.registerCustomWords(singleWords)
+        }
+        refreshSuggestions()
     }
 
     func textContextDidChange() {
@@ -123,22 +168,26 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         if before != lastContextPrefix {
             lastContextPrefix = before
         }
+        autocorrect.clearAppliedCorrectionIfMoved(beforeInput: before)
         refreshSuggestions()
     }
 
     func refreshDictationUI() {
-        let isRecordingPhase = dictation.phase.isActive
+        syncSettings()
+        let isRecordingPhase = dictation.phase.isUIActive
         let wasHidden = recordingStripView.isHidden
 
         if isRecordingPhase {
+            styleMenuView.dismiss()
             let status: String
             switch dictation.phase {
             case .starting: status = "Starting mic…"
             case .recording(let viaWarm): status = viaWarm ? "Cohere listening…" : "Listening…"
             case .transcribing: status = "Transcribing…"
             case .translating: status = "Translating…"
-            case .idle: status = ""
+            case .idle, .armed: status = ""
             }
+            let isStarting = dictation.phase == .starting
             let isProcessing = (dictation.phase == .transcribing || dictation.phase == .translating)
             let isRecording = (dictation.phase == .recording(viaWarmHost: false) || dictation.phase == .recording(viaWarmHost: true))
             recordingStripView.update(
@@ -146,6 +195,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 settledLiveText: dictation.liveSettledText,
                 volatileLiveText: dictation.liveVolatileText,
                 level: dictation.liveLevel,
+                isStarting: isStarting,
                 isProcessing: isProcessing,
                 isRecording: isRecording
             )
@@ -175,6 +225,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         keyPlaneView.frame = bounds
         stripView.frame = built.stripFrame
         recordingStripView.frame = built.stripFrame
+        styleMenuView.frame = bounds
         if let globeKey = built.key(for: .globe) {
             globeButton.isHidden = false
             globeButton.frame = globeKey.frame
@@ -196,8 +247,8 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             self?.refreshDictationUI()
         }
 
-        stripView.onSelectSuggestion = { [weak self] index, chosen in
-            self?.handleSuggestionTap(at: index, text: chosen)
+        stripView.onSelectSuggestion = { [weak self] _, chosen in
+            self?.handleSuggestionTap(chosen)
         }
         stripView.onTapUndo = { [weak self] in
             self?.performDictationUndo()
@@ -208,31 +259,69 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         stripView.onDismissBanner = { [weak self] in
             self?.dictation.dismissBanner()
         }
-        stripView.onToggleTranslate = { [weak self] in
+
+        stripView.onVoicePress = { [weak self] in
             guard let self else { return }
-            self.playFunctionHaptic()
-            self.dictation.toggleTranslate()
-            self.keyPlaneView.refreshKeys()
+            self.dictation.armCaptureOnPress(hasFullAccess: self.hasFullAccess)
         }
-        stripView.onSelectTranslateTarget = { [weak self] code in
-            guard let self else { return }
-            self.playFunctionHaptic()
-            self.dictation.setTranslateTarget(code: code)
-            self.keyPlaneView.refreshKeys()
+        stripView.onVoicePressAbandoned = { [weak self] in
+            self?.dictation.discardArmedCapture()
         }
-        stripView.onMicTap = { [weak self] in
+        stripView.onVoiceTap = { [weak self] in
             guard let self else { return }
             self.playFunctionHaptic()
             self.dictation.handleMicTap(hasFullAccess: self.hasFullAccess)
         }
-        stripView.onMicHoldStart = { [weak self] in
+        stripView.onVoiceHold = { [weak self] in
             guard let self else { return }
             self.playFunctionHaptic(.medium)
             self.dictation.beginHoldToTalk(hasFullAccess: self.hasFullAccess)
         }
-        stripView.onMicHoldEnd = { [weak self] in
+        stripView.onVoiceHoldRelease = { [weak self] in
+            self?.dictation.finishDictation()
+        }
+
+        stripView.onVoiceMenuOpen = { [weak self] anchorInStrip, pointInStrip in
             guard let self else { return }
-            self.dictation.finishDictation()
+            let anchorInRoot = self.convert(anchorInStrip, from: self.stripView)
+            let pointInRoot = self.convert(pointInStrip, from: self.stripView)
+            self.syncSettings()
+            self.bringSubviewToFront(self.styleMenuView)
+            self.styleMenuView.present(above: anchorInRoot, in: self.bounds.size)
+            self.styleMenuView.handleDrag(at: pointInRoot)
+            self.trackpadHaptics.trigger(.characterStep)
+        }
+        stripView.onVoiceMenuDrag = { [weak self] pointInStrip in
+            guard let self else { return }
+            let pt = self.convert(pointInStrip, from: self.stripView)
+            self.styleMenuView.handleDrag(at: pt)
+        }
+        stripView.onVoiceMenuRelease = { [weak self] pointInStrip in
+            guard let self else { return }
+            let pt = self.convert(pointInStrip, from: self.stripView)
+            self.styleMenuView.handleRelease(at: pt)
+        }
+
+        styleMenuView.onHoverChanged = { [weak self] in
+            self?.trackpadHaptics.trigger(.characterStep)
+        }
+        styleMenuView.onSelectStyle = { [weak self] choice in
+            self?.playFunctionHaptic(.light)
+            self?.dictation.setStyle(choice)
+        }
+        styleMenuView.onToggleTranslate = { [weak self] enabled in
+            self?.playFunctionHaptic(.light)
+            self?.dictation.setTranslateEnabled(enabled)
+            self?.keyPlaneView.refreshKeys()
+        }
+        styleMenuView.onSelectTranslateTarget = { [weak self] code in
+            self?.playFunctionHaptic(.light)
+            self?.dictation.setTranslateTarget(code: code)
+            self?.keyPlaneView.refreshKeys()
+        }
+        styleMenuView.onOpenApp = { [weak self] in
+            self?.playFunctionHaptic(.medium)
+            self?.dictation.openKeyboardSetupInHostApp()
         }
 
         recordingStripView.onCancel = { [weak self] in
@@ -250,6 +339,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         stripView.palette = next
         recordingStripView.palette = next
         keyPlaneView.palette = next
+        styleMenuView.palette = next
         setNeedsDisplay()
     }
 
@@ -267,7 +357,6 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     }
 
     private func setRecordingStripVisible(_ visible: Bool) {
-        stripView.dismissLanguagePicker()
         let reduceMotion = UIAccessibility.isReduceMotionEnabled || window == nil
         if visible {
             recordingStripView.isHidden = false
@@ -280,7 +369,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                     self.recordingStripView.alpha = 1
                     self.stripView.alpha = 0
                 } completion: { _ in
-                    if self.dictation.phase.isActive {
+                    if self.dictation.phase.isUIActive {
                         self.stripView.isHidden = true
                     }
                 }
@@ -296,7 +385,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                     self.stripView.alpha = 1
                     self.recordingStripView.alpha = 0
                 } completion: { _ in
-                    if !self.dictation.phase.isActive {
+                    if !self.dictation.phase.isUIActive {
                         self.recordingStripView.isHidden = true
                     }
                 }
@@ -322,6 +411,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     var textTarget: any KeyboardTextEditingTarget { textProxyProvider() }
 
     func keyPlaneDidPressKeyDown(_ kind: KeyboardKeyKind) {
+        styleMenuView.dismiss()
         if hasFullAccess && dictation.settings.keyClicksEnabled {
             UIDevice.current.playInputClick()
         }
@@ -343,6 +433,19 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         clearSwipeUndoState()
         dictation.clearUndo()
         activeSwipePreview = nil
+        KeyboardStatsStore.shared.recordCharacter()
+
+        let closingPunct: Set<String> = [".", ",", "!", "?", ";", ":", ")", "]"]
+        if closingPunct.contains(charText) {
+            if !applyPendingAutocorrectIfNeeded() {
+                if let token = currentTypedWord(), !token.isEmpty {
+                    KeyboardStatsStore.shared.recordTypedWord()
+                }
+            }
+        } else if !charText.trimmingCharacters(in: .whitespaces).isEmpty {
+            autocorrect.clearAppliedCorrectionIfMoved(beforeInput: textProxyProvider().documentContextBeforeInput)
+        }
+
         onInsertText?(charText)
         refreshSuggestions()
     }
@@ -374,16 +477,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func keyPlaneDidTapSpace() {
         clearSwipeUndoState()
         dictation.clearUndo()
-        // Auto-apply highlighted autocorrect when pressing space if autoCorrectEnabled.
-        if dictation.settings.autoCorrectEnabled,
-           let token = currentTypedWord(),
-           !SwipeLexicon.shared.contains(token),
-           let best = bestCorrection(for: token),
-           best.caseInsensitiveCompare(token) != .orderedSame {
-            for _ in 0..<token.count {
-                textProxyProvider().deleteBackward()
+        if !applyPendingAutocorrectIfNeeded() {
+            if let token = currentTypedWord(), !token.isEmpty {
+                KeyboardStatsStore.shared.recordTypedWord()
             }
-            textProxyProvider().insertText(best)
         }
         onSpace?()
         refreshSuggestions()
@@ -392,6 +489,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func keyPlaneDidTapReturn() {
         clearSwipeUndoState()
         dictation.clearUndo()
+        _ = applyPendingAutocorrectIfNeeded()
         onReturn?()
         refreshSuggestions()
     }
@@ -415,6 +513,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         clearSwipeUndoState()
         dictation.clearUndo()
         onDeleteBackward?()
+        autocorrect.clearAppliedCorrectionIfMoved(beforeInput: textProxyProvider().documentContextBeforeInput)
         refreshSuggestions()
     }
 
@@ -438,6 +537,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         dictation.clearUndo()
 
         guard let top = candidates.first else {
+            KeyboardStatsStore.shared.recordCharacter()
             onInsertText?(fallbackStartChar)
             refreshSuggestions()
             return
@@ -453,6 +553,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
         let inserted = needsLeadingSpace + formattedTop
         textProxyProvider().insertText(inserted)
+        KeyboardStatsStore.shared.recordSwipedWord()
 
         var next = model
         next.didInsertCharacter(formattedTop)
@@ -465,49 +566,68 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         refreshSuggestions()
     }
 
-    // MARK: - Suggestions & Undo
+    // MARK: - Suggestions, Autocorrect & Undo
+
+    @discardableResult
+    private func applyPendingAutocorrectIfNeeded() -> Bool {
+        let proxy = textProxyProvider()
+        guard let before = proxy.documentContextBeforeInput,
+              let token = AutocorrectEngine.currentToken(in: before),
+              let replacement = autocorrect.autoReplacement(
+                for: token,
+                in: before,
+                autocorrectionType: autocorrectionType,
+                keyboardType: keyboardType
+              ) else {
+            return false
+        }
+
+        for _ in 0..<token.count {
+            proxy.deleteBackward()
+        }
+        proxy.insertText(replacement)
+        let computedAnchor = String(before.dropLast(token.count)) + replacement
+        let updatedBefore = (proxy.documentContextBeforeInput?.hasSuffix(replacement) == true ? proxy.documentContextBeforeInput : nil) ?? computedAnchor
+        autocorrect.recordAppliedCorrection(
+            original: token,
+            corrected: replacement,
+            textBeforeAfterReplacement: updatedBefore
+        )
+        KeyboardStatsStore.shared.recordTypedWord()
+        KeyboardStatsStore.shared.recordAutocorrectionApplied()
+        return true
+    }
 
     private func refreshSuggestions() {
         let showsUndo = dictation.lastUndo != nil
 
-        var slots: [KeyboardStripView.SuggestionSlot] = []
+        var items: [KeyboardSuggestion] = []
         if let preview = activeSwipePreview, !preview.isEmpty {
-            slots = [
-                KeyboardStripView.SuggestionSlot(text: preview, isHighlighted: true),
+            items = [
+                KeyboardSuggestion(displayText: preview, replacement: preview, kind: .primary(autoReplace: true)),
             ]
         } else if !lastSwipedCandidates.isEmpty {
-            slots = lastSwipedCandidates.enumerated().map { idx, cand in
-                KeyboardStripView.SuggestionSlot(
-                    text: formatSwipedCandidate(cand.word),
-                    isHighlighted: idx == 0
+            items = lastSwipedCandidates.enumerated().map { idx, cand in
+                let formatted = formatSwipedCandidate(cand.word)
+                return KeyboardSuggestion(
+                    displayText: formatted,
+                    replacement: formatted,
+                    kind: idx == 0 ? .primary(autoReplace: true) : .swiped
                 )
             }
-        } else if let word = currentTypedWord(), !word.isEmpty {
-            let nsWord = word as NSString
-            let range = NSRange(location: 0, length: nsWord.length)
-            let completions = textChecker.completions(forPartialWordRange: range, in: word, language: "en_US") ?? []
-            let correction = bestCorrection(for: word)
-
-            var items: [String] = []
-            if let correction, correction.caseInsensitiveCompare(word) != .orderedSame {
-                items = [word, correction]
-                for comp in completions where comp.caseInsensitiveCompare(correction) != .orderedSame {
-                    if items.count < 3 { items.append(comp) }
-                }
-            } else {
-                items.append(word)
-                for comp in completions where comp.caseInsensitiveCompare(word) != .orderedSame {
-                    if items.count < 3 { items.append(comp) }
-                }
-            }
-            slots = items.enumerated().map { idx, item in
-                let isHighlight = (idx == 1 && correction != nil)
-                return KeyboardStripView.SuggestionSlot(text: item, isHighlighted: isHighlight)
-            }
+        } else {
+            let before = textProxyProvider().documentContextBeforeInput
+            let isUpperStart = model.page == .letters && model.shift != .off
+            items = autocorrect.suggestions(
+                beforeInput: before,
+                autocorrectionType: autocorrectionType,
+                keyboardType: keyboardType,
+                capitalizesNext: isUpperStart
+            )
         }
 
         stripView.configure(
-            suggestions: slots,
+            suggestions: items,
             showsUndo: showsUndo,
             bannerMessage: dictation.bannerMessage,
             bannerActionable: dictation.showOpenSettingsAction,
@@ -517,9 +637,22 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         )
     }
 
-    private func handleSuggestionTap(at index: Int, text: String) {
+    private func handleSuggestionTap(_ suggestion: KeyboardSuggestion) {
         playFunctionHaptic(.light)
         let proxy = textProxyProvider()
+
+        if suggestion.kind == .revert,
+           let reverted = autocorrect.consumeRevert(),
+           let before = proxy.documentContextBeforeInput,
+           before.hasSuffix(reverted.corrected) {
+            for _ in 0..<reverted.corrected.count {
+                proxy.deleteBackward()
+            }
+            proxy.insertText(reverted.original)
+            KeyboardStatsStore.shared.recordAutocorrectionReverted()
+            refreshSuggestions()
+            return
+        }
 
         if let prevSwiped = lastSwipedInsertedText, !prevSwiped.isEmpty,
            let before = proxy.documentContextBeforeInput,
@@ -528,9 +661,37 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             for _ in 0..<prevSwiped.count {
                 proxy.deleteBackward()
             }
-            let replacement = (hadLeadingSpace ? " " : "") + text
+            let replacement = (hadLeadingSpace ? " " : "") + suggestion.replacement
             proxy.insertText(replacement)
             lastSwipedInsertedText = replacement
+            refreshSuggestions()
+            return
+        }
+
+        if suggestion.kind == .keepLiteral {
+            autocorrect.suppressAndKeep(suggestion.replacement)
+            if let token = currentTypedWord(), !token.isEmpty {
+                KeyboardStatsStore.shared.recordTypedWord()
+            }
+            proxy.insertText(" ")
+            clearSwipeUndoState()
+            var next = model
+            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
+            model = next
+            onModelChanged?(next)
+            refreshSuggestions()
+            return
+        }
+
+        if suggestion.kind == .nextWord || suggestion.kind == .secondary,
+           currentTypedWord() == nil {
+            proxy.insertText(suggestion.replacement + " ")
+            KeyboardStatsStore.shared.recordTypedWord()
+            clearSwipeUndoState()
+            var next = model
+            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
+            model = next
+            onModelChanged?(next)
             refreshSuggestions()
             return
         }
@@ -539,7 +700,11 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             for _ in 0..<token.count {
                 proxy.deleteBackward()
             }
-            proxy.insertText(text + " ")
+            proxy.insertText(suggestion.replacement + " ")
+            KeyboardStatsStore.shared.recordTypedWord()
+            if suggestion.willAutoReplace {
+                KeyboardStatsStore.shared.recordAutocorrectionApplied()
+            }
             clearSwipeUndoState()
             var next = model
             next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
@@ -592,25 +757,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     private func currentTypedWord() -> String? {
         guard let before = textProxyProvider().documentContextBeforeInput, !before.isEmpty else { return nil }
-        var token = ""
-        for ch in before.reversed() {
-            if ch.isLetter || ch == "'" || ch == "’" {
-                token.append(ch)
-            } else {
-                break
-            }
-        }
-        guard !token.isEmpty else { return nil }
-        return String(token.reversed())
-    }
-
-    private func bestCorrection(for word: String) -> String? {
-        guard word.count >= 2 else { return nil }
-        let ns = word as NSString
-        let misspelled = textChecker.rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: ns.length), startingAt: 0, wrap: false, language: "en_US")
-        guard misspelled.location != NSNotFound else { return nil }
-        let guesses = textChecker.guesses(forWordRange: misspelled, in: word, language: "en_US")
-        return guesses?.first
+        return AutocorrectEngine.currentToken(in: before)
     }
 
     private func playFunctionHaptic(_ overrideStrength: KeyHapticStrength? = nil) {

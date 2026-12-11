@@ -8,6 +8,7 @@ final class KeyboardViewController: UIInputViewController {
     private let dictation = KeyboardLocalDictation()
     private var fullKeyboardView: FullKeyboardView?
     private var heightConstraint: NSLayoutConstraint?
+    private var presenceTimer: Timer?
 
     override func loadView() {
         let root = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
@@ -110,23 +111,29 @@ final class KeyboardViewController: UIInputViewController {
         self.heightConstraint = height
         self.fullKeyboardView = keyboardView
 
-        dictation.prepareCapture(in: view)
-        registerCustomSwipeWords()
+        KeyboardBridge.shared.reportFullAccess(hasFullAccess)
+        dictation.prepareCapture(in: view, hasFullAccess: hasFullAccess)
+        loadSupplementaryLexicon()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         heightConstraint?.constant = preferredKeyboardHeight()
-        dictation.prepareCapture(in: view)
+        KeyboardBridge.shared.recordKeyboardShown(hasFullAccess: hasFullAccess)
+        dictation.prepareCapture(in: view, hasFullAccess: hasFullAccess)
         dictation.refreshFromBridge(hasFullAccess: hasFullAccess)
         refreshHostEnvironment()
         syncShift()
         fullKeyboardView?.prepareHaptics()
         fullKeyboardView?.refreshDictationUI()
+        startPresenceHeartbeat()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopPresenceHeartbeat()
+        KeyboardBridge.shared.recordKeyboardHidden()
+        KeyboardStatsStore.shared.flush()
         fullKeyboardView?.tearDownHaptics()
         dictation.detachCapture()
     }
@@ -165,15 +172,41 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboardView.hasFullAccess = hasFullAccess
         fullKeyboardView.needsInputModeSwitchKey = needsInputModeSwitchKey
         fullKeyboardView.returnKeyType = textDocumentProxy.returnKeyType ?? .default
+        fullKeyboardView.keyboardType = textDocumentProxy.keyboardType ?? .default
+        fullKeyboardView.autocorrectionType = textDocumentProxy.autocorrectionType ?? .default
     }
 
-    private func registerCustomSwipeWords() {
-        let targets = DictationTextFormatter.parseReplacements(dictation.settings.replacements)
-            .map(\.to)
-            .filter { !$0.isEmpty }
-        if !targets.isEmpty {
-            SwipeLexicon.shared.registerCustomWords(targets)
+    private func loadSupplementaryLexicon() {
+        Task { [weak self] in
+            guard let self else { return }
+            let lexicon = await self.requestSupplementaryLexicon()
+            var terms: [String] = []
+            var shortcuts: [String: String] = [:]
+            for entry in lexicon.entries {
+                if !entry.userInput.isEmpty && entry.userInput != entry.documentText {
+                    shortcuts[entry.userInput] = entry.documentText
+                }
+                if !entry.documentText.isEmpty {
+                    terms.append(entry.documentText)
+                }
+            }
+            self.fullKeyboardView?.updateSupplementaryLexicon(terms: terms, shortcuts: shortcuts)
         }
+    }
+
+    private func startPresenceHeartbeat() {
+        stopPresenceHeartbeat()
+        presenceTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                KeyboardBridge.shared.heartbeatKeyboardPresence(hasFullAccess: self.hasFullAccess)
+            }
+        }
+    }
+
+    private func stopPresenceHeartbeat() {
+        presenceTimer?.invalidate()
+        presenceTimer = nil
     }
 
     private func preferredKeyboardHeight() -> CGFloat {
@@ -181,6 +214,10 @@ final class KeyboardViewController: UIInputViewController {
             return 214
         }
         return view.window?.windowScene?.screen.bounds.height ?? 852 >= 900 ? 278 : 268
+    }
+
+    deinit {
+        presenceTimer?.invalidate()
     }
 }
 

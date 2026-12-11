@@ -32,7 +32,8 @@ final class SwipeLexicon: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entriesByFirstLetter: [Character: [Entry]] = [:]
-    private var validWordsSet: Set<String> = []
+    private var entryByWord: [String: Entry] = [:]
+    private var orderedWords: [Entry] = []
     private var totalCount = 0
 
     init(words: [String]) {
@@ -49,13 +50,51 @@ final class SwipeLexicon: @unchecked Sendable {
         let lower = word.lowercased()
         lock.lock()
         defer { lock.unlock() }
-        return validWordsSet.contains(lower)
+        return entryByWord[lower] != nil
+    }
+
+    func entry(for word: String) -> Entry? {
+        let lower = word.lowercased()
+        lock.lock()
+        defer { lock.unlock() }
+        return entryByWord[lower]
     }
 
     func entries(startingWith firstLetter: Character) -> [Entry] {
         lock.lock()
         defer { lock.unlock() }
         return entriesByFirstLetter[firstLetter] ?? []
+    }
+
+    func prefixCompletions(for prefix: String, limit: Int = 5) -> [String] {
+        let lower = prefix.lowercased()
+        guard let first = lower.first, first >= "a", first <= "z", lower.count >= 2 else { return [] }
+        lock.lock()
+        let bucket = entriesByFirstLetter[first] ?? []
+        lock.unlock()
+
+        var hits: [Entry] = []
+        for entry in bucket where entry.word.count > lower.count && entry.word.hasPrefix(lower) {
+            hits.append(entry)
+            if hits.count >= limit * 4 { break }
+        }
+        hits.sort { $0.rank < $1.rank }
+        return hits.prefix(limit).map(\.word)
+    }
+
+    func candidates(forLength length: Int, firstLetters: [Character]) -> [Entry] {
+        let minLen = max(2, length - 1)
+        let maxLen = length + 1
+        lock.lock()
+        var out: [Entry] = []
+        for ch in firstLetters {
+            guard let bucket = entriesByFirstLetter[ch] else { continue }
+            for entry in bucket where entry.word.count >= minLen && entry.word.count <= maxLen && !entry.word.contains("'") {
+                out.append(entry)
+            }
+        }
+        lock.unlock()
+        return out
     }
 
     /// Registers custom user words (e.g. replacement targets) so swipe typing can match them.
@@ -66,8 +105,9 @@ final class SwipeLexicon: @unchecked Sendable {
         for raw in words {
             let w = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard let entry = Self.makeEntry(word: w, rank: 120) else { continue }
-            guard !validWordsSet.contains(w), let first = entry.uniqueConsecutive.first else { continue }
-            validWordsSet.insert(w)
+            guard entryByWord[w] == nil, let first = entry.uniqueConsecutive.first else { continue }
+            entryByWord[w] = entry
+            orderedWords.append(entry)
             entriesByFirstLetter[first, default: []].append(entry)
             totalCount += 1
         }
@@ -75,20 +115,24 @@ final class SwipeLexicon: @unchecked Sendable {
 
     private func buildIndex(from words: [String]) {
         var grouped: [Character: [Entry]] = [:]
-        var valid: Set<String> = []
-        valid.reserveCapacity(words.count)
+        var map: [String: Entry] = [:]
+        var all: [Entry] = []
+        map.reserveCapacity(words.count)
+        all.reserveCapacity(words.count)
         var built = 0
         for (idx, raw) in words.enumerated() {
             let w = raw.lowercased()
             guard let entry = Self.makeEntry(word: w, rank: idx) else { continue }
-            guard let first = entry.uniqueConsecutive.first else { continue }
+            guard map[w] == nil, let first = entry.uniqueConsecutive.first else { continue }
             grouped[first, default: []].append(entry)
-            valid.insert(w)
+            map[w] = entry
+            all.append(entry)
             built += 1
         }
         lock.lock()
         entriesByFirstLetter = grouped
-        validWordsSet = valid
+        entryByWord = map
+        orderedWords = all
         totalCount = built
         lock.unlock()
     }

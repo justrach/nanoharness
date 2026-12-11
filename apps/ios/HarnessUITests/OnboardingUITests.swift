@@ -86,4 +86,38 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["home-empty"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Bring in your agent"].exists)
     }
+
+    func testKeyboardStepRendersPreviewChecklistAndAdvancesToReady() {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-demo", "-setup-flow", "-setup-step", "4",
+            "-sethomefilter", "", "-phoneSplit", "off",
+        ]
+        app.launch()
+
+        let keyboardStep = app.descendants(matching: .any)["setup-keyboard"].firstMatch
+        XCTAssertTrue(keyboardStep.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Use CodeGraff in any app"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["keyboard-voice-preview"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["keyboard-setup-checklist-card"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["setup-keyboard-practice"].firstMatch.waitForExistence(timeout: 5))
+
+        let clean = app.buttons["keyboard-style-clean"].firstMatch
+        XCTAssertTrue(clean.waitForExistence(timeout: 5))
+        clean.tap()
+        XCTAssertTrue(app.staticTexts["Ship the fix tonight"].waitForExistence(timeout: 5))
+
+        let polished = app.buttons["keyboard-style-polished"].firstMatch
+        if polished.exists {
+            polished.tap()
+        }
+
+        let next = app.buttons["setup-next"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        next.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["setup-ready"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["setup-summary"].firstMatch.waitForExistence(timeout: 5))
+    }
 }

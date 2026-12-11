@@ -147,6 +147,16 @@ struct VoiceTranscriptionView: View {
             }
             .padding(.vertical, 2)
 
+            NavigationLink {
+                KeyboardStatsView()
+            } label: {
+                LabeledContent(
+                    "Keyboard Stats & Backup",
+                    value: "\(KeyboardStatsStore.shared.snapshot(reloadFromDisk: true).totalWords) words"
+                )
+            }
+            .accessibilityIdentifier("keyboard-stats-link")
+
             Toggle("Keep background session warm (Cohere)", isOn: Binding(
                 get: { keepWarm },
                 set: { next in
@@ -167,7 +177,7 @@ struct VoiceTranscriptionView: View {
         } header: {
             Text("System Keyboard")
         } footer: {
-            Text("Use the CodeGraff keyboard in any iOS app for full QWERTY typing plus one-tap Hex-style voice dictation and on-device translation.")
+            Text("Use the CodeGraff keyboard in any iOS app for full QWERTY typing plus one-tap on-device voice dictation and translation.")
         }
         .harnessListRow()
     }

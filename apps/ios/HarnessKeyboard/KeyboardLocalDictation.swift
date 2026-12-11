@@ -1,6 +1,7 @@
 // Adapted from anomalyco/hex (MIT, Copyright (c) 2026 Christopher Langton).
 
 import AVFoundation
+import Darwin
 import Foundation
 import Observation
 import UIKit
@@ -10,13 +11,19 @@ import UIKit
 final class KeyboardLocalDictation {
     enum Phase: Equatable {
         case idle
+        case armed
         case starting
         case recording(viaWarmHost: Bool)
         case transcribing
         case translating
 
-        var isActive: Bool {
-            self != .idle
+        var isUIActive: Bool {
+            switch self {
+            case .starting, .recording, .transcribing, .translating:
+                true
+            case .idle, .armed:
+                false
+            }
         }
     }
 
@@ -40,6 +47,21 @@ final class KeyboardLocalDictation {
         bannerAction == .openKeyboardSetup || bannerAction == .openDictateInApp
     }
 
+    static var isMicrophoneAllowed: Bool {
+        AVAudioApplication.shared.recordPermission == .granted || KeyboardBridge.shared.appMicrophoneAllowed
+    }
+
+    /// Headroom thresholds in bytes before spawning/using in-extension WebKit capture so the
+    /// keyboard stays well below iOS's extension jetsam ceiling.
+    private static let startHeadroomNeeded: UInt64 = 32 * 1_048_576
+    private static let restartHeadroomNeeded: UInt64 = 24 * 1_048_576
+
+    var hasMemoryToStart: Bool {
+        let headroom = UInt64(os_proc_available_memory())
+        let warm = Self.sharedCapture != nil && Self.sharedCapture?.isTornDown == false
+        return headroom == 0 || headroom >= (warm ? Self.restartHeadroomNeeded : Self.startHeadroomNeeded)
+    }
+
     @ObservationIgnored var onInsertText: ((String) -> Void)?
     @ObservationIgnored var beforeCursorProvider: (() -> String?)?
     @ObservationIgnored var afterCursorProvider: (() -> String?)?
@@ -60,10 +82,12 @@ final class KeyboardLocalDictation {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var warmWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var startWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var bannerTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var stopTask: Task<Void, Never>?
     @ObservationIgnored private var stopContinuation: CheckedContinuation<URL, Error>?
     @ObservationIgnored private var awaitingWarmAck = false
-    @ObservationIgnored private var hasFullAccessCache = false
+    @ObservationIgnored private var armedCaptureStarted = false
+    @ObservationIgnored private var recordingStartedAt: TimeInterval?
 
     init(bridge: KeyboardBridge = .shared) {
         self.bridge = bridge
@@ -78,8 +102,9 @@ final class KeyboardLocalDictation {
         }
     }
 
-    func prepareCapture(in host: UIView) {
+    func prepareCapture(in host: UIView, hasFullAccess: Bool = true) {
         self.hostView = host
+        guard hasFullAccess, Self.isMicrophoneAllowed, hasMemoryToStart else { return }
         if let existing = Self.sharedCapture, existing.isTornDown {
             Self.sharedCapture = nil
         }
@@ -96,30 +121,40 @@ final class KeyboardLocalDictation {
     }
 
     func detachCapture() {
-        guard case .idle = phase else { return }
+        guard phase == .idle else { return }
         Self.sharedCapture?.detach()
     }
 
     func evictCaptureOnMemoryWarning() {
-        guard case .idle = phase else { return }
+        guard phase == .idle else { return }
         Self.sharedCapture?.tearDown()
         Self.sharedCapture = nil
     }
 
     func refreshFromBridge(hasFullAccess: Bool) {
-        hasFullAccessCache = hasFullAccess
-        bridge.lastObservedFullAccess = hasFullAccess
-        bridge.lastKeyboardSeenAt = Date().timeIntervalSince1970
         settings = bridge.settings
         isWarmHostReady = bridge.isWarmActive()
         consumePendingTranscriptIfAny()
+        if let host = hostView {
+            prepareCapture(in: host, hasFullAccess: hasFullAccess)
+        }
+        onStateChanged?()
+    }
+
+    func setStyle(_ choice: DictationStyleChoice) {
+        bridge.updateSettings { choice.apply(to: &$0) }
+        settings = bridge.settings
+        onStateChanged?()
+    }
+
+    func setTranslateEnabled(_ enabled: Bool) {
+        bridge.updateSettings { $0.translateEnabled = enabled }
+        settings = bridge.settings
         onStateChanged?()
     }
 
     func toggleTranslate() {
-        bridge.updateSettings { $0.translateEnabled.toggle() }
-        settings = bridge.settings
-        onStateChanged?()
+        setTranslateEnabled(!settings.translateEnabled)
     }
 
     func setTranslateTarget(code: String) {
@@ -131,15 +166,9 @@ final class KeyboardLocalDictation {
         onStateChanged?()
     }
 
-    func cycleTranslateTarget() {
-        let targets = TranslationTarget.all
-        let currentCode = settings.translateTargetCode
-        let nextIndex = ((targets.firstIndex { $0.code.caseInsensitiveCompare(currentCode) == .orderedSame } ?? 1) + 1) % targets.count
-        let next = targets[nextIndex]
-        setTranslateTarget(code: next.code)
-    }
-
     func dismissBanner() {
+        bannerTimeoutTask?.cancel()
+        bannerTimeoutTask = nil
         bannerMessage = nil
         bannerAction = .dismiss
         onStateChanged?()
@@ -162,9 +191,56 @@ final class KeyboardLocalDictation {
         }
     }
 
+    // MARK: - Touch-Down Arming & Lifecycle
+
+    /// Pre-arms WebKit microphone capture on voice key touch-down so audio starts opening while
+    /// the finger presses; abandoned silently if the user slides into the style menu.
+    func armCaptureOnPress(hasFullAccess: Bool) {
+        guard phase == .idle,
+              hasFullAccess,
+              Self.isMicrophoneAllowed,
+              hasMemoryToStart,
+              !(settings.preferCohereWhenWarm && bridge.isWarmActive()),
+              let host = hostView ?? hostViewProvider?() else {
+            return
+        }
+        prepareCapture(in: host, hasFullAccess: true)
+        guard let capture = Self.sharedCapture else { return }
+        if let cap = capture.capability, (!cap.hasGetUserMedia || !cap.hasAudioContext) {
+            return
+        }
+
+        Self.allowHapticsWhileRecording()
+        armedCaptureStarted = false
+        wavWriter?.abortAndDelete()
+        wavWriter = nil
+        stopLiveTranscriber()
+        liveSettledText = ""
+        liveVolatileText = ""
+        recordingStartedAt = nil
+        setPhase(.armed)
+        wireCaptureEvents(capture)
+        capture.start(voiceIsolation: true)
+    }
+
+    func discardArmedCapture() {
+        guard phase == .armed else { return }
+        armedCaptureStarted = false
+        recordingStartedAt = nil
+        Self.sharedCapture?.stop(discardPendingBuffer: true)
+        stopLiveTranscriber()
+        wavWriter?.abortAndDelete()
+        wavWriter = nil
+        liveLevel = 0
+        liveSettledText = ""
+        liveVolatileText = ""
+        setPhase(.idle)
+    }
+
     func handleMicTap(hasFullAccess: Bool) {
-        hasFullAccessCache = hasFullAccess
         switch phase {
+        case .armed:
+            commitArmedCapture()
         case .starting:
             cancel()
         case .recording:
@@ -177,9 +253,26 @@ final class KeyboardLocalDictation {
     }
 
     func beginHoldToTalk(hasFullAccess: Bool) {
-        hasFullAccessCache = hasFullAccess
-        guard phase == .idle else { return }
-        startDictation(hasFullAccess: hasFullAccess)
+        switch phase {
+        case .armed:
+            commitArmedCapture()
+        case .idle:
+            startDictation(hasFullAccess: hasFullAccess)
+        case .starting, .recording, .transcribing, .translating:
+            break
+        }
+    }
+
+    private func commitArmedCapture() {
+        guard phase == .armed else { return }
+        dismissBanner()
+        clearUndo()
+        if armedCaptureStarted {
+            setPhase(.recording(viaWarmHost: false))
+        } else {
+            setPhase(.starting)
+            armLocalStartWatchdog()
+        }
     }
 
     func finishDictation() {
@@ -191,7 +284,7 @@ final class KeyboardLocalDictation {
             } else {
                 stopLocalCaptureAndTranscribe()
             }
-        case .starting:
+        case .starting, .armed:
             cancel()
         case .idle, .transcribing, .translating:
             break
@@ -206,6 +299,8 @@ final class KeyboardLocalDictation {
         stopTask?.cancel()
         stopTask = nil
         awaitingWarmAck = false
+        armedCaptureStarted = false
+        recordingStartedAt = nil
 
         if case .recording(let viaWarmHost) = phase, viaWarmHost {
             KeyboardDarwinNotification.post(KeyboardDarwinNotification.cancelDictation)
@@ -234,9 +329,7 @@ final class KeyboardLocalDictation {
     func openDictateInHostApp() {
         guard let url = URL(string: "harness://dictate") else { return }
         if !ContainingAppOpener.openURL(url, from: responderProvider?()) {
-            bannerMessage = "Open CodeGraff app to dictate"
-            bannerAction = .dismiss
-            onStateChanged?()
+            showBanner("Open CodeGraff app to dictate", action: .dismiss, autoDismissAfter: 8)
         }
     }
 
@@ -245,17 +338,14 @@ final class KeyboardLocalDictation {
         clearUndo()
         liveSettledText = ""
         liveVolatileText = ""
+        recordingStartedAt = nil
         Self.allowHapticsWhileRecording()
 
         guard hasFullAccess else {
-            bannerMessage = "Enable Allow Full Access in Settings"
-            bannerAction = .openKeyboardSetup
-            onStateChanged?()
+            showBanner("Allow Full Access to dictate · Open CodeGraff", action: .openKeyboardSetup, autoDismissAfter: 8)
             return
         }
 
-        // Path A: Try warm Cohere host session with an 800 ms acknowledgement watchdog so we
-        // never hang if iOS suspended the containing app in the background.
         if settings.preferCohereWhenWarm && bridge.isWarmActive() {
             isWarmHostReady = true
             awaitingWarmAck = true
@@ -289,19 +379,28 @@ final class KeyboardLocalDictation {
     }
 
     private func startInKeyboardCapture() {
+        guard Self.isMicrophoneAllowed else {
+            showBanner("Allow microphone in CodeGraff", action: .openKeyboardSetup, autoDismissAfter: 8)
+            setPhase(.idle)
+            return
+        }
+        guard hasMemoryToStart else {
+            showBanner("Low memory — tap to dictate in CodeGraff", action: .openDictateInApp, autoDismissAfter: 8)
+            setPhase(.idle)
+            return
+        }
         guard let host = hostView ?? hostViewProvider?() else {
             openDictateInHostApp()
             return
         }
-        prepareCapture(in: host)
+        prepareCapture(in: host, hasFullAccess: true)
         guard let capture = Self.sharedCapture else {
             openDictateInHostApp()
             return
         }
 
         if let cap = capture.capability, (!cap.hasGetUserMedia || !cap.hasAudioContext) {
-            bannerMessage = "Lockdown Mode blocks mic — tap to use CodeGraff"
-            bannerAction = .openDictateInApp
+            showBanner("Lockdown Mode blocks mic — tap for CodeGraff", action: .openDictateInApp, autoDismissAfter: 8)
             setPhase(.idle)
             return
         }
@@ -309,10 +408,14 @@ final class KeyboardLocalDictation {
         wavWriter?.abortAndDelete()
         wavWriter = nil
         stopLiveTranscriber()
+        armedCaptureStarted = false
         setPhase(.starting)
         wireCaptureEvents(capture)
         capture.start(voiceIsolation: true)
+        armLocalStartWatchdog()
+    }
 
+    private func armLocalStartWatchdog() {
         startWatchdogTask?.cancel()
         startWatchdogTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4.5))
@@ -333,10 +436,9 @@ final class KeyboardLocalDictation {
         case .loaded:
             break
         case .capability(let cap):
-            if !cap.hasGetUserMedia || !cap.hasAudioContext, phase == .starting {
+            if !cap.hasGetUserMedia || !cap.hasAudioContext, phase == .starting || phase == .armed {
                 startWatchdogTask?.cancel()
-                bannerMessage = "Mic blocked here — tap to open CodeGraff"
-                bannerAction = .openDictateInApp
+                showBanner("Mic blocked here — tap to open CodeGraff", action: .openDictateInApp, autoDismissAfter: 8)
                 setPhase(.idle)
             }
         case .started(let sampleRate, _, _):
@@ -350,23 +452,30 @@ final class KeyboardLocalDictation {
             } catch {
                 wavWriter = nil
                 Self.sharedCapture?.stop(discardPendingBuffer: true)
-                bannerMessage = error.localizedDescription
-                bannerAction = .dismiss
+                showBanner(error.localizedDescription, action: .dismiss, autoDismissAfter: 6)
                 setPhase(.idle)
                 return
             }
+            recordingStartedAt = Date().timeIntervalSince1970
             startLiveTranscriberIfInstalled(sampleRate: sampleRate)
-            setPhase(.recording(viaWarmHost: false))
+            if phase == .armed {
+                armedCaptureStarted = true
+            } else {
+                setPhase(.recording(viaWarmHost: false))
+            }
 
         case .samples(let pcm, let peak):
-            guard case .recording(viaWarmHost: false) = phase else { return }
+            let isCapturingSamples = (phase == .recording(viaWarmHost: false) || phase == .armed)
+            guard isCapturingSamples else { return }
             try? wavWriter?.append(pcm16Data: pcm, peak: peak)
             if #available(iOS 26.0, *) {
                 liveTranscriber?.append(pcm)
             }
-            let dbLevel = max(0, min(1, (20 * log10(max(Double(peak), 1e-5)) + 50) / 40))
-            liveLevel = liveLevel * 0.45 + dbLevel * 0.55
-            onStateChanged?()
+            if case .recording(viaWarmHost: false) = phase {
+                let dbLevel = max(0, min(1, (20 * log10(max(Double(peak), 1e-5)) + 50) / 40))
+                liveLevel = liveLevel * 0.45 + dbLevel * 0.55
+                onStateChanged?()
+            }
 
         case .stopped:
             guard let cont = stopContinuation else { return }
@@ -377,6 +486,8 @@ final class KeyboardLocalDictation {
             startWatchdogTask?.cancel()
             startWatchdogTask = nil
             let wasStarting = phase == .starting
+            let wasArmed = phase == .armed
+            armedCaptureStarted = false
             stopLiveTranscriber()
             wavWriter?.abortAndDelete()
             wavWriter = nil
@@ -386,34 +497,32 @@ final class KeyboardLocalDictation {
                 cont.resume(throwing: KeyboardWebCapture.CaptureErrorMessage(message))
             } else {
                 setPhase(.idle)
+                if wasArmed { return }
                 if message.localizedCaseInsensitiveContains("NotAllowedError")
                     || message.localizedCaseInsensitiveContains("Permission")
                     || message.localizedCaseInsensitiveContains("denied") {
-                    bannerMessage = "Allow Microphone in CodeGraff"
-                    bannerAction = .openDictateInApp
-                    onStateChanged?()
+                    showBanner("Allow Microphone in CodeGraff", action: .openKeyboardSetup, autoDismissAfter: 8)
                 } else if wasStarting {
                     openDictateInHostApp()
                 } else {
-                    bannerMessage = message
-                    bannerAction = .openDictateInApp
-                    onStateChanged?()
+                    showBanner(message, action: .openDictateInApp, autoDismissAfter: 8)
                 }
             }
 
         case .processTerminated:
             Self.sharedCapture = nil
+            armedCaptureStarted = false
             if let cont = stopContinuation {
                 stopContinuation = nil
                 finishFinalizingWav(into: cont)
-            } else if phase.isActive {
+            } else if phase.isUIActive {
                 stopLiveTranscriber()
                 wavWriter?.abortAndDelete()
                 wavWriter = nil
                 setPhase(.idle)
-                bannerMessage = "Microphone restarted — tap to dictate"
-                bannerAction = .dismiss
-                onStateChanged?()
+                showBanner("Microphone restarted — tap to dictate", action: .dismiss, autoDismissAfter: 6)
+            } else if phase == .armed {
+                setPhase(.idle)
             }
         }
     }
@@ -424,7 +533,7 @@ final class KeyboardLocalDictation {
             guard let self,
                   let resolved = await KeyboardSpeech.resolveLocale(),
                   resolved.isInstalled,
-                  case .recording(viaWarmHost: false) = self.phase else {
+                  self.phase == .recording(viaWarmHost: false) || self.phase == .armed else {
                 return
             }
             let live = AppleLiveTranscriber(
@@ -436,7 +545,9 @@ final class KeyboardLocalDictation {
                 guard let self else { return }
                 self.liveSettledText = update.settled
                 self.liveVolatileText = update.volatile
-                self.onStateChanged?()
+                if case .recording(viaWarmHost: false) = self.phase {
+                    self.onStateChanged?()
+                }
             }
             self.liveTranscriber = live
         }
@@ -459,6 +570,7 @@ final class KeyboardLocalDictation {
             let bytes = try writer.finalize()
             guard bytes > 0, writer.maxPeak > 0.002 else {
                 writer.abortAndDelete()
+                bridge.lastEmptyDictationAt = Date().timeIntervalSince1970
                 continuation.resume(throwing: KeyboardSpeech.SpeechError.empty)
                 return
             }
@@ -504,25 +616,26 @@ final class KeyboardLocalDictation {
                 }
                 await self.deliverRawText(raw, modelLabel: "Apple Speech", alreadyTranslated: false)
             } catch is CancellationError {
+                self.recordingStartedAt = nil
                 self.setPhase(.idle)
             } catch let speechError as KeyboardSpeech.SpeechError {
                 self.liveLevel = 0
+                self.recordingStartedAt = nil
                 self.setPhase(.idle)
                 switch speechError {
                 case .modelNotInstalled, .noLocale:
-                    self.bannerMessage = speechError.localizedDescription
-                    self.bannerAction = .openDictateInApp
-                case .empty, .failed:
-                    self.bannerMessage = speechError.localizedDescription
-                    self.bannerAction = .dismiss
+                    self.showBanner(speechError.localizedDescription, action: .openDictateInApp, autoDismissAfter: 8)
+                case .empty:
+                    self.bridge.lastEmptyDictationAt = Date().timeIntervalSince1970
+                    self.showBanner(speechError.localizedDescription, action: .dismiss, autoDismissAfter: 5)
+                case .failed:
+                    self.showBanner(speechError.localizedDescription, action: .dismiss, autoDismissAfter: 6)
                 }
-                self.onStateChanged?()
             } catch {
                 self.liveLevel = 0
+                self.recordingStartedAt = nil
                 self.setPhase(.idle)
-                self.bannerMessage = error.localizedDescription
-                self.bannerAction = .openDictateInApp
-                self.onStateChanged?()
+                self.showBanner(error.localizedDescription, action: .openDictateInApp, autoDismissAfter: 8)
             }
         }
     }
@@ -561,7 +674,7 @@ final class KeyboardLocalDictation {
                 self.liveLevel = self.bridge.liveLevel
                 self.consumePendingTranscriptIfAny()
                 self.syncStateFromWarmHost()
-                if case .idle = self.phase {
+                if !self.phase.isUIActive {
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(80))
@@ -576,24 +689,30 @@ final class KeyboardLocalDictation {
             awaitingWarmAck = false
             warmWatchdogTask?.cancel()
             warmWatchdogTask = nil
+            if recordingStartedAt == nil {
+                recordingStartedAt = Date().timeIntervalSince1970
+            }
             if phase == .starting || phase == .recording(viaWarmHost: true) {
                 setPhase(.recording(viaWarmHost: true))
             }
         case .transcribing:
             awaitingWarmAck = false
             warmWatchdogTask?.cancel()
-            if phase.isActive {
+            if phase.isUIActive {
                 setPhase(.transcribing)
             }
         case .error(let msg):
             awaitingWarmAck = false
             warmWatchdogTask?.cancel()
-            if phase.isActive {
+            if phase.isUIActive {
                 liveLevel = 0
+                recordingStartedAt = nil
                 setPhase(.idle)
-                bannerMessage = msg
-                bannerAction = msg.localizedCaseInsensitiveContains("Microphone") ? .openDictateInApp : .dismiss
-                onStateChanged?()
+                showBanner(
+                    msg,
+                    action: msg.localizedCaseInsensitiveContains("Microphone") ? .openDictateInApp : .dismiss,
+                    autoDismissAfter: 8
+                )
             }
         case .idle, .warmReady:
             break
@@ -630,10 +749,10 @@ final class KeyboardLocalDictation {
             liveLevel = 0
             liveSettledText = ""
             liveVolatileText = ""
+            recordingStartedAt = nil
+            bridge.lastEmptyDictationAt = Date().timeIntervalSince1970
             setPhase(.idle)
-            bannerMessage = "Didn't catch anything."
-            bannerAction = .dismiss
-            onStateChanged?()
+            showBanner("Didn't catch anything.", action: .dismiss, autoDismissAfter: 5)
             return
         }
 
@@ -651,11 +770,9 @@ final class KeyboardLocalDictation {
                 working = same
             case .packNotInstalled(_, let tgt):
                 let targetName = TranslationTarget.find(code: tgt).shortCode
-                bannerMessage = "Download \(targetName) pack in CodeGraff"
-                bannerAction = .openKeyboardSetup
+                showBanner("Download \(targetName) pack in CodeGraff", action: .openKeyboardSetup, autoDismissAfter: 8)
             case .failed:
-                bannerMessage = "Translation unavailable"
-                bannerAction = .dismiss
+                showBanner("Translation unavailable", action: .dismiss, autoDismissAfter: 6)
             }
         } else if let rawPrev = originalRaw, !rawPrev.isEmpty, settings.translateEnabled {
             targetBadge = settings.translateTargetCode
@@ -669,6 +786,8 @@ final class KeyboardLocalDictation {
             beforeCursor: before
         )
 
+        let duration = max(0.4, Date().timeIntervalSince1970 - (recordingStartedAt ?? Date().timeIntervalSince1970))
+        recordingStartedAt = nil
         liveLevel = 0
         liveSettledText = ""
         liveVolatileText = ""
@@ -679,6 +798,14 @@ final class KeyboardLocalDictation {
 
         lastUndo = DictationUndo(text: formatted, before: before, after: after)
         onInsertText?(formatted)
+        bridge.successfulDictationCount += 1
+
+        let wordCount = formatted.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        KeyboardStatsStore.shared.recordDictation(
+            words: wordCount,
+            durationSeconds: duration,
+            translated: targetBadge != nil
+        )
         setPhase(.idle)
 
         if originalRaw == nil {
@@ -690,6 +817,21 @@ final class KeyboardLocalDictation {
                 model: modelLabel,
                 translatedTarget: targetBadge
             ))
+        }
+    }
+
+    private func showBanner(_ message: String, action: BannerAction, autoDismissAfter seconds: TimeInterval? = nil) {
+        bannerTimeoutTask?.cancel()
+        bannerTimeoutTask = nil
+        bannerMessage = message
+        bannerAction = action
+        onStateChanged?()
+
+        guard let seconds, seconds > 0 else { return }
+        bannerTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self, self.bannerMessage == message else { return }
+            self.dismissBanner()
         }
     }
 
@@ -707,6 +849,7 @@ final class KeyboardLocalDictation {
         pollTask?.cancel()
         warmWatchdogTask?.cancel()
         startWatchdogTask?.cancel()
+        bannerTimeoutTask?.cancel()
         stopTask?.cancel()
     }
 }

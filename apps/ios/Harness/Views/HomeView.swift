@@ -569,6 +569,7 @@ struct HomeView: View {
         let scope = filteredScopeChats
         return ScrollViewReader { proxy in
             List {
+                KeyboardSetupNudgeCard()
                 sessionsSection(chats: scope.active, asleepCount: scope.asleep.count, totalScoped: scope.totalScoped)
                 AsleepShelf(
                     chats: scope.asleep,
