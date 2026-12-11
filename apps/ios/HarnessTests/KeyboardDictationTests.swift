@@ -1286,6 +1286,366 @@ final class KeyboardDictationTests: XCTestCase {
         mask.place(bandStart: 100)
         XCTAssertTrue(mask.opaqueAfter)
     }
+
+    @MainActor
+    func testSmartAutocorrectContextualRankingMultiEditCanonicalAndProfanityGuard() throws {
+        let suiteName = "KeyboardSmartAutocorrectTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let learned = LearnedWordsStore(defaults: defaults)
+        let learning = TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+        let checker = MockSpellChecker(validWords: [
+            "the", "and", "stuff", "staff", "thank", "you", "good", "morning",
+            "hello", "for", "work", "works", "time", "really", "this",
+            "when", "release", "probably", "definitely", "know", "wait", "of", "course",
+            "want", "to", "may", "march", "august", "fuck", "duck",
+        ])
+        let engine = AutocorrectEngine(
+            checker: checker,
+            lexicon: .shared,
+            learnedWords: learned,
+            typingLearning: learning
+        )
+
+        // Contextual bigram tie-breaking ("and strff" -> "stuff", NOT "staff").
+        XCTAssertEqual(engine.autoReplacement(for: "strff", in: "and strff"), "stuff")
+        XCTAssertEqual(engine.autoReplacement(for: "yoi", in: "thank yoi"), "you")
+        XCTAssertEqual(engine.autoReplacement(for: "moring", in: "good moring"), "morning")
+        XCTAssertEqual(engine.autoReplacement(for: "rge", in: "on rge"), "the")
+
+        // First-two-letter transposition & leading-slip recovery.
+        XCTAssertEqual(engine.autoReplacement(for: "ehllo", in: "ehllo"), "hello")
+        XCTAssertEqual(engine.autoReplacement(for: "ofr", in: "ofr"), "for")
+        XCTAssertEqual(engine.autoReplacement(for: "owrk", in: "owrk"), "work")
+        XCTAssertEqual(engine.autoReplacement(for: "itme", in: "itme"), "time")
+
+        // Repeated-letter collapse while keeping expressive slang intact.
+        XCTAssertEqual(engine.autoReplacement(for: "helllo", in: "helllo"), "hello")
+        XCTAssertEqual(engine.autoReplacement(for: "reallyyy", in: "reallyyy"), "really")
+        XCTAssertEqual(engine.autoReplacement(for: "thiss", in: "thiss"), "this")
+        for expressive in ["hahaha", "hmm", "oof", "lmao", "bruh"] {
+            XCTAssertNil(engine.autoReplacement(for: expressive, in: expressive), "Expected \(expressive) untouched")
+        }
+
+        // 2-adjacent-key & edit-distance-2 recovery + typo-contractions.
+        XCTAssertEqual(engine.autoReplacement(for: "rge", in: "rge"), "the")
+        XCTAssertEqual(engine.autoReplacement(for: "wjem", in: "wjem"), "when")
+        XCTAssertEqual(engine.autoReplacement(for: "reelase", in: "reelase"), "release")
+        XCTAssertEqual(engine.autoReplacement(for: "probalby", in: "probalby"), "probably")
+        XCTAssertEqual(engine.autoReplacement(for: "aowrks", in: "aowrks"), "works")
+        XCTAssertEqual(engine.autoReplacement(for: "didint", in: "didint"), "didn't")
+        XCTAssertEqual(engine.autoReplacement(for: "woudlnt", in: "woudlnt"), "wouldn't")
+        XCTAssertEqual(engine.autoReplacement(for: "hes", in: "hes"), "he's")
+        XCTAssertEqual(engine.autoReplacement(for: "shes", in: "shes"), "she's")
+
+        // Canonical mixed-case spellings while sparing ambiguous months, paths, hosts, and reverted words.
+        XCTAssertEqual(engine.autoReplacement(for: "github", in: "use github"), "GitHub")
+        XCTAssertEqual(engine.autoReplacement(for: "iphone", in: "my iphone"), "iPhone")
+        XCTAssertEqual(engine.autoReplacement(for: "ios", in: "on ios"), "iOS")
+        XCTAssertEqual(engine.autoReplacement(for: "codegraff", in: "with codegraff"), "CodeGraff")
+        XCTAssertEqual(engine.autoReplacement(for: "monday", in: "see monday"), "Monday")
+        XCTAssertEqual(engine.autoReplacement(for: "i'm", in: "i'm"), "I'm")
+        XCTAssertNil(engine.autoReplacement(for: "may", in: "it may"))
+        XCTAssertNil(engine.autoReplacement(for: "march", in: "we march"))
+        XCTAssertNil(engine.autoReplacement(for: "august", in: "in august"))
+        XCTAssertNil(engine.autoReplacement(for: "ios", in: "src/ios"))
+        XCTAssertNil(engine.autoReplacement(for: "github", in: "foo.github"))
+        XCTAssertNil(engine.autoReplacement(for: "github", in: "src/github"))
+
+        engine.recordAppliedCorrection(original: "github", corrected: "GitHub", textBeforeAfterReplacement: "use GitHub")
+        _ = engine.consumeRevert()
+        XCTAssertNil(engine.autoReplacement(for: "github", in: "use github"))
+
+        // Profanity safety guard: never suggest profanity for typos, and leave intentional words verbatim.
+        for typo in ["fick", "shiy", "ducj"] {
+            if let fix = engine.autoReplacement(for: typo, in: typo) {
+                XCTAssertFalse(AutocorrectContextRules.neverAutoSuggest.contains(fix.lowercased()), "Unexpected profanity suggestion \(fix) for \(typo)")
+            }
+        }
+        XCTAssertNil(engine.autoReplacement(for: "fuck", in: "fuck"))
+
+        // Smarter missed-space splits including contractions & common pairs.
+        XCTAssertEqual(engine.autoReplacement(for: "dontknow", in: "i dontknow"), "don't know")
+        XCTAssertEqual(engine.autoReplacement(for: "cantwait", in: "cantwait"), "can't wait")
+        XCTAssertEqual(engine.autoReplacement(for: "thankyou", in: "thankyou"), "thank you")
+        XCTAssertEqual(engine.autoReplacement(for: "ofcourse", in: "ofcourse"), "of course")
+        XCTAssertEqual(engine.autoReplacement(for: "wantto", in: "i wantto"), "want to")
+
+        // Immediate post-space revert pill alongside next-word predictions + post-backspace exact revert.
+        engine.recordAppliedCorrection(original: "dont", corrected: "don't", textBeforeAfterReplacement: "I don't")
+        let afterSpace = engine.suggestions(beforeInput: "I don't ")
+        XCTAssertEqual(afterSpace.first?.kind, .revert)
+        XCTAssertEqual(afterSpace.first?.replacement, "dont")
+        XCTAssertGreaterThanOrEqual(afterSpace.count, 2)
+        XCTAssertEqual(afterSpace[1].kind, .nextWord)
+
+        let afterBackspace = engine.suggestions(beforeInput: "I don't")
+        XCTAssertEqual(afterBackspace.first?.kind, .revert)
+        XCTAssertEqual(afterBackspace.first?.replacement, "dont")
+    }
+
+    @MainActor
+    func testRetroactiveWordRepairContextContractionsSpatialSafetyAndUndo() throws {
+        // Positive contextual contractions.
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "ill", previous: nil, next: "be", startsSentence: true), "I'll")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "id", previous: nil, next: "love", startsSentence: true), "I'd")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "were", previous: nil, next: "going", startsSentence: true), "we're")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "Well", previous: nil, next: "see", startsSentence: true), "We'll")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "its", previous: nil, next: "not", startsSentence: true), "it's")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "its", previous: "think", next: "been", startsSentence: false), "it's")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "wed", previous: nil, next: "rather", startsSentence: true), "we'd")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "hell", previous: nil, next: "be", startsSentence: true), "he'll")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "shell", previous: nil, next: "check", startsSentence: true), "she'll")
+
+        // Negative contraction guards.
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "ill", previous: "feel", next: "be", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "id", previous: "user", next: "love", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "were", previous: "we", next: "going", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "were", previous: "they", next: "working", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "Were", previous: nil, next: "you", startsSentence: true))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "Well", previous: nil, next: "done", startsSentence: true))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "Well", previous: nil, next: "actually", startsSentence: true))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "its", previous: "in", next: "place", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "its", previous: nil, next: "own", startsSentence: true))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "hell", previous: "in", next: "be", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "shell", previous: "sea", next: "check", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "wed", previous: "to", next: "have", startsSentence: false))
+
+        // Homophone & transposition context repairs + guards.
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "form", previous: nil, next: "the", startsSentence: true), "from")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "form", previous: "back", next: "home", startsSentence: false), "from")
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "form", previous: "the", next: "today", startsSentence: false))
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "form", previous: nil, next: "a", startsSentence: true))
+
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "your", previous: nil, next: "welcome", startsSentence: true), "you're")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "your", previous: nil, next: "going", startsSentence: true), "you're")
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "your", previous: nil, next: "good", startsSentence: true))
+
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "then", previous: "faster", next: "before", startsSentence: false), "than")
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "then", previous: "and", next: "we", startsSentence: false))
+
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "to", previous: "way", next: "much", startsSentence: false), "too")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "to", previous: "is", next: "late", startsSentence: false), "too")
+        XCTAssertNil(AutocorrectContextRules.retroactiveContextFix(word: "to", previous: "want", next: "work", startsSentence: false))
+
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "their", previous: nil, next: "is", startsSentence: true), "there")
+        XCTAssertEqual(AutocorrectContextRules.retroactiveContextFix(word: "there", previous: nil, next: "going", startsSentence: true), "they're")
+
+        // Spatial runner-up snapshot + repair ("hood" near g/h -> "good morning", "fir" near o -> "for the").
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        let typingLearning = TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+
+        let hCenter = try XCTUnwrap(layout.letterCenters["h"])
+        let gCenter = try XCTUnwrap(layout.letterCenters["g"])
+        let oCenter = try XCTUnwrap(layout.letterCenters["o"])
+        let dCenter = try XCTUnwrap(layout.letterCenters["d"])
+        let seamGH = CGPoint(x: (hCenter.x + gCenter.x) * 0.5, y: hCenter.y)
+        let hoodCandidates = RetroactiveWordRepair.snapshotCandidates(
+            typed: "hood",
+            taps: [seamGH, oCenter, oCenter, dCenter],
+            layout: layout,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(
+            RetroactiveWordRepair.chooseSpatialCandidate(
+                from: hoodCandidates,
+                literal: "hood",
+                previous: nil,
+                next: "morning",
+                typingLearning: typingLearning
+            ),
+            "good"
+        )
+
+        let fCenter = try XCTUnwrap(layout.letterCenters["f"])
+        let iCenter = try XCTUnwrap(layout.letterCenters["i"])
+        let rCenter = try XCTUnwrap(layout.letterCenters["r"])
+        let seamIO = CGPoint(x: (iCenter.x + oCenter.x) * 0.5, y: iCenter.y)
+        let firCandidates = RetroactiveWordRepair.snapshotCandidates(
+            typed: "fir",
+            taps: [fCenter, seamIO, rCenter],
+            layout: layout,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(
+            RetroactiveWordRepair.chooseSpatialCandidate(
+                from: firCandidates,
+                literal: "fir",
+                previous: nil,
+                next: "the",
+                typingLearning: typingLearning
+            ),
+            "for"
+        )
+
+        // 7-point safety gate validation.
+        let cleanFinished = RetroactiveWordRepair.FinishedWord(
+            text: "well",
+            typed: "well",
+            before: "well ",
+            rawBefore: "well ",
+            rawWord: "well",
+            previous: nil,
+            startsSentence: true,
+            after: nil,
+            selectionEpoch: 1,
+            at: 100,
+            candidates: []
+        )
+        XCTAssertNotNil(
+            RetroactiveWordRepair.canRewrite(
+                finished: cleanFinished,
+                plainToken: "see",
+                ending: " ",
+                rawBefore: "well see",
+                after: nil,
+                selectedText: nil,
+                isProseField: true,
+                currentEpoch: 1,
+                now: 101.0,
+                isProtected: false
+            )
+        )
+        // Rejects non-prose, .com TLD, active selection, changed after, expired > 5s, mismatched epoch, @/path/backtick.
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: cleanFinished, plainToken: "see", ending: " ", rawBefore: "well see", after: nil, selectedText: nil, isProseField: false, currentEpoch: 1, now: 101.0, isProtected: false))
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: cleanFinished, plainToken: "com", ending: ".", rawBefore: "well com", after: nil, selectedText: nil, isProseField: true, currentEpoch: 1, now: 101.0, isProtected: false))
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: cleanFinished, plainToken: "see", ending: " ", rawBefore: "well see", after: nil, selectedText: "x", isProseField: true, currentEpoch: 1, now: 101.0, isProtected: false))
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: cleanFinished, plainToken: "see", ending: " ", rawBefore: "well see", after: "tail", selectedText: nil, isProseField: true, currentEpoch: 1, now: 101.0, isProtected: false))
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: cleanFinished, plainToken: "see", ending: " ", rawBefore: "well see", after: nil, selectedText: nil, isProseField: true, currentEpoch: 1, now: 106.0, isProtected: false))
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: cleanFinished, plainToken: "see", ending: " ", rawBefore: "well see", after: nil, selectedText: nil, isProseField: true, currentEpoch: 2, now: 101.0, isProtected: false))
+
+        let backtickFinished = RetroactiveWordRepair.FinishedWord(
+            text: "well",
+            typed: "well",
+            before: "`well ",
+            rawBefore: "`well ",
+            rawWord: "well",
+            previous: nil,
+            startsSentence: false,
+            after: nil,
+            selectionEpoch: 1,
+            at: 100,
+            candidates: []
+        )
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: backtickFinished, plainToken: "see", ending: " ", rawBefore: "`well see", after: nil, selectedText: nil, isProseField: true, currentEpoch: 1, now: 101.0, isProtected: false))
+
+        let mentionFinished = RetroactiveWordRepair.FinishedWord(
+            text: "well",
+            typed: "well",
+            before: "@well ",
+            rawBefore: "@well ",
+            rawWord: "well",
+            previous: nil,
+            startsSentence: false,
+            after: nil,
+            selectionEpoch: 1,
+            at: 100,
+            candidates: []
+        )
+        XCTAssertNil(RetroactiveWordRepair.canRewrite(finished: mentionFinished, plainToken: "see", ending: " ", rawBefore: "@well see", after: nil, selectedText: nil, isProseField: true, currentEpoch: 1, now: 101.0, isProtected: false))
+
+        // Session suppression & apostropheLean bias stop repeated flips.
+        var repairState = RetroactiveWordRepair.State()
+        repairState.suppress(wrong: "ill", right: "I'll")
+        XCTAssertTrue(repairState.isSuppressed(wrong: "ill", right: "I'll"))
+        repairState.unsuppress(wrong: "ill", right: "I'll")
+        XCTAssertFalse(repairState.isSuppressed(wrong: "ill", right: "I'll"))
+
+        typingLearning.recordCorrection(kind: .undone, typed: "I'll", final: "ill", now: 100)
+        XCTAssertEqual(typingLearning.apostropheLean(from: "ill", to: "I'll"), -1.0, accuracy: 0.001)
+        XCTAssertNil(
+            AutocorrectContextRules.retroactiveContextFix(
+                word: "ill",
+                previous: nil,
+                next: "be",
+                startsSentence: true,
+                apostropheLean: typingLearning.apostropheLean(from: "ill", to: "I'll")
+            )
+        )
+
+        // End-to-end minimal span repair + 1-tap undo + reapply simulation via shared primitives.
+        let target = MockKeyboardTextTarget(before: "well see")
+        let shared = RetroactiveWordRepair.sharedASCIIPrefixLength("well see", "we\u{2019}ll see", limit: 4)
+        XCTAssertEqual(shared, 2)
+        for _ in 0..<("well see".count - shared) { target.deleteBackward() }
+        target.insertText(String("we\u{2019}ll see".dropFirst(shared)) + " ")
+        XCTAssertEqual(target.before, "we\u{2019}ll see ")
+
+        let undoShared = RetroactiveWordRepair.sharedASCIIPrefixLength("we\u{2019}ll see ", "well see ", limit: 4)
+        for _ in 0..<("we\u{2019}ll see ".count - undoShared) { target.deleteBackward() }
+        target.insertText(String("well see ".dropFirst(undoShared)))
+        XCTAssertEqual(target.before, "well see ")
+
+        let strip = KeyboardStripView(frame: CGRect(x: 0, y: 0, width: 390, height: 44))
+        strip.configure(
+            suggestions: [
+                KeyboardSuggestion(displayText: "“well”", replacement: "well", kind: .revert),
+                KeyboardSuggestion(displayText: "fire", replacement: "fire", kind: .keepLiteral),
+                KeyboardSuggestion(displayText: "🔥", replacement: "🔥", kind: .emoji),
+            ],
+            showsUndo: false,
+            bannerMessage: nil,
+            bannerActionable: false,
+            isWarmReady: true,
+            translateEnabled: false,
+            translateTargetCode: "es"
+        )
+        strip.layoutIfNeeded()
+    }
+
+    @MainActor
+    func testSmartPunctuationEmojiSuggestionsAndSettingsCompat() throws {
+        // SmartPunctuation quotes & plain normalization preserve UTF-16 length.
+        XCTAssertEqual(SmartPunctuation.curled("\"hi\"", after: nil), "\u{201C}hi\u{201D}")
+        XCTAssertEqual(SmartPunctuation.curled("don't", after: nil), "don\u{2019}t")
+        XCTAssertEqual(SmartPunctuation.curled("'", after: nil), "\u{2018}")
+        XCTAssertEqual(SmartPunctuation.curled("'", after: "s"), "\u{2019}")
+        let plainRoundTrip = SmartPunctuation.plain("\u{201C}don\u{2019}t\u{201D}")
+        XCTAssertEqual(plainRoundTrip, "\"don't\"")
+        XCTAssertEqual(plainRoundTrip.utf16.count, 7)
+        XCTAssertTrue(SmartPunctuation.isInsideInlineCode("run `git status"))
+        XCTAssertFalse(SmartPunctuation.isInsideInlineCode("run `git status` ok"))
+
+        // EmojiSuggester + AutocorrectEngine slot 3 behavior.
+        XCTAssertEqual(EmojiSuggester.emoji(for: "Fire"), "🔥")
+        XCTAssertNil(EmojiSuggester.emoji(for: "fir"))
+
+        let checker = MockSpellChecker(validWords: ["fire", "the"])
+        let engine = AutocorrectEngine(checker: checker, lexicon: .shared)
+        let fireSuggestions = engine.suggestions(beforeInput: "fire")
+        XCTAssertEqual(fireSuggestions.count, 3)
+        XCTAssertEqual(fireSuggestions[2].kind, .emoji)
+        XCTAssertEqual(fireSuggestions[2].replacement, "🔥")
+        XCTAssertFalse(fireSuggestions[2].willAutoReplace)
+
+        let typoSuggestions = engine.suggestions(beforeInput: "teh")
+        XCTAssertEqual(typoSuggestions.contains(where: { $0.kind == .emoji }), false)
+        XCTAssertTrue(typoSuggestions.contains(where: { $0.willAutoReplace && $0.replacement == "the" }))
+
+        engine.emojiSuggestionsEnabled = false
+        let disabledEmoji = engine.suggestions(beforeInput: "fire")
+        XCTAssertFalse(disabledEmoji.contains(where: { $0.kind == .emoji }))
+
+        // Settings backward compatibility & round-trip.
+        let legacyJSON = #"{"translateEnabled":false,"translateTargetCode":"es","replacements":"","stripFinalPeriod":false,"lowercase":false}"#
+        let decoded = try JSONDecoder().decode(KeyboardDictationSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.smartPunctuationEnabled)
+        XCTAssertTrue(decoded.emojiSuggestionsEnabled)
+
+        var updated = decoded
+        updated.smartPunctuationEnabled = false
+        updated.emojiSuggestionsEnabled = false
+        let roundTripped = try JSONDecoder().decode(KeyboardDictationSettings.self, from: JSONEncoder().encode(updated))
+        XCTAssertFalse(roundTripped.smartPunctuationEnabled)
+        XCTAssertFalse(roundTripped.emojiSuggestionsEnabled)
+    }
 }
 
 @MainActor

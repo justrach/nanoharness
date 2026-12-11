@@ -162,8 +162,8 @@ final class TypingLearningStore: @unchecked Sendable {
         final: String,
         now: TimeInterval = Date().timeIntervalSince1970
     ) {
-        let cleanTyped = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanFinal = final.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTyped = SmartPunctuation.plain(typed.trimmingCharacters(in: .whitespacesAndNewlines))
+        let cleanFinal = SmartPunctuation.plain(final.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !cleanTyped.isEmpty, !cleanFinal.isEmpty else { return }
 
         lock.lock()
@@ -181,14 +181,14 @@ final class TypingLearningStore: @unchecked Sendable {
     }
 
     func recordCommittedWord(_ word: String, previousWord: String?) {
-        let cleaned = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = SmartPunctuation.plain(word.trimmingCharacters(in: .whitespacesAndNewlines))
         guard cleaned.count >= 2,
-              cleaned.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" }) else {
+              cleaned.allSatisfy({ $0.isLetter || $0 == "'" }) else {
             return
         }
-        let prev = previousWord?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        let prev = previousWord.map {
+            SmartPunctuation.plain($0.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+        }
 
         lock.lock()
         applyResetLockedIfNeeded()
@@ -201,7 +201,7 @@ final class TypingLearningStore: @unchecked Sendable {
         }
 
         if let prev, prev.count >= 1,
-           prev.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" }) {
+           prev.allSatisfy({ $0.isLetter || $0 == "'" }) {
             var followers = snapshot.bigrams[prev] ?? [:]
             followers[cleaned, default: 0] += 1
             if followers.count > TypingLearningSnapshot.maxFollowersPerBigram {
@@ -275,6 +275,75 @@ final class TypingLearningStore: @unchecked Sendable {
             .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
             .prefix(limit)
             .map { $0.key.lowercased() }
+    }
+
+    func bigramCount(after lowercasedPrev: String, word: String) -> Int {
+        let prevKey = SmartPunctuation.plain(lowercasedPrev).lowercased()
+        let targetWord = SmartPunctuation.plain(word).lowercased()
+        lock.lock()
+        applyResetLockedIfNeeded()
+        let followers = snapshot.bigrams[prevKey] ?? [:]
+        lock.unlock()
+
+        var total = 0
+        for (follower, count) in followers where SmartPunctuation.plain(follower).lowercased() == targetWord {
+            total += count
+        }
+        return total
+    }
+
+    func wordFrequencyCount(_ word: String) -> Int {
+        let targetWord = SmartPunctuation.plain(word).lowercased()
+        lock.lock()
+        applyResetLockedIfNeeded()
+        var total = 0
+        for (key, count) in snapshot.wordCounts where SmartPunctuation.plain(key).lowercased() == targetWord {
+            total += count
+        }
+        lock.unlock()
+        return total
+    }
+
+    func apostropheLean(from typed: String, to candidate: String) -> Double {
+        func plainLetters(_ text: String) -> String {
+            SmartPunctuation.plain(text).lowercased().filter { $0 != "'" }
+        }
+        let plainTyped = SmartPunctuation.plain(typed).lowercased()
+        let plainCandidate = SmartPunctuation.plain(candidate).lowercased()
+        guard plainTyped != plainCandidate,
+              plainLetters(plainTyped) == plainLetters(plainCandidate) else {
+            return 0
+        }
+
+        lock.lock()
+        applyResetLockedIfNeeded()
+        let records = snapshot.records
+        lock.unlock()
+
+        var score = 0.0
+        for record in records {
+            let rTyped = SmartPunctuation.plain(record.typed).lowercased()
+            let rFinal = SmartPunctuation.plain(record.final).lowercased()
+            switch record.kind {
+            case .picked, .retyped:
+                if rTyped == plainTyped && rFinal == plainCandidate {
+                    score += 0.75
+                } else if rTyped == plainCandidate && rFinal == plainTyped {
+                    score -= 0.75
+                }
+            case .undone:
+                if rTyped == plainCandidate && rFinal == plainTyped {
+                    score -= 1.0
+                } else if rTyped == plainTyped && rFinal == plainCandidate {
+                    score += 0.75
+                }
+            case .keptTyped:
+                if rTyped == plainTyped || rFinal == plainTyped {
+                    score -= 1.0
+                }
+            }
+        }
+        return min(2.0, max(-2.0, score))
     }
 
     func summaryCounts() -> (fixes: Int, words: Int, bigrams: Int) {

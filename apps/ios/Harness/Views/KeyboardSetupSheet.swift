@@ -239,6 +239,18 @@ struct KeyboardSetupSheet: View {
                 )
                 hairlineDivider
                 feelToggleRow(
+                    "Smart Quotes & Dashes",
+                    isOn: settingBinding(\.smartPunctuationEnabled),
+                    identifier: "keyboard-setup-smart-punctuation-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Emoji Suggestions",
+                    isOn: settingBinding(\.emojiSuggestionsEnabled),
+                    identifier: "keyboard-setup-emoji-suggestions-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
                     "Smart Key Targets",
                     isOn: settingBinding(\.dynamicKeyTargetsEnabled),
                     identifier: "keyboard-setup-dynamic-targets-toggle"
@@ -289,7 +301,7 @@ struct KeyboardSetupSheet: View {
                 .frame(minHeight: 44)
             }
 
-            Text("Smart Key Targets adapts hit borders to the likelier next letter. Learn How I Type adjusts to your touch patterns, swipe phrasing, and common fixes on device. Slide from 123 or Shift to enter a digit or capital and snap back.")
+            Text("Autocorrect uses surrounding words and retroactive repair on prose fields. Smart Key Targets adapts hit borders to the likelier next letter. Learn How I Type adjusts to your touch patterns, swipe phrasing, and common fixes on device.")
                 .font(Theme.sans(12))
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)

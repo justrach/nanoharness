@@ -9,6 +9,7 @@ nonisolated struct KeyboardSuggestion: Equatable, Sendable {
         case nextWord
         case swiped
         case revert
+        case emoji
     }
 
     let displayText: String
@@ -57,9 +58,9 @@ final class UIKitSpellChecker: KeyboardSpellChecking {
     }
 }
 
-/// Cautious autocorrect engine combining `UILexicon`, deterministic contractions &
-/// transpositions, QWERTY spatial edit costs, lexicon frequency priors, code-identifier guards,
-/// learned kept words, and revert-on-Backspace state.
+/// Cautious autocorrect engine combining `UILexicon`, deterministic contractions, canonical
+/// mixed-case spellings, contextual bigram scoring, QWERTY spatial & multi-edit decoding,
+/// repeated-letter collapse, profanity guards, learned preferences, and revert state.
 @MainActor
 final class AutocorrectEngine {
     struct AppliedCorrection: Equatable, Sendable {
@@ -79,6 +80,7 @@ final class AutocorrectEngine {
     }
 
     var isEnabled = true
+    var emojiSuggestionsEnabled = true
 
     private let checker: any KeyboardSpellChecking
     private let lexicon: SwipeLexicon
@@ -107,17 +109,27 @@ final class AutocorrectEngine {
         self.lexiconTerms = terms
         var lowerMap: [String: String] = [:]
         for (k, v) in shortcuts {
-            lowerMap[k.lowercased()] = v
+            lowerMap[SmartPunctuation.plain(k).lowercased()] = v
         }
         self.lexiconShortcuts = lowerMap
     }
 
     func setCustomVocabulary(_ words: [String]) {
-        customTerms = Set(words.map { $0.lowercased() }.filter { !$0.isEmpty })
+        customTerms = Set(words.map { SmartPunctuation.plain($0).lowercased() }.filter { !$0.isEmpty })
+    }
+
+    func isTermProtected(_ token: String) -> Bool {
+        let lower = SmartPunctuation.plain(token).lowercased()
+        return suppressedInSession.contains(lower)
+            || learnedWords.containsKept(lower)
+            || learnedWords.isRejected(lower)
+            || customTerms.contains(lower)
+            || lexiconTerms.contains(where: { SmartPunctuation.plain($0).lowercased() == lower })
+            || AutocorrectContextRules.expressiveAllowlist.contains(lower)
     }
 
     func suppressAndKeep(_ token: String) {
-        let cleaned = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = SmartPunctuation.plain(token).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         suppressedInSession.insert(cleaned.lowercased())
         learnedWords.learnKept(cleaned)
@@ -129,6 +141,10 @@ final class AutocorrectEngine {
             corrected: corrected,
             anchor: textBeforeAfterReplacement
         )
+    }
+
+    func clearAppliedCorrection() {
+        appliedCorrection = nil
     }
 
     private static let revertDelimiters: Set<Character> = [" ", "\n", ".", ",", "!", "?", ";", ":", ")", "]"]
@@ -152,11 +168,23 @@ final class AutocorrectEngine {
         return applied
     }
 
+    func postDelimiterRevertibleCorrection(beforeInput: String?) -> (applied: AppliedCorrection, delimiter: Character)? {
+        guard let applied = appliedCorrection,
+              let before = beforeInput,
+              let last = before.last,
+              Self.revertDelimiters.contains(last),
+              applied.isAtEnd(of: String(before.dropLast())) else {
+            return nil
+        }
+        return (applied, last)
+    }
+
     func consumeRevert() -> AppliedCorrection? {
         guard let current = appliedCorrection else { return nil }
         appliedCorrection = nil
-        learnedWords.rejectCorrection(for: current.original)
-        suppressedInSession.insert(current.original.lowercased())
+        let plainOriginal = SmartPunctuation.plain(current.original)
+        learnedWords.rejectCorrection(for: plainOriginal)
+        suppressedInSession.insert(plainOriginal.lowercased())
         return current
     }
 
@@ -188,10 +216,28 @@ final class AutocorrectEngine {
 
         let before = beforeInput ?? ""
         guard let token = Self.currentToken(in: before), !token.isEmpty else {
-            return nextWordPredictions(before: before, capitalizesNext: capitalizesNext)
+            let predictions = nextWordPredictions(before: before, capitalizesNext: capitalizesNext)
+            if let postRevert = postDelimiterRevertibleCorrection(beforeInput: before) {
+                var combined = [
+                    KeyboardSuggestion(
+                        displayText: "“\(postRevert.applied.original)”",
+                        replacement: postRevert.applied.original,
+                        kind: .revert
+                    ),
+                ]
+                for pred in predictions where combined.count < 3 {
+                    combined.append(pred)
+                }
+                return combined
+            }
+            return predictions
         }
 
-        let lower = token.lowercased()
+        let plainToken = SmartPunctuation.plain(token)
+        let plainBefore = SmartPunctuation.plain(before)
+        let lower = plainToken.lowercased()
+        let prevWord = Self.previousWord(in: plainBefore, beforeToken: plainToken)
+
         if let shortcut = lexiconShortcuts[lower] {
             return [
                 KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral),
@@ -216,27 +262,31 @@ final class AutocorrectEngine {
         if let autoFix {
             slots.append(KeyboardSuggestion(displayText: autoFix, replacement: autoFix, kind: .primary(autoReplace: true)))
         } else if let suggestedContraction = Self.suggestOnlyContractions[lower] {
-            let formatted = Self.matchCase(of: token, onto: suggestedContraction)
+            let formatted = Self.matchCase(of: plainToken, onto: suggestedContraction)
             slots.append(KeyboardSuggestion(displayText: formatted, replacement: formatted, kind: .primary(autoReplace: false)))
         }
 
         // Gather learned personal words + frequency-ranked lexicon prefix completions + UIKit completions.
-        for personal in typingLearning.frequentPersonalWords(matching: token, limit: 3)
-        where personal.caseInsensitiveCompare(token) != .orderedSame {
-            let formatted = Self.matchCase(of: token, onto: personal)
+        for personal in typingLearning.frequentPersonalWords(matching: plainToken, limit: 3)
+        where personal.caseInsensitiveCompare(plainToken) != .orderedSame {
+            let formatted = Self.matchCase(of: plainToken, onto: personal)
             if !containsCandidate(formatted, in: slots, or: secondaryPool) {
                 secondaryPool.append(formatted)
             }
         }
-        for comp in lexicon.prefixCompletions(for: token, limit: 4) where comp.caseInsensitiveCompare(token) != .orderedSame {
-            let formatted = Self.matchCase(of: token, onto: comp)
+        for comp in lexicon.prefixCompletions(for: plainToken, limit: 4)
+        where comp.caseInsensitiveCompare(plainToken) != .orderedSame
+            && !AutocorrectContextRules.neverAutoSuggest.contains(comp.lowercased()) {
+            let formatted = Self.matchCase(of: plainToken, onto: comp)
             if !containsCandidate(formatted, in: slots, or: secondaryPool) {
                 secondaryPool.append(formatted)
             }
         }
         if secondaryPool.count < 3 {
-            for comp in checker.completions(for: token).prefix(4) where comp.caseInsensitiveCompare(token) != .orderedSame {
-                let formatted = Self.matchCase(of: token, onto: comp)
+            for comp in checker.completions(for: plainToken).prefix(4)
+            where comp.caseInsensitiveCompare(plainToken) != .orderedSame
+                && !AutocorrectContextRules.neverAutoSuggest.contains(comp.lowercased()) {
+                let formatted = Self.matchCase(of: plainToken, onto: comp)
                 if !containsCandidate(formatted, in: slots, or: secondaryPool) {
                     secondaryPool.append(formatted)
                 }
@@ -244,7 +294,8 @@ final class AutocorrectEngine {
         }
         if let autoFix {
             for guess in spatialGuesses(
-                for: token,
+                for: plainToken,
+                previousWord: prevWord,
                 tokenTaps: tokenTaps,
                 layout: layout,
                 personalOffsets: personalOffsets
@@ -258,6 +309,17 @@ final class AutocorrectEngine {
         for cand in secondaryPool where slots.count < 3 {
             let kind: KeyboardSuggestion.Kind = (slots.count == 1) ? .primary(autoReplace: false) : .secondary
             slots.append(KeyboardSuggestion(displayText: cand, replacement: cand, kind: kind))
+        }
+
+        if emojiSuggestionsEnabled,
+           autoFix == nil,
+           let emoji = EmojiSuggester.emoji(for: lower) {
+            let emojiItem = KeyboardSuggestion(displayText: emoji, replacement: emoji, kind: .emoji)
+            if slots.count >= 3 {
+                slots[2] = emojiItem
+            } else {
+                slots.append(emojiItem)
+            }
         }
 
         return Array(slots.prefix(3))
@@ -278,69 +340,91 @@ final class AutocorrectEngine {
             return nil
         }
 
-        let lower = token.lowercased()
+        let plainToken = SmartPunctuation.plain(token)
+        let plainBefore = SmartPunctuation.plain(beforeInput)
+        let lower = plainToken.lowercased()
         if let shortcut = lexiconShortcuts[lower] {
             return shortcut
         }
 
-        guard Self.isWordStandingAlone(token, in: beforeInput) else {
+        guard Self.isWordStandingAlone(plainToken, in: plainBefore) else {
             return nil
         }
 
-        if suppressedInSession.contains(lower)
-            || learnedWords.containsKept(lower)
-            || learnedWords.isRejected(lower)
-            || customTerms.contains(lower)
-            || lexiconTerms.contains(where: { $0.lowercased() == lower }) {
+        if isTermProtected(plainToken) {
             return nil
         }
 
         // Preserve camelCase / PascalCase identifiers (`SwiftUI`, `CodeGraff`, `iOS`) and short ALL-CAPS acronyms (`API`, `PR`, `GPU`).
-        let isAllCaps = token.count >= 2 && token == token.uppercased() && token != token.lowercased()
-        let hasInternalCaps = token.dropFirst().contains(where: \.isUppercase) && !isAllCaps
+        let isAllCaps = plainToken.count >= 2 && plainToken == plainToken.uppercased() && plainToken != plainToken.lowercased()
+        let hasInternalCaps = plainToken.dropFirst().contains(where: \.isUppercase) && !isAllCaps
         if hasInternalCaps {
             return nil
         }
 
         if let fixed = Self.unambiguousFixes[lower] {
-            if isAllCaps && token.count < 3 { return nil }
-            let cased = Self.matchCase(of: token, onto: fixed)
-            return cased == token ? nil : cased
+            if isAllCaps && plainToken.count < 3 { return nil }
+            let cased = Self.matchCase(of: plainToken, onto: fixed)
+            return cased == plainToken ? nil : cased
         }
 
         if let learned = typingLearning.learnedFix(for: lower) {
-            if isAllCaps && token.count < 3 { return nil }
-            let cased = Self.matchCase(of: token, onto: learned)
-            return cased == token ? nil : cased
+            if isAllCaps && plainToken.count < 3 { return nil }
+            let cased = Self.matchCase(of: plainToken, onto: learned)
+            return cased == plainToken ? nil : cased
         }
 
-        if isAllCaps || token.count < 2 {
+        if !isAllCaps,
+           plainToken.count >= 2,
+           let canonical = AutocorrectContextRules.canonicalSpellings[lower],
+           plainToken != canonical {
+            return canonical
+        }
+
+        if isAllCaps || plainToken.count < 2 {
             return nil
         }
 
-        // Leave valid English words intact (including lexicon words, dictionary words, or intentional TitleCase names).
-        if knowsAsValidWord(token) {
+        // Leave valid English words & learned personal words intact.
+        if knowsAsValidWord(plainToken) || typingLearning.wordFrequencyCount(lower) >= 3 {
             return nil
         }
-        if token.first?.isUppercase == true && !Self.startsSentence(before: beforeInput, token: token) {
+        if plainToken.first?.isUppercase == true && !Self.startsSentence(before: plainBefore, token: plainToken) {
             return nil
         }
 
+        let prevWord = Self.previousWord(in: plainBefore, beforeToken: plainToken)
         if let best = spatialGuesses(
-            for: token,
+            for: plainToken,
+            previousWord: prevWord,
             tokenTaps: tokenTaps,
             layout: layout,
-            personalOffsets: personalOffsets
+            personalOffsets: personalOffsets,
+            allowDistance2: false
         ).first {
-            let result = Self.matchCase(of: token, onto: best)
-            if result != token {
+            let result = Self.matchCase(of: plainToken, onto: best)
+            if result != plainToken {
                 return result
             }
         }
 
-        if let split = missedSpaceSplit(for: lower, tokenTaps: tokenTaps, layout: layout) {
-            let result = Self.matchCase(of: token, onto: split)
-            return result == token ? nil : result
+        if let split = missedSpaceSplit(for: lower, previousWord: prevWord, tokenTaps: tokenTaps, layout: layout) {
+            let result = Self.matchCase(of: plainToken, onto: split)
+            return result == plainToken ? nil : result
+        }
+
+        if let bestDist2 = spatialGuesses(
+            for: plainToken,
+            previousWord: prevWord,
+            tokenTaps: tokenTaps,
+            layout: layout,
+            personalOffsets: personalOffsets,
+            allowDistance2: true
+        ).first {
+            let result = Self.matchCase(of: plainToken, onto: bestDist2)
+            if result != plainToken {
+                return result
+            }
         }
         return nil
     }
@@ -355,22 +439,37 @@ final class AutocorrectEngine {
 
     private func spatialGuesses(
         for token: String,
+        previousWord: String? = nil,
         tokenTaps: [CGPoint?] = [],
         layout: KeyboardPlaneLayout? = nil,
-        personalOffsets: [Character: CGVector] = [:]
+        personalOffsets: [Character: CGVector] = [:],
+        allowDistance2: Bool = true
     ) -> [String] {
-        let lower = token.lowercased()
+        let lower = SmartPunctuation.plain(token).lowercased()
         guard let first = lower.first else { return [] }
         let lowerChars = Array(lower)
         let hasSpatialTaps = layout != nil && tokenTaps.count == lowerChars.count
 
-        var candidateSet: Set<String> = []
+        var bestByWord: [String: Double] = [:]
         var firstLetters: [Character] = [first]
         for (ch, _) in Self.qwertyCoords where ch != first && Self.areAdjacentKeys(ch, first) {
             firstLetters.append(ch)
         }
+        if lowerChars.count >= 2, !firstLetters.contains(lowerChars[1]) {
+            firstLetters.append(lowerChars[1])
+        }
+
+        func recordCandidate(_ word: String, score: Double?) {
+            guard let score else { return }
+            if score < (bestByWord[word] ?? .infinity) {
+                bestByWord[word] = score
+            }
+        }
 
         func scoreCandidate(_ candidate: String, baseEditCost: Double, freqCost: Double) -> Double? {
+            guard !AutocorrectContextRules.neverAutoSuggest.contains(candidate.lowercased()) else {
+                return nil
+            }
             var spatialAdjustment = 0.0
             if hasSpatialTaps, let layout {
                 let candChars = Array(candidate)
@@ -397,61 +496,177 @@ final class AutocorrectEngine {
                     spatialAdjustment = delta * 0.45
                 }
             }
-            return baseEditCost * 2.25 + freqCost * 0.35 + spatialAdjustment
-        }
 
-        var scored: [(word: String, cost: Double)] = []
-        for entry in lexicon.candidates(forLength: lower.count, firstLetters: firstLetters) {
-            guard candidateSet.insert(entry.word).inserted else { continue }
-            guard let editCost = Self.singleEditKeyboardCost(from: lower, to: entry.word) else { continue }
-            guard let score = scoreCandidate(entry.word, baseEditCost: editCost, freqCost: Double(entry.freqCost)) else { continue }
-            scored.append((entry.word, score))
-        }
-
-        for guess in checker.guesses(for: token) {
-            let gLower = guess.lowercased()
-            guard !gLower.contains(" "), candidateSet.insert(gLower).inserted else { continue }
-            guard let editCost = Self.singleEditKeyboardCost(from: lower, to: gLower) else { continue }
-            let freqCost = Double(lexicon.entry(for: gLower)?.freqCost ?? 4.8)
-            guard let score = scoreCandidate(gLower, baseEditCost: editCost, freqCost: freqCost) else { continue }
-            scored.append((gLower, score))
-        }
-
-        if scored.isEmpty && lower.count >= 5 {
-            for guess in checker.guesses(for: token).prefix(3) {
-                let gLower = guess.lowercased()
-                guard !gLower.contains(" "),
-                      candidateSet.insert(gLower).inserted,
-                      let entry = lexicon.entry(for: gLower),
-                      entry.rank < 8000,
-                      let dist = Self.boundedDamerauLevenshtein(from: lower, to: gLower, maxDistance: 2) else {
-                    continue
+            var contextBonus = AutocorrectContextRules.bigramBonus(after: previousWord, candidate: candidate)
+            if let previousWord {
+                let personalBigramCount = typingLearning.bigramCount(after: previousWord, word: candidate)
+                if personalBigramCount >= 2 {
+                    contextBonus += min(1.4, 0.55 + 0.25 * log(Double(personalBigramCount)))
                 }
-                let cost = Double(dist) * 2.4 + Double(entry.freqCost) * 0.35
-                scored.append((gLower, cost))
+            }
+            let personalWordCount = typingLearning.wordFrequencyCount(candidate)
+            let personalWordBonus = personalWordCount >= 3
+                ? min(0.65, 0.20 * log(Double(personalWordCount)))
+                : 0.0
+
+            return baseEditCost * 2.25 + freqCost * 0.35 + spatialAdjustment - contextBonus - personalWordBonus
+        }
+
+        // 1. Repeated-letter collapse (e.g., "helllo" -> "hello", "reallyyy" -> "really").
+        for variant in Self.collapseRepeatedLetters(lower) {
+            if let entry = lexicon.entry(for: variant.word) {
+                recordCandidate(entry.word, score: scoreCandidate(entry.word, baseEditCost: variant.editCost, freqCost: Double(entry.freqCost)))
+            } else if checker.isWordValid(variant.word) {
+                recordCandidate(variant.word, score: scoreCandidate(variant.word, baseEditCost: variant.editCost, freqCost: 4.5))
             }
         }
 
-        scored.sort {
-            if abs($0.cost - $1.cost) > 0.001 { return $0.cost < $1.cost }
-            return $0.word < $1.word
+        // 2. Single-edit QWERTY spatial & lexicon search + continuous non-adjacent distance scaling.
+        let lenCandidates = lexicon.candidates(forLength: lower.count, firstLetters: firstLetters)
+        for entry in lenCandidates {
+            guard let rawEditCost = Self.singleEditKeyboardCost(from: lower, to: entry.word) else {
+                continue
+            }
+            let refinedCost = Self.refinedSubstitutionCost(baseCost: rawEditCost, source: lowerChars, target: entry.letters)
+            recordCandidate(entry.word, score: scoreCandidate(entry.word, baseEditCost: refinedCost, freqCost: Double(entry.freqCost)))
         }
-        return scored.map(\.word)
+
+        // 3. Single-edit over triple-repeated key mashing (e.g., "strfff" -> "strff" -> "stuff").
+        // Guarded to runs >= 3 so legitimate compound boundaries like "wantto" ("want to") are not truncated.
+        let hasTripleRun: Bool = {
+            var run = 1
+            for idx in 1..<lowerChars.count {
+                if lowerChars[idx] == lowerChars[idx - 1] {
+                    run += 1
+                    if run >= 3 { return true }
+                } else {
+                    run = 1
+                }
+            }
+            return false
+        }()
+        if hasTripleRun {
+            for variant in Self.collapseRepeatedLetters(lower) {
+                let vChars = Array(variant.word)
+                guard vChars.count >= 2 else { continue }
+                var vFirstLetters: [Character] = [vChars[0]]
+                for (ch, _) in Self.qwertyCoords where ch != vChars[0] && Self.areAdjacentKeys(ch, vChars[0]) {
+                    vFirstLetters.append(ch)
+                }
+                for entry in lexicon.candidates(forLength: vChars.count, firstLetters: vFirstLetters) {
+                    guard let rawEditCost = Self.singleEditKeyboardCost(from: variant.word, to: entry.word) else {
+                        continue
+                    }
+                    let refined = Self.refinedSubstitutionCost(baseCost: rawEditCost, source: vChars, target: entry.letters) + 0.35
+                    recordCandidate(entry.word, score: scoreCandidate(entry.word, baseEditCost: refined, freqCost: Double(entry.freqCost)))
+                }
+            }
+        }
+
+        // 4. Two-adjacent-key substitution pass (handles hand/thumb row-shift slips like "rge" -> "the", "wjem" -> "when").
+        if lowerChars.count >= 3 {
+            let rankCap = lowerChars.count == 3 ? 4500 : 8000
+            for entry in lenCandidates where entry.word.count == lowerChars.count && entry.rank < rankCap {
+                guard Self.isTwoAdjacentSubstitution(source: lowerChars, target: entry.letters) else {
+                    continue
+                }
+                recordCandidate(entry.word, score: scoreCandidate(entry.word, baseEditCost: 1.35, freqCost: Double(entry.freqCost)))
+            }
+        }
+
+        // 5. System spellchecker guesses (distance-1 with QWERTY cost).
+        let checkerGuesses = checker.guesses(for: token)
+        for guess in checkerGuesses {
+            let gLower = SmartPunctuation.plain(guess).lowercased()
+            guard !gLower.contains(" "),
+                  let rawEditCost = Self.singleEditKeyboardCost(from: lower, to: gLower) else {
+                continue
+            }
+            let refinedCost = Self.refinedSubstitutionCost(baseCost: rawEditCost, source: lowerChars, target: Array(gLower))
+            let freqCost = Double(lexicon.entry(for: gLower)?.freqCost ?? 4.8)
+            recordCandidate(gLower, score: scoreCandidate(gLower, baseEditCost: refinedCost, freqCost: freqCost))
+        }
+
+        // 6. Bounded Damerau-Levenshtein distance-2 recovery across system guesses & high-frequency lexicon.
+        if allowDistance2 && bestByWord.isEmpty && lower.count >= 4 {
+            for guess in checkerGuesses.prefix(3) {
+                let gLower = SmartPunctuation.plain(guess).lowercased()
+                guard !gLower.contains(" "),
+                      let entry = lexicon.entry(for: gLower),
+                      entry.rank < 8000,
+                      Self.boundedDamerauLevenshtein(from: lower, to: gLower, maxDistance: 2) != nil else {
+                    continue
+                }
+                recordCandidate(gLower, score: scoreCandidate(gLower, baseEditCost: 2.0, freqCost: Double(entry.freqCost)))
+            }
+
+            var dist2FirstLetters = firstLetters
+            if lowerChars.count >= 3, !dist2FirstLetters.contains(lowerChars[2]) {
+                dist2FirstLetters.append(lowerChars[2])
+            }
+            for ch in dist2FirstLetters {
+                for entry in lexicon.entries(startingWith: ch) where entry.rank < 5500 {
+                    guard abs(entry.word.count - lowerChars.count) <= 1,
+                          let dist = Self.boundedDamerauLevenshtein(from: lower, to: entry.word, maxDistance: 2),
+                          dist <= 2,
+                          Self.isKeyboardFriendlyDistance2(source: lowerChars, target: entry, rank: entry.rank),
+                          let score = scoreCandidate(entry.word, baseEditCost: 1.95, freqCost: Double(entry.freqCost)),
+                          score <= 6.2 else {
+                        continue
+                    }
+                    recordCandidate(entry.word, score: score)
+                }
+            }
+        }
+
+        return bestByWord
+            .map { (word: $0.key, cost: $0.value) }
+            .sorted {
+                if abs($0.cost - $1.cost) > 0.001 { return $0.cost < $1.cost }
+                return $0.word < $1.word
+            }
+            .map(\.word)
     }
 
-    private func missedSpaceSplit(for lower: String, tokenTaps: [CGPoint?], layout: KeyboardPlaneLayout?) -> String? {
+    private func missedSpaceSplit(
+        for lower: String,
+        previousWord: String? = nil,
+        tokenTaps: [CGPoint?],
+        layout: KeyboardPlaneLayout?
+    ) -> String? {
         guard lower.count >= 4, lower.allSatisfy({ $0 >= "a" && $0 <= "z" }) else {
             return nil
         }
 
-        func splitPiece(_ word: String) -> (display: String, freqCost: Double)? {
-            if word == "i" { return ("I", 1.8) }
-            if word == "a" { return ("a", 1.5) }
-            if word == "im" { return ("I'm", 2.6) }
+        let contractionSplitMap: [String: (display: String, freqCost: Double)] = [
+            "i": ("I", 1.8),
+            "im": ("I'm", 2.2),
+            "ive": ("I've", 2.6),
+            "ill": ("I'll", 2.8),
+            "id": ("I'd", 2.8),
+            "dont": ("don't", 2.2),
+            "cant": ("can't", 2.3),
+            "wont": ("won't", 2.5),
+            "youre": ("you're", 2.6),
+            "thats": ("that's", 2.5),
+            "whats": ("what's", 2.6),
+            "lets": ("let's", 2.6),
+            "theyre": ("they're", 2.7),
+            "weve": ("we've", 2.8),
+            "hes": ("he's", 2.7),
+            "shes": ("she's", 2.8),
+        ]
+
+        func splitPiece(_ word: String) -> (display: String, lookup: String, freqCost: Double)? {
+            guard !AutocorrectContextRules.neverAutoSuggest.contains(word) else { return nil }
+            if word == "a" { return ("a", "a", 1.5) }
+            if let mapped = contractionSplitMap[word] {
+                return (mapped.display, mapped.display.lowercased(), mapped.freqCost)
+            }
             guard word.count >= 2, let entry = lexicon.entry(for: word), entry.rank < 4500 else {
                 return nil
             }
-            return (word, Double(entry.freqCost))
+            return (word, word, Double(entry.freqCost))
         }
 
         let chars = Array(lower)
@@ -466,7 +681,16 @@ final class AutocorrectEngine {
                   let right = splitPiece(rightStr) else {
                 continue
             }
-            let cost = left.freqCost + right.freqCost + 2.8
+            var cost = left.freqCost + right.freqCost + 2.8
+            if AutocorrectContextRules.isStrongBigram(left.lookup, right.lookup)
+                || typingLearning.bigramCount(after: left.lookup, word: right.lookup) >= 2 {
+                cost -= 1.6
+            }
+            if let previousWord,
+               AutocorrectContextRules.isStrongBigram(previousWord, left.lookup)
+               || typingLearning.bigramCount(after: previousWord, word: left.lookup) >= 2 {
+                cost -= 0.6
+            }
             if cost <= 9.2 && (best == nil || cost < best!.cost) {
                 best = ("\(left.display) \(right.display)", cost)
             }
@@ -492,7 +716,11 @@ final class AutocorrectEngine {
                     nearSpace = tap.y >= bottomRowY
                 }
                 guard nearSpace else { continue }
-                let cost = left.freqCost + right.freqCost + 2.0
+                var cost = left.freqCost + right.freqCost + 2.0
+                if AutocorrectContextRules.isStrongBigram(left.lookup, right.lookup)
+                    || typingLearning.bigramCount(after: left.lookup, word: right.lookup) >= 2 {
+                    cost -= 1.6
+                }
                 if cost <= 9.2 && (best == nil || cost < best!.cost) {
                     best = ("\(left.display) \(right.display)", cost)
                 }
@@ -500,6 +728,91 @@ final class AutocorrectEngine {
         }
 
         return best?.text
+    }
+
+    private static func refinedSubstitutionCost(baseCost: Double, source: [Character], target: [Character]) -> Double {
+        guard source.count == target.count else { return baseCost }
+        var diffs: [Int] = []
+        for idx in source.indices where source[idx] != target[idx] {
+            diffs.append(idx)
+            if diffs.count > 1 { return baseCost }
+        }
+        guard diffs.count == 1 else { return baseCost }
+        let idx = diffs[0]
+        if areAdjacentKeys(source[idx], target[idx]) { return baseCost }
+        let dist = qwertyDistance(source[idx], target[idx])
+        return baseCost + max(0.0, min(dist, 5.0) - 1.65) * 0.22
+    }
+
+    private static func isTwoAdjacentSubstitution(source: [Character], target: [Character]) -> Bool {
+        guard source.count == target.count else { return false }
+        var diffs: [Int] = []
+        for idx in source.indices where source[idx] != target[idx] {
+            diffs.append(idx)
+            if diffs.count > 2 { return false }
+        }
+        guard diffs.count == 2 else { return false }
+        return areAdjacentKeys(source[diffs[0]], target[diffs[0]])
+            && areAdjacentKeys(source[diffs[1]], target[diffs[1]])
+    }
+
+    private static func isKeyboardFriendlyDistance2(source: [Character], target: SwipeLexicon.Entry, rank: Int) -> Bool {
+        if rank < 2500 { return true }
+        let sharedLetters = Set(source).intersection(target.letterSet).count
+        return sharedLetters >= max(2, source.count - 2)
+    }
+
+    nonisolated static func collapseRepeatedLetters(_ word: String) -> [(word: String, editCost: Double)] {
+        guard word.count >= 3,
+              !AutocorrectContextRules.expressiveAllowlist.contains(word) else {
+            return []
+        }
+        let chars = Array(word)
+        var hasRun = false
+        for idx in 1..<chars.count where chars[idx] == chars[idx - 1] {
+            hasRun = true
+            break
+        }
+        guard hasRun else { return [] }
+
+        var clamp3To2: [Character] = []
+        var clamp3To1: [Character] = []
+        var clampAllTo1: [Character] = []
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            var j = i + 1
+            while j < chars.count && chars[j] == ch {
+                j += 1
+            }
+            let runLen = j - i
+            for _ in 0..<min(runLen, 2) {
+                clamp3To2.append(ch)
+            }
+            if runLen >= 3 {
+                clamp3To1.append(ch)
+            } else {
+                for _ in 0..<runLen { clamp3To1.append(ch) }
+            }
+            clampAllTo1.append(ch)
+            i = j
+        }
+
+        var out: [(word: String, editCost: Double)] = []
+        var seen: Set<String> = [word]
+        let s2 = String(clamp3To2)
+        if seen.insert(s2).inserted {
+            out.append((s2, 0.50))
+        }
+        let s31 = String(clamp3To1)
+        if seen.insert(s31).inserted {
+            out.append((s31, 0.55))
+        }
+        let s1 = String(clampAllTo1)
+        if seen.insert(s1).inserted {
+            out.append((s1, 0.85))
+        }
+        return out
     }
 
     private static func spatialTapDelta(
@@ -540,13 +853,14 @@ final class AutocorrectEngine {
     }
 
     private func nextWordPredictions(before: String, capitalizesNext: Bool) -> [KeyboardSuggestion] {
-        let trimmed = before.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plainBefore = SmartPunctuation.plain(before)
+        let trimmed = plainBefore.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawList: [String]
-        if trimmed.isEmpty || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?") || before.hasSuffix("\n") {
+        if trimmed.isEmpty || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?") || plainBefore.hasSuffix("\n") {
             rawList = ["I", "The", "Thanks"]
-        } else if let prev = Self.previousCompletedWord(in: before) {
+        } else if let prev = Self.previousCompletedWord(in: plainBefore) {
             var merged: [String] = typingLearning.nextWords(after: prev, limit: 3)
-            for fallback in Self.nextWordBigrams[prev] ?? ["the", "to", "and"]
+            for fallback in AutocorrectContextRules.contextualBigrams[prev] ?? ["the", "to", "and"]
             where !merged.contains(where: { $0.caseInsensitiveCompare(fallback) == .orderedSame }) {
                 merged.append(fallback)
             }
@@ -604,10 +918,19 @@ final class AutocorrectEngine {
     }
 
     static func previousCompletedWord(in before: String) -> String? {
-        guard before.last?.isWhitespace == true else { return nil }
-        let stripped = before.trimmingCharacters(in: .whitespaces)
+        let plain = SmartPunctuation.plain(before)
+        guard plain.last?.isWhitespace == true else { return nil }
+        let stripped = plain.trimmingCharacters(in: .whitespaces)
         guard !stripped.isEmpty else { return nil }
         return currentToken(in: stripped)?.lowercased()
+    }
+
+    static func previousWord(in before: String, beforeToken token: String) -> String? {
+        let plainBefore = SmartPunctuation.plain(before)
+        let plainToken = SmartPunctuation.plain(token)
+        guard plainBefore.hasSuffix(plainToken) else { return nil }
+        let prefix = String(plainBefore.dropLast(plainToken.count))
+        return previousCompletedWord(in: prefix)
     }
 
     static func matchCase(of typed: String, onto target: String) -> String {
@@ -693,7 +1016,6 @@ final class AutocorrectEngine {
         for j in 0...m { dp[0][j] = j }
 
         for i in 1...n {
-            var rowMin = inf
             for j in 1...m {
                 let cost = s[i - 1] == t[j - 1] ? 0 : 1
                 var val = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
@@ -701,13 +1023,14 @@ final class AutocorrectEngine {
                     val = min(val, dp[i - 2][j - 2] + 1)
                 }
                 dp[i][j] = val
-                if val < rowMin { rowMin = val }
-            }
-            if rowMin > maxDistance {
-                // Early exit only safe when future bands stay outside; keep exact OSA check via final bound.
             }
         }
         return dp[n][m] <= maxDistance ? dp[n][m] : nil
+    }
+
+    nonisolated static func qwertyDistance(_ a: Character, _ b: Character) -> Double {
+        guard let pa = qwertyCoords[a], let pb = qwertyCoords[b] else { return 6.0 }
+        return hypot(pa.x - pb.x, pa.y - pb.y)
     }
 
     nonisolated static func areAdjacentKeys(_ a: Character, _ b: Character) -> Bool {
@@ -735,20 +1058,33 @@ final class AutocorrectEngine {
         "im": "I'm",
         "ive": "I've",
         "dont": "don't",
+        "dontt": "don't",
         "cant": "can't",
+        "cantt": "can't",
         "wont": "won't",
+        "wontt": "won't",
         "didnt": "didn't",
+        "didint": "didn't",
         "doesnt": "doesn't",
+        "doesint": "doesn't",
         "isnt": "isn't",
+        "isntt": "isn't",
         "arent": "aren't",
         "wasnt": "wasn't",
+        "wasntt": "wasn't",
         "werent": "weren't",
         "hasnt": "hasn't",
         "havent": "haven't",
+        "haventt": "haven't",
         "hadnt": "hadn't",
         "wouldnt": "wouldn't",
+        "woudlnt": "wouldn't",
         "couldnt": "couldn't",
+        "coudlnt": "couldn't",
         "shouldnt": "shouldn't",
+        "shoudlnt": "shouldn't",
+        "hes": "he's",
+        "shes": "she's",
         "youre": "you're",
         "youve": "you've",
         "youll": "you'll",
@@ -759,33 +1095,54 @@ final class AutocorrectEngine {
         "theyd": "they'd",
         "weve": "we've",
         "thats": "that's",
+        "thast": "that's",
         "whats": "what's",
+        "wahts": "what's",
         "whos": "who's",
         "theres": "there's",
         "heres": "here's",
         "lets": "let's",
         "aint": "ain't",
+        "shouldve": "should've",
+        "wouldve": "would've",
+        "couldve": "could've",
+        "mightve": "might've",
+        "mustve": "must've",
+        "yall": "y'all",
         "teh": "the",
         "hte": "the",
         "adn": "and",
         "nad": "and",
+        "amd": "and",
         "taht": "that",
         "tht": "that",
+        "tjat": "that",
+        "tjis": "this",
+        "tjere": "there",
         "thier": "their",
         "recieve": "receive",
         "beleive": "believe",
         "seperate": "separate",
         "definately": "definitely",
+        "definitly": "definitely",
+        "defintely": "definitely",
         "occured": "occurred",
         "untill": "until",
         "wierd": "weird",
         "becuase": "because",
         "becasue": "because",
         "becouse": "because",
+        "becuse": "because",
+        "beacuse": "because",
         "jsut": "just",
         "knwo": "know",
+        "knpw": "know",
         "waht": "what",
+        "whjat": "what",
+        "wjat": "what",
+        "wjem": "when",
         "wiht": "with",
+        "woth": "with",
         "htis": "this",
         "thsi": "this",
         "abotu": "about",
@@ -799,28 +1156,32 @@ final class AutocorrectEngine {
         "ahve": "have",
         "yuor": "your",
         "yuo": "you",
+        "yiu": "you",
         "fo": "of",
         "ot": "to",
+        "fro": "for",
+        "fom": "from",
         "whihc": "which",
         "peopel": "people",
+        "pepole": "people",
         "realy": "really",
         "alot": "a lot",
         "probly": "probably",
+        "probaly": "probably",
+        "probalby": "probably",
         "tommorow": "tomorrow",
         "tomorow": "tomorrow",
+        "tomrrow": "tomorrow",
         "langauge": "language",
         "keybaord": "keyboard",
+        "keybord": "keyboard",
         "somethign": "something",
+        "somethng": "something",
+        "somthing": "something",
         "everythign": "everything",
+        "evrything": "everything",
         "anythign": "anything",
-        "shouldve": "should've",
-        "wouldve": "would've",
-        "couldve": "could've",
-        "mightve": "might've",
-        "mustve": "must've",
-        "yall": "y'all",
-        "definitly": "definitely",
-        "probaly": "probably",
+        "anythng": "anything",
         "absolutly": "absolutely",
         "diffrent": "different",
         "buisness": "business",
@@ -831,8 +1192,40 @@ final class AutocorrectEngine {
         "succesful": "successful",
         "writting": "writing",
         "actully": "actually",
+        "actualy": "actually",
+        "basicaly": "basically",
+        "literaly": "literally",
+        "normaly": "normally",
+        "usualy": "usually",
+        "finaly": "finally",
+        "generaly": "generally",
+        "especialy": "especially",
         "immediatly": "immediately",
         "seperately": "separately",
+        "thikn": "think",
+        "snese": "sense",
+        "agian": "again",
+        "fastrer": "faster",
+        "thnaks": "thanks",
+        "thnks": "thanks",
+        "godo": "good",
+        "goimg": "going",
+        "thimg": "thing",
+        "moring": "morning",
+        "coure": "course",
+        "minuts": "minutes",
+        "messge": "message",
+        "intersting": "interesting",
+        "importnt": "important",
+        "awesme": "awesome",
+        "reelase": "release",
+        "beter": "better",
+        "alredy": "already",
+        "origional": "original",
+        "exaclty": "exactly",
+        "exacly": "exactly",
+        "freind": "friend",
+        "freinds": "friends",
     ]
 
     static let suggestOnlyContractions: [String: String] = [
@@ -844,96 +1237,9 @@ final class AutocorrectEngine {
         "were": "we're",
         "wed": "we'd",
         "its": "it's",
-        "hes": "he's",
-        "shes": "she's",
     ]
 
     nonisolated static func fallbackBigrams(after word: String) -> [String] {
-        nextWordBigrams[word.lowercased()] ?? []
+        AutocorrectContextRules.contextualBigrams[SmartPunctuation.plain(word).lowercased()] ?? []
     }
-
-    private nonisolated static let nextWordBigrams: [String: [String]] = [
-        "i": ["am", "think", "can"],
-        "i'm": ["not", "sure", "on"],
-        "i'll": ["be", "let", "check"],
-        "i've": ["been", "got", "seen"],
-        "thank": ["you", "heavens", "goodness"],
-        "thanks": ["for", "a", "so"],
-        "in": ["the", "a", "this"],
-        "on": ["the", "my", "it"],
-        "to": ["be", "the", "do"],
-        "it": ["is", "was", "will"],
-        "it's": ["not", "a", "been"],
-        "we": ["are", "can", "will"],
-        "we're": ["on", "going", "ready"],
-        "you": ["can", "are", "know"],
-        "you're": ["right", "welcome", "good"],
-        "see": ["you", "the", "what"],
-        "good": ["morning", "idea", "luck"],
-        "for": ["the", "a", "you"],
-        "at": ["the", "least", "all"],
-        "how": ["are", "to", "much"],
-        "can": ["you", "i", "we"],
-        "could": ["you", "be", "not"],
-        "would": ["you", "be", "love"],
-        "should": ["be", "we", "i"],
-        "will": ["be", "do", "you"],
-        "do": ["you", "not", "it"],
-        "did": ["you", "not", "it"],
-        "don't": ["know", "think", "worry"],
-        "have": ["a", "to", "you"],
-        "has": ["to", "been", "a"],
-        "had": ["to", "a", "been"],
-        "are": ["you", "we", "they"],
-        "is": ["it", "the", "that"],
-        "was": ["it", "just", "the"],
-        "be": ["there", "able", "back"],
-        "let": ["me", "us", "know"],
-        "let's": ["go", "do", "see"],
-        "make": ["sure", "it", "sense"],
-        "need": ["to", "a", "anything"],
-        "want": ["to", "me", "some"],
-        "going": ["to", "back", "now"],
-        "just": ["wanted", "a", "checking"],
-        "please": ["let", "check", "send"],
-        "sounds": ["good", "great", "like"],
-        "looks": ["good", "great", "like"],
-        "not": ["sure", "yet", "really"],
-        "of": ["the", "course", "us"],
-        "with": ["the", "you", "me"],
-        "from": ["the", "my", "home"],
-        "this": ["is", "week", "morning"],
-        "that": ["is", "sounds", "was"],
-        "what": ["do", "time", "about"],
-        "where": ["are", "did", "is"],
-        "when": ["you", "did", "we"],
-        "why": ["not", "did", "is"],
-        "if": ["you", "we", "it"],
-        "so": ["much", "good", "we"],
-        "but": ["i", "it", "not"],
-        "and": ["i", "the", "then"],
-        "or": ["not", "maybe", "something"],
-        "about": ["the", "it", "this"],
-        "all": ["the", "good", "right"],
-        "my": ["phone", "way", "bad"],
-        "your": ["time", "help", "code"],
-        "our": ["team", "plan", "build"],
-        "their": ["own", "team", "work"],
-        "there": ["is", "are", "yet"],
-        "here": ["is", "are", "now"],
-        "very": ["good", "much", "nice"],
-        "pretty": ["good", "sure", "much"],
-        "really": ["good", "appreciate", "nice"],
-        "too": ["much", "bad", "late"],
-        "much": ["better", "faster", "more"],
-        "a": ["lot", "few", "little"],
-        "the": ["same", "best", "first"],
-        "no": ["worries", "problem", "way"],
-        "yes": ["please", "sure", "definitely"],
-        "hey": ["there", "how", "quick"],
-        "hi": ["there", "everyone", "how"],
-        "hello": ["there", "world", "everyone"],
-        "sorry": ["for", "about", "i"],
-        "sure": ["thing", "about", "if"],
-    ]
 }

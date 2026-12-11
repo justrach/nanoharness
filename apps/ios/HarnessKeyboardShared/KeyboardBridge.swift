@@ -224,6 +224,8 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var twoThumbSelectionEnabled: Bool = true
     var handedness: KeyboardHandedness = .standard
     var liveWordsOverlayEnabled: Bool = true
+    var smartPunctuationEnabled: Bool = true
+    var emojiSuggestionsEnabled: Bool = true
 
     init(
         translateEnabled: Bool = false,
@@ -245,7 +247,9 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         keyColorTheme: KeyboardColorTheme = .automatic,
         twoThumbSelectionEnabled: Bool = true,
         handedness: KeyboardHandedness = .standard,
-        liveWordsOverlayEnabled: Bool = true
+        liveWordsOverlayEnabled: Bool = true,
+        smartPunctuationEnabled: Bool = true,
+        emojiSuggestionsEnabled: Bool = true
     ) {
         self.translateEnabled = translateEnabled
         self.translateTargetCode = translateTargetCode
@@ -267,6 +271,8 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         self.twoThumbSelectionEnabled = twoThumbSelectionEnabled
         self.handedness = handedness
         self.liveWordsOverlayEnabled = liveWordsOverlayEnabled
+        self.smartPunctuationEnabled = smartPunctuationEnabled
+        self.emojiSuggestionsEnabled = emojiSuggestionsEnabled
     }
 
     init(from decoder: any Decoder) throws {
@@ -291,6 +297,8 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         twoThumbSelectionEnabled = try container.decodeIfPresent(Bool.self, forKey: .twoThumbSelectionEnabled) ?? true
         handedness = try container.decodeIfPresent(KeyboardHandedness.self, forKey: .handedness) ?? .standard
         liveWordsOverlayEnabled = try container.decodeIfPresent(Bool.self, forKey: .liveWordsOverlayEnabled) ?? true
+        smartPunctuationEnabled = try container.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
+        emojiSuggestionsEnabled = try container.decodeIfPresent(Bool.self, forKey: .emojiSuggestionsEnabled) ?? true
     }
 }
 
