@@ -32,7 +32,7 @@ final class DotMeterView: UIView {
         }
     }
 
-    private let columns = 20
+    private var columns = 20
     private let rows = 5
     private var history: [Float] = Array(repeating: 0.08, count: 20)
     private var smoothedLevel: Float = 0.08
@@ -55,6 +55,27 @@ final class DotMeterView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updateLink()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncColumnsForWidth()
+    }
+
+    private func syncColumnsForWidth() {
+        guard bounds.width > 8 else { return }
+        let desired = max(16, min(48, Int((bounds.width / 5.6).rounded())))
+        guard desired != columns else { return }
+        if history.isEmpty {
+            history = Array(repeating: 0.08, count: desired)
+        } else if desired > history.count {
+            let pad = Array(repeating: history.first ?? 0.08, count: desired - history.count)
+            history = pad + history
+        } else {
+            history = Array(history.suffix(desired))
+        }
+        columns = desired
+        setNeedsDisplay()
     }
 
     private func updateLink() {
@@ -99,6 +120,7 @@ final class DotMeterView: UIView {
     }
 
     override func draw(_ rect: CGRect) {
+        syncColumnsForWidth()
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 4, bounds.height > 4 else { return }
 
         let dotDiameter: CGFloat = 2.6

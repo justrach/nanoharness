@@ -241,6 +241,21 @@ struct FullKeyboardPalette: Equatable, Sendable {
     }
 
     var popupShadow: UIColor { UIColor(white: 0, alpha: isDark ? 0.42 : 0.18) }
+    var keyShadow: UIColor { UIColor(white: 0, alpha: isDark ? 0.34 : 0.22) }
+
+    var shiftActiveFill: UIColor {
+        if let c = customColors {
+            return c.hasDarkLabels ? actionFill : .white
+        }
+        return isDark ? keyHeldFill : .white
+    }
+
+    var shiftActiveText: UIColor {
+        if let c = customColors {
+            return c.hasDarkLabels ? .white : .black
+        }
+        return isDark ? .white : .black
+    }
 
     var stripText: UIColor { isDark ? UIColor(white: 1, alpha: 0.72) : UIColor(white: 0, alpha: 0.74) }
     var stripMutedText: UIColor { isDark ? UIColor(white: 1, alpha: 0.44) : UIColor(white: 0, alpha: 0.48) }

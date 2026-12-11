@@ -132,6 +132,20 @@ enum KeyHapticStrength: String, Codable, CaseIterable, Equatable, Sendable {
     }
 }
 
+nonisolated enum KeyboardHandedness: String, Codable, CaseIterable, Equatable, Sendable {
+    case standard
+    case left
+    case right
+
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .left: "Left-Handed"
+        case .right: "Right-Handed"
+        }
+    }
+}
+
 enum DictationStyleChoice: String, Codable, CaseIterable, Equatable, Sendable {
     case polished
     case clean
@@ -208,6 +222,8 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var quickAccentsEnabled: Bool = false
     var keyColorTheme: KeyboardColorTheme = .automatic
     var twoThumbSelectionEnabled: Bool = true
+    var handedness: KeyboardHandedness = .standard
+    var liveWordsOverlayEnabled: Bool = true
 
     init(
         translateEnabled: Bool = false,
@@ -227,7 +243,9 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         commaPeriodKeysEnabled: Bool = false,
         quickAccentsEnabled: Bool = false,
         keyColorTheme: KeyboardColorTheme = .automatic,
-        twoThumbSelectionEnabled: Bool = true
+        twoThumbSelectionEnabled: Bool = true,
+        handedness: KeyboardHandedness = .standard,
+        liveWordsOverlayEnabled: Bool = true
     ) {
         self.translateEnabled = translateEnabled
         self.translateTargetCode = translateTargetCode
@@ -247,6 +265,8 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         self.quickAccentsEnabled = quickAccentsEnabled
         self.keyColorTheme = keyColorTheme
         self.twoThumbSelectionEnabled = twoThumbSelectionEnabled
+        self.handedness = handedness
+        self.liveWordsOverlayEnabled = liveWordsOverlayEnabled
     }
 
     init(from decoder: any Decoder) throws {
@@ -269,6 +289,8 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         quickAccentsEnabled = try container.decodeIfPresent(Bool.self, forKey: .quickAccentsEnabled) ?? false
         keyColorTheme = try container.decodeIfPresent(KeyboardColorTheme.self, forKey: .keyColorTheme) ?? .automatic
         twoThumbSelectionEnabled = try container.decodeIfPresent(Bool.self, forKey: .twoThumbSelectionEnabled) ?? true
+        handedness = try container.decodeIfPresent(KeyboardHandedness.self, forKey: .handedness) ?? .standard
+        liveWordsOverlayEnabled = try container.decodeIfPresent(Bool.self, forKey: .liveWordsOverlayEnabled) ?? true
     }
 }
 
@@ -296,6 +318,8 @@ final class KeyboardBridge: @unchecked Sendable {
         static let fullAccess = "kb.dictation.fullAccess.v1"
         static let keyboardSeenAt = "kb.dictation.keyboardSeenAt.v1"
         static let liveLevel = "kb.dictation.liveLevel.v1"
+        static let liveSettledText = "kb.dictation.liveSettledText.v1"
+        static let liveVolatileText = "kb.dictation.liveVolatileText.v1"
         static let appMicAllowed = "kb.app.micAllowed.v1"
         static let lastEmptyAt = "kb.dictation.lastEmptyAt.v1"
         static let successCount = "kb.dictation.successCount.v1"
@@ -409,6 +433,21 @@ final class KeyboardBridge: @unchecked Sendable {
     var liveLevel: Double {
         get { defaults.double(forKey: Keys.liveLevel) }
         set { defaults.set(newValue, forKey: Keys.liveLevel) }
+    }
+
+    var liveSettledText: String {
+        get { defaults.string(forKey: Keys.liveSettledText) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.liveSettledText) }
+    }
+
+    var liveVolatileText: String {
+        get { defaults.string(forKey: Keys.liveVolatileText) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.liveVolatileText) }
+    }
+
+    func clearLivePreviewText() {
+        defaults.set("", forKey: Keys.liveSettledText)
+        defaults.set("", forKey: Keys.liveVolatileText)
     }
 
     var settings: KeyboardDictationSettings {

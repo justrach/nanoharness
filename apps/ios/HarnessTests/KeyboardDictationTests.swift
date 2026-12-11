@@ -1034,6 +1034,258 @@ final class KeyboardDictationTests: XCTestCase {
         XCTAssertEqual(reportedInsights.first?.key, "e")
         XCTAssertEqual(reportedInsights.first?.direction, "Slightly right")
     }
+
+    func testProModelOneHandedContextLayoutAndDomainAccents() throws {
+        // Auto-return from numbers/symbols after Space when typed, and on Return.
+        var model = FullKeyboardModel()
+        model.didInsertCharacter("A") // shift -> .off
+        model.toggleNumbersAndLetters()
+        XCTAssertEqual(model.page, .numbers)
+        // Space right away without typing a digit stays on numbers.
+        XCTAssertEqual(model.handleSpace(beforeCursor: "Hello", now: 10), .insert(" "))
+        XCTAssertEqual(model.page, .numbers)
+        // Typing a digit then Space returns to .letters.
+        model.didInsertCharacter("4")
+        XCTAssertEqual(model.handleSpace(beforeCursor: "Hello 4", now: 11), .insert(" "))
+        XCTAssertEqual(model.page, .letters)
+
+        model.toggleNumbersAndLetters()
+        model.toggleSymbolsAndNumbers()
+        XCTAssertEqual(model.page, .symbols)
+        model.handleReturn()
+        XCTAssertEqual(model.page, .letters)
+
+        // Chorded Shift hold + tap + double-tap CapsLock.
+        model.setShift(.off)
+        model.beginShiftHold()
+        XCTAssertEqual(model.shift, .shifted)
+        model.commitShiftTap(now: 30.0)
+        XCTAssertEqual(model.shift, .shifted)
+        model.tapShift(now: 30.2)
+        XCTAssertEqual(model.shift, .capsLock)
+        model.setShift(.off)
+        XCTAssertEqual(model.shift, .off)
+
+        // Context-aware URL & Email bottom rows + domain TLDs.
+        let urlLayout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 393, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .go,
+            isCompactHeight: false,
+            keyboardType: .URL
+        )
+        XCTAssertNotNil(urlLayout.key(for: .character("/")))
+        XCTAssertNotNil(urlLayout.key(for: .character(".")))
+        XCTAssertNil(urlLayout.oneHandedGutterFrame)
+        XCTAssertEqual(urlLayout.handedness, .standard)
+
+        let emailLayout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 393, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false,
+            keyboardType: .emailAddress
+        )
+        XCTAssertNotNil(emailLayout.key(for: .character("@")))
+        XCTAssertNotNil(emailLayout.key(for: .character(".")))
+
+        let urlDots = try XCTUnwrap(AccentCatalog.options(for: ".", uppercase: false, preferPrimaryAccent: true, keyboardType: .URL))
+        XCTAssertEqual(urlDots.options, [".", ".com", ".org", ".net", ".io", ".dev", ".ai"])
+        XCTAssertEqual(urlDots.options[urlDots.defaultIndex], ".com")
+        let defaultDots = try XCTUnwrap(AccentCatalog.options(for: ".", uppercase: false, preferPrimaryAccent: false, keyboardType: .default))
+        XCTAssertEqual(defaultDots.options, [".", "…", "!", "?"])
+
+        // One-handed right & left docking keeps strip full-width and exposes clean gutter.
+        let rightLayout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 393, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false,
+            keyboardType: .URL,
+            handedness: .right
+        )
+        XCTAssertEqual(rightLayout.handedness, .right)
+        let rGutter = try XCTUnwrap(rightLayout.oneHandedGutterFrame)
+        XCTAssertEqual(rGutter.minX, 0)
+        XCTAssertGreaterThan(rGutter.width, 70)
+        XCTAssertNil(rightLayout.key(at: CGPoint(x: rGutter.midX, y: rGutter.midY)))
+        XCTAssertEqual(rightLayout.stripFrame.width, 393)
+
+        let leftLayout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 393, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false,
+            handedness: .left
+        )
+        XCTAssertEqual(leftLayout.handedness, .left)
+        let lGutter = try XCTUnwrap(leftLayout.oneHandedGutterFrame)
+        XCTAssertEqual(lGutter.maxX, 393)
+        XCTAssertNil(leftLayout.key(at: CGPoint(x: lGutter.midX, y: lGutter.midY)))
+    }
+
+    @MainActor
+    func testProAutocorrectSwipePersonalizationPaletteAndHandednessDecode() throws {
+        // Palette contrast for .white theme in dark mode + Handedness persistence.
+        let whiteDark = FullKeyboardPalette(isDark: true, theme: .white)
+        XCTAssertNotEqual(whiteDark.shiftActiveFill, whiteDark.shiftActiveText)
+        XCTAssertEqual(whiteDark.shiftActiveFill, whiteDark.actionFill)
+        XCTAssertEqual(whiteDark.shiftActiveText, .white)
+        XCTAssertTrue(whiteDark.keyShadow.cgColor.alpha > 0)
+
+        let legacyJSON = #"{"translateEnabled":false,"translateTargetCode":"es","replacements":"","stripFinalPeriod":false,"lowercase":false}"#
+        let decodedLegacy = try JSONDecoder().decode(KeyboardDictationSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy.handedness, .standard)
+
+        let suiteName = "KeyboardProTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let bridge = KeyboardBridge(defaults: defaults)
+        bridge.updateSettings { $0.handedness = .right }
+        XCTAssertEqual(KeyboardBridge(defaults: defaults).settings.handedness, .right)
+
+        // Bounded Damerau-Levenshtein & edit-distance-2 fallback.
+        XCTAssertEqual(AutocorrectEngine.boundedDamerauLevenshtein(from: "definitely", to: "definitly", maxDistance: 2), 1)
+        XCTAssertEqual(AutocorrectEngine.boundedDamerauLevenshtein(from: "separate", to: "sepratee", maxDistance: 2), 2)
+        XCTAssertNil(AutocorrectEngine.boundedDamerauLevenshtein(from: "cat", to: "keyboard", maxDistance: 2))
+
+        let checker = MockSpellChecker(
+            validWords: ["hello", "separate", "keyboard"],
+            mockGuesses: ["saparate": ["separate"]]
+        )
+        let lexicon = SwipeLexicon(words: ["separate", "sounds", "good", "great", "morning", "tomorrow", "zoology", "zoologic"])
+        let store = TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+        let engine = AutocorrectEngine(checker: checker, lexicon: lexicon, typingLearning: store)
+
+        XCTAssertEqual(engine.autoReplacement(for: "shouldve", in: "you shouldve"), "should've")
+        XCTAssertEqual(engine.autoReplacement(for: "definitly", in: "definitly"), "definitely")
+        XCTAssertEqual(engine.autoReplacement(for: "saparate", in: "keep it saparate"), "separate")
+        // Guards remain intact.
+        XCTAssertNil(engine.autoReplacement(for: "shouldve", in: "src/shouldve"))
+        XCTAssertNil(engine.autoReplacement(for: "SwiftUI", in: "using SwiftUI"))
+        XCTAssertFalse(AutocorrectEngine.fallbackBigrams(after: "sounds").isEmpty)
+
+        // Swipe personalization + bigram & preferred word boost.
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        let centerG = try XCTUnwrap(layout.letterCenters["g"])
+        let centerO = try XCTUnwrap(layout.letterCenters["o"])
+        let centerD = try XCTUnwrap(layout.letterCenters["d"])
+        let samples = [
+            SwipeDecoder.Sample(point: centerG, time: 0.0),
+            SwipeDecoder.Sample(point: centerO, time: 0.08),
+            SwipeDecoder.Sample(point: centerD, time: 0.16),
+        ]
+        let boosted = SwipeDecoder.decode(
+            samples: samples,
+            keyCenters: layout.letterCenters,
+            pitch: layout.keyPitch,
+            lexicon: lexicon,
+            maxResults: 3,
+            personalOffsets: ["g": CGVector(dx: 2, dy: 0)],
+            preferredWords: ["good"],
+            bigramFollowers: ["good", "great"]
+        )
+        XCTAssertEqual(boosted.first?.word, "good")
+
+        store.recordCommittedWord("customterm", previousWord: nil)
+        store.recordCommittedWord("customterm", previousWord: nil)
+        XCTAssertTrue(store.topPersonalWords(minCount: 2, limit: 10).contains("customterm"))
+    }
+
+    @MainActor
+    func testLiveWordsTakeoverOverlayScrollingTapGuardsAndStripRevealMask() throws {
+        // LiveWordsTranscript joining across English spaces, punctuation, and Japanese/CJK scripts.
+        XCTAssertEqual(LiveWordsTranscript(settled: "Hello", tentative: "world").text, "Hello world")
+        XCTAssertEqual(LiveWordsTranscript(settled: "Hello", tentative: ", world").text, "Hello, world")
+        XCTAssertEqual(LiveWordsTranscript(settled: "東京", tentative: "駅").text, "東京駅")
+        XCTAssertTrue(LiveWordsTranscript(settled: "  ", tentative: "").isEmpty)
+
+        // Scrolling LiveWordsTextView scrolls by whole lineHeight multiples when overflowing.
+        let textView = LiveWordsTextView(frame: CGRect(x: 0, y: 0, width: 220, height: 84))
+        textView.layoutIfNeeded()
+        textView.show(
+            text: "This is a live spoken dictation test spanning several lines so scrolling advances cleanly by whole lines.",
+            settled: 60
+        )
+        textView.layoutIfNeeded()
+        XCTAssertGreaterThan(textView.drawnHeight, textView.lineHeight * 2)
+        XCTAssertGreaterThan(textView.scrollOffset, 0)
+        XCTAssertEqual(textView.scrollOffset.truncatingRemainder(dividingBy: textView.lineHeight), 0, accuracy: 0.5)
+
+        // LiveDictationOverlayView rejects early settle taps, drags, and long holds, and finishes on settled tap.
+        let overlay = LiveDictationOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 224))
+        overlay.shownAt = 100.0
+        var finishedCount = 0
+        overlay.onFinish = { finishedCount += 1 }
+
+        // Too soon after appear (< settleDelay)
+        overlay.touchDown(at: CGPoint(x: 120, y: 80), time: 100.1)
+        overlay.touchUp(at: CGPoint(x: 120, y: 80), time: 100.2)
+        XCTAssertEqual(finishedCount, 0)
+
+        // Dragged past tapSlop
+        overlay.touchDown(at: CGPoint(x: 120, y: 80), time: 101.0)
+        overlay.touchMoved(to: CGPoint(x: 160, y: 80))
+        overlay.touchUp(at: CGPoint(x: 160, y: 80), time: 101.1)
+        XCTAssertEqual(finishedCount, 0)
+
+        // Held too long (>= maxTapDuration)
+        overlay.touchDown(at: CGPoint(x: 120, y: 80), time: 102.0)
+        overlay.touchUp(at: CGPoint(x: 120, y: 80), time: 102.6)
+        XCTAssertEqual(finishedCount, 0)
+
+        // Clean settled tap -> fires once
+        overlay.touchDown(at: CGPoint(x: 120, y: 80), time: 103.0)
+        overlay.touchUp(at: CGPoint(x: 120, y: 82), time: 103.1)
+        XCTAssertEqual(finishedCount, 1)
+
+        // Repeated tap after already finished stays idempotent
+        overlay.touchDown(at: CGPoint(x: 120, y: 80), time: 104.0)
+        overlay.touchUp(at: CGPoint(x: 120, y: 80), time: 104.1)
+        XCTAssertEqual(finishedCount, 1)
+
+        // Bridge live preview persistence & setting default.
+        let legacyJSON = #"{"translateEnabled":false,"translateTargetCode":"es","replacements":"","stripFinalPeriod":false,"lowercase":false}"#
+        let decoded = try JSONDecoder().decode(KeyboardDictationSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.liveWordsOverlayEnabled)
+
+        let suite = "KeyboardLiveOverlayTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let bridge = KeyboardBridge(defaults: defaults)
+        bridge.liveSettledText = "hello there"
+        bridge.liveVolatileText = "world"
+        XCTAssertEqual(bridge.liveSettledText, "hello there")
+        XCTAssertEqual(bridge.liveVolatileText, "world")
+        bridge.clearLivePreviewText()
+        XCTAssertEqual(bridge.liveSettledText, "")
+        XCTAssertEqual(bridge.liveVolatileText, "")
+
+        // Recording strip wide DotMeter + reveal mask + inline toggle.
+        let recStrip = KeyboardRecordingStripView(frame: CGRect(x: 0, y: 0, width: 393, height: 44))
+        recStrip.showsInlinePreview = false
+        recStrip.layoutIfNeeded()
+        let wideWellWidth = recStrip.wellFrame.width
+        recStrip.showsInlinePreview = true
+        recStrip.layoutIfNeeded()
+        XCTAssertGreaterThan(wideWellWidth, recStrip.wellFrame.width * 2)
+
+        recStrip.setControls(shown: false)
+        recStrip.setControls(shown: true)
+        let mask = StripRevealMask(opaqueAfter: true)
+        mask.place(bandStart: 100)
+        XCTAssertTrue(mask.opaqueAfter)
+    }
 }
 
 @MainActor
@@ -1077,9 +1329,11 @@ private final class MockKeyboardTextTarget: KeyboardTextEditingTarget {
 
 private final class MockSpellChecker: KeyboardSpellChecking {
     private let validWords: Set<String>
+    private let mockGuesses: [String: [String]]
 
-    init(validWords: Set<String>) {
+    init(validWords: Set<String>, mockGuesses: [String: [String]] = [:]) {
         self.validWords = Set(validWords.map { $0.lowercased() })
+        self.mockGuesses = mockGuesses
     }
 
     func isWordValid(_ word: String) -> Bool {
@@ -1087,7 +1341,7 @@ private final class MockSpellChecker: KeyboardSpellChecking {
     }
 
     func guesses(for word: String) -> [String] {
-        []
+        mockGuesses[word.lowercased()] ?? []
     }
 
     func completions(for prefix: String) -> [String] {

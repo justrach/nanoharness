@@ -75,6 +75,8 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
     let size: CGSize
     let stripFrame: CGRect
     let keysFrame: CGRect
+    let oneHandedGutterFrame: CGRect?
+    let handedness: KeyboardHandedness
     let keys: [KeyboardKeyItem]
     let letterCenters: [Character: CGPoint]
     let keyPitch: CGSize
@@ -88,22 +90,69 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         returnKeyType: UIReturnKeyType,
         isCompactHeight: Bool,
         showsNumberRow: Bool = false,
-        showsCommaPeriodKeys: Bool = false
+        showsCommaPeriodKeys: Bool = false,
+        keyboardType: UIKeyboardType = .default,
+        handedness: KeyboardHandedness = .standard
     ) -> KeyboardPlaneLayout {
         let stripHeight: CGFloat = isCompactHeight ? 40 : 44
         let stripFrame = CGRect(x: 0, y: 0, width: size.width, height: stripHeight)
-        let keysFrame = CGRect(x: 0, y: stripHeight, width: size.width, height: max(0, size.height - stripHeight))
+        let fullKeysHeight = max(0, size.height - stripHeight)
+
+        let activeHandedness: KeyboardHandedness = (!isCompactHeight && size.width >= 340) ? handedness : .standard
+        let planeOriginX: CGFloat
+        let planeWidth: CGFloat
+        let oneHandedGutterFrame: CGRect?
+        switch activeHandedness {
+        case .standard:
+            planeOriginX = 0
+            planeWidth = size.width
+            oneHandedGutterFrame = nil
+        case .left:
+            let dockWidth = min(312, max(276, floor(size.width * 0.81)))
+            planeOriginX = 0
+            planeWidth = dockWidth
+            let gutterW = max(0, size.width - dockWidth)
+            oneHandedGutterFrame = gutterW > 0 ? CGRect(x: dockWidth, y: stripHeight, width: gutterW, height: fullKeysHeight) : nil
+        case .right:
+            let dockWidth = min(312, max(276, floor(size.width * 0.81)))
+            planeOriginX = max(0, size.width - dockWidth)
+            planeWidth = dockWidth
+            oneHandedGutterFrame = planeOriginX > 0 ? CGRect(x: 0, y: stripHeight, width: planeOriginX, height: fullKeysHeight) : nil
+        }
+
+        let keysFrame = CGRect(x: planeOriginX, y: stripHeight, width: planeWidth, height: fullKeysHeight)
+        let planeMaxX = keysFrame.maxX
 
         let hasNumberRow = showsNumberRow && page == .letters
-        let hasCommaPeriod = showsCommaPeriodKeys && page == .letters
+        let leftSpaceKey: String?
+        let rightSpaceKey: String?
+        if page == .letters {
+            if keyboardType == .URL || keyboardType == .webSearch {
+                leftSpaceKey = "/"
+                rightSpaceKey = "."
+            } else if keyboardType == .emailAddress {
+                leftSpaceKey = "@"
+                rightSpaceKey = "."
+            } else if showsCommaPeriodKeys {
+                leftSpaceKey = ","
+                rightSpaceKey = "."
+            } else {
+                leftSpaceKey = nil
+                rightSpaceKey = nil
+            }
+        } else {
+            leftSpaceKey = nil
+            rightSpaceKey = nil
+        }
+        let hasFlanks = leftSpaceKey != nil || rightSpaceKey != nil
 
         let outerSideInset: CGFloat = isCompactHeight ? 4 : 3
-        let colGap: CGFloat = isCompactHeight ? 5 : 6
+        let colGap: CGFloat = isCompactHeight ? 5 : (planeWidth <= 320 ? 5 : 6)
         let rowGap: CGFloat = hasNumberRow ? (isCompactHeight ? 5 : 7.5) : (isCompactHeight ? 6 : 9.5)
         let topPad: CGFloat = isCompactHeight ? 3 : 5
         let bottomPad: CGFloat = isCompactHeight ? 4 : 6
 
-        let availableWidth = max(120, size.width - outerSideInset * 2)
+        let availableWidth = max(120, planeWidth - outerSideInset * 2)
         let letterWidth = (availableWidth - colGap * 9) / 10
         let pitchX = letterWidth + colGap
 
@@ -152,10 +201,10 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             let numY = keysFrame.minY + topPad
             let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
             for (idx, ch) in digits.enumerated() {
-                let x = outerSideInset + CGFloat(idx) * pitchX
+                let x = planeOriginX + outerSideInset + CGFloat(idx) * pitchX
                 let frame = CGRect(x: x, y: numY, width: letterWidth, height: numberRowHeight)
-                let hitMinX = idx == 0 ? 0 : x - colGap * 0.5
-                let hitMaxX = idx == digits.count - 1 ? size.width : frame.maxX + colGap * 0.5
+                let hitMinX = idx == 0 ? planeOriginX : x - colGap * 0.5
+                let hitMaxX = idx == digits.count - 1 ? planeMaxX : frame.maxX + colGap * 0.5
                 let hit = CGRect(x: hitMinX, y: keysFrame.minY, width: hitMaxX - hitMinX, height: numberHitMaxY - keysFrame.minY)
                 items.append(KeyboardKeyItem(kind: .character(ch), row: -1, frame: frame, hitFrame: hit, gapHitFrame: nil, label: ch, isNumberRow: true))
             }
@@ -165,10 +214,10 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         let r0Y = rowY(0)
         let r0Hit = hitY(0)
         for (idx, ch) in row0Chars.enumerated() {
-            let x = outerSideInset + CGFloat(idx) * pitchX
+            let x = planeOriginX + outerSideInset + CGFloat(idx) * pitchX
             let frame = CGRect(x: x, y: r0Y, width: letterWidth, height: rowHeight)
-            let hitMinX = idx == 0 ? 0 : x - colGap * 0.5
-            let hitMaxX = idx == row0Chars.count - 1 ? size.width : frame.maxX + colGap * 0.5
+            let hitMinX = idx == 0 ? planeOriginX : x - colGap * 0.5
+            let hitMaxX = idx == row0Chars.count - 1 ? planeMaxX : frame.maxX + colGap * 0.5
             let hit = CGRect(x: hitMinX, y: r0Hit.minY, width: hitMaxX - hitMinX, height: r0Hit.maxY - r0Hit.minY)
             items.append(KeyboardKeyItem(kind: .character(ch), row: 0, frame: frame, hitFrame: hit, gapHitFrame: nil, label: ch))
             if page == .letters, let lower = ch.lowercased().first {
@@ -183,12 +232,12 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         let r1Width = page == .letters ? letterWidth : (availableWidth - colGap * CGFloat(r1Count - 1)) / CGFloat(r1Count)
         let r1Pitch = r1Width + colGap
         let r1TotalW = CGFloat(r1Count) * r1Width + CGFloat(r1Count - 1) * colGap
-        let r1StartX = (size.width - r1TotalW) * 0.5
+        let r1StartX = planeOriginX + (planeWidth - r1TotalW) * 0.5
         for (idx, ch) in row1Chars.enumerated() {
             let x = r1StartX + CGFloat(idx) * r1Pitch
             let frame = CGRect(x: x, y: r1Y, width: r1Width, height: rowHeight)
-            let hitMinX = idx == 0 ? 0 : x - colGap * 0.5
-            let hitMaxX = idx == r1Count - 1 ? size.width : frame.maxX + colGap * 0.5
+            let hitMinX = idx == 0 ? planeOriginX : x - colGap * 0.5
+            let hitMaxX = idx == r1Count - 1 ? planeMaxX : frame.maxX + colGap * 0.5
             let hit = CGRect(x: hitMinX, y: r1Hit.minY, width: hitMaxX - hitMinX, height: r1Hit.maxY - r1Hit.minY)
             items.append(KeyboardKeyItem(kind: .character(ch), row: 1, frame: frame, hitFrame: hit, gapHitFrame: nil, label: ch))
             if page == .letters, let lower = ch.lowercased().first {
@@ -199,7 +248,7 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         // Row 2 (Shift/Symbols + characters + Delete)
         let r2Y = rowY(2)
         let r2Hit = hitY(2)
-        let sideFuncW: CGFloat = size.width <= 375 ? 40 : 44
+        let sideFuncW: CGFloat = planeWidth <= 320 ? 35 : (planeWidth <= 375 ? 40 : 44)
         let r2CharTotalSpace = availableWidth - sideFuncW * 2 - colGap * 2
         let r2CharCount = row2Chars.count
         let r2CharW: CGFloat
@@ -208,22 +257,23 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         if page == .letters {
             r2CharW = letterWidth
             let groupW = CGFloat(r2CharCount) * r2CharW + CGFloat(r2CharCount - 1) * colGap
-            r2InnerStartX = (size.width - groupW) * 0.5
-            r2SideGap = r2InnerStartX - outerSideInset - sideFuncW
+            r2InnerStartX = planeOriginX + (planeWidth - groupW) * 0.5
+            r2SideGap = r2InnerStartX - planeOriginX - outerSideInset - sideFuncW
         } else {
             r2CharW = (r2CharTotalSpace - colGap * CGFloat(r2CharCount - 1) - 10) / CGFloat(r2CharCount)
             let groupW = CGFloat(r2CharCount) * r2CharW + CGFloat(r2CharCount - 1) * colGap
-            r2InnerStartX = (size.width - groupW) * 0.5
-            r2SideGap = r2InnerStartX - outerSideInset - sideFuncW
+            r2InnerStartX = planeOriginX + (planeWidth - groupW) * 0.5
+            r2SideGap = r2InnerStartX - planeOriginX - outerSideInset - sideFuncW
         }
 
-        let leftFuncFrame = CGRect(x: outerSideInset, y: r2Y, width: sideFuncW, height: rowHeight)
+        let leftFuncFrame = CGRect(x: planeOriginX + outerSideInset, y: r2Y, width: sideFuncW, height: rowHeight)
         let leftFuncKind: KeyboardKeyKind = page == .letters ? .shift : .symbolsToggle
         let leftFuncLabel = page == .letters ? "shift" : (page == .numbers ? "#+=" : "123")
+        let leftHitMaxX = leftFuncFrame.maxX + max(colGap * 0.5, r2SideGap * 0.45)
         let leftHit = CGRect(
-            x: 0,
+            x: planeOriginX,
             y: r2Hit.minY,
-            width: leftFuncFrame.maxX + max(colGap * 0.5, r2SideGap * 0.45),
+            width: leftHitMaxX - planeOriginX,
             height: r2Hit.maxY - r2Hit.minY
         )
         items.append(KeyboardKeyItem(kind: leftFuncKind, row: 2, frame: leftFuncFrame, hitFrame: leftHit, gapHitFrame: nil, label: leftFuncLabel))
@@ -234,7 +284,7 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             let prevEdge = idx == 0 ? leftHit.maxX : (x - colGap * 0.5)
             let nextEdge: CGFloat
             if idx == r2CharCount - 1 {
-                nextEdge = size.width - outerSideInset - sideFuncW - max(colGap * 0.5, r2SideGap * 0.45)
+                nextEdge = planeMaxX - outerSideInset - sideFuncW - max(colGap * 0.5, r2SideGap * 0.45)
             } else {
                 nextEdge = frame.maxX + colGap * 0.5
             }
@@ -245,30 +295,38 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             }
         }
 
-        let delFrame = CGRect(x: size.width - outerSideInset - sideFuncW, y: r2Y, width: sideFuncW, height: rowHeight)
+        let delFrame = CGRect(x: planeMaxX - outerSideInset - sideFuncW, y: r2Y, width: sideFuncW, height: rowHeight)
         let delHitX = items.last?.hitFrame.maxX ?? (delFrame.minX - colGap * 0.5)
-        let delHit = CGRect(x: delHitX, y: r2Hit.minY, width: size.width - delHitX, height: r2Hit.maxY - r2Hit.minY)
+        let delHit = CGRect(x: delHitX, y: r2Hit.minY, width: planeMaxX - delHitX, height: r2Hit.maxY - r2Hit.minY)
         items.append(KeyboardKeyItem(kind: .delete, row: 2, frame: delFrame, hitFrame: delHit, gapHitFrame: nil, label: "delete"))
 
-        // Row 3 (123/ABC + optional Globe + optional Comma + Space + optional Period + Return)
+        // Row 3 (123/ABC + optional Globe + optional Left Flank + Space + optional Right Flank + Return)
         let r3Y = rowY(3)
         let r3Hit = hitY(3)
-        let pageToggleW: CGFloat = needsInputModeSwitchKey ? 44 : 88
-        let globeW: CGFloat = needsInputModeSwitchKey ? 42 : 0
-        let returnW: CGFloat = needsInputModeSwitchKey ? (hasCommaPeriod ? 78 : 88) : (hasCommaPeriod ? 82 : 92)
-        let gapCount: CGFloat = (needsInputModeSwitchKey ? 3 : 2) + (hasCommaPeriod ? 2 : 0)
-        let punctKeyW: CGFloat = min(letterWidth, 32)
-        let punctTotalW: CGFloat = hasCommaPeriod ? (punctKeyW * 2) : 0
-        let spaceW = max(76, availableWidth - pageToggleW - globeW - returnW - punctTotalW - gapCount * colGap)
+        let isNarrowDock = planeWidth <= 320
+        let pageToggleW: CGFloat = needsInputModeSwitchKey ? (isNarrowDock ? 38 : 44) : (isNarrowDock ? 68 : 88)
+        let globeW: CGFloat = needsInputModeSwitchKey ? (isNarrowDock ? 36 : 42) : 0
+        let returnW: CGFloat
+        if isNarrowDock {
+            returnW = needsInputModeSwitchKey ? (hasFlanks ? 64 : 74) : (hasFlanks ? 68 : 78)
+        } else {
+            returnW = needsInputModeSwitchKey ? (hasFlanks ? 78 : 88) : (hasFlanks ? 82 : 92)
+        }
+        let flankCount: CGFloat = (leftSpaceKey != nil ? 1 : 0) + (rightSpaceKey != nil ? 1 : 0)
+        let gapCount: CGFloat = (needsInputModeSwitchKey ? 3 : 2) + flankCount
+        let punctKeyW: CGFloat = min(letterWidth, isNarrowDock ? 28 : 32)
+        let punctTotalW: CGFloat = punctKeyW * flankCount
+        let minSpaceW: CGFloat = isNarrowDock ? 62 : 76
+        let spaceW = max(minSpaceW, availableWidth - pageToggleW - globeW - returnW - punctTotalW - gapCount * colGap)
 
-        var cursorX = outerSideInset
+        var cursorX = planeOriginX + outerSideInset
         let pageToggleFrame = CGRect(x: cursorX, y: r3Y, width: pageToggleW, height: rowHeight)
         let pageToggleLabel = page == .letters ? "123" : "ABC"
         items.append(KeyboardKeyItem(
             kind: .pageToggle,
             row: 3,
             frame: pageToggleFrame,
-            hitFrame: CGRect(x: 0, y: r3Hit.minY, width: pageToggleFrame.maxX + colGap * 0.5, height: r3Hit.maxY - r3Hit.minY),
+            hitFrame: CGRect(x: planeOriginX, y: r3Hit.minY, width: (pageToggleFrame.maxX + colGap * 0.5) - planeOriginX, height: r3Hit.maxY - r3Hit.minY),
             gapHitFrame: nil,
             label: pageToggleLabel
         ))
@@ -287,17 +345,17 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             cursorX = globeFrame.maxX + colGap
         }
 
-        if hasCommaPeriod {
-            let commaFrame = CGRect(x: cursorX, y: r3Y, width: punctKeyW, height: rowHeight)
+        if let leftSym = leftSpaceKey {
+            let leftSymFrame = CGRect(x: cursorX, y: r3Y, width: punctKeyW, height: rowHeight)
             items.append(KeyboardKeyItem(
-                kind: .character(","),
+                kind: .character(leftSym),
                 row: 3,
-                frame: commaFrame,
-                hitFrame: CGRect(x: commaFrame.minX - colGap * 0.5, y: r3Hit.minY, width: commaFrame.width + colGap, height: r3Hit.maxY - r3Hit.minY),
+                frame: leftSymFrame,
+                hitFrame: CGRect(x: leftSymFrame.minX - colGap * 0.5, y: r3Hit.minY, width: leftSymFrame.width + colGap, height: r3Hit.maxY - r3Hit.minY),
                 gapHitFrame: nil,
-                label: ","
+                label: leftSym
             ))
-            cursorX = commaFrame.maxX + colGap
+            cursorX = leftSymFrame.maxX + colGap
         }
 
         let spaceFrame = CGRect(x: cursorX, y: r3Y, width: spaceW, height: rowHeight)
@@ -312,25 +370,25 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         ))
         cursorX = spaceFrame.maxX + colGap
 
-        if hasCommaPeriod {
-            let periodFrame = CGRect(x: cursorX, y: r3Y, width: punctKeyW, height: rowHeight)
+        if let rightSym = rightSpaceKey {
+            let rightSymFrame = CGRect(x: cursorX, y: r3Y, width: punctKeyW, height: rowHeight)
             items.append(KeyboardKeyItem(
-                kind: .character("."),
+                kind: .character(rightSym),
                 row: 3,
-                frame: periodFrame,
-                hitFrame: CGRect(x: periodFrame.minX - colGap * 0.5, y: r3Hit.minY, width: periodFrame.width + colGap, height: r3Hit.maxY - r3Hit.minY),
+                frame: rightSymFrame,
+                hitFrame: CGRect(x: rightSymFrame.minX - colGap * 0.5, y: r3Hit.minY, width: rightSymFrame.width + colGap, height: r3Hit.maxY - r3Hit.minY),
                 gapHitFrame: nil,
-                label: "."
+                label: rightSym
             ))
-            cursorX = periodFrame.maxX + colGap
+            cursorX = rightSymFrame.maxX + colGap
         }
 
-        let returnFrame = CGRect(x: cursorX, y: r3Y, width: max(60, size.width - outerSideInset - cursorX), height: rowHeight)
+        let returnFrame = CGRect(x: cursorX, y: r3Y, width: max(56, planeMaxX - outerSideInset - cursorX), height: rowHeight)
         items.append(KeyboardKeyItem(
             kind: .return,
             row: 3,
             frame: returnFrame,
-            hitFrame: CGRect(x: returnFrame.minX - colGap * 0.5, y: r3Hit.minY, width: size.width - (returnFrame.minX - colGap * 0.5), height: r3Hit.maxY - r3Hit.minY),
+            hitFrame: CGRect(x: returnFrame.minX - colGap * 0.5, y: r3Hit.minY, width: planeMaxX - (returnFrame.minX - colGap * 0.5), height: r3Hit.maxY - r3Hit.minY),
             gapHitFrame: nil,
             label: FullKeyboardModel.returnKeyLabel(for: returnKeyType)
         ))
@@ -339,6 +397,8 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             size: size,
             stripFrame: stripFrame,
             keysFrame: keysFrame,
+            oneHandedGutterFrame: oneHandedGutterFrame,
+            handedness: activeHandedness,
             keys: items,
             letterCenters: centers,
             keyPitch: CGSize(width: max(1, pitchX), height: max(1, pitchY)),

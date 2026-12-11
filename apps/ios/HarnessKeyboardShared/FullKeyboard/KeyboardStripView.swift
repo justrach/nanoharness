@@ -59,6 +59,26 @@ final class KeyboardStripView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     var voiceButtonFrame: CGRect { voiceButton.frame }
+    var isVoiceTracking: Bool { voiceButton.isTracking }
+
+    func setVoiceButtonTucked(_ tucked: Bool) {
+        let moves = !UIAccessibility.isReduceMotionEnabled
+        let s = StripMotion.controlScale
+        if tucked {
+            voiceButton.alpha = 0
+            voiceButton.transform = moves ? CGAffineTransform(scaleX: s, y: s) : .identity
+        } else {
+            voiceButton.isHidden = false
+            voiceButton.alpha = 1
+            voiceButton.transform = .identity
+        }
+    }
+
+    func hideVoiceButtonIfNotTracking() {
+        if !voiceButton.isTracking {
+            voiceButton.isHidden = true
+        }
+    }
 
     func configure(
         suggestions: [KeyboardSuggestion],
