@@ -25,17 +25,27 @@ final class KeyboardStripView: UIView {
     var onVoiceMenuOpen: ((CGRect, CGPoint) -> Void)?
     var onVoiceMenuDrag: ((CGPoint) -> Void)?
     var onVoiceMenuRelease: ((CGPoint) -> Void)?
+    var onSelectionAction: ((TrackpadSelectionAction) -> Void)?
 
     private var suggestions: [KeyboardSuggestion] = []
     private var showsUndoChip = false
     private var bannerText: String?
     private var bannerIsActionable = false
+    private var selectionPresentation: TrackpadSelectionPresentation?
 
     private let suggestionButtons: [UIButton] = (0..<3).map { _ in UIButton(type: .system) }
     private let dividers: [UIView] = [UIView(), UIView()]
     private let undoButton = UIButton(type: .system)
     private let bannerButton = UIButton(type: .system)
     private let voiceButton = VoiceTriggerKeyView()
+
+    private let selectionContainer = UIView()
+    private let selectionPreviewLabel = UILabel()
+    private let selectionActionsStack = UIStackView()
+    private let copyActionButton = UIButton(type: .system)
+    private let cutActionButton = UIButton(type: .system)
+    private let deleteActionButton = UIButton(type: .system)
+    private let cancelActionButton = UIButton(type: .system)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -69,6 +79,13 @@ final class KeyboardStripView: UIView {
             ? TranslationTarget.find(code: translateTargetCode).shortCode
             : nil
 
+        updateSuggestionButtons()
+        setNeedsLayout()
+    }
+
+    func setSelectionPresentation(_ presentation: TrackpadSelectionPresentation?) {
+        selectionPresentation = presentation
+        updateSelectionViews()
         updateSuggestionButtons()
         setNeedsLayout()
     }
@@ -133,6 +150,35 @@ final class KeyboardStripView: UIView {
             self.onVoiceMenuRelease?(self.convert(localPoint, from: self.voiceButton))
         }
         addSubview(voiceButton)
+
+        selectionContainer.isHidden = true
+        addSubview(selectionContainer)
+
+        selectionPreviewLabel.lineBreakMode = .byTruncatingMiddle
+        selectionPreviewLabel.textAlignment = .center
+        selectionPreviewLabel.isHidden = true
+        selectionContainer.addSubview(selectionPreviewLabel)
+
+        selectionActionsStack.axis = .horizontal
+        selectionActionsStack.spacing = 6
+        selectionActionsStack.distribution = .fillEqually
+        selectionActionsStack.isHidden = true
+        configureSelectionActionButton(copyActionButton, title: "Copy", action: #selector(copySelectionTapped))
+        configureSelectionActionButton(cutActionButton, title: "Cut", action: #selector(cutSelectionTapped))
+        configureSelectionActionButton(deleteActionButton, title: "Delete", action: #selector(deleteSelectionTapped))
+        configureSelectionActionButton(cancelActionButton, title: "Cancel", action: #selector(cancelSelectionTapped))
+        selectionContainer.addSubview(selectionActionsStack)
+    }
+
+    private func configureSelectionActionButton(_ button: UIButton, title: String, action: Selector) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = title
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        cfg.titleLineBreakMode = .byClipping
+        button.configuration = cfg
+        button.addTarget(self, action: action, for: .touchUpInside)
+        selectionActionsStack.addArrangedSubview(button)
     }
 
     override func layoutSubviews() {
@@ -153,6 +199,9 @@ final class KeyboardStripView: UIView {
         undoButton.frame = CGRect(x: leftRect.minX, y: leftRect.midY - 15, width: undoW, height: 30)
 
         bannerButton.frame = CGRect(x: leftRect.minX, y: leftRect.midY - 15, width: leftRect.width, height: 30)
+        selectionContainer.frame = leftRect
+        selectionPreviewLabel.frame = selectionContainer.bounds
+        selectionActionsStack.frame = CGRect(x: 0, y: (leftRect.height - 30) * 0.5, width: leftRect.width, height: 30)
 
         let suggestionsStartX = showsUndoChip ? (undoButton.frame.maxX + 6) : leftRect.minX
         let suggestionsRect = CGRect(
@@ -180,7 +229,8 @@ final class KeyboardStripView: UIView {
         for idx in 0..<2 {
             let leftIsPill = idx < suggestions.count && suggestions[idx].willAutoReplace
             let rightIsPill = (idx + 1) < suggestions.count && suggestions[idx + 1].willAutoReplace
-            let visible = bannerText == nil
+            let visible = selectionPresentation == nil
+                && bannerText == nil
                 && idx < (activeSlots - 1)
                 && suggestions.count > idx + 1
                 && !leftIsPill
@@ -196,12 +246,75 @@ final class KeyboardStripView: UIView {
         voiceButton.palette = palette
         undoButton.configuration?.baseBackgroundColor = palette.chipFill
         undoButton.configuration?.baseForegroundColor = palette.stripPillText
+        updateSelectionViews()
         updateSuggestionButtons()
     }
 
+    private func updateSelectionViews() {
+        guard let selectionPresentation else {
+            selectionContainer.isHidden = true
+            selectionPreviewLabel.isHidden = true
+            selectionActionsStack.isHidden = true
+            return
+        }
+        selectionContainer.isHidden = false
+        switch selectionPresentation.phase {
+        case .selecting:
+            selectionPreviewLabel.isHidden = false
+            selectionActionsStack.isHidden = true
+            if selectionPresentation.selected.isEmpty {
+                selectionPreviewLabel.attributedText = NSAttributedString(
+                    string: "Slide thumbs to select",
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 13.5, weight: .medium),
+                        .foregroundColor: palette.stripMutedText,
+                    ]
+                )
+            } else {
+                let text = NSMutableAttributedString()
+                let font = UIFont.systemFont(ofSize: 14, weight: .regular)
+                let muted: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: palette.stripMutedText,
+                ]
+                let selectedAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 14, weight: .semibold),
+                    .foregroundColor: UIColor.white,
+                    .backgroundColor: palette.actionFill,
+                ]
+                text.append(NSAttributedString(string: selectionPresentation.before, attributes: muted))
+                text.append(NSAttributedString(string: selectionPresentation.selected, attributes: selectedAttrs))
+                text.append(NSAttributedString(string: selectionPresentation.after, attributes: muted))
+                selectionPreviewLabel.attributedText = text
+            }
+
+        case .actions:
+            selectionPreviewLabel.isHidden = true
+            selectionActionsStack.isHidden = false
+            let standardBtns = [copyActionButton, cutActionButton, cancelActionButton]
+            for btn in standardBtns {
+                btn.configuration?.baseBackgroundColor = palette.stripPillFill
+                btn.configuration?.baseForegroundColor = palette.stripPillText
+                btn.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                    var out = incoming
+                    out.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+                    return out
+                }
+            }
+            deleteActionButton.configuration?.baseBackgroundColor = palette.recordingRed.withAlphaComponent(0.16)
+            deleteActionButton.configuration?.baseForegroundColor = palette.recordingRed
+            deleteActionButton.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+                return out
+            }
+        }
+    }
+
     private func updateSuggestionButtons() {
-        undoButton.isHidden = !showsUndoChip || bannerText != nil
-        bannerButton.isHidden = bannerText == nil
+        let hasSelection = selectionPresentation != nil
+        undoButton.isHidden = hasSelection || !showsUndoChip || bannerText != nil
+        bannerButton.isHidden = hasSelection || bannerText == nil
         if let bannerText {
             var cfg = bannerButton.configuration ?? UIButton.Configuration.plain()
             let textColor = bannerIsActionable ? palette.warmCore : palette.stripText
@@ -217,7 +330,7 @@ final class KeyboardStripView: UIView {
             bannerButton.backgroundColor = bannerIsActionable ? palette.warmCore.withAlphaComponent(0.18) : palette.chipFill
         }
 
-        let showSuggestions = bannerText == nil
+        let showSuggestions = !hasSelection && bannerText == nil
         let maxButtons = showsUndoChip ? 2 : 3
         for idx in 0..<3 {
             let btn = suggestionButtons[idx]
@@ -262,4 +375,9 @@ final class KeyboardStripView: UIView {
             onDismissBanner?()
         }
     }
+
+    @objc private func copySelectionTapped() { onSelectionAction?(.copy) }
+    @objc private func cutSelectionTapped() { onSelectionAction?(.cut) }
+    @objc private func deleteSelectionTapped() { onSelectionAction?(.delete) }
+    @objc private func cancelSelectionTapped() { onSelectionAction?(.cancel) }
 }

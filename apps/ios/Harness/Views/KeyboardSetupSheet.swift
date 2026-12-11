@@ -10,6 +10,9 @@ struct KeyboardSetupSheet: View {
     @State private var speechPrep = KeyboardSpeechPreparation.shared
     @State private var settings = KeyboardBridge.shared.settings
     @State private var stats = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true)
+    @State private var adaptiveSummary = KeyboardBridge.shared.adaptiveTouchSummary
+    @State private var learningSummary = KeyboardBridge.shared.typingLearningSummary
+    @State private var showResetLearningAlert = false
 
     private let cardRadius: CGFloat = 12
 
@@ -24,6 +27,7 @@ struct KeyboardSetupSheet: View {
 
                     checklistSection
                     voiceSessionSection
+                    keyboardLayoutSection
                     keyboardFeelSection
                     statsSection
                 }
@@ -141,6 +145,57 @@ struct KeyboardSetupSheet: View {
         }
     }
 
+    private var keyboardLayoutSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Keyboard layout")
+
+            sectionCard {
+                feelToggleRow(
+                    "Number Row",
+                    isOn: settingBinding(\.numberRowEnabled),
+                    identifier: "keyboard-setup-number-row-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Comma & Period Keys",
+                    isOn: settingBinding(\.commaPeriodKeysEnabled),
+                    identifier: "keyboard-setup-comma-period-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Quick Accents",
+                    isOn: settingBinding(\.quickAccentsEnabled),
+                    identifier: "keyboard-setup-quick-accents-toggle"
+                )
+                hairlineDivider
+                HStack(spacing: 12) {
+                    Text("Key Colors")
+                        .font(Theme.sans(15))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 8)
+                    Picker("Key Colors", selection: settingBinding(\.keyColorTheme)) {
+                        ForEach(KeyboardColorTheme.allCases, id: \.self) { theme in
+                            Label {
+                                Text(theme.title)
+                            } icon: {
+                                Circle()
+                                    .fill(Color(uiColor: theme.swatchColor))
+                            }
+                            .tag(theme)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(Theme.textMuted)
+                    .accessibilityIdentifier("keyboard-setup-key-colors-picker")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
     private var keyboardFeelSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Keyboard feel")
@@ -156,6 +211,31 @@ struct KeyboardSetupSheet: View {
                     "Autocorrect & Suggestions",
                     isOn: settingBinding(\.autoCorrectEnabled),
                     identifier: "keyboard-setup-autocorrect-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Smart Key Targets",
+                    isOn: settingBinding(\.dynamicKeyTargetsEnabled),
+                    identifier: "keyboard-setup-dynamic-targets-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Learn How I Type",
+                    isOn: settingBinding(\.adaptiveTypingEnabled),
+                    identifier: "keyboard-setup-adaptive-typing-toggle"
+                )
+                if settings.adaptiveTypingEnabled
+                    || adaptiveSummary.taps > 0
+                    || learningSummary.fixes > 0
+                    || learningSummary.words > 0 {
+                    hairlineDivider
+                    learningStatusRow
+                }
+                hairlineDivider
+                feelToggleRow(
+                    "Two-Thumb Selection",
+                    isOn: settingBinding(\.twoThumbSelectionEnabled),
+                    identifier: "keyboard-setup-two-thumb-toggle"
                 )
                 hairlineDivider
                 feelToggleRow(
@@ -184,11 +264,21 @@ struct KeyboardSetupSheet: View {
                 .frame(minHeight: 44)
             }
 
-            Text("Hold and slide the voice key for styles and translation, hold to push-to-talk, or tap to start and stop. Slide left from Backspace to delete word by word.")
+            Text("Smart Key Targets adapts hit borders to the likelier next letter. Learn How I Type adjusts to your touch patterns, common fixes, and frequent phrases on device. Hold and slide the voice key for styles and translation.")
                 .font(Theme.sans(12))
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
+        }
+        .alert("Reset typing learning?", isPresented: $showResetLearningAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) {
+                KeyboardBridge.shared.resetTypingLearning()
+                adaptiveSummary = (0, false)
+                learningSummary = (0, 0, 0)
+            }
+        } message: {
+            Text("Clears learned touch offsets, personal typo fixes, and word predictions from this device.")
         }
     }
 
@@ -298,9 +388,69 @@ struct KeyboardSetupSheet: View {
         )
     }
 
+    private var learningStatusRow: some View {
+        HStack(spacing: 12) {
+            NavigationLink {
+                TypingInsightsView()
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(
+                            adaptiveSummary.active
+                                ? "Personalized touch active"
+                                : "Adapting to your taps · \(min(adaptiveSummary.taps, AdaptiveTouchModel.activeTaps))/\(AdaptiveTouchModel.activeTaps) taps"
+                        )
+                        .font(Theme.sans(13.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 4) {
+                            Text("Typing Insights")
+                                .font(Theme.sans(12))
+                            if learningSummary.fixes > 0 {
+                                Text("·")
+                                    .font(Theme.sans(12))
+                                Text("\(learningSummary.fixes) \(learningSummary.fixes == 1 ? "fix" : "fixes")")
+                                    .font(Theme.numeric(12))
+                            }
+                            if learningSummary.words > 0 {
+                                Text("·")
+                                    .font(Theme.sans(12))
+                                Text("\(learningSummary.words) \(learningSummary.words == 1 ? "word" : "words")")
+                                    .font(Theme.numeric(12))
+                            }
+                        }
+                        .foregroundStyle(Theme.textMuted)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textFaint)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("keyboard-setup-typing-insights-link")
+
+            Button("Reset") {
+                showResetLearningAlert = true
+            }
+            .font(Theme.sans(13.5, weight: .semibold))
+            .foregroundStyle(.red)
+            .accessibilityIdentifier("keyboard-setup-reset-learning")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+    }
+
     private func refreshAll() {
         monitor.refresh()
+        TypingLearningStore.shared.reloadFromDisk()
         settings = KeyboardBridge.shared.settings
         stats = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true)
+        adaptiveSummary = KeyboardBridge.shared.adaptiveTouchSummary
+        learningSummary = KeyboardBridge.shared.typingLearningSummary
     }
 }

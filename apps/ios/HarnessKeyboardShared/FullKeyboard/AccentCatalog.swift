@@ -11,7 +11,7 @@ nonisolated enum AccentCatalog {
 
     private static let letterOrder: [String: String] = [
         "a": "à á â ä æ ã å ā",
-        "e": "è é ê ë ē ė ę",
+        "e": "é è ê ë ē ė ę",
         "i": "î ï í ī į ì",
         "o": "ô ö ò ó œ ø ō õ",
         "u": "û ü ù ú ū",
@@ -44,7 +44,7 @@ nonisolated enum AccentCatalog {
         "=": "= ≠ ≈",
     ]
 
-    static func options(for base: String, uppercase: Bool) -> OptionSet? {
+    static func options(for base: String, uppercase: Bool, preferPrimaryAccent: Bool = false) -> OptionSet? {
         let key = base.lowercased()
         let rawList: [String]
         if let letters = letterOrder[key] {
@@ -56,7 +56,8 @@ nonisolated enum AccentCatalog {
         }
         guard rawList.count > 1 else { return nil }
         let formatted = uppercase ? rawList.map(upper) : rawList
-        return OptionSet(options: formatted, defaultIndex: 0)
+        let defaultIdx = (preferPrimaryAccent && formatted.count > 1) ? 1 : 0
+        return OptionSet(options: formatted, defaultIndex: defaultIdx)
     }
 
     static func upper(_ option: String) -> String {

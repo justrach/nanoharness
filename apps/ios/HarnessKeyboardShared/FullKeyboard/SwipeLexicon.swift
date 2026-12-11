@@ -35,6 +35,9 @@ final class SwipeLexicon: @unchecked Sendable {
     private var entryByWord: [String: Entry] = [:]
     private var orderedWords: [Entry] = []
     private var totalCount = 0
+    private var lexiconGeneration: UInt64 = 0
+    private var cachedWordStartMass: [Double]?
+    private var cachedPrefixMass: (prefix: String, mass: [Double]?)?
 
     init(words: [String]) {
         buildIndex(from: words)
@@ -97,11 +100,79 @@ final class SwipeLexicon: @unchecked Sendable {
         return out
     }
 
+    /// Returns Zipf-weighted next-letter mass across ASCII `'a'...'z'` after `prefix`.
+    func nextLetterMass(after prefix: String) -> [Double]? {
+        let lower = prefix.lowercased()
+        guard lower.allSatisfy({ $0 >= "a" && $0 <= "z" }) else { return nil }
+
+        if lower.isEmpty {
+            lock.lock()
+            if let cached = cachedWordStartMass {
+                lock.unlock()
+                return cached
+            }
+            let gen = lexiconGeneration
+            let snapshot = orderedWords
+            lock.unlock()
+
+            var mass = [Double](repeating: 0, count: 26)
+            var total: Double = 0
+            for entry in snapshot {
+                guard let first = entry.letters.first,
+                      let ascii = first.asciiValue, ascii >= 97, ascii <= 122 else { continue }
+                let w = 1.0 / pow(1.0 + Double(entry.rank), 1.05)
+                mass[Int(ascii) - 97] += w
+                total += w
+            }
+            guard total > 0 else { return nil }
+
+            lock.lock()
+            if lexiconGeneration == gen && cachedWordStartMass == nil {
+                cachedWordStartMass = mass
+            }
+            let result = cachedWordStartMass ?? mass
+            lock.unlock()
+            return result
+        }
+
+        guard let first = lower.first else { return nil }
+        lock.lock()
+        if let cached = cachedPrefixMass, cached.prefix == lower {
+            let result = cached.mass
+            lock.unlock()
+            return result
+        }
+        let gen = lexiconGeneration
+        let bucket = entriesByFirstLetter[first] ?? []
+        lock.unlock()
+
+        var mass = [Double](repeating: 0, count: 26)
+        var total: Double = 0
+        let prefixLen = lower.count
+        for entry in bucket where entry.word.count > prefixLen && entry.word.hasPrefix(lower) {
+            let idx = entry.word.index(entry.word.startIndex, offsetBy: prefixLen)
+            let ch = entry.word[idx]
+            guard let ascii = ch.asciiValue, ascii >= 97, ascii <= 122 else { continue }
+            let w = 1.0 / pow(1.0 + Double(entry.rank), 1.05)
+            mass[Int(ascii) - 97] += w
+            total += w
+        }
+        let result: [Double]? = total > 0 ? mass : nil
+
+        lock.lock()
+        if lexiconGeneration == gen {
+            cachedPrefixMass = (lower, result)
+        }
+        lock.unlock()
+        return result
+    }
+
     /// Registers custom user words (e.g. replacement targets) so swipe typing can match them.
     func registerCustomWords(_ words: [String]) {
         guard !words.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
+        var added = false
         for raw in words {
             let w = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard let entry = Self.makeEntry(word: w, rank: 120) else { continue }
@@ -110,6 +181,12 @@ final class SwipeLexicon: @unchecked Sendable {
             orderedWords.append(entry)
             entriesByFirstLetter[first, default: []].append(entry)
             totalCount += 1
+            added = true
+        }
+        if added {
+            lexiconGeneration &+= 1
+            cachedWordStartMass = nil
+            cachedPrefixMass = nil
         }
     }
 
@@ -134,6 +211,9 @@ final class SwipeLexicon: @unchecked Sendable {
         entryByWord = map
         orderedWords = all
         totalCount = built
+        lexiconGeneration &+= 1
+        cachedWordStartMass = nil
+        cachedPrefixMass = nil
         lock.unlock()
     }
 

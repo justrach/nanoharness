@@ -559,6 +559,481 @@ final class KeyboardDictationTests: XCTestCase {
         XCTAssertFalse(backup.isFolderLinked)
         XCTAssertNil(backup.linkedFolderName)
     }
+
+    func testSwipeLexiconNextLetterMass() throws {
+        let startMass = try XCTUnwrap(SwipeLexicon.shared.nextLetterMass(after: ""))
+        XCTAssertEqual(startMass.count, 26)
+        XCTAssertGreaterThan(startMass.reduce(0, +), 0)
+
+        let thMass = try XCTUnwrap(SwipeLexicon.shared.nextLetterMass(after: "th"))
+        let eIndex = Int(Character("e").asciiValue! - 97)
+        let dIndex = Int(Character("d").asciiValue! - 97)
+        let qIndex = Int(Character("q").asciiValue! - 97)
+        XCTAssertGreaterThan(thMass[eIndex], thMass[dIndex] * 10)
+        XCTAssertGreaterThan(thMass[eIndex], thMass[qIndex] * 10)
+        XCTAssertNil(SwipeLexicon.shared.nextLetterMass(after: "http://"))
+    }
+
+    func testDynamicKeyTargetingNextLetterExpansion() throws {
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        let dKey = try XCTUnwrap(layout.key(for: .character("d")))
+        let eKey = try XCTUnwrap(layout.key(for: .character("e")))
+        let overlapMinX = max(dKey.hitFrame.minX, eKey.hitFrame.minX)
+        let overlapMaxX = min(dKey.hitFrame.maxX, eKey.hitFrame.maxX)
+        let seamPoint = CGPoint(x: (overlapMinX + overlapMaxX) * 0.5, y: dKey.hitFrame.minY + 1.5)
+        XCTAssertEqual(layout.key(at: seamPoint)?.character, "d")
+
+        let expanded = DynamicKeyTargeting.resolveKey(
+            at: seamPoint,
+            layout: layout,
+            beforeInput: "th",
+            dynamicEnabled: true,
+            isCapsLock: false,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(expanded?.key.character, "e")
+        XCTAssertEqual(expanded?.stockKey.character, "d")
+        XCTAssertEqual(expanded?.claimedByNextLetter, true)
+
+        let centerPoint = CGPoint(x: dKey.frame.midX, y: dKey.frame.midY)
+        let centerResolved = DynamicKeyTargeting.resolveKey(
+            at: centerPoint,
+            layout: layout,
+            beforeInput: "th",
+            dynamicEnabled: true,
+            isCapsLock: false,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(centerResolved?.key.character, "d")
+        XCTAssertEqual(centerResolved?.claimedByNextLetter, false)
+
+        let pathResolved = DynamicKeyTargeting.resolveKey(
+            at: seamPoint,
+            layout: layout,
+            beforeInput: "src/th",
+            dynamicEnabled: true,
+            isCapsLock: false,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(pathResolved?.key.character, "d")
+        XCTAssertEqual(pathResolved?.claimedByNextLetter, false)
+
+        let capsResolved = DynamicKeyTargeting.resolveKey(
+            at: seamPoint,
+            layout: layout,
+            beforeInput: "th",
+            dynamicEnabled: true,
+            isCapsLock: true,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(capsResolved?.key.character, "d")
+    }
+
+    func testAdaptiveTouchModelSeparationInvariants() throws {
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        let geom = try XCTUnwrap(AdaptiveTouchGeometry(layout: layout))
+        let maxX = AdaptiveTouchModel.quantized(AdaptiveTouchModel.boundX, bound: AdaptiveTouchModel.boundX)
+        let maxY = AdaptiveTouchModel.quantized(AdaptiveTouchModel.boundY, bound: AdaptiveTouchModel.boundY)
+        var x = geom.letters.indices.map { idx in (idx % 2 == 0) ? maxX : -maxX }
+        var y = geom.letters.indices.map { idx in (geom.rows[idx] % 2 == 0) ? maxY : -maxY }
+
+        AdaptiveTouchModel.separate(x: &x, y: &y, geometry: geom)
+
+        let minDx = -Int((-AdaptiveTouchModel.minNeighborDeltaX * AdaptiveTouchModel.snapScale).rounded(.down))
+        let minDy = -Int((-AdaptiveTouchModel.minStackedDeltaY * AdaptiveTouchModel.snapScale).rounded(.down))
+        for i in geom.letters.indices {
+            XCTAssertGreaterThanOrEqual(x[i], -maxX)
+            XCTAssertLessThanOrEqual(x[i], maxX)
+            XCTAssertGreaterThanOrEqual(y[i], -maxY)
+            XCTAssertLessThanOrEqual(y[i], maxY)
+        }
+        for pair in geom.adjacentPairs {
+            XCTAssertGreaterThanOrEqual(x[pair.right] - x[pair.left], minDx)
+        }
+        for pair in geom.stackedPairs {
+            XCTAssertGreaterThanOrEqual(y[pair.lower] - y[pair.upper], minDy)
+        }
+    }
+
+    @MainActor
+    func testAdaptiveTouchControllerLearnsShiftsGuardsAndBimodal() throws {
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        var now: TimeInterval = 1_000
+        let controller = AdaptiveTouchController(storage: .memory, resetAtProvider: { 0 }, summaryReporter: { _, _ in })
+        controller.clock = { now }
+        controller.wordValidator = { _ in true }
+        controller.sync(layout: layout)
+
+        let dx = layout.keyPitch.width * 0.24
+        let dy = layout.keyPitch.height * 0.16
+
+        func typeWord(_ word: String, runningText: inout String, dxOffset: CGFloat, dyOffset: CGFloat, usable: Bool = true, corrected: String? = nil) {
+            for ch in word {
+                now += 0.05
+                if let center = layout.letterCenters[ch] {
+                    controller.recordTap(letter: ch, point: CGPoint(x: center.x + dxOffset, y: center.y + dyOffset), usable: usable, layout: layout)
+                }
+            }
+            runningText += word
+            controller.finishWord(token: word, corrected: corrected, before: runningText)
+            runningText += " "
+            now += 0.1
+        }
+
+        // Baseline session + second session with consistent offset activates personal centers.
+        var transcript = ""
+        controller.beginSession()
+        for _ in 0..<20 {
+            typeWord("hello", runningText: &transcript, dxOffset: dx, dyOffset: dy)
+            typeWord("world", runningText: &transcript, dxOffset: dx, dyOffset: dy)
+        }
+        controller.beginSession()
+        for _ in 0..<18 {
+            typeWord("hello", runningText: &transcript, dxOffset: dx, dyOffset: dy)
+            typeWord("world", runningText: &transcript, dxOffset: dx, dyOffset: dy)
+        }
+        typeWord("done", runningText: &transcript, dxOffset: dx, dyOffset: dy)
+
+        XCTAssertTrue(controller.isActive)
+        let offsets = controller.offsets(for: layout)
+        XCTAssertGreaterThan(offsets["h"]?.dx ?? 0, 0)
+
+        // Personal touch offsets expand neighbor borders without moving stock key centers.
+        let hKey = try XCTUnwrap(layout.key(for: .character("h")))
+        let jKey = try XCTUnwrap(layout.key(for: .character("j")))
+        let borderInsideJ = CGPoint(x: jKey.hitFrame.minX + 1.5, y: jKey.frame.midY)
+        XCTAssertEqual(layout.key(at: borderInsideJ)?.character, "j")
+        XCTAssertEqual(
+            DynamicKeyTargeting.personalKey(at: borderInsideJ, stock: jKey, layout: layout, offsets: offsets)?.character,
+            "h"
+        )
+        XCTAssertNil(
+            DynamicKeyTargeting.personalKey(
+                at: CGPoint(x: jKey.frame.midX, y: jKey.frame.midY),
+                stock: jKey,
+                layout: layout,
+                offsets: offsets
+            )
+        )
+
+        // Flush `done` and `hello` into accepted before testing hygiene guards.
+        typeWord("hello", runningText: &transcript, dxOffset: dx, dyOffset: dy)
+        typeWord("hello", runningText: &transcript, dxOffset: dx, dyOffset: dy, usable: false)
+        let acceptedBeforeIgnored = controller.totalAcceptedTaps
+
+        // Claimed taps and autocorrected words never enter model stats.
+        typeWord("world", runningText: &transcript, dxOffset: dx, dyOffset: dy, corrected: "would")
+        typeWord("hello", runningText: &transcript, dxOffset: dx, dyOffset: dy, usable: false)
+        typeWord("i", runningText: &transcript, dxOffset: dx, dyOffset: dy, usable: false)
+        XCTAssertEqual(controller.totalAcceptedTaps, acceptedBeforeIgnored)
+
+        // Sudden large opposite-side spread triggers bimodal safety disengagement.
+        for i in 0..<26 {
+            let flip: CGFloat = (i % 2 == 0) ? -layout.keyPitch.width * 0.42 : layout.keyPitch.width * 0.42
+            let flipY: CGFloat = (i % 2 == 0) ? -layout.keyPitch.height * 0.42 : layout.keyPitch.height * 0.42
+            typeWord("hello", runningText: &transcript, dxOffset: flip, dyOffset: flipY)
+        }
+        typeWord("world", runningText: &transcript, dxOffset: 0, dyOffset: 0)
+        XCTAssertFalse(controller.isActive)
+
+        // Reset wipes learned state completely.
+        controller.reset()
+        XCTAssertFalse(controller.isActive)
+        XCTAssertEqual(controller.totalAcceptedTaps, 0)
+        XCTAssertTrue(controller.offsets(for: layout).isEmpty)
+    }
+
+    @MainActor
+    func testTypingLearningStoreFixesBigramsAndRejections() throws {
+        let suiteName = "KeyboardDictationTests.Learning.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let learned = LearnedWordsStore(defaults: defaults)
+        let typingLearning = TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+        let engine = AutocorrectEngine(
+            checker: MockSpellChecker(validWords: ["help", "monday", "friday", "good", "evening", "the"]),
+            lexicon: SwipeLexicon(words: ["the", "help", "monday", "friday", "good", "evening"]),
+            learnedWords: learned,
+            typingLearning: typingLearning
+        )
+
+        // Plausible recurring typo derives fix; unrelated change-of-mind does not.
+        typingLearning.recordCorrection(kind: .retyped, typed: "hlep", final: "help", now: 100)
+        typingLearning.recordCorrection(kind: .retyped, typed: "hlep", final: "help", now: 101)
+        XCTAssertEqual(engine.autoReplacement(for: "hlep", in: "hlep"), "help")
+
+        typingLearning.recordCorrection(kind: .retyped, typed: "monday", final: "friday", now: 102)
+        typingLearning.recordCorrection(kind: .retyped, typed: "monday", final: "friday", now: 103)
+        XCTAssertNil(typingLearning.learnedFix(for: "monday"))
+
+        // Rejecting a correction suppresses it.
+        engine.recordAppliedCorrection(original: "hlep", corrected: "help", textBeforeAfterReplacement: "help")
+        _ = engine.consumeRevert()
+        XCTAssertNil(engine.autoReplacement(for: "hlep", in: "hlep"))
+
+        // Personal next-word bigram surfaces first in predictions.
+        typingLearning.recordCommittedWord("evening", previousWord: "good")
+        typingLearning.recordCommittedWord("evening", previousWord: "good")
+        let nextSuggestions = engine.suggestions(beforeInput: "good ")
+        XCTAssertEqual(nextSuggestions.first?.replacement, "evening")
+        XCTAssertEqual(nextSuggestions.first?.kind, .nextWord)
+    }
+
+    @MainActor
+    func testAutocorrectSpatialTapsAndMissedSpaceSplit() throws {
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        let tCenter = try XCTUnwrap(layout.letterCenters["t"])
+        let hCenter = try XCTUnwrap(layout.letterCenters["h"])
+        let eCenter = try XCTUnwrap(layout.letterCenters["e"])
+
+        let engine = AutocorrectEngine(
+            checker: MockSpellChecker(validWords: ["the", "tie", "toe", "of", "in"]),
+            lexicon: SwipeLexicon(words: ["the", "of", "in", "tie", "toe"]),
+            learnedWords: LearnedWordsStore(defaults: UserDefaults(suiteName: "KeyboardDictationTests.Spatial.\(UUID().uuidString)")!),
+            typingLearning: TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+        )
+
+        // Tap between g and h with word "tge" should rank "the" using spatial tap coordinates.
+        let nearH = CGPoint(x: hCenter.x - 4, y: hCenter.y)
+        let fix = engine.autoReplacement(
+            for: "tge",
+            in: "tge",
+            tokenTaps: [tCenter, nearH, eCenter],
+            layout: layout,
+            personalOffsets: [:]
+        )
+        XCTAssertEqual(fix, "the")
+
+        // Missed space splits common words while sparing code paths.
+        XCTAssertEqual(engine.autoReplacement(for: "ofthe", in: "ofthe"), "of the")
+        XCTAssertEqual(engine.autoReplacement(for: "inthe", in: "inthe"), "in the")
+        XCTAssertNil(engine.autoReplacement(for: "ofthe", in: "src/ofthe"))
+    }
+
+    func testKeyboardDictationSettingsBackwardCompatibility() throws {
+        let legacyJSON = #"{"swipeTypingEnabled":true,"autoCorrectEnabled":true}"#
+        let decoded = try JSONDecoder().decode(KeyboardDictationSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.dynamicKeyTargetsEnabled)
+        XCTAssertTrue(decoded.adaptiveTypingEnabled)
+        XCTAssertFalse(decoded.numberRowEnabled)
+        XCTAssertFalse(decoded.commaPeriodKeysEnabled)
+        XCTAssertFalse(decoded.quickAccentsEnabled)
+        XCTAssertEqual(decoded.keyColorTheme, .automatic)
+        XCTAssertTrue(decoded.twoThumbSelectionEnabled)
+
+        var updated = decoded
+        updated.dynamicKeyTargetsEnabled = false
+        updated.adaptiveTypingEnabled = false
+        updated.numberRowEnabled = true
+        updated.commaPeriodKeysEnabled = true
+        updated.quickAccentsEnabled = true
+        updated.keyColorTheme = .navy
+        updated.twoThumbSelectionEnabled = false
+        let roundTripped = try JSONDecoder().decode(KeyboardDictationSettings.self, from: JSONEncoder().encode(updated))
+        XCTAssertFalse(roundTripped.dynamicKeyTargetsEnabled)
+        XCTAssertFalse(roundTripped.adaptiveTypingEnabled)
+        XCTAssertTrue(roundTripped.numberRowEnabled)
+        XCTAssertTrue(roundTripped.commaPeriodKeysEnabled)
+        XCTAssertTrue(roundTripped.quickAccentsEnabled)
+        XCTAssertEqual(roundTripped.keyColorTheme, .navy)
+        XCTAssertFalse(roundTripped.twoThumbSelectionEnabled)
+    }
+
+    func testNumberRowAndCommaPeriodLayout() throws {
+        let baseLayout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        XCTAssertTrue(baseLayout.keys.filter(\.isNumberRow).isEmpty)
+
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 306),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false,
+            showsNumberRow: true,
+            showsCommaPeriodKeys: true
+        )
+
+        let digits = layout.keys.filter(\.isNumberRow)
+        XCTAssertEqual(digits.map(\.label), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"])
+        let qKey = try XCTUnwrap(layout.key(for: .character("q")))
+        for digit in digits {
+            XCTAssertEqual(digit.row, -1)
+            XCTAssertLessThan(digit.frame.maxY, qKey.frame.minY)
+            XCTAssertNil(DynamicKeyTargeting.asciiLetter(of: digit))
+        }
+
+        let commaKey = try XCTUnwrap(layout.key(for: .character(",")))
+        let spaceKey = try XCTUnwrap(layout.key(for: .space))
+        let periodKey = try XCTUnwrap(layout.key(for: .character(".")))
+        XCTAssertLessThan(commaKey.frame.maxX, spaceKey.frame.minX)
+        XCTAssertLessThan(spaceKey.frame.maxX, periodKey.frame.minX)
+        XCTAssertGreaterThanOrEqual(spaceKey.frame.width, 76)
+        XCTAssertGreaterThan(layout.letterCenters.count, 20)
+    }
+
+    func testQuickAccentsAndKeyColorThemes() throws {
+        let standardE = try XCTUnwrap(AccentCatalog.options(for: "e", uppercase: false, preferPrimaryAccent: false))
+        XCTAssertEqual(standardE.defaultIndex, 0)
+        XCTAssertEqual(standardE.options.first, "e")
+
+        let quickE = try XCTUnwrap(AccentCatalog.options(for: "e", uppercase: false, preferPrimaryAccent: true))
+        XCTAssertEqual(quickE.defaultIndex, 1)
+        XCTAssertEqual(quickE.options[quickE.defaultIndex], "é")
+
+        let quickUpperE = try XCTUnwrap(AccentCatalog.options(for: "e", uppercase: true, preferPrimaryAccent: true))
+        XCTAssertEqual(quickUpperE.options[quickUpperE.defaultIndex], "É")
+
+        let navyDark = FullKeyboardPalette(isDark: true, theme: .navy)
+        XCTAssertEqual(navyDark.keyText, .white)
+        XCTAssertEqual(navyDark.accentSelectText, .white)
+        XCTAssertEqual(navyDark.keyFill, KeyboardColorTheme.navy.colors?.keyFill)
+
+        let whiteTheme = FullKeyboardPalette(isDark: true, theme: .white)
+        XCTAssertEqual(whiteTheme.keyText, .black)
+        XCTAssertEqual(whiteTheme.accentSelectText, .black)
+        XCTAssertEqual(whiteTheme.keyFill, KeyboardColorTheme.white.colors?.keyFill)
+    }
+
+    @MainActor
+    func testTrackpadSelectionSessionCopyCutDeleteAndSafety() throws {
+        let target = MockKeyboardTextTarget(before: "Hello ")
+        target.after = "swift world"
+
+        // Cursor starts at index 6 ("Hello |swift world"); thumbs cross to test normalization.
+        let session = TrackpadSelectionSession(
+            beforeCursor: target.before,
+            afterCursor: target.after,
+            primaryTouchID: 1,
+            primaryPoint: CGPoint(x: 150, y: 200),
+            secondaryTouchID: 2,
+            secondaryPoint: CGPoint(x: 240, y: 200),
+            time: 10.0
+        )
+
+        // Slow sweep (speed <= 40 pt/s, 1.0x gain) moves exact 5 characters ("swift").
+        XCTAssertTrue(session.move(touchID: 2, to: CGPoint(x: 240 + 10.5 * 5.2, y: 200), time: 12.0))
+        XCTAssertEqual(session.presentation.selected, "swift")
+
+        // Moving left thumb further right than right thumb keeps range normalized.
+        let crossSession = TrackpadSelectionSession(
+            beforeCursor: "abc",
+            afterCursor: "def",
+            primaryTouchID: 1,
+            primaryPoint: CGPoint(x: 100, y: 200),
+            secondaryTouchID: 2,
+            secondaryPoint: CGPoint(x: 200, y: 200),
+            time: 10.0
+        )
+        XCTAssertTrue(crossSession.move(touchID: 1, to: CGPoint(x: 100 + 10.5 * 2.1, y: 200), time: 12.0))
+        XCTAssertEqual(crossSession.presentation.selected, "de")
+
+        var copiedText = ""
+        XCTAssertTrue(session.apply(.copy, to: target, pasteboardWriter: { copiedText = $0 }))
+        XCTAssertEqual(copiedText, "swift")
+        XCTAssertEqual(target.before + target.after, "Hello swift world")
+
+        // Cut removes only the selected span and preserves surrounding text.
+        copiedText = ""
+        XCTAssertTrue(session.apply(.cut, to: target, pasteboardWriter: { copiedText = $0 }))
+        XCTAssertEqual(copiedText, "swift")
+        XCTAssertEqual(target.before, "Hello ")
+        XCTAssertEqual(target.after, " world")
+
+        // Mismatched host context refuses deletion rather than corrupting modified text.
+        let target2 = MockKeyboardTextTarget(before: "Alpha ")
+        target2.after = "beta"
+        let staleSession = TrackpadSelectionSession(
+            beforeCursor: target2.before,
+            afterCursor: target2.after,
+            primaryTouchID: 1,
+            primaryPoint: CGPoint(x: 100, y: 200),
+            secondaryTouchID: 2,
+            secondaryPoint: CGPoint(x: 200, y: 200),
+            time: 20.0
+        )
+        XCTAssertTrue(staleSession.move(touchID: 2, to: CGPoint(x: 200 + 10.5 * 4.2, y: 200), time: 20.2))
+        target2.before = "Changed externally "
+        XCTAssertFalse(staleSession.apply(.delete, to: target2))
+        XCTAssertEqual(target2.before + target2.after, "Changed externally beta")
+    }
+
+    @MainActor
+    func testTypingInsightsFixesRemovalAndOffCenterLabels() throws {
+        let store = TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+        store.recordCorrection(kind: .retyped, typed: "hlep", final: "help", now: 100)
+        store.recordCorrection(kind: .retyped, typed: "hlep", final: "help", now: 101)
+        store.recordCommittedWord("morning", previousWord: "good")
+        store.recordCommittedWord("morning", previousWord: "good")
+
+        XCTAssertEqual(store.topTypingFixes().first?.typed, "hlep")
+        XCTAssertEqual(store.topTypingFixes().first?.final, "help")
+        XCTAssertEqual(store.topTypingFixes().first?.count, 2)
+        XCTAssertEqual(store.topBigrams().first?.pair, "good morning")
+
+        store.removeTypingFix(typed: "hlep", final: "help")
+        XCTAssertTrue(store.topTypingFixes().isEmpty)
+        XCTAssertNil(store.learnedFix(for: "hlep"))
+
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        var reportedInsights: [KeyboardOffCenterInsight] = []
+        let controller = AdaptiveTouchController(
+            storage: .memory,
+            resetAtProvider: { 0 },
+            summaryReporter: { _, _ in },
+            insightsReporter: { reportedInsights = $0 }
+        )
+        controller.sync(layout: layout)
+        let eCenter = try XCTUnwrap(layout.letterCenters["e"])
+        let eSlot = try XCTUnwrap(controller.geometry?.slot(for: "e", near: eCenter))
+        for _ in 0..<6 {
+            controller.admit(
+                slot: eSlot,
+                point: CGPoint(x: eCenter.x + layout.keyPitch.width * 0.25, y: eCenter.y),
+                quality: AdaptiveTouchController.weakQuality
+            )
+        }
+        controller.save()
+
+        XCTAssertEqual(reportedInsights.first?.key, "e")
+        XCTAssertEqual(reportedInsights.first?.direction, "Slightly right")
+    }
 }
 
 @MainActor

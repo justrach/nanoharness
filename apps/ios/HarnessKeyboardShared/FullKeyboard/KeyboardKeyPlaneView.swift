@@ -2,19 +2,30 @@
 
 import UIKit
 
+nonisolated struct KeyboardTapEvent: Equatable, Sendable {
+    let text: String
+    let rawKey: String
+    let point: CGPoint
+    let claimed: Bool
+    let slid: Bool
+}
+
 @MainActor
 protocol KeyboardKeyPlaneDelegate: AnyObject {
     var currentModel: FullKeyboardModel { get }
     var currentReturnKeyType: UIReturnKeyType { get }
     var isReturnEnabled: Bool { get }
     var isSwipeEnabled: Bool { get }
+    var isQuickAccentsEnabled: Bool { get }
+    var isTwoThumbSelectionEnabled: Bool { get }
     var spaceBarSubtitle: String { get }
     var textTarget: any KeyboardTextEditingTarget { get }
 
+    func keyPlaneResolveKey(at point: CGPoint) -> DynamicKeyTargeting.Resolution?
     func keyPlaneDidPressKeyDown(_ kind: KeyboardKeyKind)
     func keyPlaneDidTriggerSelectionHaptic()
     func keyPlaneDidTriggerTrackpadHaptic(_ kind: TrackpadHapticKind)
-    func keyPlaneDidTapCharacter(_ charText: String)
+    func keyPlaneDidTapCharacter(_ event: KeyboardTapEvent)
     func keyPlaneDidTapShift()
     func keyPlaneDidTogglePage()
     func keyPlaneDidToggleSymbols()
@@ -24,10 +35,11 @@ protocol KeyboardKeyPlaneDelegate: AnyObject {
     func keyPlaneDidDeleteWordSwipeChanged()
     func keyPlaneDidUpdateSwipePreview(_ word: String?)
     func keyPlaneDidCompleteSwipe(_ candidates: [SwipeDecoder.Candidate], fallbackStartChar: String)
+    func keyPlaneDidUpdateSelection(_ presentation: TrackpadSelectionPresentation?)
 }
 
 /// CoreGraphics keycaps with multi-touch, touch-down response, key pop-ups, long-press
-/// accents, SHARK2 swipe-typing, spacebar cursor trackpad, and slide-left word deletion.
+/// accents, SHARK2 swipe-typing, spacebar cursor trackpad, two-thumb selection, and word delete.
 @MainActor
 final class KeyboardKeyPlaneView: UIView {
     private enum TouchMode {
@@ -35,6 +47,7 @@ final class KeyboardKeyPlaneView: UIView {
         case accentMenu
         case swipe(samples: [SwipeDecoder.Sample])
         case trackpad
+        case selection
         case deleteRepeat
         case deleteWordSwipe(DeleteWordSwipe)
     }
@@ -45,6 +58,9 @@ final class KeyboardKeyPlaneView: UIView {
         let startPoint: CGPoint
         let startTime: TimeInterval
         var mode: TouchMode
+        var claimed: Bool
+        var slid: Bool
+        var committed: Bool
         var holdWork: DispatchWorkItem?
     }
 
@@ -97,12 +113,15 @@ final class KeyboardKeyPlaneView: UIView {
     private var deleteRepeatStartedAt: TimeInterval = 0
 
     private let trackpadCursor = TrackpadCursorController()
+    private var lastTrackpadPoint: CGPoint = .zero
+    private var selectionSession: TrackpadSelectionSession?
     private var isTrackpadVisualActive = false
     private var glyphAlpha: CGFloat = 1.0
     private var glyphFadeAnim: (from: CGFloat, to: CGFloat, start: CFTimeInterval)?
     private var glyphFadeLink: CADisplayLink?
 
     private var lastLiveSwipeDecodeAt: TimeInterval = 0
+    private var lastKeyTouchAt: TimeInterval?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -132,12 +151,62 @@ final class KeyboardKeyPlaneView: UIView {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard layout.keysFrame.contains(point) else { return false }
+        let inKeys = layout.keysFrame.contains(point)
+        var inRim = false
+        if !inKeys && point.y >= layout.keysFrame.minY - 6 && point.y < layout.keysFrame.minY && point.x >= 0 && point.x <= bounds.width {
+            if !touchesByObjectID.isEmpty {
+                inRim = true
+            } else if let last = lastKeyTouchAt, CACurrentMediaTime() - last < 0.35 {
+                inRim = true
+            }
+        }
+        guard inKeys || inRim else { return false }
         // Defer globe hit area to UIKit's real globe button overlay so native switcher works.
         if let globeKey = layout.key(for: .globe), globeKey.contains(point) {
             return false
         }
         return true
+    }
+
+    private func pointOnKeys(_ point: CGPoint) -> CGPoint {
+        let top = layout.keysFrame.minY
+        return point.y < top ? CGPoint(x: point.x, y: top + 0.5) : point
+    }
+
+    private func commitHeldRolloverTouches() {
+        guard let delegate else { return }
+        for oid in Array(touchesByObjectID.keys) {
+            guard var tracked = touchesByObjectID[oid],
+                  case .tap = tracked.mode,
+                  !tracked.committed else {
+                continue
+            }
+            switch tracked.key.kind {
+            case .character(let raw):
+                tracked.holdWork?.cancel()
+                tracked.holdWork = nil
+                let label = delegate.currentModel.displayedLabel(for: raw)
+                delegate.keyPlaneDidTapCharacter(KeyboardTapEvent(
+                    text: label,
+                    rawKey: raw,
+                    point: tracked.startPoint,
+                    claimed: tracked.claimed,
+                    slid: tracked.slid
+                ))
+                tracked.committed = true
+                pressedKinds.remove(tracked.key.kind)
+                touchesByObjectID[oid] = tracked
+            case .space:
+                tracked.holdWork?.cancel()
+                tracked.holdWork = nil
+                delegate.keyPlaneDidTapSpace()
+                tracked.committed = true
+                pressedKinds.remove(tracked.key.kind)
+                touchesByObjectID[oid] = tracked
+            default:
+                break
+            }
+        }
     }
 
     func refreshKeys() {
@@ -154,6 +223,8 @@ final class KeyboardKeyPlaneView: UIView {
         touchesByObjectID.removeAll()
         pressedKinds.removeAll()
         stopDeleteTimer()
+        selectionSession = nil
+        delegate?.keyPlaneDidUpdateSelection(nil)
         if isTrackpadVisualActive {
             endTrackpadVisuals()
         }
@@ -165,13 +236,102 @@ final class KeyboardKeyPlaneView: UIView {
         setNeedsDisplay()
     }
 
+    func applySelectionAction(_ action: TrackpadSelectionAction) {
+        guard let session = selectionSession, let delegate else {
+            dismissSelection()
+            return
+        }
+        _ = session.apply(action, to: delegate.textTarget)
+        delegate.keyPlaneDidTriggerSelectionHaptic()
+        dismissSelection()
+    }
+
+    func dismissSelection() {
+        selectionSession = nil
+        for (oid, var tracked) in touchesByObjectID {
+            if case .selection = tracked.mode {
+                tracked.mode = .tap
+                tracked.committed = true
+                touchesByObjectID[oid] = tracked
+            }
+        }
+        trackpadCursor.end()
+        if isTrackpadVisualActive {
+            endTrackpadVisuals()
+        }
+        delegate?.keyPlaneDidUpdateSelection(nil)
+        setNeedsDisplay()
+    }
+
     // MARK: - Touch Handling
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let delegate else { return }
+        if selectionSession?.phase == .actions {
+            dismissSelection()
+            return
+        }
+        if selectionSession?.phase == .selecting {
+            return
+        }
+
         for touch in touches {
-            let point = touch.location(in: self)
-            guard let key = layout.key(at: point) else { continue }
+            let point = pointOnKeys(touch.location(in: self))
+
+            if delegate.isTwoThumbSelectionEnabled,
+               let trackpadEntry = touchesByObjectID.first(where: {
+                   if case .trackpad = $0.value.mode { return true }
+                   return false
+               }) {
+                let oid = ObjectIdentifier(touch)
+                let tid = nextTouchID
+                nextTouchID += 1
+
+                var primaryTracked = trackpadEntry.value
+                primaryTracked.holdWork?.cancel()
+                primaryTracked.holdWork = nil
+                primaryTracked.mode = .selection
+                touchesByObjectID[trackpadEntry.key] = primaryTracked
+
+                let secondaryTracked = TrackedTouch(
+                    id: tid,
+                    key: primaryTracked.key,
+                    startPoint: point,
+                    startTime: touch.timestamp,
+                    mode: .selection,
+                    claimed: false,
+                    slid: true,
+                    committed: true,
+                    holdWork: nil
+                )
+                touchesByObjectID[oid] = secondaryTracked
+
+                let proxy = delegate.textTarget
+                let session = TrackpadSelectionSession(
+                    beforeCursor: proxy.documentContextBeforeInput ?? "",
+                    afterCursor: proxy.documentContextAfterInput ?? "",
+                    primaryTouchID: primaryTracked.id,
+                    primaryPoint: lastTrackpadPoint,
+                    secondaryTouchID: tid,
+                    secondaryPoint: point,
+                    time: touch.timestamp
+                )
+                selectionSession = session
+                trackpadCursor.end()
+                calloutView.dismiss()
+                delegate.keyPlaneDidTriggerTrackpadHaptic(.latch)
+                delegate.keyPlaneDidUpdateSelection(session.presentation)
+                setNeedsDisplay()
+                return
+            }
+
+            guard layout.key(at: point) != nil else { continue }
+            lastKeyTouchAt = CACurrentMediaTime()
+            commitHeldRolloverTouches()
+
+            let resolved = delegate.keyPlaneResolveKey(at: point)
+            guard let key = resolved?.key ?? layout.key(at: point) else { continue }
+            let claimed = resolved?.wasClaimed ?? false
             let oid = ObjectIdentifier(touch)
             let tid = nextTouchID
             nextTouchID += 1
@@ -184,6 +344,9 @@ final class KeyboardKeyPlaneView: UIView {
                 startPoint: point,
                 startTime: touch.timestamp,
                 mode: .tap,
+                claimed: claimed,
+                slid: false,
+                committed: false,
                 holdWork: nil
             )
             pressedKinds.insert(key.kind)
@@ -261,6 +424,7 @@ final class KeyboardKeyPlaneView: UIView {
                 }
 
             case .trackpad:
+                lastTrackpadPoint = point
                 let proxy = delegate.textTarget
                 let result = trackpadCursor.advance(
                     to: point,
@@ -273,6 +437,13 @@ final class KeyboardKeyPlaneView: UIView {
                     delegate.keyPlaneDidTriggerTrackpadHaptic(.characterStep)
                 } else if result.hitWall {
                     delegate.keyPlaneDidTriggerTrackpadHaptic(.wallStop)
+                }
+                touchesByObjectID[oid] = tracked
+
+            case .selection:
+                if let session = selectionSession, session.move(touchID: tracked.id, to: point, time: touch.timestamp) {
+                    delegate.keyPlaneDidTriggerTrackpadHaptic(.characterStep)
+                    delegate.keyPlaneDidUpdateSelection(session.presentation)
                 }
                 touchesByObjectID[oid] = tracked
 
@@ -301,6 +472,8 @@ final class KeyboardKeyPlaneView: UIView {
                 touchesByObjectID[oid] = tracked
 
             case .tap:
+                if tracked.committed { break }
+
                 if tracked.key.kind == .delete {
                     let triggerDist = max(18, layout.letterWidth * 0.65)
                     if point.x < tracked.startPoint.x - triggerDist {
@@ -324,7 +497,29 @@ final class KeyboardKeyPlaneView: UIView {
                     }
                 }
 
+                // Bottom-row downward slip onto the spacebar rescues missed spaces while typing.
+                if tracked.key.kind.isCharacter,
+                   tracked.key.row == 2,
+                   tracked.startPoint.y >= tracked.key.frame.midY,
+                   point.y - tracked.startPoint.y >= 12,
+                   point.y - tracked.startPoint.y > abs(point.x - tracked.startPoint.x),
+                   let spaceKey = layout.key(at: point),
+                   spaceKey.kind == .space {
+                    tracked.holdWork?.cancel()
+                    tracked.holdWork = nil
+                    calloutView.dismiss()
+                    pressedKinds.remove(tracked.key.kind)
+                    tracked.key = spaceKey
+                    tracked.claimed = false
+                    tracked.slid = true
+                    pressedKinds.insert(.space)
+                    touchesByObjectID[oid] = tracked
+                    setNeedsDisplay()
+                    break
+                }
+
                 if case .character(let ch) = tracked.key.kind,
+                   !tracked.key.isNumberRow,
                    delegate.isSwipeEnabled,
                    delegate.currentModel.page == .letters,
                    let first = ch.lowercased().first, first >= "a" && first <= "z" {
@@ -358,6 +553,8 @@ final class KeyboardKeyPlaneView: UIView {
                     tracked.holdWork = nil
                     pressedKinds.remove(tracked.key.kind)
                     tracked.key = movedKey
+                    tracked.slid = true
+                    tracked.claimed = false
                     pressedKinds.insert(movedKey.kind)
                     if let raw = movedKey.character {
                         let label = delegate.currentModel.displayedLabel(for: raw)
@@ -384,7 +581,13 @@ final class KeyboardKeyPlaneView: UIView {
                 accentCalloutView.dismiss()
                 calloutView.dismiss()
                 if let picked {
-                    delegate.keyPlaneDidTapCharacter(picked)
+                    delegate.keyPlaneDidTapCharacter(KeyboardTapEvent(
+                        text: picked,
+                        rawKey: picked,
+                        point: tracked.startPoint,
+                        claimed: false,
+                        slid: true
+                    ))
                 }
 
             case .swipe(let samples):
@@ -408,6 +611,18 @@ final class KeyboardKeyPlaneView: UIView {
                 endTrackpadVisuals()
                 lingerFunctionKey(tracked.key.kind)
 
+            case .selection:
+                if let session = selectionSession {
+                    if session.lift(touchID: tracked.id) {
+                        delegate.keyPlaneDidUpdateSelection(session.presentation)
+                    } else {
+                        dismissSelection()
+                    }
+                } else {
+                    endTrackpadVisuals()
+                }
+                lingerFunctionKey(.space)
+
             case .deleteRepeat:
                 stopDeleteTimer()
                 lingerFunctionKey(.delete)
@@ -417,10 +632,19 @@ final class KeyboardKeyPlaneView: UIView {
                 lingerFunctionKey(.delete)
 
             case .tap:
+                lastKeyTouchAt = CACurrentMediaTime()
                 switch tracked.key.kind {
                 case .character(let raw):
-                    let label = delegate.currentModel.displayedLabel(for: raw)
-                    delegate.keyPlaneDidTapCharacter(label)
+                    if !tracked.committed {
+                        let label = delegate.currentModel.displayedLabel(for: raw)
+                        delegate.keyPlaneDidTapCharacter(KeyboardTapEvent(
+                            text: label,
+                            rawKey: raw,
+                            point: tracked.startPoint,
+                            claimed: tracked.claimed,
+                            slid: tracked.slid
+                        ))
+                    }
                     scheduleBalloonDismiss(after: Self.balloonLingerDuration)
                 case .shift:
                     delegate.keyPlaneDidTapShift()
@@ -432,7 +656,9 @@ final class KeyboardKeyPlaneView: UIView {
                     delegate.keyPlaneDidTogglePage()
                     lingerFunctionKey(.pageToggle)
                 case .space:
-                    delegate.keyPlaneDidTapSpace()
+                    if !tracked.committed {
+                        delegate.keyPlaneDidTapSpace()
+                    }
                     lingerFunctionKey(.space)
                 case .return:
                     delegate.keyPlaneDidTapReturn()
@@ -462,6 +688,8 @@ final class KeyboardKeyPlaneView: UIView {
             case .trackpad:
                 trackpadCursor.end()
                 endTrackpadVisuals()
+            case .selection:
+                dismissSelection()
             case .deleteRepeat:
                 stopDeleteTimer()
             case .deleteWordSwipe(let swipe):
@@ -483,7 +711,8 @@ final class KeyboardKeyPlaneView: UIView {
               let model = delegate?.currentModel else { return }
 
         let uppercase = model.page == .letters && model.shift != .off
-        guard let optSet = AccentCatalog.options(for: rawChar, uppercase: uppercase) else { return }
+        let quickAccents = delegate?.isQuickAccentsEnabled ?? false
+        guard let optSet = AccentCatalog.options(for: rawChar, uppercase: uppercase, preferPrimaryAccent: quickAccents) else { return }
 
         calloutView.dismiss()
         tracked.mode = .accentMenu
@@ -505,6 +734,7 @@ final class KeyboardKeyPlaneView: UIView {
 
         tracked.mode = .trackpad
         touchesByObjectID[objectID] = tracked
+        lastTrackpadPoint = tracked.startPoint
         trackpadCursor.begin(at: tracked.startPoint, time: CACurrentMediaTime())
         beginTrackpadVisuals()
         delegate?.keyPlaneDidTriggerTrackpadHaptic(.latch)
@@ -685,7 +915,11 @@ final class KeyboardKeyPlaneView: UIView {
             let shown = model.displayedLabel(for: raw)
             textLabel = shown
             fill = isPressed ? palette.keyHeldFill : palette.keyFill
-            font = UIFont.systemFont(ofSize: shown.count > 1 ? 18 : 22, weight: .regular)
+            if key.isNumberRow {
+                font = UIFont.systemFont(ofSize: 17.5, weight: .regular)
+            } else {
+                font = UIFont.systemFont(ofSize: shown.count > 1 ? 18 : 22, weight: .regular)
+            }
 
         case .space:
             fill = isPressed ? palette.spaceHeldFill : palette.keyFill

@@ -83,6 +83,7 @@ final class AutocorrectEngine {
     private let checker: any KeyboardSpellChecking
     private let lexicon: SwipeLexicon
     let learnedWords: LearnedWordsStore
+    let typingLearning: TypingLearningStore
 
     private var lexiconTerms: [String] = []
     private var lexiconShortcuts: [String: String] = [:]
@@ -93,11 +94,13 @@ final class AutocorrectEngine {
     init(
         checker: any KeyboardSpellChecking = UIKitSpellChecker(),
         lexicon: SwipeLexicon = .shared,
-        learnedWords: LearnedWordsStore = .shared
+        learnedWords: LearnedWordsStore = .shared,
+        typingLearning: TypingLearningStore = .shared
     ) {
         self.checker = checker
         self.lexicon = lexicon
         self.learnedWords = learnedWords
+        self.typingLearning = typingLearning
     }
 
     func updateLexicon(terms: [String], shortcuts: [String: String]) {
@@ -163,7 +166,10 @@ final class AutocorrectEngine {
         beforeInput: String?,
         autocorrectionType: UITextAutocorrectionType? = nil,
         keyboardType: UIKeyboardType = .default,
-        capitalizesNext: Bool = false
+        capitalizesNext: Bool = false,
+        tokenTaps: [CGPoint?] = [],
+        layout: KeyboardPlaneLayout? = nil,
+        personalOffsets: [Character: CGVector] = [:]
     ) -> [KeyboardSuggestion] {
         guard isFieldEligible(autocorrectionType: autocorrectionType, keyboardType: keyboardType) else {
             return []
@@ -196,7 +202,15 @@ final class AutocorrectEngine {
         var slots: [KeyboardSuggestion] = []
         slots.append(KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral))
 
-        let autoFix = isEnabled ? autoReplacement(for: token, in: before) : nil
+        let autoFix = isEnabled ? autoReplacement(
+            for: token,
+            in: before,
+            autocorrectionType: autocorrectionType,
+            keyboardType: keyboardType,
+            tokenTaps: tokenTaps,
+            layout: layout,
+            personalOffsets: personalOffsets
+        ) : nil
         var secondaryPool: [String] = []
 
         if let autoFix {
@@ -206,7 +220,14 @@ final class AutocorrectEngine {
             slots.append(KeyboardSuggestion(displayText: formatted, replacement: formatted, kind: .primary(autoReplace: false)))
         }
 
-        // Gather frequency-ranked lexicon prefix completions + UIKit completions.
+        // Gather learned personal words + frequency-ranked lexicon prefix completions + UIKit completions.
+        for personal in typingLearning.frequentPersonalWords(matching: token, limit: 3)
+        where personal.caseInsensitiveCompare(token) != .orderedSame {
+            let formatted = Self.matchCase(of: token, onto: personal)
+            if !containsCandidate(formatted, in: slots, or: secondaryPool) {
+                secondaryPool.append(formatted)
+            }
+        }
         for comp in lexicon.prefixCompletions(for: token, limit: 4) where comp.caseInsensitiveCompare(token) != .orderedSame {
             let formatted = Self.matchCase(of: token, onto: comp)
             if !containsCandidate(formatted, in: slots, or: secondaryPool) {
@@ -222,7 +243,12 @@ final class AutocorrectEngine {
             }
         }
         if let autoFix {
-            for guess in spatialGuesses(for: token).prefix(3) where guess.caseInsensitiveCompare(autoFix) != .orderedSame {
+            for guess in spatialGuesses(
+                for: token,
+                tokenTaps: tokenTaps,
+                layout: layout,
+                personalOffsets: personalOffsets
+            ).prefix(3) where guess.caseInsensitiveCompare(autoFix) != .orderedSame {
                 if !containsCandidate(guess, in: slots, or: secondaryPool) {
                     secondaryPool.append(guess)
                 }
@@ -241,7 +267,10 @@ final class AutocorrectEngine {
         for token: String,
         in beforeInput: String,
         autocorrectionType: UITextAutocorrectionType? = nil,
-        keyboardType: UIKeyboardType = .default
+        keyboardType: UIKeyboardType = .default,
+        tokenTaps: [CGPoint?] = [],
+        layout: KeyboardPlaneLayout? = nil,
+        personalOffsets: [Character: CGVector] = [:]
     ) -> String? {
         guard isEnabled,
               isFieldEligible(autocorrectionType: autocorrectionType, keyboardType: keyboardType),
@@ -279,6 +308,12 @@ final class AutocorrectEngine {
             return cased == token ? nil : cased
         }
 
+        if let learned = typingLearning.learnedFix(for: lower) {
+            if isAllCaps && token.count < 3 { return nil }
+            let cased = Self.matchCase(of: token, onto: learned)
+            return cased == token ? nil : cased
+        }
+
         if isAllCaps || token.count < 2 {
             return nil
         }
@@ -291,11 +326,23 @@ final class AutocorrectEngine {
             return nil
         }
 
-        guard let best = spatialGuesses(for: token).first else {
-            return nil
+        if let best = spatialGuesses(
+            for: token,
+            tokenTaps: tokenTaps,
+            layout: layout,
+            personalOffsets: personalOffsets
+        ).first {
+            let result = Self.matchCase(of: token, onto: best)
+            if result != token {
+                return result
+            }
         }
-        let result = Self.matchCase(of: token, onto: best)
-        return result == token ? nil : result
+
+        if let split = missedSpaceSplit(for: lower, tokenTaps: tokenTaps, layout: layout) {
+            let result = Self.matchCase(of: token, onto: split)
+            return result == token ? nil : result
+        }
+        return nil
     }
 
     // MARK: - Spatial Ranking & Helpers
@@ -306,9 +353,16 @@ final class AutocorrectEngine {
         return checker.isWordValid(token) || checker.isWordValid(lower)
     }
 
-    private func spatialGuesses(for token: String) -> [String] {
+    private func spatialGuesses(
+        for token: String,
+        tokenTaps: [CGPoint?] = [],
+        layout: KeyboardPlaneLayout? = nil,
+        personalOffsets: [Character: CGVector] = [:]
+    ) -> [String] {
         let lower = token.lowercased()
         guard let first = lower.first else { return [] }
+        let lowerChars = Array(lower)
+        let hasSpatialTaps = layout != nil && tokenTaps.count == lowerChars.count
 
         var candidateSet: Set<String> = []
         var firstLetters: [Character] = [first]
@@ -316,11 +370,41 @@ final class AutocorrectEngine {
             firstLetters.append(ch)
         }
 
+        func scoreCandidate(_ candidate: String, baseEditCost: Double, freqCost: Double) -> Double? {
+            var spatialAdjustment = 0.0
+            if hasSpatialTaps, let layout {
+                let candChars = Array(candidate)
+                if candChars.count == lowerChars.count {
+                    let delta = Self.spatialTapDelta(
+                        from: lowerChars,
+                        to: candChars,
+                        tokenTaps: tokenTaps,
+                        layout: layout,
+                        personalOffsets: personalOffsets
+                    )
+                    if !personalOffsets.isEmpty {
+                        let stockDelta = Self.spatialTapDelta(
+                            from: lowerChars,
+                            to: candChars,
+                            tokenTaps: tokenTaps,
+                            layout: layout,
+                            personalOffsets: [:]
+                        )
+                        if stockDelta > 2.5 {
+                            return nil
+                        }
+                    }
+                    spatialAdjustment = delta * 0.45
+                }
+            }
+            return baseEditCost * 2.25 + freqCost * 0.35 + spatialAdjustment
+        }
+
         var scored: [(word: String, cost: Double)] = []
         for entry in lexicon.candidates(forLength: lower.count, firstLetters: firstLetters) {
             guard candidateSet.insert(entry.word).inserted else { continue }
             guard let editCost = Self.singleEditKeyboardCost(from: lower, to: entry.word) else { continue }
-            let score = editCost * 2.25 + Double(entry.freqCost) * 0.35
+            guard let score = scoreCandidate(entry.word, baseEditCost: editCost, freqCost: Double(entry.freqCost)) else { continue }
             scored.append((entry.word, score))
         }
 
@@ -329,7 +413,7 @@ final class AutocorrectEngine {
             guard !gLower.contains(" "), candidateSet.insert(gLower).inserted else { continue }
             guard let editCost = Self.singleEditKeyboardCost(from: lower, to: gLower) else { continue }
             let freqCost = Double(lexicon.entry(for: gLower)?.freqCost ?? 4.8)
-            let score = editCost * 2.25 + freqCost * 0.35
+            guard let score = scoreCandidate(gLower, baseEditCost: editCost, freqCost: freqCost) else { continue }
             scored.append((gLower, score))
         }
 
@@ -338,6 +422,89 @@ final class AutocorrectEngine {
             return $0.word < $1.word
         }
         return scored.map(\.word)
+    }
+
+    private func missedSpaceSplit(for lower: String, tokenTaps: [CGPoint?], layout: KeyboardPlaneLayout?) -> String? {
+        guard lower.count >= 4, lower.allSatisfy({ $0 >= "a" && $0 <= "z" }) else {
+            return nil
+        }
+
+        func splitPiece(_ word: String) -> (display: String, freqCost: Double)? {
+            if word == "i" { return ("I", 1.8) }
+            if word == "a" { return ("a", 1.5) }
+            if word == "im" { return ("I'm", 2.6) }
+            guard word.count >= 2, let entry = lexicon.entry(for: word), entry.rank < 4500 else {
+                return nil
+            }
+            return (word, Double(entry.freqCost))
+        }
+
+        let chars = Array(lower)
+        let n = chars.count
+        var best: (text: String, cost: Double)?
+
+        for k in 1..<n {
+            let leftStr = String(chars[0..<k])
+            let rightStr = String(chars[k..<n])
+            guard leftStr.count >= 2 || rightStr.count >= 3,
+                  let left = splitPiece(leftStr),
+                  let right = splitPiece(rightStr) else {
+                continue
+            }
+            let cost = left.freqCost + right.freqCost + 2.8
+            if cost <= 9.2 && (best == nil || cost < best!.cost) {
+                best = ("\(left.display) \(right.display)", cost)
+            }
+        }
+
+        if let layout, tokenTaps.count == n {
+            let spaceItem = layout.key(for: .space)
+            let bottomRowY = layout.letterCenters["b"]?.y ?? layout.keysFrame.maxY
+            for k in 1..<(n - 1) {
+                let ch = chars[k]
+                guard "cvbnm".contains(ch), let tap = tokenTaps[k] else { continue }
+                let leftStr = String(chars[0..<k])
+                let rightStr = String(chars[(k + 1)..<n])
+                guard leftStr.count >= 2 || rightStr.count >= 2,
+                      let left = splitPiece(leftStr),
+                      let right = splitPiece(rightStr) else {
+                    continue
+                }
+                let nearSpace: Bool
+                if let spaceItem {
+                    nearSpace = tap.y >= spaceItem.frame.minY - layout.keyPitch.height * 0.55
+                } else {
+                    nearSpace = tap.y >= bottomRowY
+                }
+                guard nearSpace else { continue }
+                let cost = left.freqCost + right.freqCost + 2.0
+                if cost <= 9.2 && (best == nil || cost < best!.cost) {
+                    best = ("\(left.display) \(right.display)", cost)
+                }
+            }
+        }
+
+        return best?.text
+    }
+
+    private static func spatialTapDelta(
+        from source: [Character],
+        to target: [Character],
+        tokenTaps: [CGPoint?],
+        layout: KeyboardPlaneLayout,
+        personalOffsets: [Character: CGVector]
+    ) -> Double {
+        guard source.count == target.count, tokenTaps.count == source.count else { return 0 }
+        var delta = 0.0
+        for i in source.indices where source[i] != target[i] {
+            guard let tap = tokenTaps[i],
+                  let candCost = DynamicKeyTargeting.spatialTapCost(tap: tap, letter: target[i], layout: layout, personalOffsets: personalOffsets),
+                  let typedCost = DynamicKeyTargeting.spatialTapCost(tap: tap, letter: source[i], layout: layout, personalOffsets: personalOffsets) else {
+                continue
+            }
+            delta += candCost - typedCost
+        }
+        return delta
     }
 
     private func isFieldEligible(autocorrectionType: UITextAutocorrectionType?, keyboardType: UIKeyboardType) -> Bool {
@@ -362,9 +529,13 @@ final class AutocorrectEngine {
         let rawList: [String]
         if trimmed.isEmpty || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?") || before.hasSuffix("\n") {
             rawList = ["I", "The", "Thanks"]
-        } else if let prev = Self.previousCompletedWord(in: before),
-                  let mapped = Self.nextWordBigrams[prev] {
-            rawList = mapped
+        } else if let prev = Self.previousCompletedWord(in: before) {
+            var merged: [String] = typingLearning.nextWords(after: prev, limit: 3)
+            for fallback in Self.nextWordBigrams[prev] ?? ["the", "to", "and"]
+            where !merged.contains(where: { $0.caseInsensitiveCompare(fallback) == .orderedSame }) {
+                merged.append(fallback)
+            }
+            rawList = Array(merged.prefix(3))
         } else {
             rawList = ["the", "to", "and"]
         }

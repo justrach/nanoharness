@@ -118,12 +118,13 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        heightConstraint?.constant = preferredKeyboardHeight()
         KeyboardBridge.shared.recordKeyboardShown(hasFullAccess: hasFullAccess)
         dictation.prepareCapture(in: view, hasFullAccess: hasFullAccess)
         dictation.refreshFromBridge(hasFullAccess: hasFullAccess)
+        heightConstraint?.constant = preferredKeyboardHeight()
         refreshHostEnvironment()
         syncShift()
+        fullKeyboardView?.beginTypingSession()
         fullKeyboardView?.prepareHaptics()
         fullKeyboardView?.refreshDictationUI()
         startPresenceHeartbeat()
@@ -134,6 +135,7 @@ final class KeyboardViewController: UIInputViewController {
         stopPresenceHeartbeat()
         KeyboardBridge.shared.recordKeyboardHidden()
         KeyboardStatsStore.shared.flush()
+        fullKeyboardView?.flushLearning()
         fullKeyboardView?.tearDownHaptics()
         dictation.detachCapture()
     }
@@ -174,6 +176,7 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboardView.returnKeyType = textDocumentProxy.returnKeyType ?? .default
         fullKeyboardView.keyboardType = textDocumentProxy.keyboardType ?? .default
         fullKeyboardView.autocorrectionType = textDocumentProxy.autocorrectionType ?? .default
+        fullKeyboardView.isSecureTextEntry = textDocumentProxy.isSecureTextEntry ?? false
     }
 
     private func loadSupplementaryLexicon() {
@@ -210,10 +213,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func preferredKeyboardHeight() -> CGFloat {
-        if traitCollection.verticalSizeClass == .compact {
-            return 214
-        }
-        return view.window?.windowScene?.screen.bounds.height ?? 852 >= 900 ? 278 : 268
+        let isCompact = traitCollection.verticalSizeClass == .compact
+        let base: CGFloat = isCompact ? 214 : ((view.window?.windowScene?.screen.bounds.height ?? 852 >= 900) ? 278 : 268)
+        let extraNumberRow: CGFloat = dictation.settings.numberRowEnabled ? (isCompact ? 32 : 38) : 0
+        return base + extraNumberRow
     }
 
     deinit {
