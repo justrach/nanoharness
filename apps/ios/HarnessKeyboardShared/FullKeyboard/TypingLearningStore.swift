@@ -14,6 +14,19 @@ nonisolated struct TypingLearningRecord: Codable, Equatable, Sendable {
     var at: TimeInterval
 }
 
+nonisolated struct LearnedFixInsight: Codable, Equatable, Identifiable, Sendable {
+    var id: String { "\(typed)->\(final)" }
+    let typed: String
+    let final: String
+    let count: Int
+}
+
+nonisolated struct LearnedBigramInsight: Codable, Equatable, Identifiable, Sendable {
+    var id: String { pair }
+    let pair: String
+    let count: Int
+}
+
 nonisolated struct TypingLearningSnapshot: Codable, Equatable, Sendable {
     static let maxRecords = 1_000
     static let maxWords = 1_500
@@ -258,6 +271,78 @@ final class TypingLearningStore: @unchecked Sendable {
         let counts = summaryCountsLocked()
         lock.unlock()
         return counts
+    }
+
+    func topTypingFixes(limit: Int = 20) -> [LearnedFixInsight] {
+        lock.lock()
+        applyResetLockedIfNeeded()
+        struct Pair: Hashable {
+            let typed: String
+            let final: String
+        }
+        var counts: [Pair: Int] = [:]
+        for record in snapshot.records where record.kind == .retyped || record.kind == .picked {
+            let typed = record.typed.lowercased()
+            let final = record.final.lowercased()
+            guard typed.count >= 2,
+                  typed != final,
+                  !final.hasPrefix(typed) else {
+                continue
+            }
+            if record.kind == .retyped && !TypingSlipRules.isSlip(typed: typed, final: final) {
+                continue
+            }
+            counts[Pair(typed: typed, final: final), default: 0] += 1
+        }
+        lock.unlock()
+
+        return counts
+            .map { LearnedFixInsight(typed: $0.key.typed, final: $0.key.final, count: $0.value) }
+            .sorted { $0.count == $1.count ? $0.typed < $1.typed : $0.count > $1.count }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    func removeTypingFix(typed: String, final: String) {
+        let lowerTyped = typed.lowercased()
+        let lowerFinal = final.lowercased()
+        lock.lock()
+        applyResetLockedIfNeeded()
+        let beforeCount = snapshot.records.count
+        snapshot.records.removeAll {
+            ($0.kind == .retyped || $0.kind == .picked)
+                && $0.typed.lowercased() == lowerTyped
+                && $0.final.lowercased() == lowerFinal
+        }
+        if snapshot.records.count != beforeCount {
+            rebuildDerivedLocked()
+            dirty = true
+        }
+        let counts = summaryCountsLocked()
+        lock.unlock()
+        summaryReporter?(counts.fixes, counts.words, counts.bigrams)
+        flush()
+    }
+
+    func topBigrams(limit: Int = 12) -> [LearnedBigramInsight] {
+        lock.lock()
+        applyResetLockedIfNeeded()
+        var list: [LearnedBigramInsight] = []
+        for (prev, followers) in snapshot.bigrams {
+            for (next, count) in followers where count >= 2 {
+                list.append(LearnedBigramInsight(pair: "\(prev) \(next)", count: count))
+            }
+        }
+        lock.unlock()
+
+        return list
+            .sorted { $0.count == $1.count ? $0.pair < $1.pair : $0.count > $1.count }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    func reloadFromDisk() {
+        load()
     }
 
     func flush() {

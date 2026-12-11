@@ -181,6 +181,14 @@ nonisolated enum KeyboardPresence {
     }
 }
 
+nonisolated struct KeyboardOffCenterInsight: Codable, Equatable, Identifiable, Sendable {
+    var id: String { key }
+    let key: String
+    let dxPitch: Float
+    let dyPitch: Float
+    let direction: String
+}
+
 struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var translateEnabled: Bool = false
     var translateTargetCode: String = "es"
@@ -195,6 +203,11 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var autoCorrectEnabled: Bool = true
     var dynamicKeyTargetsEnabled: Bool = true
     var adaptiveTypingEnabled: Bool = true
+    var numberRowEnabled: Bool = false
+    var commaPeriodKeysEnabled: Bool = false
+    var quickAccentsEnabled: Bool = false
+    var keyColorTheme: KeyboardColorTheme = .automatic
+    var twoThumbSelectionEnabled: Bool = true
 
     init(
         translateEnabled: Bool = false,
@@ -209,7 +222,12 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         keyClicksEnabled: Bool = true,
         autoCorrectEnabled: Bool = true,
         dynamicKeyTargetsEnabled: Bool = true,
-        adaptiveTypingEnabled: Bool = true
+        adaptiveTypingEnabled: Bool = true,
+        numberRowEnabled: Bool = false,
+        commaPeriodKeysEnabled: Bool = false,
+        quickAccentsEnabled: Bool = false,
+        keyColorTheme: KeyboardColorTheme = .automatic,
+        twoThumbSelectionEnabled: Bool = true
     ) {
         self.translateEnabled = translateEnabled
         self.translateTargetCode = translateTargetCode
@@ -224,6 +242,11 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         self.autoCorrectEnabled = autoCorrectEnabled
         self.dynamicKeyTargetsEnabled = dynamicKeyTargetsEnabled
         self.adaptiveTypingEnabled = adaptiveTypingEnabled
+        self.numberRowEnabled = numberRowEnabled
+        self.commaPeriodKeysEnabled = commaPeriodKeysEnabled
+        self.quickAccentsEnabled = quickAccentsEnabled
+        self.keyColorTheme = keyColorTheme
+        self.twoThumbSelectionEnabled = twoThumbSelectionEnabled
     }
 
     init(from decoder: any Decoder) throws {
@@ -241,6 +264,11 @@ struct KeyboardDictationSettings: Equatable, Codable, Sendable {
         autoCorrectEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoCorrectEnabled) ?? true
         dynamicKeyTargetsEnabled = try container.decodeIfPresent(Bool.self, forKey: .dynamicKeyTargetsEnabled) ?? true
         adaptiveTypingEnabled = try container.decodeIfPresent(Bool.self, forKey: .adaptiveTypingEnabled) ?? true
+        numberRowEnabled = try container.decodeIfPresent(Bool.self, forKey: .numberRowEnabled) ?? false
+        commaPeriodKeysEnabled = try container.decodeIfPresent(Bool.self, forKey: .commaPeriodKeysEnabled) ?? false
+        quickAccentsEnabled = try container.decodeIfPresent(Bool.self, forKey: .quickAccentsEnabled) ?? false
+        keyColorTheme = try container.decodeIfPresent(KeyboardColorTheme.self, forKey: .keyColorTheme) ?? .automatic
+        twoThumbSelectionEnabled = try container.decodeIfPresent(Bool.self, forKey: .twoThumbSelectionEnabled) ?? true
     }
 }
 
@@ -277,6 +305,7 @@ final class KeyboardBridge: @unchecked Sendable {
         static let adaptiveTouchResetAt = "kb.adaptiveTouch.resetAt.v1"
         static let adaptiveTouchSummaryTaps = "kb.adaptiveTouch.summaryTaps.v1"
         static let adaptiveTouchSummaryActive = "kb.adaptiveTouch.summaryActive.v1"
+        static let adaptiveTouchOffCenterInsights = "kb.adaptiveTouch.offCenterInsights.v1"
         static let typingLearningResetAt = "kb.typingLearning.resetAt.v1"
         static let typingLearningFixesCount = "kb.typingLearning.fixesCount.v1"
         static let typingLearningWordsCount = "kb.typingLearning.wordsCount.v1"
@@ -445,6 +474,11 @@ final class KeyboardBridge: @unchecked Sendable {
         }
     }
 
+    var adaptiveTouchOffCenterInsights: [KeyboardOffCenterInsight] {
+        get { decode([KeyboardOffCenterInsight].self, forKey: Keys.adaptiveTouchOffCenterInsights) ?? [] }
+        set { encode(newValue, forKey: Keys.adaptiveTouchOffCenterInsights) }
+    }
+
     var typingLearningResetAt: TimeInterval {
         get { defaults.double(forKey: Keys.typingLearningResetAt) }
         set { defaults.set(newValue, forKey: Keys.typingLearningResetAt) }
@@ -471,6 +505,7 @@ final class KeyboardBridge: @unchecked Sendable {
         adaptiveTouchResetAt = nextAdaptiveReset
         typingLearningResetAt = nextTypingReset
         adaptiveTouchSummary = (0, false)
+        adaptiveTouchOffCenterInsights = []
         typingLearningSummary = (0, 0, 0)
         try? FileManager.default.removeItem(at: KeyboardAppGroup.adaptiveTouchFileURL)
         try? FileManager.default.removeItem(at: KeyboardAppGroup.typingLearningFileURL)

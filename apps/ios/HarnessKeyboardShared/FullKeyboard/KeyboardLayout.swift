@@ -29,6 +29,25 @@ nonisolated struct KeyboardKeyItem: Equatable, Sendable {
     let hitFrame: CGRect
     let gapHitFrame: CGRect?
     let label: String
+    let isNumberRow: Bool
+
+    init(
+        kind: KeyboardKeyKind,
+        row: Int,
+        frame: CGRect,
+        hitFrame: CGRect,
+        gapHitFrame: CGRect?,
+        label: String,
+        isNumberRow: Bool = false
+    ) {
+        self.kind = kind
+        self.row = row
+        self.frame = frame
+        self.hitFrame = hitFrame
+        self.gapHitFrame = gapHitFrame
+        self.label = label
+        self.isNumberRow = isNumberRow
+    }
 
     var character: String? {
         if case .character(let ch) = kind { return ch }
@@ -67,21 +86,35 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         page: KeyboardPage,
         needsInputModeSwitchKey: Bool,
         returnKeyType: UIReturnKeyType,
-        isCompactHeight: Bool
+        isCompactHeight: Bool,
+        showsNumberRow: Bool = false,
+        showsCommaPeriodKeys: Bool = false
     ) -> KeyboardPlaneLayout {
         let stripHeight: CGFloat = isCompactHeight ? 40 : 44
         let stripFrame = CGRect(x: 0, y: 0, width: size.width, height: stripHeight)
         let keysFrame = CGRect(x: 0, y: stripHeight, width: size.width, height: max(0, size.height - stripHeight))
 
+        let hasNumberRow = showsNumberRow && page == .letters
+        let hasCommaPeriod = showsCommaPeriodKeys && page == .letters
+
         let outerSideInset: CGFloat = isCompactHeight ? 4 : 3
         let colGap: CGFloat = isCompactHeight ? 5 : 6
-        let rowGap: CGFloat = isCompactHeight ? 6 : 9.5
+        let rowGap: CGFloat = hasNumberRow ? (isCompactHeight ? 5 : 7.5) : (isCompactHeight ? 6 : 9.5)
         let topPad: CGFloat = isCompactHeight ? 3 : 5
         let bottomPad: CGFloat = isCompactHeight ? 4 : 6
 
         let availableWidth = max(120, size.width - outerSideInset * 2)
-        let availableHeight = max(80, keysFrame.height - topPad - bottomPad)
-        let rowHeight = max(30, (availableHeight - rowGap * 3) / 4)
+        let letterWidth = (availableWidth - colGap * 9) / 10
+        let pitchX = letterWidth + colGap
+
+        let numberRowHeight: CGFloat = hasNumberRow ? (isCompactHeight ? 30 : 34) : 0
+        let numberBandHeight: CGFloat = hasNumberRow ? (numberRowHeight + rowGap) : 0
+        let lettersStartY = keysFrame.minY + topPad + numberBandHeight
+        let availableLettersHeight = max(80, keysFrame.maxY - bottomPad - lettersStartY)
+        let rowHeight = max(26, (availableLettersHeight - rowGap * 3) / 4)
+        let pitchY = rowHeight + rowGap
+
+        let numberHitMaxY = keysFrame.minY + topPad + numberRowHeight + rowGap * 0.5
 
         let row0Chars: [String]
         let row1Chars: [String]
@@ -101,23 +134,32 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             row2Chars = FullKeyboardModel.symbolRows[2]
         }
 
-        let letterWidth = (availableWidth - colGap * 9) / 10
-        let pitchX = letterWidth + colGap
-        let pitchY = rowHeight + rowGap
-
         func rowY(_ rowIndex: Int) -> CGFloat {
-            keysFrame.minY + topPad + CGFloat(rowIndex) * pitchY
+            lettersStartY + CGFloat(rowIndex) * pitchY
         }
 
         func hitY(_ rowIndex: Int) -> (minY: CGFloat, maxY: CGFloat) {
             let y = rowY(rowIndex)
-            let top = rowIndex == 0 ? keysFrame.minY : (y - rowGap * 0.5)
+            let top = rowIndex == 0 ? (hasNumberRow ? numberHitMaxY : keysFrame.minY) : (y - rowGap * 0.5)
             let bottom = rowIndex == 3 ? keysFrame.maxY : (y + rowHeight + rowGap * 0.5)
             return (top, bottom)
         }
 
         var items: [KeyboardKeyItem] = []
         var centers: [Character: CGPoint] = [:]
+
+        if hasNumberRow {
+            let numY = keysFrame.minY + topPad
+            let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+            for (idx, ch) in digits.enumerated() {
+                let x = outerSideInset + CGFloat(idx) * pitchX
+                let frame = CGRect(x: x, y: numY, width: letterWidth, height: numberRowHeight)
+                let hitMinX = idx == 0 ? 0 : x - colGap * 0.5
+                let hitMaxX = idx == digits.count - 1 ? size.width : frame.maxX + colGap * 0.5
+                let hit = CGRect(x: hitMinX, y: keysFrame.minY, width: hitMaxX - hitMinX, height: numberHitMaxY - keysFrame.minY)
+                items.append(KeyboardKeyItem(kind: .character(ch), row: -1, frame: frame, hitFrame: hit, gapHitFrame: nil, label: ch, isNumberRow: true))
+            }
+        }
 
         // Row 0 (10 keys)
         let r0Y = rowY(0)
@@ -208,14 +250,16 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         let delHit = CGRect(x: delHitX, y: r2Hit.minY, width: size.width - delHitX, height: r2Hit.maxY - r2Hit.minY)
         items.append(KeyboardKeyItem(kind: .delete, row: 2, frame: delFrame, hitFrame: delHit, gapHitFrame: nil, label: "delete"))
 
-        // Row 3 (123/ABC + optional Globe + Space + Return)
+        // Row 3 (123/ABC + optional Globe + optional Comma + Space + optional Period + Return)
         let r3Y = rowY(3)
         let r3Hit = hitY(3)
         let pageToggleW: CGFloat = needsInputModeSwitchKey ? 44 : 88
         let globeW: CGFloat = needsInputModeSwitchKey ? 42 : 0
-        let returnW: CGFloat = needsInputModeSwitchKey ? 88 : 92
-        let gapCount: CGFloat = needsInputModeSwitchKey ? 3 : 2
-        let spaceW = max(100, availableWidth - pageToggleW - globeW - returnW - gapCount * colGap)
+        let returnW: CGFloat = needsInputModeSwitchKey ? (hasCommaPeriod ? 78 : 88) : (hasCommaPeriod ? 82 : 92)
+        let gapCount: CGFloat = (needsInputModeSwitchKey ? 3 : 2) + (hasCommaPeriod ? 2 : 0)
+        let punctKeyW: CGFloat = min(letterWidth, 32)
+        let punctTotalW: CGFloat = hasCommaPeriod ? (punctKeyW * 2) : 0
+        let spaceW = max(76, availableWidth - pageToggleW - globeW - returnW - punctTotalW - gapCount * colGap)
 
         var cursorX = outerSideInset
         let pageToggleFrame = CGRect(x: cursorX, y: r3Y, width: pageToggleW, height: rowHeight)
@@ -243,6 +287,19 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
             cursorX = globeFrame.maxX + colGap
         }
 
+        if hasCommaPeriod {
+            let commaFrame = CGRect(x: cursorX, y: r3Y, width: punctKeyW, height: rowHeight)
+            items.append(KeyboardKeyItem(
+                kind: .character(","),
+                row: 3,
+                frame: commaFrame,
+                hitFrame: CGRect(x: commaFrame.minX - colGap * 0.5, y: r3Hit.minY, width: commaFrame.width + colGap, height: r3Hit.maxY - r3Hit.minY),
+                gapHitFrame: nil,
+                label: ","
+            ))
+            cursorX = commaFrame.maxX + colGap
+        }
+
         let spaceFrame = CGRect(x: cursorX, y: r3Y, width: spaceW, height: rowHeight)
         let spaceGapBand = CGRect(x: spaceFrame.minX, y: r2Hit.maxY - rowGap * 0.35, width: spaceFrame.width, height: rowGap * 0.35)
         items.append(KeyboardKeyItem(
@@ -255,7 +312,20 @@ nonisolated struct KeyboardPlaneLayout: Equatable, Sendable {
         ))
         cursorX = spaceFrame.maxX + colGap
 
-        let returnFrame = CGRect(x: cursorX, y: r3Y, width: size.width - outerSideInset - cursorX, height: rowHeight)
+        if hasCommaPeriod {
+            let periodFrame = CGRect(x: cursorX, y: r3Y, width: punctKeyW, height: rowHeight)
+            items.append(KeyboardKeyItem(
+                kind: .character("."),
+                row: 3,
+                frame: periodFrame,
+                hitFrame: CGRect(x: periodFrame.minX - colGap * 0.5, y: r3Hit.minY, width: periodFrame.width + colGap, height: r3Hit.maxY - r3Hit.minY),
+                gapHitFrame: nil,
+                label: "."
+            ))
+            cursorX = periodFrame.maxX + colGap
+        }
+
+        let returnFrame = CGRect(x: cursorX, y: r3Y, width: max(60, size.width - outerSideInset - cursorX), height: rowHeight)
         items.append(KeyboardKeyItem(
             kind: .return,
             row: 3,

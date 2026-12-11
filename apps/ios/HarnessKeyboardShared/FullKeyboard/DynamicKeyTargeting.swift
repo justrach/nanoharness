@@ -213,7 +213,7 @@ nonisolated enum DynamicKeyTargeting {
     }
 
     static func asciiLetter(of item: KeyboardKeyItem) -> Character? {
-        guard let raw = item.character, raw.count == 1, let first = raw.first else { return nil }
+        guard !item.isNumberRow, let raw = item.character, raw.count == 1, let first = raw.first else { return nil }
         return asciiCharacter(first)
     }
 

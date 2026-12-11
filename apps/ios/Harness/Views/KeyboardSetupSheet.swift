@@ -27,6 +27,7 @@ struct KeyboardSetupSheet: View {
 
                     checklistSection
                     voiceSessionSection
+                    keyboardLayoutSection
                     keyboardFeelSection
                     statsSection
                 }
@@ -144,6 +145,57 @@ struct KeyboardSetupSheet: View {
         }
     }
 
+    private var keyboardLayoutSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Keyboard layout")
+
+            sectionCard {
+                feelToggleRow(
+                    "Number Row",
+                    isOn: settingBinding(\.numberRowEnabled),
+                    identifier: "keyboard-setup-number-row-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Comma & Period Keys",
+                    isOn: settingBinding(\.commaPeriodKeysEnabled),
+                    identifier: "keyboard-setup-comma-period-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Quick Accents",
+                    isOn: settingBinding(\.quickAccentsEnabled),
+                    identifier: "keyboard-setup-quick-accents-toggle"
+                )
+                hairlineDivider
+                HStack(spacing: 12) {
+                    Text("Key Colors")
+                        .font(Theme.sans(15))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 8)
+                    Picker("Key Colors", selection: settingBinding(\.keyColorTheme)) {
+                        ForEach(KeyboardColorTheme.allCases, id: \.self) { theme in
+                            Label {
+                                Text(theme.title)
+                            } icon: {
+                                Circle()
+                                    .fill(Color(uiColor: theme.swatchColor))
+                            }
+                            .tag(theme)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(Theme.textMuted)
+                    .accessibilityIdentifier("keyboard-setup-key-colors-picker")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
     private var keyboardFeelSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Keyboard feel")
@@ -179,6 +231,12 @@ struct KeyboardSetupSheet: View {
                     hairlineDivider
                     learningStatusRow
                 }
+                hairlineDivider
+                feelToggleRow(
+                    "Two-Thumb Selection",
+                    isOn: settingBinding(\.twoThumbSelectionEnabled),
+                    identifier: "keyboard-setup-two-thumb-toggle"
+                )
                 hairlineDivider
                 feelToggleRow(
                     "Keyboard Sounds (Key Clicks)",
@@ -332,36 +390,48 @@ struct KeyboardSetupSheet: View {
 
     private var learningStatusRow: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    adaptiveSummary.active
-                        ? "Personalized touch active"
-                        : "Adapting to your taps · \(min(adaptiveSummary.taps, AdaptiveTouchModel.activeTaps))/\(AdaptiveTouchModel.activeTaps) taps"
-                )
-                .font(Theme.sans(13.5, weight: .medium))
-                .foregroundStyle(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
+            NavigationLink {
+                TypingInsightsView()
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(
+                            adaptiveSummary.active
+                                ? "Personalized touch active"
+                                : "Adapting to your taps · \(min(adaptiveSummary.taps, AdaptiveTouchModel.activeTaps))/\(AdaptiveTouchModel.activeTaps) taps"
+                        )
+                        .font(Theme.sans(13.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                if learningSummary.fixes > 0 || learningSummary.words > 0 {
-                    HStack(spacing: 4) {
-                        if learningSummary.fixes > 0 {
-                            Text("\(learningSummary.fixes) learned \(learningSummary.fixes == 1 ? "fix" : "fixes")")
-                                .font(Theme.numeric(12))
-                        }
-                        if learningSummary.fixes > 0 && learningSummary.words > 0 {
-                            Text("·")
+                        HStack(spacing: 4) {
+                            Text("Typing Insights")
                                 .font(Theme.sans(12))
+                            if learningSummary.fixes > 0 {
+                                Text("·")
+                                    .font(Theme.sans(12))
+                                Text("\(learningSummary.fixes) \(learningSummary.fixes == 1 ? "fix" : "fixes")")
+                                    .font(Theme.numeric(12))
+                            }
+                            if learningSummary.words > 0 {
+                                Text("·")
+                                    .font(Theme.sans(12))
+                                Text("\(learningSummary.words) \(learningSummary.words == 1 ? "word" : "words")")
+                                    .font(Theme.numeric(12))
+                            }
                         }
-                        if learningSummary.words > 0 {
-                            Text("\(learningSummary.words) \(learningSummary.words == 1 ? "word" : "words")")
-                                .font(Theme.numeric(12))
-                        }
+                        .foregroundStyle(Theme.textMuted)
                     }
-                    .foregroundStyle(Theme.textMuted)
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textFaint)
                 }
             }
-
-            Spacer(minLength: 8)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("keyboard-setup-typing-insights-link")
 
             Button("Reset") {
                 showResetLearningAlert = true
@@ -377,6 +447,7 @@ struct KeyboardSetupSheet: View {
 
     private func refreshAll() {
         monitor.refresh()
+        TypingLearningStore.shared.reloadFromDisk()
         settings = KeyboardBridge.shared.settings
         stats = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true)
         adaptiveSummary = KeyboardBridge.shared.adaptiveTouchSummary

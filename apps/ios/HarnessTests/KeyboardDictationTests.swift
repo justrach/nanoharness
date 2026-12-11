@@ -840,13 +840,199 @@ final class KeyboardDictationTests: XCTestCase {
         let decoded = try JSONDecoder().decode(KeyboardDictationSettings.self, from: Data(legacyJSON.utf8))
         XCTAssertTrue(decoded.dynamicKeyTargetsEnabled)
         XCTAssertTrue(decoded.adaptiveTypingEnabled)
+        XCTAssertFalse(decoded.numberRowEnabled)
+        XCTAssertFalse(decoded.commaPeriodKeysEnabled)
+        XCTAssertFalse(decoded.quickAccentsEnabled)
+        XCTAssertEqual(decoded.keyColorTheme, .automatic)
+        XCTAssertTrue(decoded.twoThumbSelectionEnabled)
 
         var updated = decoded
         updated.dynamicKeyTargetsEnabled = false
         updated.adaptiveTypingEnabled = false
+        updated.numberRowEnabled = true
+        updated.commaPeriodKeysEnabled = true
+        updated.quickAccentsEnabled = true
+        updated.keyColorTheme = .navy
+        updated.twoThumbSelectionEnabled = false
         let roundTripped = try JSONDecoder().decode(KeyboardDictationSettings.self, from: JSONEncoder().encode(updated))
         XCTAssertFalse(roundTripped.dynamicKeyTargetsEnabled)
         XCTAssertFalse(roundTripped.adaptiveTypingEnabled)
+        XCTAssertTrue(roundTripped.numberRowEnabled)
+        XCTAssertTrue(roundTripped.commaPeriodKeysEnabled)
+        XCTAssertTrue(roundTripped.quickAccentsEnabled)
+        XCTAssertEqual(roundTripped.keyColorTheme, .navy)
+        XCTAssertFalse(roundTripped.twoThumbSelectionEnabled)
+    }
+
+    func testNumberRowAndCommaPeriodLayout() throws {
+        let baseLayout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        XCTAssertTrue(baseLayout.keys.filter(\.isNumberRow).isEmpty)
+
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 306),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false,
+            showsNumberRow: true,
+            showsCommaPeriodKeys: true
+        )
+
+        let digits = layout.keys.filter(\.isNumberRow)
+        XCTAssertEqual(digits.map(\.label), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"])
+        let qKey = try XCTUnwrap(layout.key(for: .character("q")))
+        for digit in digits {
+            XCTAssertEqual(digit.row, -1)
+            XCTAssertLessThan(digit.frame.maxY, qKey.frame.minY)
+            XCTAssertNil(DynamicKeyTargeting.asciiLetter(of: digit))
+        }
+
+        let commaKey = try XCTUnwrap(layout.key(for: .character(",")))
+        let spaceKey = try XCTUnwrap(layout.key(for: .space))
+        let periodKey = try XCTUnwrap(layout.key(for: .character(".")))
+        XCTAssertLessThan(commaKey.frame.maxX, spaceKey.frame.minX)
+        XCTAssertLessThan(spaceKey.frame.maxX, periodKey.frame.minX)
+        XCTAssertGreaterThanOrEqual(spaceKey.frame.width, 76)
+        XCTAssertGreaterThan(layout.letterCenters.count, 20)
+    }
+
+    func testQuickAccentsAndKeyColorThemes() throws {
+        let standardE = try XCTUnwrap(AccentCatalog.options(for: "e", uppercase: false, preferPrimaryAccent: false))
+        XCTAssertEqual(standardE.defaultIndex, 0)
+        XCTAssertEqual(standardE.options.first, "e")
+
+        let quickE = try XCTUnwrap(AccentCatalog.options(for: "e", uppercase: false, preferPrimaryAccent: true))
+        XCTAssertEqual(quickE.defaultIndex, 1)
+        XCTAssertEqual(quickE.options[quickE.defaultIndex], "é")
+
+        let quickUpperE = try XCTUnwrap(AccentCatalog.options(for: "e", uppercase: true, preferPrimaryAccent: true))
+        XCTAssertEqual(quickUpperE.options[quickUpperE.defaultIndex], "É")
+
+        let navyDark = FullKeyboardPalette(isDark: true, theme: .navy)
+        XCTAssertEqual(navyDark.keyText, .white)
+        XCTAssertEqual(navyDark.accentSelectText, .white)
+        XCTAssertEqual(navyDark.keyFill, KeyboardColorTheme.navy.colors?.keyFill)
+
+        let whiteTheme = FullKeyboardPalette(isDark: true, theme: .white)
+        XCTAssertEqual(whiteTheme.keyText, .black)
+        XCTAssertEqual(whiteTheme.accentSelectText, .black)
+        XCTAssertEqual(whiteTheme.keyFill, KeyboardColorTheme.white.colors?.keyFill)
+    }
+
+    @MainActor
+    func testTrackpadSelectionSessionCopyCutDeleteAndSafety() throws {
+        let target = MockKeyboardTextTarget(before: "Hello ")
+        target.after = "swift world"
+
+        // Cursor starts at index 6 ("Hello |swift world"); thumbs cross to test normalization.
+        let session = TrackpadSelectionSession(
+            beforeCursor: target.before,
+            afterCursor: target.after,
+            primaryTouchID: 1,
+            primaryPoint: CGPoint(x: 150, y: 200),
+            secondaryTouchID: 2,
+            secondaryPoint: CGPoint(x: 240, y: 200),
+            time: 10.0
+        )
+
+        // Slow sweep (speed <= 40 pt/s, 1.0x gain) moves exact 5 characters ("swift").
+        XCTAssertTrue(session.move(touchID: 2, to: CGPoint(x: 240 + 10.5 * 5.2, y: 200), time: 12.0))
+        XCTAssertEqual(session.presentation.selected, "swift")
+
+        // Moving left thumb further right than right thumb keeps range normalized.
+        let crossSession = TrackpadSelectionSession(
+            beforeCursor: "abc",
+            afterCursor: "def",
+            primaryTouchID: 1,
+            primaryPoint: CGPoint(x: 100, y: 200),
+            secondaryTouchID: 2,
+            secondaryPoint: CGPoint(x: 200, y: 200),
+            time: 10.0
+        )
+        XCTAssertTrue(crossSession.move(touchID: 1, to: CGPoint(x: 100 + 10.5 * 2.1, y: 200), time: 12.0))
+        XCTAssertEqual(crossSession.presentation.selected, "de")
+
+        var copiedText = ""
+        XCTAssertTrue(session.apply(.copy, to: target, pasteboardWriter: { copiedText = $0 }))
+        XCTAssertEqual(copiedText, "swift")
+        XCTAssertEqual(target.before + target.after, "Hello swift world")
+
+        // Cut removes only the selected span and preserves surrounding text.
+        copiedText = ""
+        XCTAssertTrue(session.apply(.cut, to: target, pasteboardWriter: { copiedText = $0 }))
+        XCTAssertEqual(copiedText, "swift")
+        XCTAssertEqual(target.before, "Hello ")
+        XCTAssertEqual(target.after, " world")
+
+        // Mismatched host context refuses deletion rather than corrupting modified text.
+        let target2 = MockKeyboardTextTarget(before: "Alpha ")
+        target2.after = "beta"
+        let staleSession = TrackpadSelectionSession(
+            beforeCursor: target2.before,
+            afterCursor: target2.after,
+            primaryTouchID: 1,
+            primaryPoint: CGPoint(x: 100, y: 200),
+            secondaryTouchID: 2,
+            secondaryPoint: CGPoint(x: 200, y: 200),
+            time: 20.0
+        )
+        XCTAssertTrue(staleSession.move(touchID: 2, to: CGPoint(x: 200 + 10.5 * 4.2, y: 200), time: 20.2))
+        target2.before = "Changed externally "
+        XCTAssertFalse(staleSession.apply(.delete, to: target2))
+        XCTAssertEqual(target2.before + target2.after, "Changed externally beta")
+    }
+
+    @MainActor
+    func testTypingInsightsFixesRemovalAndOffCenterLabels() throws {
+        let store = TypingLearningStore(storageURL: nil, resetAtProvider: { 0 }, summaryReporter: nil)
+        store.recordCorrection(kind: .retyped, typed: "hlep", final: "help", now: 100)
+        store.recordCorrection(kind: .retyped, typed: "hlep", final: "help", now: 101)
+        store.recordCommittedWord("morning", previousWord: "good")
+        store.recordCommittedWord("morning", previousWord: "good")
+
+        XCTAssertEqual(store.topTypingFixes().first?.typed, "hlep")
+        XCTAssertEqual(store.topTypingFixes().first?.final, "help")
+        XCTAssertEqual(store.topTypingFixes().first?.count, 2)
+        XCTAssertEqual(store.topBigrams().first?.pair, "good morning")
+
+        store.removeTypingFix(typed: "hlep", final: "help")
+        XCTAssertTrue(store.topTypingFixes().isEmpty)
+        XCTAssertNil(store.learnedFix(for: "hlep"))
+
+        let layout = KeyboardPlaneLayout.build(
+            size: CGSize(width: 390, height: 268),
+            page: .letters,
+            needsInputModeSwitchKey: true,
+            returnKeyType: .default,
+            isCompactHeight: false
+        )
+        var reportedInsights: [KeyboardOffCenterInsight] = []
+        let controller = AdaptiveTouchController(
+            storage: .memory,
+            resetAtProvider: { 0 },
+            summaryReporter: { _, _ in },
+            insightsReporter: { reportedInsights = $0 }
+        )
+        controller.sync(layout: layout)
+        let eCenter = try XCTUnwrap(layout.letterCenters["e"])
+        let eSlot = try XCTUnwrap(controller.geometry?.slot(for: "e", near: eCenter))
+        for _ in 0..<6 {
+            controller.admit(
+                slot: eSlot,
+                point: CGPoint(x: eCenter.x + layout.keyPitch.width * 0.25, y: eCenter.y),
+                quality: AdaptiveTouchController.weakQuality
+            )
+        }
+        controller.save()
+
+        XCTAssertEqual(reportedInsights.first?.key, "e")
+        XCTAssertEqual(reportedInsights.first?.direction, "Slightly right")
     }
 }
 

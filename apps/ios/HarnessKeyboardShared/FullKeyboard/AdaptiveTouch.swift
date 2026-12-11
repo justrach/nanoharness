@@ -44,7 +44,7 @@ nonisolated struct AdaptiveTouchGeometry: Equatable, Sendable {
         var isRightZone: [Bool] = []
         var signature = "\(Int((layout.size.width / 10).rounded()))|\(Int((pitchHeight * 4).rounded()))|"
 
-        for item in layout.keys {
+        for item in layout.keys where !item.isNumberRow {
             guard let ch = DynamicKeyTargeting.asciiLetter(of: item),
                   letters.count < AdaptiveTouchModel.slotLimit else {
                 continue
@@ -669,6 +669,7 @@ final class AdaptiveTouchController {
     let storage: Storage
     private let resetAtProvider: () -> TimeInterval
     private let summaryReporter: (Int, Bool) -> Void
+    private let insightsReporter: ([KeyboardOffCenterInsight]) -> Void
     private(set) var model: AdaptiveTouchModel
     var onChange: (() -> Void)?
     var clock: () -> TimeInterval = { CACurrentMediaTime() }
@@ -691,11 +692,15 @@ final class AdaptiveTouchController {
         resetAtProvider: @escaping () -> TimeInterval = { KeyboardBridge.shared.adaptiveTouchResetAt },
         summaryReporter: @escaping (Int, Bool) -> Void = { taps, active in
             KeyboardBridge.shared.adaptiveTouchSummary = (taps, active)
+        },
+        insightsReporter: @escaping ([KeyboardOffCenterInsight]) -> Void = { insights in
+            KeyboardBridge.shared.adaptiveTouchOffCenterInsights = insights
         }
     ) {
         self.storage = storage
         self.resetAtProvider = resetAtProvider
         self.summaryReporter = summaryReporter
+        self.insightsReporter = insightsReporter
 
         var loadedModel = AdaptiveTouchModel()
         let resetAt = resetAtProvider()
@@ -789,6 +794,7 @@ final class AdaptiveTouchController {
             try? FileManager.default.removeItem(at: url)
         }
         summaryReporter(0, false)
+        insightsReporter([])
         if hadProfile { changed() }
     }
 
@@ -807,7 +813,51 @@ final class AdaptiveTouchController {
             try? FileManager.default.removeItem(at: url)
         }
         summaryReporter(0, false)
+        insightsReporter([])
         changed()
+    }
+
+    func offCenterInsights(maxCount: Int = 8) -> [KeyboardOffCenterInsight] {
+        guard let geometry else { return [] }
+        let c = model.contexts.firstIndex(where: { $0.geometry == geometry.key && ($0.inUse || $0.learning) })
+            ?? model.contexts.firstIndex(where: { $0.geometry == geometry.key })
+        guard let c else { return [] }
+        let count = min(geometry.letters.count, AdaptiveTouchModel.slotLimit)
+        let base = AdaptiveTouchModel.slotIndex(c, 0)
+        var list: [(insight: KeyboardOffCenterInsight, mag: Float)] = []
+        for s in 0..<count where !geometry.duplicated[s] {
+            let st = model.slots[base + s]
+            let dx = model.contexts[c].hasSnapshot ? st.snapX : st.meanX
+            let dy = model.contexts[c].hasSnapshot ? st.snapY : st.meanY
+            guard st.weight >= 4 else { continue }
+            let mag = (dx * dx + dy * dy).squareRoot()
+            guard mag >= 0.08 else { continue }
+            let insight = KeyboardOffCenterInsight(
+                key: String(geometry.letters[s]),
+                dxPitch: dx,
+                dyPitch: dy,
+                direction: Self.describeDirection(dx: dx, dy: dy)
+            )
+            list.append((insight, mag))
+        }
+        list.sort { $0.mag > $1.mag }
+        return Array(list.prefix(maxCount).map(\.insight))
+    }
+
+    private static func describeDirection(dx: Float, dy: Float) -> String {
+        let horiz: String? = dx >= 0.06 ? "right" : (dx <= -0.06 ? "left" : nil)
+        let vert: String? = dy >= 0.06 ? "low" : (dy <= -0.06 ? "high" : nil)
+        switch (vert, horiz) {
+        case ("low", "right"): return "Down-right"
+        case ("low", "left"): return "Down-left"
+        case ("high", "right"): return "Up-right"
+        case ("high", "left"): return "Up-left"
+        case (nil, "right"): return "Slightly right"
+        case (nil, "left"): return "Slightly left"
+        case ("low", nil): return "Slightly low"
+        case ("high", nil): return "Slightly high"
+        default: return "Centered"
+        }
     }
 
     func recordTap(letter: Character, point: CGPoint, usable: Bool, layout: KeyboardPlaneLayout) {
@@ -847,6 +897,7 @@ final class AdaptiveTouchController {
     func save() {
         applyResetIfNeeded()
         summaryReporter(totalAcceptedTaps, anyActive)
+        insightsReporter(offCenterInsights())
         guard case .file(let url) = storage, unsaved > 0 else { return }
         unsaved = 0
         unsavedWords = 0
@@ -1064,6 +1115,7 @@ final class AdaptiveTouchController {
         version &+= 1
         offsetsCache = nil
         summaryReporter(totalAcceptedTaps, anyActive)
+        insightsReporter(offCenterInsights())
         onChange?()
     }
 

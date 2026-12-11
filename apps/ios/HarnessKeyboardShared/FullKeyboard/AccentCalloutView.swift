@@ -127,11 +127,11 @@ final class AccentCalloutView: UIView {
             let isSelected = idx == selectedIndex
             if isSelected {
                 let highlightRect = cell.insetBy(dx: 1, dy: 2)
-                ctx.fillKeycap(highlightRect, fill: palette.actionFill, radius: 9)
+                ctx.fillKeycap(highlightRect, fill: palette.accentSelectFill, radius: 9)
             }
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: isSelected ? UIColor.white : palette.keyText,
+                .foregroundColor: isSelected ? palette.accentSelectText : palette.keyText,
             ]
             let ns = opt as NSString
             let size = ns.size(withAttributes: attrs)

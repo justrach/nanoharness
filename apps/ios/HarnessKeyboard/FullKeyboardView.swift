@@ -111,7 +111,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         self.model = initialModel
         self.dictation = dictation
         self.textProxyProvider = textTargetProvider
-        self.palette = FullKeyboardPalette(isDark: FullKeyboardPalette.isDark(traits: UITraitCollection.current))
+        self.palette = FullKeyboardPalette(
+            isDark: FullKeyboardPalette.isDark(traits: UITraitCollection.current),
+            theme: dictation.settings.keyColorTheme
+        )
 
         super.init(frame: .zero)
         backgroundColor = .clear
@@ -131,10 +134,16 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
         wireCallbacks()
         syncSettings()
-        applyPalette(FullKeyboardPalette(isDark: FullKeyboardPalette.isDark(traits: traitCollection)))
+        applyPalette(FullKeyboardPalette(
+            isDark: FullKeyboardPalette.isDark(traits: traitCollection),
+            theme: dictation.settings.keyColorTheme
+        ))
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FullKeyboardView, _) in
-            let next = FullKeyboardPalette(isDark: FullKeyboardPalette.isDark(traits: view.traitCollection))
+            let next = FullKeyboardPalette(
+                isDark: FullKeyboardPalette.isDark(traits: view.traitCollection),
+                theme: view.dictation.settings.keyColorTheme
+            )
             view.applyPalette(next)
         }
     }
@@ -183,6 +192,15 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         styleMenuView.currentStyle = DictationStyleChoice.from(settings: s)
         styleMenuView.translateEnabled = s.translateEnabled
         styleMenuView.translateTargetCode = s.translateTargetCode
+
+        let desiredPalette = FullKeyboardPalette(
+            isDark: FullKeyboardPalette.isDark(traits: traitCollection),
+            theme: s.keyColorTheme
+        )
+        if desiredPalette != palette {
+            applyPalette(desiredPalette)
+        }
+        setNeedsLayout()
     }
 
     func updateSupplementaryLexicon(terms: [String], shortcuts: [String: String]) {
@@ -254,7 +272,9 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             page: model.page,
             needsInputModeSwitchKey: needsInputModeSwitchKey,
             returnKeyType: returnKeyType,
-            isCompactHeight: isCompact
+            isCompactHeight: isCompact,
+            showsNumberRow: dictation.settings.numberRowEnabled,
+            showsCommaPeriodKeys: dictation.settings.commaPeriodKeysEnabled
         )
         keyPlaneView.layout = built
         keyPlaneView.frame = bounds
@@ -367,6 +387,9 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             self?.playFunctionHaptic(.medium)
             self?.dictation.finishDictation()
         }
+        stripView.onSelectionAction = { [weak self] action in
+            self?.keyPlaneView.applySelectionAction(action)
+        }
     }
 
     private func applyPalette(_ next: FullKeyboardPalette) {
@@ -385,7 +408,9 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             page: model.page,
             needsInputModeSwitchKey: needsInputModeSwitchKey,
             returnKeyType: returnKeyType,
-            isCompactHeight: isCompact
+            isCompactHeight: isCompact,
+            showsNumberRow: dictation.settings.numberRowEnabled,
+            showsCommaPeriodKeys: dictation.settings.commaPeriodKeysEnabled
         )
         keyPlaneView.refreshKeys()
         setNeedsLayout()
@@ -434,6 +459,8 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     var currentReturnKeyType: UIReturnKeyType { returnKeyType }
     var isReturnEnabled: Bool { true }
     var isSwipeEnabled: Bool { dictation.settings.swipeTypingEnabled }
+    var isQuickAccentsEnabled: Bool { dictation.settings.quickAccentsEnabled }
+    var isTwoThumbSelectionEnabled: Bool { dictation.settings.twoThumbSelectionEnabled }
 
     var spaceBarSubtitle: String {
         if dictation.settings.translateEnabled {
@@ -664,6 +691,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func keyPlaneDidUpdateSwipePreview(_ word: String?) {
         activeSwipePreview = word
         refreshSuggestions()
+    }
+
+    func keyPlaneDidUpdateSelection(_ presentation: TrackpadSelectionPresentation?) {
+        stripView.setSelectionPresentation(presentation)
     }
 
     func keyPlaneDidCompleteSwipe(_ candidates: [SwipeDecoder.Candidate], fallbackStartChar: String) {
