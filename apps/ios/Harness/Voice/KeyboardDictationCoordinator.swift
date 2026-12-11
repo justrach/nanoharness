@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import Observation
 import Speech
@@ -33,6 +34,16 @@ final class KeyboardDictationCoordinator {
     @ObservationIgnored private var startToken: UUID?
     @ObservationIgnored private var stopToken: UUID?
     @ObservationIgnored private var cancelToken: UUID?
+    @ObservationIgnored private var livePreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var livePreviewReadTask: Task<Void, Never>?
+    @ObservationIgnored private var livePreviewContinuation: AsyncStream<AnalyzerInput>.Continuation?
+    @ObservationIgnored private var livePreviewAnalyzer: SpeechAnalyzer?
+    @ObservationIgnored private var livePreviewInputFormat: AVAudioFormat?
+    @ObservationIgnored private var livePreviewFormat: AVAudioFormat?
+    @ObservationIgnored private var livePreviewConverter: AVAudioConverter?
+    @ObservationIgnored private var livePreviewPending: [Data] = []
+    @ObservationIgnored private var livePreviewFedFrames: AVAudioFramePosition = 0
+    @ObservationIgnored private var livePreviewSettledChunks: [String] = []
 
     private init(bridge: KeyboardBridge = .shared) {
         self.bridge = bridge
@@ -119,6 +130,7 @@ final class KeyboardDictationCoordinator {
         _ = stopAndDrainPcm()
         liveLevel = 0
         bridge.liveLevel = 0
+        bridge.clearLivePreviewText()
         if bridge.isWarmActive() {
             try? configureBackgroundAudioSession()
             startSilentKeepaliveGraph()
@@ -230,9 +242,12 @@ final class KeyboardDictationCoordinator {
                 }
                 self.liveLevel = level
                 self.bridge.liveLevel = level
+                self.feedLivePreview(pcm16Data: chunk)
             }
         }
         isCapturing = true
+        bridge.clearLivePreviewText()
+        startLivePreviewIfInstalled(sampleRate: targetFormat.sampleRate)
         try audioEngine.start()
     }
 
@@ -269,10 +284,206 @@ final class KeyboardDictationCoordinator {
 
     private func stopAndDrainPcm() -> Data {
         isCapturing = false
+        stopLivePreview()
         stopAudioEngine()
         let out = pcm16Data
         pcm16Data.removeAll(keepingCapacity: false)
         return out
+    }
+
+    private func startLivePreviewIfInstalled(sampleRate: Double) {
+        stopLivePreview()
+        guard let inFmt = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: true
+        ) else {
+            return
+        }
+        livePreviewInputFormat = inFmt
+        let (stream, cont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingNewest(64))
+        livePreviewContinuation = cont
+
+        livePreviewTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let preferred = Locale.current
+            var candidates: [Locale] = [preferred]
+            for id in Locale.preferredLanguages.prefix(3) {
+                candidates.append(Locale(identifier: id))
+            }
+            candidates.append(Locale(identifier: "en-US"))
+
+            var chosenLocale: Locale?
+            var useSpeech = true
+            if SpeechTranscriber.isAvailable {
+                let installed = await SpeechTranscriber.installedLocales
+                for cand in candidates {
+                    if let sup = await SpeechTranscriber.supportedLocale(equivalentTo: cand),
+                       installed.contains(where: { $0.identifier(.bcp47) == sup.identifier(.bcp47) }) {
+                        chosenLocale = sup
+                        useSpeech = true
+                        break
+                    }
+                }
+            }
+            if chosenLocale == nil {
+                let installedDict = await DictationTranscriber.installedLocales
+                for cand in candidates {
+                    if let sup = await DictationTranscriber.supportedLocale(equivalentTo: cand),
+                       installedDict.contains(where: { $0.identifier(.bcp47) == sup.identifier(.bcp47) }) {
+                        chosenLocale = sup
+                        useSpeech = false
+                        break
+                    }
+                }
+            }
+            guard let locale = chosenLocale, !Task.isCancelled, self.isCapturing else {
+                cont.finish()
+                return
+            }
+
+            let modules: [any SpeechModule]
+            let speechMod: SpeechTranscriber?
+            let dictMod: DictationTranscriber?
+            if useSpeech {
+                let m = SpeechTranscriber(
+                    locale: locale,
+                    transcriptionOptions: [],
+                    reportingOptions: [.volatileResults, .fastResults],
+                    attributeOptions: []
+                )
+                speechMod = m
+                dictMod = nil
+                modules = [m]
+            } else {
+                let m = DictationTranscriber(locale: locale, preset: .progressiveLongDictation)
+                speechMod = nil
+                dictMod = m
+                modules = [m]
+            }
+
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules),
+                  !Task.isCancelled, self.isCapturing else {
+                cont.finish()
+                return
+            }
+            let analyzer = SpeechAnalyzer(
+                modules: modules,
+                options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse)
+            )
+            do {
+                try await analyzer.prepareToAnalyze(in: format)
+            } catch {
+                cont.finish()
+                return
+            }
+            guard !Task.isCancelled, self.isCapturing else {
+                await analyzer.cancelAndFinishNow()
+                return
+            }
+
+            self.livePreviewAnalyzer = analyzer
+            self.livePreviewFormat = format
+            if format != inFmt {
+                self.livePreviewConverter = AVAudioConverter(from: inFmt, to: format)
+            }
+            self.livePreviewReadTask = Task { @MainActor [weak self] in
+                do {
+                    if let speechMod {
+                        for try await res in speechMod.results {
+                            self?.receiveLivePreview(String(res.text.characters), isFinal: res.isFinal)
+                        }
+                    } else if let dictMod {
+                        for try await res in dictMod.results {
+                            self?.receiveLivePreview(String(res.text.characters), isFinal: res.isFinal)
+                        }
+                    }
+                } catch {}
+            }
+            do {
+                try await analyzer.start(inputSequence: stream)
+            } catch {
+                return
+            }
+            let backlog = self.livePreviewPending
+            self.livePreviewPending.removeAll()
+            for chunk in backlog where self.isCapturing && !Task.isCancelled {
+                self.feedLivePreview(pcm16Data: chunk)
+            }
+        }
+    }
+
+    private func feedLivePreview(pcm16Data: Data) {
+        guard isCapturing, !pcm16Data.isEmpty else { return }
+        guard let format = livePreviewFormat,
+              let inFmt = livePreviewInputFormat,
+              let cont = livePreviewContinuation else {
+            if livePreviewContinuation != nil && livePreviewPending.count < 24 {
+                livePreviewPending.append(pcm16Data)
+            }
+            return
+        }
+        let frames = pcm16Data.count / 2
+        guard frames > 0,
+              let source = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(frames)) else {
+            return
+        }
+        source.frameLength = AVAudioFrameCount(frames)
+        pcm16Data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress, let dst = source.int16ChannelData?[0] else { return }
+            memcpy(dst, base, frames * 2)
+        }
+        let buffer: AVAudioPCMBuffer
+        if let converter = livePreviewConverter {
+            let ratio = format.sampleRate / inFmt.sampleRate
+            let cap = AVAudioFrameCount((Double(frames) * ratio).rounded(.up) + 32)
+            guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: cap) else { return }
+            let box = CoordOneShotConverterInput(source)
+            var err: NSError?
+            converter.convert(to: converted, error: &err) { _, status in box.next(status) }
+            guard err == nil, converted.frameLength > 0 else { return }
+            buffer = converted
+        } else {
+            buffer = source
+        }
+        let ts = CMTime(value: livePreviewFedFrames, timescale: CMTimeScale(format.sampleRate))
+        livePreviewFedFrames += AVAudioFramePosition(buffer.frameLength)
+        cont.yield(AnalyzerInput(buffer: buffer, bufferStartTime: ts))
+    }
+
+    private func receiveLivePreview(_ rawText: String, isFinal: Bool) {
+        guard isCapturing else { return }
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isFinal {
+            if !trimmed.isEmpty {
+                livePreviewSettledChunks.append(trimmed)
+            }
+            bridge.liveSettledText = livePreviewSettledChunks.joined(separator: " ")
+            bridge.liveVolatileText = ""
+        } else {
+            bridge.liveSettledText = livePreviewSettledChunks.joined(separator: " ")
+            bridge.liveVolatileText = trimmed
+        }
+    }
+
+    private func stopLivePreview() {
+        livePreviewContinuation?.finish()
+        livePreviewContinuation = nil
+        livePreviewTask?.cancel()
+        livePreviewTask = nil
+        livePreviewReadTask?.cancel()
+        livePreviewReadTask = nil
+        if let analyzer = livePreviewAnalyzer {
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+        livePreviewAnalyzer = nil
+        livePreviewFormat = nil
+        livePreviewInputFormat = nil
+        livePreviewConverter = nil
+        livePreviewPending.removeAll()
+        livePreviewFedFrames = 0
+        livePreviewSettledChunks.removeAll()
     }
 
     private func preferredLocalCohereModelId() -> String? {
@@ -402,6 +613,7 @@ final class KeyboardDictationCoordinator {
     private func deliverTranscript(rawText: String, modelUsed: String) async {
         let settings = bridge.settings
         let tidied = DictationTextFormatter.tidy(rawText)
+        bridge.clearLivePreviewText()
         guard !tidied.isEmpty else {
             bridge.state = .error("No speech")
             KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
@@ -516,5 +728,23 @@ final class KeyboardDictationCoordinator {
         wav.append(pcm16Data)
         try? wav.write(to: url, options: .atomic)
         return url
+    }
+}
+
+private final class CoordOneShotConverterInput: @unchecked Sendable {
+    private var buffer: AVAudioPCMBuffer?
+
+    init(_ buffer: AVAudioPCMBuffer) {
+        self.buffer = buffer
+    }
+
+    func next(_ status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
+        guard let buffer else {
+            status.pointee = .noDataNow
+            return nil
+        }
+        self.buffer = nil
+        status.pointee = .haveData
+        return buffer
     }
 }

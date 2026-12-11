@@ -29,7 +29,10 @@ nonisolated enum SwipeDecoder {
         keyCenters: [Character: CGPoint],
         pitch: CGSize,
         lexicon: SwipeLexicon = .shared,
-        maxResults: Int = 3
+        maxResults: Int = 3,
+        personalOffsets: [Character: CGVector] = [:],
+        preferredWords: Set<String> = [],
+        bigramFollowers: [String] = []
     ) -> [Candidate] {
         guard samples.count >= 2, pitch.width > 1, pitch.height > 1 else { return [] }
 
@@ -38,8 +41,13 @@ nonisolated enum SwipeDecoder {
 
         var pitchCenters: [Character: CGPoint] = [:]
         pitchCenters.reserveCapacity(keyCenters.count)
+        let maxShiftX = pitchX * 0.25
+        let maxShiftY = pitchY * 0.25
         for (ch, pt) in keyCenters {
-            pitchCenters[ch] = CGPoint(x: pt.x / pitchX, y: pt.y / pitchY)
+            let offset = personalOffsets[ch] ?? .zero
+            let clampedDx = min(maxShiftX, max(-maxShiftX, offset.dx * 0.5))
+            let clampedDy = min(maxShiftY, max(-maxShiftY, offset.dy * 0.5))
+            pitchCenters[ch] = CGPoint(x: (pt.x + clampedDx) / pitchX, y: (pt.y + clampedDy) / pitchY)
         }
 
         let gesturePitch: [Sample] = samples.map {
@@ -153,6 +161,15 @@ nonisolated enum SwipeDecoder {
         shortlist.sort { $0.coarseScore < $1.coarseScore }
         let topShortlist = shortlist.prefix(48)
 
+        var bigramBonusByWord: [String: Float] = [:]
+        for (idx, word) in bigramFollowers.prefix(3).enumerated() {
+            let bonus: Float = idx == 0 ? -1.35 : (idx == 1 ? -0.95 : -0.65)
+            let key = word.lowercased()
+            if bigramBonusByWord[key] == nil {
+                bigramBonusByWord[key] = bonus
+            }
+        }
+
         var refined: [Candidate] = []
         refined.reserveCapacity(topShortlist.count)
 
@@ -173,11 +190,16 @@ nonisolated enum SwipeDecoder {
             let dtwLoc = bandedDTW(gLoc, tmplLoc, band: 4)
             let blendedLoc = 0.65 * dtwLoc + 0.35 * directLoc
 
+            let personalBonus: Float = preferredWords.contains(item.entry.word) ? -0.65 : 0.0
+            let bigramBonus: Float = bigramBonusByWord[item.entry.word] ?? 0.0
+
             let finalScore = blendedLoc * 28.0
                 + item.shapeDist * 44.0
                 + item.endpointPenalty
                 + item.entry.freqCost * 0.9
                 + item.repeatAdj
+                + personalBonus
+                + bigramBonus
 
             refined.append(Candidate(word: item.entry.word, score: finalScore))
         }

@@ -141,6 +141,12 @@ struct KeyboardSetupSheet: View {
                 }
                 .buttonStyle(PressWashButtonStyle(cornerRadius: cardRadius))
                 .accessibilityIdentifier("keyboard-setup-warm-session")
+                hairlineDivider
+                feelToggleRow(
+                    "Show Live Words",
+                    isOn: settingBinding(\.liveWordsOverlayEnabled),
+                    identifier: "keyboard-setup-live-words-toggle"
+                )
             }
         }
     }
@@ -188,6 +194,25 @@ struct KeyboardSetupSheet: View {
                     .labelsHidden()
                     .tint(Theme.textMuted)
                     .accessibilityIdentifier("keyboard-setup-key-colors-picker")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(minHeight: 44)
+                hairlineDivider
+                HStack(spacing: 12) {
+                    Text("One-Handed Mode")
+                        .font(Theme.sans(15))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 8)
+                    Picker("One-Handed Mode", selection: settingBinding(\.handedness)) {
+                        ForEach(KeyboardHandedness.allCases, id: \.self) { side in
+                            Text(side.title).tag(side)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(Theme.textMuted)
+                    .accessibilityIdentifier("keyboard-setup-handedness-picker")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 4)
@@ -264,7 +289,7 @@ struct KeyboardSetupSheet: View {
                 .frame(minHeight: 44)
             }
 
-            Text("Smart Key Targets adapts hit borders to the likelier next letter. Learn How I Type adjusts to your touch patterns, common fixes, and frequent phrases on device. Hold and slide the voice key for styles and translation.")
+            Text("Smart Key Targets adapts hit borders to the likelier next letter. Learn How I Type adjusts to your touch patterns, swipe phrasing, and common fixes on device. Slide from 123 or Shift to enter a digit or capital and snap back.")
                 .font(Theme.sans(12))
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)

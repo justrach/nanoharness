@@ -237,7 +237,7 @@ final class DictationStyleMenuView: UIView {
                 systemName: "checkmark",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
             ))
-            check.tintColor = palette.textBase
+            check.tintColor = palette.keyText
             check.frame = CGRect(x: 10, y: 10, width: 16, height: 16)
             row.addSubview(check)
         } else if let symbol = item.symbol {
@@ -245,7 +245,7 @@ final class DictationStyleMenuView: UIView {
                 systemName: symbol,
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
             ))
-            icon.tintColor = palette.textMuted
+            icon.tintColor = palette.keyTextMuted
             icon.frame = CGRect(x: 10, y: 10, width: 16, height: 16)
             row.addSubview(icon)
         }
@@ -253,7 +253,7 @@ final class DictationStyleMenuView: UIView {
         let label = UILabel()
         label.text = item.title
         label.font = UIFont.systemFont(ofSize: 14, weight: item.isChecked ? .semibold : .regular)
-        label.textColor = palette.textBase
+        label.textColor = palette.keyText
         label.lineBreakMode = .byTruncatingTail
         label.frame = CGRect(x: 32, y: 4, width: 196, height: Self.rowHeight - 8)
         row.addSubview(label)
@@ -274,9 +274,9 @@ final class DictationStyleMenuView: UIView {
             row.backgroundColor = isHover ? palette.actionFill : .clear
             for sub in row.subviews {
                 if let label = sub as? UILabel {
-                    label.textColor = isHover ? .white : palette.textBase
+                    label.textColor = isHover ? .white : palette.keyText
                 } else if let img = sub as? UIImageView {
-                    img.tintColor = isHover ? .white : (items[idx].isChecked ? palette.textBase : palette.textMuted)
+                    img.tintColor = isHover ? .white : (items[idx].isChecked ? palette.keyText : palette.keyTextMuted)
                 }
             }
         }

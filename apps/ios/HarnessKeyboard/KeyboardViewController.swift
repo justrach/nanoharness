@@ -82,14 +82,22 @@ final class KeyboardViewController: UIInputViewController {
             case .replaceTrailingSpaceWithPeriodAndSpace:
                 self.textDocumentProxy.deleteBackward()
                 self.textDocumentProxy.insertText(". ")
+                keyboardView.recordDoubleSpacePeriodApplied(
+                    anchor: self.textDocumentProxy.documentContextBeforeInput
+                )
             }
             self.model = next
             keyboardView.model = next
             self.syncShift()
         }
         keyboardView.onReturn = { [weak self] in
-            self?.textDocumentProxy.insertText("\n")
-            self?.syncShift()
+            guard let self else { return }
+            self.textDocumentProxy.insertText("\n")
+            var next = keyboardView.model
+            next.handleReturn()
+            self.model = next
+            keyboardView.model = next
+            self.syncShift()
         }
         keyboardView.onRequestNextKeyboard = { [weak self] in
             self?.advanceToNextInputMode()
@@ -174,6 +182,8 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboardView.hasFullAccess = hasFullAccess
         fullKeyboardView.needsInputModeSwitchKey = needsInputModeSwitchKey
         fullKeyboardView.returnKeyType = textDocumentProxy.returnKeyType ?? .default
+        fullKeyboardView.enablesReturnKeyAutomatically = textDocumentProxy.enablesReturnKeyAutomatically ?? false
+        fullKeyboardView.hasDocumentText = textDocumentProxy.hasText
         fullKeyboardView.keyboardType = textDocumentProxy.keyboardType ?? .default
         fullKeyboardView.autocorrectionType = textDocumentProxy.autocorrectionType ?? .default
         fullKeyboardView.isSecureTextEntry = textDocumentProxy.isSecureTextEntry ?? false

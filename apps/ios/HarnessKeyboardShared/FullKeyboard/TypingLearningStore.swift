@@ -265,6 +265,18 @@ final class TypingLearningStore: @unchecked Sendable {
             .map(\.key)
     }
 
+    func topPersonalWords(minCount: Int = 2, limit: Int = 200) -> [String] {
+        lock.lock()
+        applyResetLockedIfNeeded()
+        let candidates = snapshot.wordCounts.filter { $0.value >= minCount }
+        lock.unlock()
+
+        return candidates
+            .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .prefix(limit)
+            .map { $0.key.lowercased() }
+    }
+
     func summaryCounts() -> (fixes: Int, words: Int, bigrams: Int) {
         lock.lock()
         applyResetLockedIfNeeded()

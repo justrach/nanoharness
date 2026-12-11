@@ -217,6 +217,7 @@ final class KeyboardLocalDictation {
         stopLiveTranscriber()
         liveSettledText = ""
         liveVolatileText = ""
+        bridge.clearLivePreviewText()
         recordingStartedAt = nil
         setPhase(.armed)
         wireCaptureEvents(capture)
@@ -318,6 +319,7 @@ final class KeyboardLocalDictation {
         liveLevel = 0
         liveSettledText = ""
         liveVolatileText = ""
+        bridge.clearLivePreviewText()
         setPhase(.idle)
     }
 
@@ -338,6 +340,7 @@ final class KeyboardLocalDictation {
         clearUndo()
         liveSettledText = ""
         liveVolatileText = ""
+        bridge.clearLivePreviewText()
         recordingStartedAt = nil
         Self.allowHapticsWhileRecording()
 
@@ -671,9 +674,20 @@ final class KeyboardLocalDictation {
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.liveLevel = self.bridge.liveLevel
+                let nextLevel = self.bridge.liveLevel
+                let nextSettled = self.bridge.liveSettledText
+                let nextVolatile = self.bridge.liveVolatileText
+                let previewChanged = nextSettled != self.liveSettledText || nextVolatile != self.liveVolatileText
+                self.liveLevel = nextLevel
+                if previewChanged {
+                    self.liveSettledText = nextSettled
+                    self.liveVolatileText = nextVolatile
+                }
                 self.consumePendingTranscriptIfAny()
                 self.syncStateFromWarmHost()
+                if previewChanged {
+                    self.onStateChanged?()
+                }
                 if !self.phase.isUIActive {
                     return
                 }
@@ -749,6 +763,7 @@ final class KeyboardLocalDictation {
             liveLevel = 0
             liveSettledText = ""
             liveVolatileText = ""
+            bridge.clearLivePreviewText()
             recordingStartedAt = nil
             bridge.lastEmptyDictationAt = Date().timeIntervalSince1970
             setPhase(.idle)
@@ -791,6 +806,7 @@ final class KeyboardLocalDictation {
         liveLevel = 0
         liveSettledText = ""
         liveVolatileText = ""
+        bridge.clearLivePreviewText()
         guard !formatted.isEmpty else {
             setPhase(.idle)
             return

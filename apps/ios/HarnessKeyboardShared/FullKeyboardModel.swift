@@ -23,6 +23,7 @@ struct FullKeyboardModel: Equatable, Sendable {
     private(set) var shift: KeyboardShiftState = .shifted
     private var lastShiftTapAt: TimeInterval = 0
     private var lastSpaceTapAt: TimeInterval = 0
+    private var typedOnNonLetterPage: Bool = false
 
     static let letterRows: [[String]] = [
         ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
@@ -80,14 +81,38 @@ struct FullKeyboardModel: Equatable, Sendable {
         lastShiftTapAt = now
     }
 
+    mutating func beginShiftHold() {
+        guard page == .letters else { return }
+        if shift == .off {
+            shift = .shifted
+        }
+    }
+
+    mutating func commitShiftTap(now: TimeInterval) {
+        guard page == .letters else { return }
+        if now - lastShiftTapAt <= Self.doubleTapThresholdSeconds {
+            shift = .capsLock
+        } else {
+            shift = .shifted
+        }
+        lastShiftTapAt = now
+    }
+
+    mutating func setShift(_ next: KeyboardShiftState) {
+        guard page == .letters else { return }
+        shift = next
+    }
+
     mutating func selectPage(_ next: KeyboardPage) {
         page = next
+        typedOnNonLetterPage = false
         if next != .letters {
             shift = .off
         }
     }
 
     mutating func toggleNumbersAndLetters() {
+        typedOnNonLetterPage = false
         switch page {
         case .letters:
             page = .numbers
@@ -97,6 +122,7 @@ struct FullKeyboardModel: Equatable, Sendable {
     }
 
     mutating func toggleSymbolsAndNumbers() {
+        typedOnNonLetterPage = false
         switch page {
         case .numbers:
             page = .symbols
@@ -106,7 +132,9 @@ struct FullKeyboardModel: Equatable, Sendable {
     }
 
     mutating func didInsertCharacter(_ text: String = "") {
-        if page == .letters && shift == .shifted {
+        if page != .letters {
+            typedOnNonLetterPage = true
+        } else if shift == .shifted {
             shift = .off
         }
         if let last = text.last, (last == "." || last == "!" || last == "?") {
@@ -116,6 +144,11 @@ struct FullKeyboardModel: Equatable, Sendable {
 
     mutating func handleSpace(beforeCursor: String?, now: TimeInterval) -> SpaceAction {
         defer { lastSpaceTapAt = now }
+        if page != .letters && typedOnNonLetterPage {
+            page = .letters
+            typedOnNonLetterPage = false
+            return .insert(" ")
+        }
         guard now - lastSpaceTapAt <= Self.doubleSpaceThresholdSeconds,
               let before = beforeCursor,
               before.hasSuffix(" ") else {
@@ -129,6 +162,13 @@ struct FullKeyboardModel: Equatable, Sendable {
             shift = .shifted
         }
         return .replaceTrailingSpaceWithPeriodAndSpace
+    }
+
+    mutating func handleReturn() {
+        if page != .letters {
+            page = .letters
+            typedOnNonLetterPage = false
+        }
     }
 
     enum SpaceAction: Equatable, Sendable {

@@ -14,6 +14,7 @@ nonisolated struct KeyboardTapEvent: Equatable, Sendable {
 protocol KeyboardKeyPlaneDelegate: AnyObject {
     var currentModel: FullKeyboardModel { get }
     var currentReturnKeyType: UIReturnKeyType { get }
+    var currentKeyboardType: UIKeyboardType { get }
     var isReturnEnabled: Bool { get }
     var isSwipeEnabled: Bool { get }
     var isQuickAccentsEnabled: Bool { get }
@@ -22,13 +23,19 @@ protocol KeyboardKeyPlaneDelegate: AnyObject {
     var textTarget: any KeyboardTextEditingTarget { get }
 
     func keyPlaneResolveKey(at point: CGPoint) -> DynamicKeyTargeting.Resolution?
+    func keyPlaneSwipeContext() -> (personalOffsets: [Character: CGVector], preferredWords: Set<String>, bigramFollowers: [String])
     func keyPlaneDidPressKeyDown(_ kind: KeyboardKeyKind)
     func keyPlaneDidTriggerSelectionHaptic()
     func keyPlaneDidTriggerTrackpadHaptic(_ kind: TrackpadHapticKind)
     func keyPlaneDidTapCharacter(_ event: KeyboardTapEvent)
     func keyPlaneDidTapShift()
+    func keyPlaneBeginShiftHold()
+    func keyPlaneCommitShiftTap()
+    func keyPlaneRestoreShift(_ shift: KeyboardShiftState)
     func keyPlaneDidTogglePage()
     func keyPlaneDidToggleSymbols()
+    func keyPlaneBeginModifierPage(_ page: KeyboardPage)
+    func keyPlaneRestoreModifierPage(_ page: KeyboardPage)
     func keyPlaneDidTapSpace()
     func keyPlaneDidTapReturn()
     func keyPlaneDidDeleteBackward(fromHoldRepeat: Bool)
@@ -39,11 +46,12 @@ protocol KeyboardKeyPlaneDelegate: AnyObject {
 }
 
 /// CoreGraphics keycaps with multi-touch, touch-down response, key pop-ups, long-press
-/// accents, SHARK2 swipe-typing, spacebar cursor trackpad, two-thumb selection, and word delete.
+/// accents, SHARK2 swipe-typing, spacebar cursor trackpad, two-thumb selection, chorded modifiers, and word delete.
 @MainActor
 final class KeyboardKeyPlaneView: UIView {
     private enum TouchMode {
         case tap
+        case modifierSlide(returnPage: KeyboardPage?, returnShift: KeyboardShiftState?, activeCharKey: KeyboardKeyItem?, chordedOtherTouch: Bool)
         case accentMenu
         case swipe(samples: [SwipeDecoder.Sample])
         case trackpad
@@ -153,7 +161,7 @@ final class KeyboardKeyPlaneView: UIView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         let inKeys = layout.keysFrame.contains(point)
         var inRim = false
-        if !inKeys && point.y >= layout.keysFrame.minY - 6 && point.y < layout.keysFrame.minY && point.x >= 0 && point.x <= bounds.width {
+        if !inKeys && point.y >= layout.keysFrame.minY - 6 && point.y < layout.keysFrame.minY && point.x >= layout.keysFrame.minX && point.x <= layout.keysFrame.maxX {
             if !touchesByObjectID.isEmpty {
                 inRim = true
             } else if let last = lastKeyTouchAt, CACurrentMediaTime() - last < 0.35 {
@@ -331,6 +339,19 @@ final class KeyboardKeyPlaneView: UIView {
 
             let resolved = delegate.keyPlaneResolveKey(at: point)
             guard let key = resolved?.key ?? layout.key(at: point) else { continue }
+            if key.kind.isCharacter {
+                for (modOID, var modTracked) in touchesByObjectID {
+                    if case .modifierSlide(let retPage, let retShift, let activeChar, false) = modTracked.mode {
+                        modTracked.mode = .modifierSlide(
+                            returnPage: retPage,
+                            returnShift: retShift,
+                            activeCharKey: activeChar,
+                            chordedOtherTouch: true
+                        )
+                        touchesByObjectID[modOID] = modTracked
+                    }
+                }
+            }
             let claimed = resolved?.wasClaimed ?? false
             let oid = ObjectIdentifier(touch)
             let tid = nextTouchID
@@ -380,6 +401,27 @@ final class KeyboardKeyPlaneView: UIView {
                 tracked.holdWork = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.deleteHoldDelay, execute: work)
 
+            case .pageToggle:
+                calloutView.dismiss()
+                if delegate.currentModel.page == .letters {
+                    delegate.keyPlaneBeginModifierPage(.numbers)
+                    tracked.mode = .modifierSlide(returnPage: .letters, returnShift: nil, activeCharKey: nil, chordedOtherTouch: false)
+                }
+
+            case .symbolsToggle:
+                calloutView.dismiss()
+                if delegate.currentModel.page == .numbers {
+                    delegate.keyPlaneBeginModifierPage(.symbols)
+                    tracked.mode = .modifierSlide(returnPage: .numbers, returnShift: nil, activeCharKey: nil, chordedOtherTouch: false)
+                }
+
+            case .shift:
+                calloutView.dismiss()
+                if delegate.currentModel.page == .letters && delegate.currentModel.shift == .off {
+                    delegate.keyPlaneBeginShiftHold()
+                    tracked.mode = .modifierSlide(returnPage: nil, returnShift: .off, activeCharKey: nil, chordedOtherTouch: false)
+                }
+
             default:
                 calloutView.dismiss()
             }
@@ -397,6 +439,41 @@ final class KeyboardKeyPlaneView: UIView {
             let point = touch.location(in: self)
 
             switch tracked.mode {
+            case .modifierSlide(let returnPage, let returnShift, let activeCharKey, let chordedOtherTouch):
+                let hitKey = layout.key(at: point)
+                if let hitKey, hitKey.kind.isCharacter {
+                    if hitKey != activeCharKey {
+                        if let oldKind = activeCharKey?.kind {
+                            pressedKinds.remove(oldKind)
+                        }
+                        pressedKinds.insert(hitKey.kind)
+                        if let raw = hitKey.character {
+                            let label = delegate.currentModel.displayedLabel(for: raw)
+                            showBalloon(for: hitKey, label: label)
+                        }
+                        delegate.keyPlaneDidTriggerSelectionHaptic()
+                        tracked.mode = .modifierSlide(
+                            returnPage: returnPage,
+                            returnShift: returnShift,
+                            activeCharKey: hitKey,
+                            chordedOtherTouch: chordedOtherTouch
+                        )
+                        touchesByObjectID[oid] = tracked
+                        setNeedsDisplay()
+                    }
+                } else if let activeCharKey {
+                    pressedKinds.remove(activeCharKey.kind)
+                    calloutView.dismiss()
+                    tracked.mode = .modifierSlide(
+                        returnPage: returnPage,
+                        returnShift: returnShift,
+                        activeCharKey: nil,
+                        chordedOtherTouch: chordedOtherTouch
+                    )
+                    touchesByObjectID[oid] = tracked
+                    setNeedsDisplay()
+                }
+
             case .accentMenu:
                 if accentCalloutView.track(pointInContainer: point) {
                     delegate.keyPlaneDidTriggerSelectionHaptic()
@@ -411,11 +488,15 @@ final class KeyboardKeyPlaneView: UIView {
 
                 if touch.timestamp - lastLiveSwipeDecodeAt >= 0.055 {
                     lastLiveSwipeDecodeAt = touch.timestamp
+                    let swipeCtx = delegate.keyPlaneSwipeContext()
                     let preview = SwipeDecoder.decode(
                         samples: samples,
                         keyCenters: layout.letterCenters,
                         pitch: layout.keyPitch,
-                        maxResults: 1
+                        maxResults: 1,
+                        personalOffsets: swipeCtx.personalOffsets,
+                        preferredWords: swipeCtx.preferredWords,
+                        bigramFollowers: swipeCtx.bigramFollowers
                     ).first?.word
                     if let preview {
                         let styled = applyCaseToSwipedWord(preview, shift: delegate.currentModel.shift)
@@ -576,6 +657,36 @@ final class KeyboardKeyPlaneView: UIView {
             pressedKinds.remove(tracked.key.kind)
 
             switch tracked.mode {
+            case .modifierSlide(let returnPage, let returnShift, let activeCharKey, let chordedOtherTouch):
+                if let charKey = activeCharKey, let raw = charKey.character {
+                    pressedKinds.remove(charKey.kind)
+                    let label = delegate.currentModel.displayedLabel(for: raw)
+                    delegate.keyPlaneDidTapCharacter(KeyboardTapEvent(
+                        text: label,
+                        rawKey: raw,
+                        point: tracked.startPoint,
+                        claimed: false,
+                        slid: true
+                    ))
+                    scheduleBalloonDismiss(after: Self.balloonLingerDuration)
+                    if let returnPage {
+                        delegate.keyPlaneRestoreModifierPage(returnPage)
+                    } else if let returnShift {
+                        delegate.keyPlaneRestoreShift(returnShift)
+                    }
+                } else if chordedOtherTouch {
+                    if let returnPage {
+                        delegate.keyPlaneRestoreModifierPage(returnPage)
+                    } else if let returnShift {
+                        delegate.keyPlaneRestoreShift(returnShift)
+                    }
+                } else if returnShift != nil {
+                    delegate.keyPlaneCommitShiftTap()
+                    lingerFunctionKey(.shift)
+                } else {
+                    lingerFunctionKey(tracked.key.kind)
+                }
+
             case .accentMenu:
                 let picked = accentCalloutView.currentSelection
                 accentCalloutView.dismiss()
@@ -598,11 +709,15 @@ final class KeyboardKeyPlaneView: UIView {
                 finalSamples.append(SwipeDecoder.Sample(point: liftPoint, time: touch.timestamp))
                 let rawStart = tracked.key.character ?? ""
                 let fallbackLabel = delegate.currentModel.displayedLabel(for: rawStart)
+                let swipeCtx = delegate.keyPlaneSwipeContext()
                 let decoded = SwipeDecoder.decode(
                     samples: finalSamples,
                     keyCenters: layout.letterCenters,
                     pitch: layout.keyPitch,
-                    maxResults: 3
+                    maxResults: 3,
+                    personalOffsets: swipeCtx.personalOffsets,
+                    preferredWords: swipeCtx.preferredWords,
+                    bigramFollowers: swipeCtx.bigramFollowers
                 )
                 delegate.keyPlaneDidCompleteSwipe(decoded, fallbackStartChar: fallbackLabel)
 
@@ -680,6 +795,15 @@ final class KeyboardKeyPlaneView: UIView {
             tracked.holdWork?.cancel()
             pressedKinds.remove(tracked.key.kind)
             switch tracked.mode {
+            case .modifierSlide(let returnPage, let returnShift, let activeCharKey, _):
+                if let activeCharKey {
+                    pressedKinds.remove(activeCharKey.kind)
+                }
+                if let returnPage {
+                    delegate?.keyPlaneRestoreModifierPage(returnPage)
+                } else if let returnShift {
+                    delegate?.keyPlaneRestoreShift(returnShift)
+                }
             case .accentMenu:
                 accentCalloutView.dismiss()
             case .swipe:
@@ -712,7 +836,13 @@ final class KeyboardKeyPlaneView: UIView {
 
         let uppercase = model.page == .letters && model.shift != .off
         let quickAccents = delegate?.isQuickAccentsEnabled ?? false
-        guard let optSet = AccentCatalog.options(for: rawChar, uppercase: uppercase, preferPrimaryAccent: quickAccents) else { return }
+        let keyboardType = delegate?.currentKeyboardType ?? .default
+        guard let optSet = AccentCatalog.options(
+            for: rawChar,
+            uppercase: uppercase,
+            preferPrimaryAccent: quickAccents,
+            keyboardType: keyboardType
+        ) else { return }
 
         calloutView.dismiss()
         tracked.mode = .accentMenu
@@ -931,12 +1061,12 @@ final class KeyboardKeyPlaneView: UIView {
             let active = model.shift != .off
             if model.shift == .capsLock {
                 symbolName = "capslock.fill"
-                fill = palette.isDark ? palette.keyHeldFill : .white
-                glyphColor = palette.isDark ? .white : .black
+                fill = palette.shiftActiveFill
+                glyphColor = palette.shiftActiveText
             } else if active {
                 symbolName = "shift.fill"
-                fill = palette.isDark ? palette.keyHeldFill : .white
-                glyphColor = palette.isDark ? .white : .black
+                fill = palette.shiftActiveFill
+                glyphColor = palette.shiftActiveText
             } else {
                 symbolName = "shift"
                 fill = isPressed ? palette.functionHeldFill : palette.functionFill
@@ -980,7 +1110,8 @@ final class KeyboardKeyPlaneView: UIView {
             font = UIFont.systemFont(ofSize: 15.5, weight: isAction ? .semibold : .regular)
         }
 
-        ctx.fillKeycap(frame, fill: fill.withAlphaComponent(fill.cgColor.alpha * keycapAlpha), radius: r)
+        let shadow: UIColor = (isPressed || isTrackpadVisualActive) ? .clear : palette.keyShadow
+        ctx.fillKeycap(frame, fill: fill.withAlphaComponent(fill.cgColor.alpha * keycapAlpha), shadow: shadow, radius: r)
 
         guard glyphAlpha > 0.01 else { return }
         let finalInk = glyphColor.withAlphaComponent(glyphColor.cgColor.alpha * glyphAlpha)

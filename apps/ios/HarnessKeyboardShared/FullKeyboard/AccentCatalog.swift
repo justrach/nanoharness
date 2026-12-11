@@ -1,13 +1,16 @@
 // Adapted from anomalyco/hex (MIT, Copyright (c) 2026 Christopher Langton).
 
 import Foundation
+import UIKit
 
-/// Long-press diacritic and symbol alternatives following iOS English/multilingual conventions.
+/// Long-press diacritic, domain TLD, and symbol alternatives following iOS conventions.
 nonisolated enum AccentCatalog {
     struct OptionSet: Equatable, Sendable {
         let options: [String]
         let defaultIndex: Int
     }
+
+    private static let domainSuffixes: [String] = [".", ".com", ".org", ".net", ".io", ".dev", ".ai"]
 
     private static let letterOrder: [String: String] = [
         "a": "à á â ä æ ã å ā",
@@ -31,10 +34,12 @@ nonisolated enum AccentCatalog {
 
     private static let symbolOrder: [String: String] = [
         "0": "0 °",
-        "-": "- – — •",
+        "-": "- – — _ •",
         "/": "/ \\",
         "$": "$ € £ ¥ ₩ ¢ ₽",
         "\"": "\" “ ” „ » «",
+        "(": "( [ { <",
+        ")": ") ] } >",
         ".": ". … ! ?",
         "?": "? ¿",
         "!": "! ¡",
@@ -44,10 +49,17 @@ nonisolated enum AccentCatalog {
         "=": "= ≠ ≈",
     ]
 
-    static func options(for base: String, uppercase: Bool, preferPrimaryAccent: Bool = false) -> OptionSet? {
+    static func options(
+        for base: String,
+        uppercase: Bool,
+        preferPrimaryAccent: Bool = false,
+        keyboardType: UIKeyboardType = .default
+    ) -> OptionSet? {
         let key = base.lowercased()
         let rawList: [String]
-        if let letters = letterOrder[key] {
+        if key == "." && (keyboardType == .URL || keyboardType == .emailAddress || keyboardType == .webSearch) {
+            rawList = domainSuffixes
+        } else if let letters = letterOrder[key] {
             rawList = [base.lowercased()] + letters.split(separator: " ").map(String.init)
         } else if let symbols = symbolOrder[key] {
             rawList = symbols.split(separator: " ").map(String.init)

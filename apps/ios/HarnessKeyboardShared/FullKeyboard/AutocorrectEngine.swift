@@ -417,6 +417,21 @@ final class AutocorrectEngine {
             scored.append((gLower, score))
         }
 
+        if scored.isEmpty && lower.count >= 5 {
+            for guess in checker.guesses(for: token).prefix(3) {
+                let gLower = guess.lowercased()
+                guard !gLower.contains(" "),
+                      candidateSet.insert(gLower).inserted,
+                      let entry = lexicon.entry(for: gLower),
+                      entry.rank < 8000,
+                      let dist = Self.boundedDamerauLevenshtein(from: lower, to: gLower, maxDistance: 2) else {
+                    continue
+                }
+                let cost = Double(dist) * 2.4 + Double(entry.freqCost) * 0.35
+                scored.append((gLower, cost))
+            }
+        }
+
         scored.sort {
             if abs($0.cost - $1.cost) > 0.001 { return $0.cost < $1.cost }
             return $0.word < $1.word
@@ -588,7 +603,7 @@ final class AutocorrectEngine {
         return trimmed.isEmpty || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?") || prefix.hasSuffix("\n")
     }
 
-    private static func previousCompletedWord(in before: String) -> String? {
+    static func previousCompletedWord(in before: String) -> String? {
         guard before.last?.isWhitespace == true else { return nil }
         let stripped = before.trimmingCharacters(in: .whitespaces)
         guard !stripped.isEmpty else { return nil }
@@ -656,6 +671,43 @@ final class AutocorrectEngine {
         let leftAdj = extraIdx > 0 && areAdjacentKeys(ch, longer[extraIdx - 1])
         let rightAdj = extraIdx + 1 < longer.count && areAdjacentKeys(ch, longer[extraIdx + 1])
         return (leftAdj || rightAdj) ? 0.70 : 0.90
+    }
+
+    nonisolated static func boundedDamerauLevenshtein(
+        from source: String,
+        to target: String,
+        maxDistance: Int = 2
+    ) -> Int? {
+        if source == target { return 0 }
+        let s = Array(source)
+        let t = Array(target)
+        let n = s.count
+        let m = t.count
+        if abs(n - m) > maxDistance { return nil }
+        if n == 0 { return m <= maxDistance ? m : nil }
+        if m == 0 { return n <= maxDistance ? n : nil }
+
+        let inf = maxDistance + 1
+        var dp = Array(repeating: Array(repeating: inf, count: m + 1), count: n + 1)
+        for i in 0...n { dp[i][0] = i }
+        for j in 0...m { dp[0][j] = j }
+
+        for i in 1...n {
+            var rowMin = inf
+            for j in 1...m {
+                let cost = s[i - 1] == t[j - 1] ? 0 : 1
+                var val = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+                if i > 1, j > 1, s[i - 1] == t[j - 2], s[i - 2] == t[j - 1] {
+                    val = min(val, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = val
+                if val < rowMin { rowMin = val }
+            }
+            if rowMin > maxDistance {
+                // Early exit only safe when future bands stay outside; keep exact OSA check via final bound.
+            }
+        }
+        return dp[n][m] <= maxDistance ? dp[n][m] : nil
     }
 
     nonisolated static func areAdjacentKeys(_ a: Character, _ b: Character) -> Bool {
@@ -761,6 +813,26 @@ final class AutocorrectEngine {
         "somethign": "something",
         "everythign": "everything",
         "anythign": "anything",
+        "shouldve": "should've",
+        "wouldve": "would've",
+        "couldve": "could've",
+        "mightve": "might've",
+        "mustve": "must've",
+        "yall": "y'all",
+        "definitly": "definitely",
+        "probaly": "probably",
+        "absolutly": "absolutely",
+        "diffrent": "different",
+        "buisness": "business",
+        "enviroment": "environment",
+        "goverment": "government",
+        "neccessary": "necessary",
+        "recomend": "recommend",
+        "succesful": "successful",
+        "writting": "writing",
+        "actully": "actually",
+        "immediatly": "immediately",
+        "seperately": "separately",
     ]
 
     static let suggestOnlyContractions: [String: String] = [
@@ -776,21 +848,92 @@ final class AutocorrectEngine {
         "shes": "she's",
     ]
 
-    private static let nextWordBigrams: [String: [String]] = [
+    nonisolated static func fallbackBigrams(after word: String) -> [String] {
+        nextWordBigrams[word.lowercased()] ?? []
+    }
+
+    private nonisolated static let nextWordBigrams: [String: [String]] = [
         "i": ["am", "think", "can"],
         "i'm": ["not", "sure", "on"],
+        "i'll": ["be", "let", "check"],
+        "i've": ["been", "got", "seen"],
         "thank": ["you", "heavens", "goodness"],
         "thanks": ["for", "a", "so"],
         "in": ["the", "a", "this"],
         "on": ["the", "my", "it"],
         "to": ["be", "the", "do"],
         "it": ["is", "was", "will"],
+        "it's": ["not", "a", "been"],
         "we": ["are", "can", "will"],
+        "we're": ["on", "going", "ready"],
         "you": ["can", "are", "know"],
+        "you're": ["right", "welcome", "good"],
         "see": ["you", "the", "what"],
         "good": ["morning", "idea", "luck"],
         "for": ["the", "a", "you"],
         "at": ["the", "least", "all"],
         "how": ["are", "to", "much"],
+        "can": ["you", "i", "we"],
+        "could": ["you", "be", "not"],
+        "would": ["you", "be", "love"],
+        "should": ["be", "we", "i"],
+        "will": ["be", "do", "you"],
+        "do": ["you", "not", "it"],
+        "did": ["you", "not", "it"],
+        "don't": ["know", "think", "worry"],
+        "have": ["a", "to", "you"],
+        "has": ["to", "been", "a"],
+        "had": ["to", "a", "been"],
+        "are": ["you", "we", "they"],
+        "is": ["it", "the", "that"],
+        "was": ["it", "just", "the"],
+        "be": ["there", "able", "back"],
+        "let": ["me", "us", "know"],
+        "let's": ["go", "do", "see"],
+        "make": ["sure", "it", "sense"],
+        "need": ["to", "a", "anything"],
+        "want": ["to", "me", "some"],
+        "going": ["to", "back", "now"],
+        "just": ["wanted", "a", "checking"],
+        "please": ["let", "check", "send"],
+        "sounds": ["good", "great", "like"],
+        "looks": ["good", "great", "like"],
+        "not": ["sure", "yet", "really"],
+        "of": ["the", "course", "us"],
+        "with": ["the", "you", "me"],
+        "from": ["the", "my", "home"],
+        "this": ["is", "week", "morning"],
+        "that": ["is", "sounds", "was"],
+        "what": ["do", "time", "about"],
+        "where": ["are", "did", "is"],
+        "when": ["you", "did", "we"],
+        "why": ["not", "did", "is"],
+        "if": ["you", "we", "it"],
+        "so": ["much", "good", "we"],
+        "but": ["i", "it", "not"],
+        "and": ["i", "the", "then"],
+        "or": ["not", "maybe", "something"],
+        "about": ["the", "it", "this"],
+        "all": ["the", "good", "right"],
+        "my": ["phone", "way", "bad"],
+        "your": ["time", "help", "code"],
+        "our": ["team", "plan", "build"],
+        "their": ["own", "team", "work"],
+        "there": ["is", "are", "yet"],
+        "here": ["is", "are", "now"],
+        "very": ["good", "much", "nice"],
+        "pretty": ["good", "sure", "much"],
+        "really": ["good", "appreciate", "nice"],
+        "too": ["much", "bad", "late"],
+        "much": ["better", "faster", "more"],
+        "a": ["lot", "few", "little"],
+        "the": ["same", "best", "first"],
+        "no": ["worries", "problem", "way"],
+        "yes": ["please", "sure", "definitely"],
+        "hey": ["there", "how", "quick"],
+        "hi": ["there", "everyone", "how"],
+        "hello": ["there", "world", "everyone"],
+        "sorry": ["for", "about", "i"],
+        "sure": ["thing", "about", "if"],
     ]
 }
