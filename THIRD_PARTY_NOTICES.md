@@ -92,6 +92,33 @@ and microphone capture are adapted from
 [nanowhisper](https://github.com/justrach/nanowhisper) (MIT, Copyright (c)
 2026 justrach); the files that carry them say so.
 
+## iOS Keyboard (Hex)
+
+Parts of the CodeGraff iOS keyboard extension (`apps/ios/HarnessKeyboard/` and
+`apps/ios/HarnessKeyboardShared/FullKeyboard/`), including the UIKit key plane
+and backdrop layout, floating key callouts, long-press accent catalog, Core
+Haptics key tick and trackpad haptic drivers, delete-word swipe, spacebar
+trackpad cursor, SHARK2-inspired swipe decoder, `WKWebView` microphone capture,
+`SpeechAnalyzer` live transcription, dictation undo planner, and the
+`ContainingAppOpener` bridge, are adapted from
+[Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton).
+
+The bundled English swipe-typing word list
+(`apps/ios/HarnessKeyboardShared/en_swipe_words.txt`) is derived from Hex's
+English typing model (`ios/HEXKeyboard/TypingModel/en.hextm`), which aggregates
+word frequency data from:
+
+- **Google Books Ngram Viewer v3** (2020-02-17) by Google and the Google Books
+  Ngram contributors (`https://storage.googleapis.com/books/ngrams/books/datasetsv3.html`),
+  licensed under Creative Commons Attribution 3.0 Unported (CC BY 3.0).
+- **SCOWL and VarCon** (sizes up to 70, `http://wordlist.aspell.net/`), Copyright
+  2000-2018 by Kevin Atkinson (permissive SCOWL license), with inflections from
+  WordNet 1.6 (Copyright 1997 Princeton University).
+- **Leipzig Corpora Collection** (English news 2023-2025, Leipzig University
+  and the Saxon Academy of Sciences and Humanities in Leipzig; D. Goldhahn,
+  T. Eckart and U. Quasthoff, LREC 2012), licensed under Creative Commons
+  Attribution 4.0 International (CC BY 4.0).
+
 ## Model maker marks
 
 The model picker's maker marks (`apps/nano/assets/icons/maker-*.svg`) are the
