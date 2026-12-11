@@ -13,6 +13,11 @@ enum KeyboardAppGroup {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
+
+    static var statsFileURL: URL {
+        let base = containerURL ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("KeyboardStats.json")
+    }
 }
 
 enum KeyboardDarwinNotification {
@@ -20,6 +25,7 @@ enum KeyboardDarwinNotification {
     static let stopDictation = "group.harness.codegraff.ios.keyboard.stop"
     static let cancelDictation = "group.harness.codegraff.ios.keyboard.cancel"
     static let resultUpdated = "group.harness.codegraff.ios.keyboard.result"
+    static let fullAccessChanged = "group.harness.codegraff.ios.keyboard.fullAccess"
 
     private final class HandlerBox: @unchecked Sendable {
         let lock = NSLock()
@@ -116,6 +122,55 @@ enum KeyHapticStrength: String, Codable, CaseIterable, Equatable, Sendable {
     }
 }
 
+enum DictationStyleChoice: String, Codable, CaseIterable, Equatable, Sendable {
+    case polished
+    case clean
+    case lowercase
+
+    var title: String {
+        switch self {
+        case .polished: "Polished"
+        case .clean: "Clean (no period)"
+        case .lowercase: "Lowercase"
+        }
+    }
+
+    static func from(settings: KeyboardDictationSettings) -> DictationStyleChoice {
+        if settings.lowercase { return .lowercase }
+        if settings.stripFinalPeriod { return .clean }
+        return .polished
+    }
+
+    func apply(to settings: inout KeyboardDictationSettings) {
+        switch self {
+        case .polished:
+            settings.stripFinalPeriod = false
+            settings.lowercase = false
+        case .clean:
+            settings.stripFinalPeriod = true
+            settings.lowercase = false
+        case .lowercase:
+            settings.stripFinalPeriod = true
+            settings.lowercase = true
+        }
+    }
+}
+
+nonisolated enum KeyboardPresence {
+    static let heartbeatWindow: TimeInterval = 7
+
+    static func isShown(
+        shownAt: TimeInterval?,
+        hiddenAt: TimeInterval?,
+        heartbeat: TimeInterval?,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> Bool {
+        guard let shownAt, shownAt > 0 else { return false }
+        if let hiddenAt, hiddenAt >= shownAt { return false }
+        return now - max(shownAt, heartbeat ?? 0) < heartbeatWindow
+    }
+}
+
 struct KeyboardDictationSettings: Equatable, Codable, Sendable {
     var translateEnabled: Bool = false
     var translateTargetCode: String = "es"
@@ -195,6 +250,12 @@ final class KeyboardBridge: @unchecked Sendable {
         static let fullAccess = "kb.dictation.fullAccess.v1"
         static let keyboardSeenAt = "kb.dictation.keyboardSeenAt.v1"
         static let liveLevel = "kb.dictation.liveLevel.v1"
+        static let appMicAllowed = "kb.app.micAllowed.v1"
+        static let lastEmptyAt = "kb.dictation.lastEmptyAt.v1"
+        static let successCount = "kb.dictation.successCount.v1"
+        static let shownAt = "kb.presence.shownAt.v1"
+        static let hiddenAt = "kb.presence.hiddenAt.v1"
+        static let presenceHeartbeat = "kb.presence.heartbeat.v1"
     }
 
     private let defaults: UserDefaults
@@ -229,6 +290,66 @@ final class KeyboardBridge: @unchecked Sendable {
     var lastKeyboardSeenAt: TimeInterval {
         get { defaults.double(forKey: Keys.keyboardSeenAt) }
         set { defaults.set(newValue, forKey: Keys.keyboardSeenAt) }
+    }
+
+    var appMicrophoneAllowed: Bool {
+        get { defaults.bool(forKey: Keys.appMicAllowed) }
+        set { defaults.set(newValue, forKey: Keys.appMicAllowed) }
+    }
+
+    var lastEmptyDictationAt: TimeInterval {
+        get { defaults.double(forKey: Keys.lastEmptyAt) }
+        set { defaults.set(newValue, forKey: Keys.lastEmptyAt) }
+    }
+
+    var successfulDictationCount: Int {
+        get { defaults.integer(forKey: Keys.successCount) }
+        set { defaults.set(newValue, forKey: Keys.successCount) }
+    }
+
+    var keyboardShownAt: TimeInterval? {
+        defaults.object(forKey: Keys.shownAt) as? TimeInterval
+    }
+
+    var keyboardHiddenAt: TimeInterval? {
+        defaults.object(forKey: Keys.hiddenAt) as? TimeInterval
+    }
+
+    var keyboardPresenceHeartbeat: TimeInterval? {
+        defaults.object(forKey: Keys.presenceHeartbeat) as? TimeInterval
+    }
+
+    func recordKeyboardShown(hasFullAccess: Bool, now: TimeInterval = Date().timeIntervalSince1970) {
+        defaults.set(now, forKey: Keys.shownAt)
+        defaults.set(now, forKey: Keys.presenceHeartbeat)
+        lastKeyboardSeenAt = now
+        reportFullAccess(hasFullAccess)
+    }
+
+    func heartbeatKeyboardPresence(hasFullAccess: Bool, now: TimeInterval = Date().timeIntervalSince1970) {
+        defaults.set(now, forKey: Keys.presenceHeartbeat)
+        lastKeyboardSeenAt = now
+        if lastObservedFullAccess != hasFullAccess {
+            reportFullAccess(hasFullAccess)
+        }
+    }
+
+    func recordKeyboardHidden(now: TimeInterval = Date().timeIntervalSince1970) {
+        defaults.set(now, forKey: Keys.hiddenAt)
+    }
+
+    func isKeyboardCurrentlyShown(now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        KeyboardPresence.isShown(
+            shownAt: keyboardShownAt,
+            hiddenAt: keyboardHiddenAt,
+            heartbeat: keyboardPresenceHeartbeat,
+            now: now
+        )
+    }
+
+    func reportFullAccess(_ granted: Bool) {
+        lastObservedFullAccess = granted
+        KeyboardDarwinNotification.post(KeyboardDarwinNotification.fullAccessChanged)
     }
 
     var liveLevel: Double {

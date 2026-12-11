@@ -1,111 +1,39 @@
-import AVFoundation
-import Speech
 import SwiftUI
 
 struct KeyboardSetupSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var monitor = KeyboardSetupMonitor.shared
     @State private var coordinator = KeyboardDictationCoordinator.shared
+    @State private var speechPrep = KeyboardSpeechPreparation.shared
     @State private var settings = KeyboardBridge.shared.settings
-    @State private var micGranted = AVAudioApplication.shared.recordPermission == .granted
-    @State private var speechGranted = SFSpeechRecognizer.authorizationStatus() == .authorized
-    @State private var scratchText = ""
+    @State private var stats = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true)
+
+    private let cardRadius: CGFloat = 12
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    stepRow(
-                        number: "1",
-                        title: "Add CodeGraff Keyboard",
-                        detail: "Settings › General › Keyboard › Keyboards › Add New Keyboard › CodeGraff",
-                        done: monitor.isKeyboardEnabled
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    KeyboardVoicePreview(
+                        cornerRadius: cardRadius,
+                        selectedStyle: dictationStyleBinding
                     )
-                    stepRow(
-                        number: "2",
-                        title: "Allow Full Access",
-                        detail: "Required inside CodeGraff Keyboard settings for voice capture, haptics, clicks, and warm Cohere handoff.",
-                        done: monitor.hasObservedFullAccess
-                    )
-                    stepRow(
-                        number: "3",
-                        title: "Microphone & Speech Recognition",
-                        detail: micGranted && speechGranted
-                            ? "Ready for direct in-keyboard dictation."
-                            : "Grant microphone & speech access once for zero-switch keyboard dictation.",
-                        done: micGranted && speechGranted
-                    )
-                    stepRow(
-                        number: "4",
-                        title: "Switch via Globe key",
-                        detail: "Tap or hold the 🌐 button in any app to switch to CodeGraff QWERTY + Dictation.",
-                        done: monitor.lastSeenAt > 0
-                    )
-                } header: {
-                    Text("Setup steps")
+
+                    checklistSection
+                    voiceSessionSection
+                    keyboardFeelSection
+                    statsSection
                 }
-                .harnessListRow()
-
-                Section {
-                    if !micGranted || !speechGranted {
-                        Button {
-                            Task { await requestPermissions() }
-                        } label: {
-                            Label("Allow Microphone & Speech", systemImage: "mic.badge.plus")
-                        }
-                    }
-
-                    Button {
-                        monitor.openSystemKeyboardSettings()
-                    } label: {
-                        Label("Open iOS Settings", systemImage: "gear")
-                    }
-
-                    Button {
-                        Task {
-                            await coordinator.activateWarmSession()
-                            monitor.refresh()
-                        }
-                    } label: {
-                        Label(
-                            monitor.isWarmSessionActive
-                                ? "Warm Cohere session active (3 min)"
-                                : "Start Warm Cohere Background Session",
-                            systemImage: "waveform"
-                        )
-                    }
-                } header: {
-                    Text("Actions")
-                }
-                .harnessListRow()
-
-                Section {
-                    Toggle("Swipe / Glide Typing", isOn: settingBinding(\.swipeTypingEnabled))
-                    Toggle("Autocorrect & Suggestions", isOn: settingBinding(\.autoCorrectEnabled))
-                    Toggle("Keyboard Sounds (Key Clicks)", isOn: settingBinding(\.keyClicksEnabled))
-                    Picker("Key Haptics", selection: settingBinding(\.hapticStrength)) {
-                        ForEach(KeyHapticStrength.allCases, id: \.self) { strength in
-                            Text(strength.title).tag(strength)
-                        }
-                    }
-                } header: {
-                    Text("Keyboard feel")
-                } footer: {
-                    Text("Slide left from Backspace to delete word by word (slide back to restore). Hold Space to slide the cursor.")
-                        .font(Theme.sans(12))
-                }
-                .harnessListRow()
-
-                Section {
-                    TextField("Tap here to test CodeGraff Keyboard…", text: $scratchText, axis: .vertical)
-                        .lineLimit(3...6)
-                        .font(Theme.sans(15))
-                } header: {
-                    Text("Try it here")
-                }
-                .harnessListRow()
+                .frame(maxWidth: 768, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
             }
-            .harnessGroupedList()
+            .scrollDismissesKeyboard(.interactively)
+            .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("CodeGraff Keyboard")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -114,15 +42,250 @@ struct KeyboardSetupSheet: View {
                 }
             }
             .onAppear {
-                monitor.refresh()
-                refreshPermissions()
-                settings = KeyboardBridge.shared.settings
+                refreshAll()
+                speechPrep.prepareIfNeeded()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    refreshAll()
+                    speechPrep.prepareIfNeeded()
+                }
             }
             .refreshable {
-                monitor.refresh()
-                refreshPermissions()
+                refreshAll()
+                speechPrep.prepareIfNeeded(retry: true)
             }
         }
+        .harnessAppearance()
+    }
+
+    // MARK: - Sections
+
+    private var checklistSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            KeyboardSetupChecklistCard(
+                cornerRadius: cardRadius,
+                surface: Theme.bg,
+                showsPracticeField: true
+            )
+
+            if !monitor.isMicrophoneAllowed && !monitor.isMicrophoneDenied {
+                Text("CodeGraff uses the microphone when you press the voice key for on-device dictation and translation.")
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private var voiceSessionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Voice session")
+
+            sectionCard {
+                Button {
+                    Task {
+                        await coordinator.activateWarmSession()
+                        monitor.refresh()
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(monitor.isWarmSessionActive ? Theme.accent : Theme.textMuted)
+                            .frame(width: 22, height: 22)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                monitor.isWarmSessionActive
+                                    ? "Warm Cohere session active"
+                                    : "Start Warm Cohere Background Session"
+                            )
+                            .font(Theme.sans(15, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                            Text(
+                                monitor.isWarmSessionActive
+                                    ? "Stays ready in the background for 3 min"
+                                    : "Pre-warm on-device speech for faster on-device dictation"
+                            )
+                            .font(Theme.sans(12.5))
+                            .foregroundStyle(Theme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        if monitor.isWarmSessionActive {
+                            Text("3 min")
+                                .font(Theme.numeric(11.5, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .tintedChip(Theme.statusCompleted)
+                        } else {
+                            Text("Start")
+                                .font(Theme.sans(13.5, weight: .semibold))
+                                .foregroundStyle(TintedChipStyle.text(Theme.accent, dark: colorScheme == .dark))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressWashButtonStyle(cornerRadius: cardRadius))
+                .accessibilityIdentifier("keyboard-setup-warm-session")
+            }
+        }
+    }
+
+    private var keyboardFeelSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Keyboard feel")
+
+            sectionCard {
+                feelToggleRow(
+                    "Swipe / Glide Typing",
+                    isOn: settingBinding(\.swipeTypingEnabled),
+                    identifier: "keyboard-setup-swipe-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Autocorrect & Suggestions",
+                    isOn: settingBinding(\.autoCorrectEnabled),
+                    identifier: "keyboard-setup-autocorrect-toggle"
+                )
+                hairlineDivider
+                feelToggleRow(
+                    "Keyboard Sounds (Key Clicks)",
+                    isOn: settingBinding(\.keyClicksEnabled),
+                    identifier: "keyboard-setup-clicks-toggle"
+                )
+                hairlineDivider
+                HStack(spacing: 12) {
+                    Text("Key Haptics")
+                        .font(Theme.sans(15))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 8)
+                    Picker("Key Haptics", selection: settingBinding(\.hapticStrength)) {
+                        ForEach(KeyHapticStrength.allCases, id: \.self) { strength in
+                            Text(strength.title).tag(strength)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(Theme.textMuted)
+                    .accessibilityIdentifier("keyboard-setup-haptics-picker")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .frame(minHeight: 44)
+            }
+
+            Text("Hold and slide the voice key for styles and translation, hold to push-to-talk, or tap to start and stop. Slide left from Backspace to delete word by word.")
+                .font(Theme.sans(12))
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    private var statsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Stats & portability")
+
+            sectionCard {
+                NavigationLink {
+                    KeyboardStatsView()
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Keyboard Stats & Backup")
+                                .font(Theme.sans(15, weight: .medium))
+                                .foregroundStyle(Theme.text)
+
+                            HStack(spacing: 4) {
+                                Text("\(stats.totalWords) words")
+                                    .font(Theme.numeric(12))
+                                Text("·")
+                                    .font(Theme.sans(12))
+                                Text("\(stats.totals.dictationSessions) dictations")
+                                    .font(Theme.numeric(12))
+                                Text("·")
+                                    .font(Theme.sans(12))
+                                Text("save to Files or CSV")
+                                    .font(Theme.sans(12))
+                            }
+                            .foregroundStyle(Theme.textMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textFaint)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressWashButtonStyle(cornerRadius: cardRadius))
+                .accessibilityIdentifier("keyboard-setup-stats-link")
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(Theme.sans(12, weight: .semibold))
+            .foregroundStyle(Theme.textMuted)
+            .padding(.horizontal, 4)
+    }
+
+    private func sectionCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(Theme.bg, in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+    }
+
+    private var hairlineDivider: some View {
+        Rectangle()
+            .fill(Theme.border)
+            .frame(height: 1)
+    }
+
+    private func feelToggleRow(_ title: String, isOn: Binding<Bool>, identifier: String) -> some View {
+        Toggle(title, isOn: isOn)
+            .font(Theme.sans(15))
+            .foregroundStyle(Theme.text)
+            .tint(Theme.accent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier(identifier)
+    }
+
+    private var dictationStyleBinding: Binding<DictationStyleChoice> {
+        Binding(
+            get: { DictationStyleChoice.from(settings: settings) },
+            set: { newChoice in
+                newChoice.apply(to: &settings)
+                KeyboardBridge.shared.updateSettings { newChoice.apply(to: &$0) }
+            }
+        )
     }
 
     private func settingBinding<T>(_ keyPath: WritableKeyPath<KeyboardDictationSettings, T>) -> Binding<T> {
@@ -135,36 +298,9 @@ struct KeyboardSetupSheet: View {
         )
     }
 
-    private func refreshPermissions() {
-        micGranted = AVAudioApplication.shared.recordPermission == .granted
-        speechGranted = SFSpeechRecognizer.authorizationStatus() == .authorized
-    }
-
-    private func requestPermissions() async {
-        _ = await AVAudioApplication.requestRecordPermission()
-        _ = await withCheckedContinuation { (cont: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
-            SFSpeechRecognizer.requestAuthorization { status in
-                cont.resume(returning: status)
-            }
-        }
-        refreshPermissions()
-    }
-
-    private func stepRow(number: String, title: String, detail: String, done: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: done ? "checkmark.circle.fill" : "\(number).circle")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(done ? Theme.accent : Theme.textMuted)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(Theme.sans(15, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                Text(detail)
-                    .font(Theme.sans(13))
-                    .foregroundStyle(Theme.textMuted)
-            }
-        }
-        .padding(.vertical, 2)
+    private func refreshAll() {
+        monitor.refresh()
+        settings = KeyboardBridge.shared.settings
+        stats = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true)
     }
 }

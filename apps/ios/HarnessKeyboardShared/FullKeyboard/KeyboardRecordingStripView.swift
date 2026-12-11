@@ -2,8 +2,8 @@
 
 import UIKit
 
-/// Active dictation overlay over the top 44 pt strip: pulsing DotMeter, live streaming
-/// settled/volatile words, and crisp Cancel (`✕`) / Done (`✓`) controls.
+/// Active dictation strip showing DotMeter, live streaming words, Cancel (`✕`), and Done (`✓`),
+/// using a calm spinner inside Done's spot while capture is starting or audio is processing.
 @MainActor
 final class KeyboardRecordingStripView: UIView {
     var palette = FullKeyboardPalette(isDark: false) {
@@ -17,6 +17,8 @@ final class KeyboardRecordingStripView: UIView {
     private let previewLabel = UILabel()
     private let cancelButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
+    private let doneSpinner = UIActivityIndicatorView(style: .medium)
+    private var showsSpinner = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -34,6 +36,7 @@ final class KeyboardRecordingStripView: UIView {
         settledLiveText: String,
         volatileLiveText: String,
         level: Double,
+        isStarting: Bool,
         isProcessing: Bool,
         isRecording: Bool
     ) {
@@ -79,8 +82,23 @@ final class KeyboardRecordingStripView: UIView {
             )
         }
 
-        doneButton.isEnabled = !isProcessing
-        doneButton.alpha = isProcessing ? 0.55 : 1.0
+        // Calm starting state: spinner sits in Done's spot until audio arrives, and again while transcribing.
+        let needSpinner = isStarting || isProcessing
+        setSpinnerShown(needSpinner)
+    }
+
+    private func setSpinnerShown(_ show: Bool) {
+        guard show != showsSpinner else { return }
+        showsSpinner = show
+        doneButton.isEnabled = !show
+        let checkConfig = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)
+        if show {
+            doneButton.setImage(nil, for: .normal)
+            doneSpinner.startAnimating()
+        } else {
+            doneSpinner.stopAnimating()
+            doneButton.setImage(UIImage(systemName: "checkmark", withConfiguration: checkConfig), for: .normal)
+        }
     }
 
     private func setupViews() {
@@ -105,6 +123,10 @@ final class KeyboardRecordingStripView: UIView {
         doneButton.accessibilityLabel = "Finish dictation"
         doneButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
         addSubview(doneButton)
+
+        doneSpinner.hidesWhenStopped = true
+        doneSpinner.isUserInteractionEnabled = false
+        addSubview(doneSpinner)
     }
 
     override func layoutSubviews() {
@@ -118,6 +140,7 @@ final class KeyboardRecordingStripView: UIView {
         let cancelFrame = CGRect(x: doneFrame.minX - btnGap - btnSize, y: (h - btnSize) * 0.5, width: btnSize, height: btnSize)
         doneButton.frame = doneFrame
         cancelButton.frame = cancelFrame
+        doneSpinner.center = CGPoint(x: doneFrame.midX, y: doneFrame.midY)
 
         let meterW: CGFloat = 68
         let meterH: CGFloat = 22
@@ -134,6 +157,7 @@ final class KeyboardRecordingStripView: UIView {
         cancelButton.tintColor = palette.textBase
         doneButton.backgroundColor = palette.actionFill
         doneButton.tintColor = .white
+        doneSpinner.color = .white
     }
 
     @objc private func cancelTapped() {
