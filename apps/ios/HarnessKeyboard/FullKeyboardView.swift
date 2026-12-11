@@ -55,6 +55,14 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
     }
 
+    var isSecureTextEntry: Bool = false {
+        didSet {
+            if isSecureTextEntry != oldValue {
+                refreshSuggestions()
+            }
+        }
+    }
+
     /// Real `UIButton` wired directly to `UIInputViewController.handleInputModeList(from:with:)`
     /// so iOS presents the native globe keyboard switcher menu on long press.
     let globeButton: UIButton = {
@@ -76,6 +84,8 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     private let keyTickDriver = CoreHapticsKeyTickDriver()
     private let trackpadHaptics = TrackpadHapticFeedback()
     private let autocorrect = AutocorrectEngine()
+    private let adaptiveTouch = AdaptiveTouchController()
+    private let typingLearning = TypingLearningStore.shared
 
     private let backdropView = KeyboardBackdropView()
     private let stripView = KeyboardStripView()
@@ -88,6 +98,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     private var lastSwipedInsertedText: String?
     private var activeSwipePreview: String?
     private var lastContextPrefix: String = ""
+    private var tokenTaps: [CGPoint?] = []
+    private var erasedWordBeforeRetype: String?
+    private var isErasingCurrentWord = false
+    private var previousCommittedWord: String?
 
     init(
         initialModel: FullKeyboardModel,
@@ -139,9 +153,26 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         trackpadHaptics.tearDown()
     }
 
+    func beginTypingSession() {
+        syncSettings()
+        adaptiveTouch.beginSession()
+        typingLearning.applyResetIfNeeded()
+        tokenTaps.removeAll(keepingCapacity: true)
+        erasedWordBeforeRetype = nil
+        isErasingCurrentWord = false
+        previousCommittedWord = nil
+    }
+
+    func flushLearning() {
+        adaptiveTouch.save()
+        typingLearning.flush()
+    }
+
     func syncSettings() {
         let s = dictation.settings
         autocorrect.isEnabled = s.autoCorrectEnabled
+        adaptiveTouch.applyResetIfNeeded()
+        typingLearning.applyResetIfNeeded()
         let customTargets = DictationTextFormatter.parseReplacements(s.replacements)
             .map(\.to)
             .filter { !$0.isEmpty }
@@ -167,6 +198,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         let before = textProxyProvider().documentContextBeforeInput ?? ""
         if before != lastContextPrefix {
             lastContextPrefix = before
+        }
+        if AutocorrectEngine.currentToken(in: before) == nil && !tokenTaps.isEmpty {
+            tokenTaps.removeAll(keepingCapacity: true)
+            isErasingCurrentWord = false
         }
         autocorrect.clearAppliedCorrectionIfMoved(beforeInput: before)
         refreshSuggestions()
@@ -410,6 +445,37 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     var textTarget: any KeyboardTextEditingTarget { textProxyProvider() }
 
+    private var isLearningFieldEligible: Bool {
+        guard !isSecureTextEntry, autocorrectionType != .no else { return false }
+        switch keyboardType {
+        case .URL, .emailAddress, .webSearch, .asciiCapableNumberPad, .numberPad, .phonePad, .decimalPad:
+            return false
+        default:
+            return true
+        }
+    }
+
+    private func currentPersonalOffsets() -> [Character: CGVector] {
+        guard dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible else { return [:] }
+        return adaptiveTouch.offsets(for: keyPlaneView.layout)
+    }
+
+    func keyPlaneResolveKey(at point: CGPoint) -> DynamicKeyTargeting.Resolution? {
+        adaptiveTouch.sync(layout: keyPlaneView.layout)
+        let offsets = currentPersonalOffsets()
+        let before = textProxyProvider().documentContextBeforeInput
+        return DynamicKeyTargeting.resolveKey(
+            at: point,
+            layout: keyPlaneView.layout,
+            beforeInput: before,
+            dynamicEnabled: dictation.settings.dynamicKeyTargetsEnabled
+                && dictation.settings.autoCorrectEnabled
+                && isLearningFieldEligible,
+            isCapsLock: model.shift == .capsLock,
+            personalOffsets: offsets
+        )
+    }
+
     func keyPlaneDidPressKeyDown(_ kind: KeyboardKeyKind) {
         styleMenuView.dismiss()
         if hasFullAccess && dictation.settings.keyClicksEnabled {
@@ -429,21 +495,38 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         trackpadHaptics.trigger(kind)
     }
 
-    func keyPlaneDidTapCharacter(_ charText: String) {
+    func keyPlaneDidTapCharacter(_ event: KeyboardTapEvent) {
         clearSwipeUndoState()
         dictation.clearUndo()
         activeSwipePreview = nil
         KeyboardStatsStore.shared.recordCharacter()
 
+        let charText = event.text
         let closingPunct: Set<String> = [".", ",", "!", "?", ";", ":", ")", "]"]
         if closingPunct.contains(charText) {
-            if !applyPendingAutocorrectIfNeeded() {
-                if let token = currentTypedWord(), !token.isEmpty {
-                    KeyboardStatsStore.shared.recordTypedWord()
-                }
-            }
-        } else if !charText.trimmingCharacters(in: .whitespaces).isEmpty {
+            commitCurrentWordOnBoundary(triggerChar: charText)
+            onInsertText?(charText)
+            refreshSuggestions()
+            return
+        }
+
+        if !charText.trimmingCharacters(in: .whitespaces).isEmpty {
             autocorrect.clearAppliedCorrectionIfMoved(beforeInput: textProxyProvider().documentContextBeforeInput)
+        }
+
+        let shouldTrackLearning = dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible
+        if charText.count == 1, let ch = charText.first, (ch.isLetter || ch == "'" || ch == "’") {
+            isErasingCurrentWord = false
+            let usable = !event.claimed && !event.slid
+            tokenTaps.append(usable ? event.point : nil)
+            if shouldTrackLearning, model.page == .letters, ch.isASCII, ch.isLetter {
+                adaptiveTouch.recordTap(letter: ch, point: event.point, usable: usable, layout: keyPlaneView.layout)
+            }
+        } else {
+            tokenTaps.removeAll(keepingCapacity: true)
+            erasedWordBeforeRetype = nil
+            isErasingCurrentWord = false
+            adaptiveTouch.forget()
         }
 
         onInsertText?(charText)
@@ -477,11 +560,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func keyPlaneDidTapSpace() {
         clearSwipeUndoState()
         dictation.clearUndo()
-        if !applyPendingAutocorrectIfNeeded() {
-            if let token = currentTypedWord(), !token.isEmpty {
-                KeyboardStatsStore.shared.recordTypedWord()
-            }
-        }
+        commitCurrentWordOnBoundary(triggerChar: " ")
         onSpace?()
         refreshSuggestions()
     }
@@ -489,7 +568,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func keyPlaneDidTapReturn() {
         clearSwipeUndoState()
         dictation.clearUndo()
-        _ = applyPendingAutocorrectIfNeeded()
+        commitCurrentWordOnBoundary(triggerChar: "\n")
         onReturn?()
         refreshSuggestions()
     }
@@ -502,6 +581,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                     textProxyProvider().deleteBackward()
                 }
                 clearSwipeUndoState()
+                tokenTaps.removeAll(keepingCapacity: true)
+                erasedWordBeforeRetype = nil
+                isErasingCurrentWord = false
+                adaptiveTouch.forget()
                 var next = model
                 next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
                 model = next
@@ -512,9 +595,60 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
         clearSwipeUndoState()
         dictation.clearUndo()
+        let beforeDelete = textProxyProvider().documentContextBeforeInput ?? ""
+        if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
+            adaptiveTouch.willDelete(before: beforeDelete)
+            if !fromHoldRepeat, !isErasingCurrentWord, let erasing = AutocorrectEngine.currentToken(in: beforeDelete) {
+                erasedWordBeforeRetype = erasing
+                isErasingCurrentWord = true
+            }
+        }
+        if !tokenTaps.isEmpty {
+            tokenTaps.removeLast()
+        }
         onDeleteBackward?()
         autocorrect.clearAppliedCorrectionIfMoved(beforeInput: textProxyProvider().documentContextBeforeInput)
         refreshSuggestions()
+    }
+
+    private func commitCurrentWordOnBoundary(triggerChar: String?) {
+        let proxy = textProxyProvider()
+        let before = proxy.documentContextBeforeInput ?? ""
+        let token = AutocorrectEngine.currentToken(in: before)
+        let didAutocorrect = applyPendingAutocorrectIfNeeded()
+        if !didAutocorrect, let token, !token.isEmpty {
+            KeyboardStatsStore.shared.recordTypedWord()
+        }
+
+        let shouldTrackLearning = dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible
+        if shouldTrackLearning {
+            let afterBefore = proxy.documentContextBeforeInput ?? before
+            if didAutocorrect, let replacement = autocorrect.appliedCorrection?.corrected {
+                adaptiveTouch.finishWord(token: token, corrected: replacement, before: afterBefore)
+                previousCommittedWord = replacement
+                erasedWordBeforeRetype = nil
+            } else if let token, !token.isEmpty {
+                adaptiveTouch.finishWord(token: token, corrected: nil, before: afterBefore)
+                typingLearning.recordCommittedWord(token, previousWord: previousCommittedWord)
+                if let erased = erasedWordBeforeRetype, erased.caseInsensitiveCompare(token) != .orderedSame {
+                    typingLearning.recordCorrection(kind: .retyped, typed: erased, final: token)
+                }
+                previousCommittedWord = token
+                erasedWordBeforeRetype = nil
+            } else if triggerChar == "\n" || triggerChar == "." || triggerChar == "!" || triggerChar == "?" {
+                previousCommittedWord = nil
+                erasedWordBeforeRetype = nil
+                adaptiveTouch.forget()
+            }
+        } else {
+            erasedWordBeforeRetype = nil
+        }
+
+        if triggerChar == "." || triggerChar == "!" || triggerChar == "?" || triggerChar == "\n" {
+            previousCommittedWord = nil
+        }
+        tokenTaps.removeAll(keepingCapacity: true)
+        isErasingCurrentWord = false
     }
 
     func keyPlaneDidDeleteWordSwipeChanged() {
@@ -577,7 +711,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 for: token,
                 in: before,
                 autocorrectionType: autocorrectionType,
-                keyboardType: keyboardType
+                keyboardType: keyboardType,
+                tokenTaps: tokenTaps,
+                layout: keyPlaneView.layout,
+                personalOffsets: currentPersonalOffsets()
               ) else {
             return false
         }
@@ -622,7 +759,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 beforeInput: before,
                 autocorrectionType: autocorrectionType,
                 keyboardType: keyboardType,
-                capitalizesNext: isUpperStart
+                capitalizesNext: isUpperStart,
+                tokenTaps: tokenTaps,
+                layout: keyPlaneView.layout,
+                personalOffsets: currentPersonalOffsets()
             )
         }
 
@@ -649,6 +789,13 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 proxy.deleteBackward()
             }
             proxy.insertText(reverted.original)
+            if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
+                adaptiveTouch.recordUndone()
+                typingLearning.recordCorrection(kind: .undone, typed: reverted.corrected, final: reverted.original)
+            }
+            tokenTaps.removeAll(keepingCapacity: true)
+            erasedWordBeforeRetype = nil
+            previousCommittedWord = reverted.original
             KeyboardStatsStore.shared.recordAutocorrectionReverted()
             refreshSuggestions()
             return
@@ -669,10 +816,19 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
 
         if suggestion.kind == .keepLiteral {
+            let before = proxy.documentContextBeforeInput
             autocorrect.suppressAndKeep(suggestion.replacement)
             if let token = currentTypedWord(), !token.isEmpty {
                 KeyboardStatsStore.shared.recordTypedWord()
+                if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
+                    adaptiveTouch.recordKept(token: token, before: before)
+                    typingLearning.recordCorrection(kind: .keptTyped, typed: token, final: token)
+                    typingLearning.recordCommittedWord(token, previousWord: previousCommittedWord)
+                }
+                previousCommittedWord = token
             }
+            tokenTaps.removeAll(keepingCapacity: true)
+            erasedWordBeforeRetype = nil
             proxy.insertText(" ")
             clearSwipeUndoState()
             var next = model
@@ -685,6 +841,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
         if suggestion.kind == .nextWord || suggestion.kind == .secondary,
            currentTypedWord() == nil {
+            if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
+                typingLearning.recordCommittedWord(suggestion.replacement, previousWord: previousCommittedWord)
+                previousCommittedWord = suggestion.replacement
+            }
             proxy.insertText(suggestion.replacement + " ")
             KeyboardStatsStore.shared.recordTypedWord()
             clearSwipeUndoState()
@@ -697,6 +857,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
 
         if let token = currentTypedWord(), !token.isEmpty {
+            let before = proxy.documentContextBeforeInput ?? ""
             for _ in 0..<token.count {
                 proxy.deleteBackward()
             }
@@ -705,6 +866,28 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             if suggestion.willAutoReplace {
                 KeyboardStatsStore.shared.recordAutocorrectionApplied()
             }
+            if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
+                let overCorrection = autocorrect.autoReplacement(
+                    for: token,
+                    in: before,
+                    autocorrectionType: autocorrectionType,
+                    keyboardType: keyboardType,
+                    tokenTaps: tokenTaps,
+                    layout: keyPlaneView.layout,
+                    personalOffsets: currentPersonalOffsets()
+                ) != nil && suggestion.kind == .secondary
+                adaptiveTouch.recordPicked(
+                    token: token,
+                    replacement: suggestion.replacement,
+                    overCorrection: overCorrection,
+                    before: before
+                )
+                typingLearning.recordCorrection(kind: .picked, typed: token, final: suggestion.replacement)
+                typingLearning.recordCommittedWord(suggestion.replacement, previousWord: previousCommittedWord)
+                previousCommittedWord = suggestion.replacement
+            }
+            tokenTaps.removeAll(keepingCapacity: true)
+            erasedWordBeforeRetype = nil
             clearSwipeUndoState()
             var next = model
             next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)

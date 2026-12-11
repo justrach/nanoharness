@@ -124,6 +124,7 @@ final class KeyboardViewController: UIInputViewController {
         dictation.refreshFromBridge(hasFullAccess: hasFullAccess)
         refreshHostEnvironment()
         syncShift()
+        fullKeyboardView?.beginTypingSession()
         fullKeyboardView?.prepareHaptics()
         fullKeyboardView?.refreshDictationUI()
         startPresenceHeartbeat()
@@ -134,6 +135,7 @@ final class KeyboardViewController: UIInputViewController {
         stopPresenceHeartbeat()
         KeyboardBridge.shared.recordKeyboardHidden()
         KeyboardStatsStore.shared.flush()
+        fullKeyboardView?.flushLearning()
         fullKeyboardView?.tearDownHaptics()
         dictation.detachCapture()
     }
@@ -174,6 +176,7 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboardView.returnKeyType = textDocumentProxy.returnKeyType ?? .default
         fullKeyboardView.keyboardType = textDocumentProxy.keyboardType ?? .default
         fullKeyboardView.autocorrectionType = textDocumentProxy.autocorrectionType ?? .default
+        fullKeyboardView.isSecureTextEntry = textDocumentProxy.isSecureTextEntry ?? false
     }
 
     private func loadSupplementaryLexicon() {
