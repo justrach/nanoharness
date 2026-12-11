@@ -77,6 +77,8 @@ pub const Global = struct {
     translation_in_flight: bool = false,
     status_notice_buf: [160]u8 = undefined,
     status_notice_len: usize = 0,
+    stats_notice_buf: [160]u8 = undefined,
+    stats_notice_len: usize = 0,
 
     history: ?history_mod.History = null,
 
@@ -174,6 +176,79 @@ pub fn replacementsText(a: *const App) []const u8 {
 
 pub fn setReplacementsText(a: *App, text: []const u8) void {
     a.settings.setText("globalDictationReplacements", text);
+}
+
+pub fn statsBackupDir(a: *const App) []const u8 {
+    return a.settings.text("globalDictationStatsBackupDir") orelse "";
+}
+
+pub fn setStatsBackupDir(a: *App, dir: []const u8) void {
+    if (dir.len == 0) {
+        a.settings.clearText("globalDictationStatsBackupDir");
+    } else {
+        a.settings.setText("globalDictationStatsBackupDir", dir);
+    }
+}
+
+pub fn clearStatsBackupDir(a: *App) void {
+    a.settings.clearText("globalDictationStatsBackupDir");
+    setStatsNotice(a, "Backup folder unlinked.");
+    a.redraw();
+}
+
+pub fn statsNotice(a: *const App) []const u8 {
+    const g = &a.dictation.global;
+    return g.stats_notice_buf[0..g.stats_notice_len];
+}
+
+fn setStatsNotice(a: *App, text: []const u8) void {
+    const g = &a.dictation.global;
+    const n = @min(text.len, g.stats_notice_buf.len);
+    @memcpy(g.stats_notice_buf[0..n], text[0..n]);
+    g.stats_notice_len = n;
+}
+
+pub fn saveStatsBackupNow(a: *App) void {
+    const dir = statsBackupDir(a);
+    if (dir.len == 0) return;
+    const h = ensureHistory(a) orelse return;
+    const now_s: i64 = @divFloor(a.nowMs(), 1000);
+    h.writeBackupFiles(dir, now_s) catch {
+        setStatsNotice(a, "Could not write stats backup files.");
+        a.redraw();
+        return;
+    };
+    const base = std.fs.path.basename(dir);
+    var msg_buf: [160]u8 = undefined;
+    const msg = std.fmt.bufPrint(&msg_buf, "Saved JSON & CSV to {s}.", .{if (base.len > 0) base else dir}) catch "Saved stats backup.";
+    setStatsNotice(a, msg);
+    a.redraw();
+}
+
+pub fn chooseStatsBackupFolder(a: *App) void {
+    if (comptime !has_mac or builtin.is_test) return;
+    const paths = (nanoui.dialog.open(a.gpa, .{
+        .title = "Choose folder for CodeGraff dictation stats backups",
+        .button = "Choose",
+        .files = false,
+        .directories = true,
+    }) catch return) orelse return;
+    defer nanoui.dialog.freePaths(a.gpa, paths);
+    if (paths.len == 0 or paths[0].len == 0) return;
+    setStatsBackupDir(a, paths[0]);
+    saveStatsBackupNow(a);
+}
+
+pub fn copyStatsMarkdown(a: *App) void {
+    const h = ensureHistory(a) orelse return;
+    const now_s: i64 = @divFloor(a.nowMs(), 1000);
+    const md = h.exportMarkdownSummaryAlloc(a.gpa, now_s) catch return;
+    defer a.gpa.free(md);
+    if (comptime !builtin.is_test) {
+        if (!a.offscreen) nanoui.clipboard.writeText(md);
+    }
+    setStatsNotice(a, "Copied Markdown summary to clipboard.");
+    a.redraw();
 }
 
 pub fn accessibilityGranted(a: *const App) bool {
@@ -618,6 +693,7 @@ fn finalizeDelivery(a: *App, tidy_raw: []const u8, delivered_src: []const u8, wa
             .ms = ms,
             .model = g.take_model_buf[0..g.take_model_len],
         }, @divFloor(a.nowMs(), 1000), retention(a).seconds());
+        if (statsBackupDir(a).len > 0) saveStatsBackupNow(a);
     }
     a.redraw();
 

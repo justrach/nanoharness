@@ -57,7 +57,8 @@ test "setup starts on Graff, picked and recommended, with the extras as this dev
     try testing.expect(h.t.hasText("Not installed on this computer"));
     try testing.expect(h.t.hasText("curl -fsSL https://chatgpt.com/codex/install.sh | sh"));
     try testing.expect(h.t.hasText("Copy"));
-    try testing.expect(h.t.hasText("1 of 4"));
+    var step_buf: [24]u8 = undefined;
+    try testing.expect(h.t.hasText(try std.fmt.bufPrint(&step_buf, "1 of {d}", .{setup.questions})));
 }
 
 test "first-run setup with neither Claude Code nor ChatGPT CLI installed offers one-click install, copyable commands, and enables after install" {
@@ -158,6 +159,7 @@ test "Return walks the questions; Escape goes back; the answers land" {
     try h.t.clickText("No, I'll check in");
     h.t.settle(1);
     h.press(.{ .key = S.enter });
+    if (setup.questions > 4) h.press(.{ .key = S.enter });
     try testing.expect(h.t.hasText("Your first agent is ready"));
     try testing.expect(h.t.hasText("Read only"));
     try h.t.clickText("Tour this project");
@@ -256,7 +258,7 @@ test "Ready shortcut hints show the three platform defaults underneath both star
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
-    setup.open(&h.a, 3);
+    setup.open(&h.a, setup.questions - 1);
     h.t.settle(1);
     for (ready_shortcut_names) |name| try testing.expect(!h.t.hasText(name));
 
@@ -269,7 +271,7 @@ test "Ready shortcut hints follow both live remaps and keep the fixed command pa
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
-    setup.open(&h.a, 4);
+    setup.open(&h.a, setup.questions);
     h.t.settle(1);
 
     try setReadyBinding(&h.a, "newSession", "mod-shift-y");
@@ -291,7 +293,7 @@ test "Ready shortcut hints show the New chat fallback and remove stale keys when
     try h.init();
     defer h.deinit();
     try setReadyBinding(&h.a, "splitTerminal", "ctrl-alt-right");
-    setup.open(&h.a, 4);
+    setup.open(&h.a, setup.questions);
     h.t.settle(1);
 
     try setReadyBinding(&h.a, "newSession", "");
@@ -313,7 +315,7 @@ test "Ready shortcut hints include the minus key in a remap that opens a new cha
     const minus: S = .{ .key = '-', .cmd = mac, .ctrl = !mac, .alt = true };
     var buf: [64]u8 = undefined;
     try setReadyBinding(&h.a, "newSession", shortcuts.fromShortcut(&buf, minus) orelse return error.UnrecordableReadyShortcut);
-    setup.open(&h.a, 4);
+    setup.open(&h.a, setup.questions);
     h.t.settle(1);
     const badge = if (mac) "⌥⌘-" else "Ctrl+Alt+-";
     const drew_minus_badge = h.t.hasText(badge);
@@ -335,7 +337,7 @@ test "Ready shortcut hints omit a Split chat right chord that dispatches to New 
     defer h.deinit();
     try setReadyBinding(&h.a, "newSession", "");
     try setReadyBinding(&h.a, "splitTerminal", "mod-n");
-    setup.open(&h.a, 4);
+    setup.open(&h.a, setup.questions);
     h.t.settle(1);
     h.press(.{ .key = S.enter });
     const tabs_before = h.a.tabs.items.items.len;
@@ -345,7 +347,7 @@ test "Ready shortcut hints omit a Split chat right chord that dispatches to New 
     try testing.expectEqual(tabs_before + 1, h.a.tabs.items.items.len);
     try testing.expectEqual(panes_before, strip.chatCount(&h.a));
 
-    setup.open(&h.a, 4);
+    setup.open(&h.a, setup.questions);
     h.t.settle(1);
     try expectReadyShortcuts(&h.t, new_chat_fallback, null);
 }
@@ -356,7 +358,7 @@ test "Ready shortcut hints stay readable in a narrow window and fullscreen" {
     defer h.deinit();
     try setReadyBinding(&h.a, "newSession", "ctrl-alt-shift-right");
     const long_badge = if (mac) "⌃⌥⇧Right" else "Ctrl+Alt+Shift+Right";
-    setup.open(&h.a, 4);
+    setup.open(&h.a, setup.questions);
     h.t.resize(760, 480);
     h.t.settle(1);
     h.t.scroll(380, 240, -1_000);
@@ -547,7 +549,7 @@ test "onboarding guards Next during active CLI install and supports arrow keys o
     h.press(.{ .key = S.left });
     try testing.expect(h.a.view.setup.?.notify);
 
-    h.a.view.setup.?.step = 4;
+    h.a.view.setup.?.step = setup.questions;
     h.t.settle(1);
     h.press(.{ .key = S.right });
     try testing.expectEqual(@as(?usize, 0), h.a.view.setup.?.starter);
@@ -622,4 +624,42 @@ test "onboarding disables frosted canvas background, forces opaque panes, and bl
     probe_t.click(900, 60);
     probe_t.settle(1);
     try testing.expectEqual(@as(usize, 0), probe.under_clicks);
+}
+
+test "onboarding voice step previews dictation styles and persists settings" {
+    if (!@import("dictation_local.zig").supported) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+
+    setup.open(&h.a, 4);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Voice dictation on your Mac"));
+    try testing.expect(h.t.hasText("CodeGraff Voice"));
+    try testing.expect(h.t.hasText("Ship the fix tonight."));
+
+    try h.t.clickText("Clean");
+    h.t.settle(1);
+    try testing.expectEqual(@as(u8, 1), h.a.view.setup.?.voice_style);
+    try testing.expect(h.t.hasText("Ship the fix tonight"));
+    try testing.expect(h.t.hasText("4 words \u{00B7} No period"));
+
+    try h.t.clickText("Lowercase");
+    h.t.settle(1);
+    try testing.expectEqual(@as(u8, 2), h.a.view.setup.?.voice_style);
+    try testing.expect(h.t.hasText("ship the fix tonight"));
+
+    try h.t.clickText("Use Option anywhere on your Mac");
+    h.t.settle(1);
+    try testing.expect(h.a.view.setup.?.voice_enabled);
+
+    h.press(.{ .key = S.enter });
+    try testing.expect(h.t.hasText("Your first agent is ready"));
+    try testing.expect(h.t.hasText("Option dictation on"));
+
+    h.press(.{ .key = S.enter });
+    try testing.expect(h.a.view.setup == null);
+    try testing.expect(h.a.settings.get(.global_dictation_enabled));
+    try testing.expect(h.a.settings.get(.global_dictation_lowercase));
+    try testing.expect(!h.a.settings.get(.global_dictation_no_final_period));
 }

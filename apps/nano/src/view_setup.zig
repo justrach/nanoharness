@@ -21,9 +21,14 @@ const rpc = @import("rpc.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
 const agent = @import("app_agent.zig");
+const groups = @import("control_group.zig");
+const local = @import("dictation_local.zig");
+const dictate = @import("app_dictation.zig");
+const global = @import("app_dictation_global.zig");
+const system_mac = if (local.supported) @import("dictation_system_mac.zig") else struct {};
 const App = @import("app.zig").App;
 
-pub const questions: usize = 4;
+pub const questions: usize = if (local.supported) 5 else 4;
 
 /// Off until GPUI's desktop onboarding (`feat/desktop-onboarding`) is on
 /// main: Nano matches main's GPUI, which neither runs first-run setup at
@@ -143,6 +148,9 @@ pub const Setup = struct {
     autonomy: Autonomy = .workspace,
     autonomy_call: ?u64 = null,
     notify: bool = true,
+    voice_enabled: bool = false,
+    voice_style: u8 = 0,
+    voice_seeded: bool = false,
     starter: ?usize = null,
     /// A write or CLI install that failed (static text).
     err: ?[]const u8 = null,
@@ -217,6 +225,16 @@ fn onAutonomy(a: *App, id: u64, r: rpc.Reply) void {
 
 /// The extras as this device has them, once the catalog is in.
 fn seed(a: *App, s: *Setup) void {
+    if (comptime local.supported) if (!s.voice_seeded) {
+        s.voice_seeded = true;
+        s.voice_enabled = a.settings.get(.global_dictation_enabled);
+        s.voice_style = if (a.settings.get(.global_dictation_lowercase))
+            2
+        else if (a.settings.get(.global_dictation_no_final_period))
+            1
+        else
+            0;
+    };
     if (s.extras_seen or a.harnesses.items.len == 0) return;
     s.extras_seen = true;
     for (extra_list, 0..) |ex, i| if (harness(a, ex.id)) |h| {
@@ -480,7 +498,17 @@ fn nudge(a: *App, by: i32) void {
             s.autonomy = @fromBackingInt(@intCast(@as(u2, @intCast(std.math.clamp(at + by, 0, 2)))));
         },
         3 => s.notify = by < 0,
-        4 => {
+        4 => if (comptime local.supported) {
+            const cur: i32 = @intCast(s.voice_style);
+            s.voice_style = @intCast(std.math.clamp(cur + by, 0, 2));
+        } else {
+            if (by > 0) {
+                s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else 0;
+            } else {
+                s.starter = if (s.starter) |idx| (if (idx > 0) idx - 1 else null) else starters.len - 1;
+            }
+        },
+        5 => if (comptime local.supported) {
             if (by > 0) {
                 s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else 0;
             } else {
@@ -515,6 +543,20 @@ pub fn finish(a: *App, skipped: bool) void {
             a.new_reasoning = a.gpa.dupe(u8, l) catch null;
         }
         if (a.settings.get(.notifications_enabled) != s.notify) a.settings.set(.notifications_enabled, s.notify);
+        if (comptime local.supported) {
+            if (a.settings.get(.global_dictation_enabled) != s.voice_enabled) {
+                a.settings.set(.global_dictation_enabled, s.voice_enabled);
+            }
+            const want_no_period = s.voice_style == 1;
+            const want_lower = s.voice_style == 2;
+            if (a.settings.get(.global_dictation_no_final_period) != want_no_period) {
+                a.settings.set(.global_dictation_no_final_period, want_no_period);
+            }
+            if (a.settings.get(.global_dictation_lowercase) != want_lower) {
+                a.settings.set(.global_dictation_lowercase, want_lower);
+            }
+            global.reconcile(a);
+        }
         if (s.starter) |i| a.composer.set(starters[i]);
     }
     a.view.setup = null;
@@ -597,6 +639,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             1 => effortPane(c, a, k, s, m.right_w),
             2 => autonomyPane(c, k, s, m.right_w),
             3 => notifyPane(c, k, s, m.right_w),
+            4 => if (comptime local.supported) voicePane(c, a, k, s, m.right_w) else readyPane(c, a, k, s, m.right_w),
             else => readyPane(c, a, k, s, m.right_w),
         }
     } else {
@@ -621,6 +664,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             1 => effortPane(c, a, k, s, m.right_w),
             2 => autonomyPane(c, k, s, m.right_w),
             3 => notifyPane(c, k, s, m.right_w),
+            4 => if (comptime local.supported) voicePane(c, a, k, s, m.right_w) else readyPane(c, a, k, s, m.right_w),
             else => readyPane(c, a, k, s, m.right_w),
         }
     }
@@ -635,7 +679,13 @@ fn copy(a: *const App, s: *const Setup) [2][]const u8 {
         1 => .{ "How hard should it think?", "Your default for new Graff sessions. Change it per message from the composer." },
         2 => .{ "How much can it do without asking?", "Applies to every agent on this computer. Change it any time in Settings > Agents." },
         3 => .{ "Ping you when it needs you?", "A desktop banner when a session waits on you or finishes while CodeGraff is in the background." },
-        else => .{ "Your first agent is ready", "Graff is live on this computer." },
+        else => if (comptime local.supported)
+            if (s.step == 4)
+                .{ "Voice dictation on your Mac", "Dictate or translate anywhere with Option, using Cohere Transcribe on device." }
+            else
+                .{ "Your first agent is ready", "Graff is live on this computer." }
+        else
+            .{ "Your first agent is ready", "Graff is live on this computer." },
     };
 }
 
@@ -1002,6 +1052,163 @@ fn notifyPane(c: *ui.Context, k: theme.Colors, s: *Setup, right_w: f32) void {
     ui.text(c, "Sounds and the background-only rule live in Settings > Notifications.", set.st(c, 12, .{ .wrap = true, .color = k.faint }));
 }
 
+fn readinessAction(c: *ui.Context, k: theme.Colors, key_id: []const u8, label: []const u8) bool {
+    ui.key(c, key_id);
+    const btn = ui.div(c).row().px(10).py(5).rounded(7).border(k.border).borderW(1).bg(k.shell).hover(k.ink(0.06));
+    defer btn.end();
+    ui.text(c, label, set.st(c, 11.5, .{ .weight = .medium, .color = k.text }));
+    return btn.clicked();
+}
+
+fn voicePane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) void {
+    if (comptime !local.supported) return;
+    const col = ui.div(c).column().w(right_w).gap(12);
+    defer col.end();
+
+    const style_effects = [_][]const u8{ "Punctuated", "No period", "Lowercase" };
+    const sample_phrases = [_][]const u8{
+        "Ship the fix tonight.",
+        "Ship the fix tonight",
+        "ship the fix tonight",
+    };
+    const style_idx: usize = @min(s.voice_style, 2);
+
+    // Interactive CodeGraff Voice preview card.
+    {
+        const preview = ui.div(c).column().wFull().rounded(12).border(k.border).borderW(1).bg(k.card).clip();
+        defer preview.end();
+        {
+            const top = ui.div(c).column().wFull().px(14).py(12).gap(6);
+            defer top.end();
+            {
+                const hdr = ui.div(c).row().wFull().gap(6).itemsCenter();
+                defer hdr.end();
+                kit.dot(c, 6, if (s.voice_enabled) k.success else k.ink(0.25));
+                ui.text(c, "CodeGraff Voice", set.st(c, 11.5, .{ .weight = .medium, .color = k.muted }));
+                ui.spacer(c);
+                ui.text(c, c.print("4 words \u{00B7} {s}", .{style_effects[style_idx]}), set.st(c, 11.5, .{ .tabular = true, .color = k.muted }));
+            }
+            {
+                const line = ui.div(c).row().wFull().gap(2).itemsCenter();
+                defer line.end();
+                ui.text(c, sample_phrases[style_idx], set.st(c, 15, .{ .weight = .medium, .color = k.text }));
+                const caret_c = if (k.caret.a > 0) k.caret else k.accent;
+                ui.div(c).w(1.5).h(16).rounded(0.75).bg(caret_c).end();
+            }
+        }
+        _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+        {
+            const bar = ui.div(c).row().wFull().px(10).py(8).bg(k.shell).itemsCenter();
+            defer bar.end();
+            const opts = [_]groups.Option{
+                .{ .label = "Polished" },
+                .{ .label = "Clean" },
+                .{ .label = "Lowercase" },
+            };
+            ui.key(c, "setup-voice-style");
+            if (groups.pickFit(c, k, "Dictation style", &opts, style_idx, true, .radio_button, .settings, @max(180, right_w - 20))) |ix| {
+                s.voice_style = @intCast(ix);
+                a.redraw();
+            }
+        }
+    }
+
+    // Enable system-wide Option dictation toggle card.
+    {
+        ui.key(c, "setup-voice-enable");
+        const vc = card(c, k, s.voice_enabled);
+        defer vc.end();
+        icons.icon(c, .microphone, 20, k.text, 0);
+        {
+            const t = ui.div(c).column().grow().w(0).gap(2);
+            defer t.end();
+            ui.text(c, "Use Option anywhere on your Mac", set.st(c, 14.5, .{ .weight = .semibold, .color = k.text }));
+            ui.text(c, "Hold or double-tap Option to dictate into CodeGraff or any app.", set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+        }
+        checkCircle(c, k, s.voice_enabled);
+        if (vc.clicked()) {
+            s.voice_enabled = !s.voice_enabled;
+            a.redraw();
+        }
+    }
+
+    // Quiet single-card readiness list for speech model, microphone, and Accessibility.
+    {
+        const list = ui.div(c).column().wFull().rounded(12).border(k.border).borderW(1).bg(k.card);
+        defer list.end();
+
+        // Row 1: On-device speech model.
+        {
+            const r = ui.div(c).row().wFull().px(14).py(10).gap(10).itemsCenter();
+            defer r.end();
+            const l = &a.dictation.local;
+            const model_ready = l.installed;
+            status(c, k, model_ready, if (model_ready)
+                "On-device speech model ready"
+            else switch (l.phase) {
+                .downloading, .checking, .installing => "Preparing speech model…",
+                else => "On-device speech model not downloaded",
+            });
+            ui.spacer(c);
+            if (!model_ready) {
+                switch (l.phase) {
+                    .downloading, .checking, .installing => kit.miniSpinner(c, k.muted),
+                    else => if (readinessAction(c, k, "setup-voice-download", "Download")) {
+                        dictate.resumeDownload(a);
+                    },
+                }
+            }
+        }
+
+        _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+
+        // Row 2: Microphone permission.
+        {
+            const r = ui.div(c).row().wFull().px(14).py(10).gap(10).itemsCenter();
+            defer r.end();
+            if (a.dictation.local.micOf()) |mic| {
+                const st = mic.status(mic.ctx);
+                status(c, k, st == .granted, switch (st) {
+                    .granted => "Microphone access granted",
+                    .denied => "Microphone access off in System Settings",
+                    .unknown => "Microphone access needed for voice capture",
+                });
+                ui.spacer(c);
+                switch (st) {
+                    .granted => {},
+                    .denied => if (readinessAction(c, k, "setup-voice-mic-settings", "Open Settings")) {
+                        system_mac.openMicrophoneSettings();
+                    },
+                    .unknown => if (readinessAction(c, k, "setup-voice-mic-continue", "Continue")) {
+                        global.askMicrophonePermission(a);
+                    },
+                }
+            } else {
+                status(c, k, false, "Microphone access needed for voice capture");
+            }
+        }
+
+        _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+
+        // Row 3: Accessibility permission.
+        {
+            const r = ui.div(c).row().wFull().px(14).py(10).gap(10).itemsCenter();
+            defer r.end();
+            const has_ax = global.accessibilityGranted(a);
+            status(c, k, has_ax, if (has_ax)
+                "Accessibility enabled for Option key & paste"
+            else
+                "Accessibility lets Option work alone and auto-paste");
+            ui.spacer(c);
+            if (!has_ax) {
+                if (readinessAction(c, k, "setup-voice-ax", "Open Settings")) {
+                    system_mac.askAccessibility();
+                }
+            }
+        }
+    }
+}
+
 fn summary(c: *ui.Context, k: theme.Colors, key: []const u8, value: []const u8, right_w: f32) void {
     const r = ui.div(c).column().grow().w(0).gap(2);
     defer r.end();
@@ -1027,7 +1234,12 @@ fn readyPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
         const rows = [_][4][]const u8{
             .{ "Agents", names.items, "Model", model },
             .{ "Thinking", thinking, "Access", s.autonomy.label() },
-            .{ "Notifications", if (s.notify) "Desktop banners on" else "Off", "", "" },
+            .{
+                "Notifications",
+                if (s.notify) "Desktop banners on" else "Off",
+                if (comptime local.supported) "Voice" else "",
+                if (comptime local.supported) (if (s.voice_enabled) "Option dictation on" else "Off") else "",
+            },
         };
         for (rows) |row| {
             const r = ui.div(c).row().wFull().gap(16);
