@@ -562,17 +562,75 @@ fn renderHistoryTab(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const p = &a.view.agents;
     set.space(c, 12);
 
+    const h = global.ensureHistory(a);
+    const now_s: i64 = @divFloor(a.nowMs(), 1000);
+    const st: history_mod.Stats = if (h) |hist| hist.computeStats(now_s) else .{};
+    const backup_dir = global.statsBackupDir(a);
+    {
+        const box = ui.div(c).column().w(w).p(12).gap(10).rounded(12).border(k.border).borderW(1).bg(k.ink(0.02));
+        defer box.end();
+        {
+            const top = ui.div(c).row().wFull().gap(8).itemsCenter();
+            defer top.end();
+            ui.text(c, "Voice Stats & Backup", set.st(c, 13, .{ .weight = .medium, .color = k.text }));
+            ui.spacer(c);
+            if (backup_dir.len > 0) {
+                const base = std.fs.path.basename(backup_dir);
+                const chip = ui.div(c).row().px(8).py(2).roundedFull().border(k.border).borderW(1);
+                defer chip.end();
+                ui.text(c, c.print("Folder: {s}", .{if (base.len > 0) base else backup_dir}), set.st(c, 10.5, .{ .color = k.muted }));
+            }
+        }
+        {
+            const row = ui.div(c).row().wFull().gap(10);
+            defer row.end();
+            statTile(c, k, "Words", c.print("{d}", .{st.total_words}));
+            statTile(c, k, "Dictations", c.print("{d}", .{st.total_sessions}));
+            statTile(c, k, "Time saved", c.print("{d:.1}m", .{st.estimated_minutes_saved}));
+            statTile(c, k, "Streak", c.print("{d}d", .{st.current_streak_days}));
+        }
+        {
+            const actions = ui.div(c).row().wFull().gap(8).itemsCenter();
+            defer actions.end();
+            ui.key(c, "global-stats-choose-folder");
+            if (cards.cardAction(c, k, if (backup_dir.len == 0) "Choose Backup Folder…" else "Change Folder…", "Save JSON and CSV stats snapshots to any folder")) {
+                global.chooseStatsBackupFolder(a);
+            }
+            if (backup_dir.len > 0) {
+                ui.key(c, "global-stats-save-now");
+                if (cards.cardAction(c, k, "Save Backup Now", "Write updated JSON and CSV stats")) {
+                    global.saveStatsBackupNow(a);
+                }
+                ui.key(c, "global-stats-unlink");
+                if (cards.cardAction(c, k, "Unlink", "Stop syncing stats to this folder")) {
+                    global.clearStatsBackupDir(a);
+                }
+            }
+            ui.spacer(c);
+            ui.key(c, "global-stats-copy-md");
+            if (cards.cardAction(c, k, "Copy Summary", "Copy Markdown stats summary to clipboard")) {
+                global.copyStatsMarkdown(a);
+            }
+        }
+        const notice = global.statsNotice(a);
+        if (notice.len > 0) {
+            ui.text(c, notice, set.st(c, 11.5, .{ .wrap = true, .color = k.muted }));
+        }
+    }
+
+    set.space(c, 14);
     {
         const hdr = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer hdr.end();
         ui.text(c, "Recent Dictations", set.st(c, 13, .{ .weight = .medium, .color = k.text }));
         ui.spacer(c);
-        const h = global.ensureHistory(a);
-        if (h != null and h.?.entries.items.len > 0) {
-            ui.key(c, "global-history-clear");
-            if (cards.cardAction(c, k, "Clear all", "Delete all dictation history entries")) {
-                h.?.clear();
-                a.redraw();
+        if (h) |hist| {
+            if (hist.entries.items.len > 0) {
+                ui.key(c, "global-history-clear");
+                if (cards.cardAction(c, k, "Clear all", "Delete all dictation history entries")) {
+                    hist.clear();
+                    a.redraw();
+                }
             }
         }
     }
@@ -613,21 +671,21 @@ fn renderHistoryTab(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         });
     }
 
-    const h = global.ensureHistory(a) orelse return;
+    const hist = h orelse return;
     var matches: std.ArrayList(u32) = .empty;
     defer matches.deinit(a.gpa);
-    h.search(a.gpa, p.dictation_history_search.text(), &matches) catch {};
+    hist.search(a.gpa, p.dictation_history_search.text(), &matches) catch {};
 
     if (matches.items.len == 0) {
         set.space(c, 8);
-        ui.text(c, if (h.entries.items.len == 0) "No system dictations yet." else "No matching entries.", set.st(c, 12, .{ .color = k.muted }));
+        ui.text(c, if (hist.entries.items.len == 0) "No system dictations yet." else "No matching entries.", set.st(c, 12, .{ .color = k.muted }));
         return;
     }
 
     const show_count = @min(matches.items.len, 8);
     set.space(c, 8);
     for (matches.items[0..show_count]) |ix| {
-        const entry = h.entries.items[ix];
+        const entry = hist.entries.items[ix];
         ui.key(c, c.print("hist-row-{d}", .{entry.id}));
         const row = ui.div(c).row().wFull().py(6).gap(8).itemsCenter();
         defer row.end();
@@ -645,11 +703,18 @@ fn renderHistoryTab(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         }
         ui.key(c, c.print("hist-del-{d}", .{entry.id}));
         if (cards.cardAction(c, k, "Delete", "Remove entry")) {
-            h.remove(entry.id);
+            hist.remove(entry.id);
             a.redraw();
             break;
         }
     }
+}
+
+fn statTile(c: *ui.Context, k: theme.Colors, label: []const u8, value: []const u8) void {
+    const col = ui.div(c).column().grow().w(0).gap(2);
+    defer col.end();
+    ui.text(c, value, set.st(c, 17, .{ .weight = .semibold, .tabular = true, .color = k.text }));
+    ui.text(c, label, set.st(c, 11, .{ .color = k.muted }));
 }
 
 fn toggleRow(

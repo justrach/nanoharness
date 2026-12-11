@@ -124,6 +124,11 @@ test "global dictation: Settings › Agents renders System-Wide Dictation, Speak
 
     a.view.agents.dictation_tab = .history;
     t.settle(1);
+    try testing.expect(t.hasText("Voice Stats & Backup"));
+    try testing.expect(t.hasText("Words"));
+    try testing.expect(t.hasText("Dictations"));
+    try testing.expect(t.hasText("Choose Backup Folder…"));
+    try testing.expect(t.hasText("Copy Summary"));
     try testing.expect(t.hasText("Recent Dictations"));
     try testing.expect(t.hasText("Translated phrase here"));
 }

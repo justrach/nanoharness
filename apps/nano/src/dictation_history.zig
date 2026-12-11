@@ -5,6 +5,50 @@
 //! Ported from nanowhisper's `history.zig` (MIT, Copyright (c) 2026 justrach).
 const std = @import("std");
 
+pub const Stats = struct {
+    total_sessions: u64 = 0,
+    total_words: u64 = 0,
+    total_seconds: f64 = 0,
+    translated_count: u64 = 0,
+    estimated_minutes_saved: f64 = 0,
+    active_days: u64 = 0,
+    current_streak_days: u64 = 0,
+};
+
+fn countWords(text: []const u8) u64 {
+    var words: u64 = 0;
+    var in_word = false;
+    for (text) |c| {
+        const ws = c == ' ' or c == '\t' or c == '\n' or c == '\r';
+        if (ws) {
+            in_word = false;
+        } else if (!in_word) {
+            in_word = true;
+            words += 1;
+        }
+    }
+    return words;
+}
+
+fn containsDay(sorted_days: []const i64, day: i64) bool {
+    var lo: usize = 0;
+    var hi: usize = sorted_days.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (sorted_days[mid] == day) return true;
+        if (sorted_days[mid] < day) lo = mid + 1 else hi = mid;
+    }
+    return false;
+}
+
+fn writeCsvField(w: anytype, s: []const u8) !void {
+    try w.writeByte('"');
+    for (s) |c| {
+        if (c == '"') try w.writeAll("\"\"") else try w.writeByte(c);
+    }
+    try w.writeByte('"');
+}
+
 pub const Entry = struct {
     id: u64 = 0,
     /// Seconds since 1970.
@@ -133,6 +177,129 @@ pub const History = struct {
         }
     }
 
+    pub fn computeStats(h: *const History, now: i64) Stats {
+        var st: Stats = .{};
+        var days: std.ArrayList(i64) = .empty;
+        defer days.deinit(h.gpa);
+
+        for (h.entries.items) |e| {
+            st.total_sessions += 1;
+            st.total_words += countWords(e.text);
+            st.total_seconds += @as(f64, @floatCast(@max(@as(f32, 0), e.seconds)));
+            if (e.raw.len > 0 and !std.mem.eql(u8, e.raw, e.text)) {
+                st.translated_count += 1;
+            }
+            if (e.at > 0) {
+                days.append(h.gpa, @divFloor(e.at, 86400)) catch {};
+            }
+        }
+
+        st.estimated_minutes_saved = @as(f64, @floatFromInt(st.total_words)) * (1.0 / 38.0 - 1.0 / 140.0);
+
+        if (days.items.len > 0) {
+            std.mem.sort(i64, days.items, {}, std.sort.asc(i64));
+            var unique: usize = 0;
+            for (days.items) |d| {
+                if (unique == 0 or days.items[unique - 1] != d) {
+                    days.items[unique] = d;
+                    unique += 1;
+                }
+            }
+            const uniq = days.items[0..unique];
+            st.active_days = uniq.len;
+
+            const today = @divFloor(@max(now, 0), 86400);
+            var cursor = if (containsDay(uniq, today)) today else today - 1;
+            while (cursor >= 0 and containsDay(uniq, cursor)) {
+                st.current_streak_days += 1;
+                cursor -= 1;
+            }
+        }
+
+        return st;
+    }
+
+    pub fn exportStatsJsonAlloc(h: *const History, gpa: std.mem.Allocator, now: i64) ![]u8 {
+        const st = h.computeStats(now);
+        const Payload = struct {
+            schema_version: u32 = 1,
+            updated_at: i64,
+            total_sessions: u64,
+            total_words: u64,
+            total_seconds: f64,
+            translated_count: u64,
+            estimated_minutes_saved: f64,
+            active_days: u64,
+            current_streak_days: u64,
+        };
+        return std.json.Stringify.valueAlloc(gpa, Payload{
+            .updated_at = now,
+            .total_sessions = st.total_sessions,
+            .total_words = st.total_words,
+            .total_seconds = st.total_seconds,
+            .translated_count = st.translated_count,
+            .estimated_minutes_saved = st.estimated_minutes_saved,
+            .active_days = st.active_days,
+            .current_streak_days = st.current_streak_days,
+        }, .{ .whitespace = .indent_2 });
+    }
+
+    pub fn exportStatsCsvAlloc(h: *const History, gpa: std.mem.Allocator) ![]u8 {
+        var all: std.Io.Writer.Allocating = .init(gpa);
+        errdefer all.deinit();
+        try all.writer.writeAll("id,at,words,seconds,ms,translated,model,text\n");
+        for (h.entries.items) |e| {
+            const words = countWords(e.text);
+            const translated: u8 = if (e.raw.len > 0 and !std.mem.eql(u8, e.raw, e.text)) 1 else 0;
+            try all.writer.print("{d},{d},{d},{d:.2},{d},{d},", .{
+                e.id,
+                e.at,
+                words,
+                @max(@as(f32, 0), e.seconds),
+                e.ms,
+                translated,
+            });
+            try writeCsvField(&all.writer, e.model);
+            try all.writer.writeByte(',');
+            try writeCsvField(&all.writer, e.text);
+            try all.writer.writeByte('\n');
+        }
+        return all.toOwnedSlice();
+    }
+
+    pub fn exportMarkdownSummaryAlloc(h: *const History, gpa: std.mem.Allocator, now: i64) ![]u8 {
+        const st = h.computeStats(now);
+        return std.fmt.allocPrint(
+            gpa,
+            "# CodeGraff Dictation Stats\n\n- **Total words:** {d}\n- **Dictations:** {d} ({d}s audio, {d} translated)\n- **Active streak:** {d} day(s) across {d} active day(s)\n- **Estimated time saved:** {d:.1} min\n",
+            .{
+                st.total_words,
+                st.total_sessions,
+                @as(u64, @intFromFloat(@round(st.total_seconds))),
+                st.translated_count,
+                st.current_streak_days,
+                st.active_days,
+                st.estimated_minutes_saved,
+            },
+        );
+    }
+
+    pub fn writeBackupFiles(h: *const History, dir_path: []const u8, now: i64) !void {
+        try std.Io.Dir.cwd().createDirPath(h.io, dir_path);
+        const json_bytes = try h.exportStatsJsonAlloc(h.gpa, now);
+        defer h.gpa.free(json_bytes);
+        const csv_bytes = try h.exportStatsCsvAlloc(h.gpa);
+        defer h.gpa.free(csv_bytes);
+
+        const json_path = try std.fs.path.join(h.gpa, &.{ dir_path, "codegraff-dictation-stats.json" });
+        defer h.gpa.free(json_path);
+        const csv_path = try std.fs.path.join(h.gpa, &.{ dir_path, "codegraff-dictation-stats.csv" });
+        defer h.gpa.free(csv_path);
+
+        try std.Io.Dir.cwd().writeFile(h.io, .{ .sub_path = json_path, .data = json_bytes });
+        try std.Io.Dir.cwd().writeFile(h.io, .{ .sub_path = csv_path, .data = csv_bytes });
+    }
+
     fn prune(h: *History, now: i64, keep_seconds: ?i64) bool {
         var drop: usize = 0;
         if (keep_seconds) |k| {
@@ -253,4 +420,47 @@ test "dictation history: retention pruning and case-insensitive search" {
     try testing.expectEqual(@as(usize, 1), h.entries.items.len);
     h.add(.{ .text = "unkept" }, day + 20, Retention.off.seconds());
     try testing.expectEqual(@as(usize, 0), h.entries.items.len);
+}
+
+test "dictation history: computeStats, exports, and writeBackupFiles" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(dir);
+
+    var h = History.open(gpa, testing.io, null, 0, null);
+    defer h.deinit();
+
+    const day1: i64 = 20_000 * 86400 + 3600;
+    const day2: i64 = 20_001 * 86400 + 3600;
+    h.add(.{ .text = "Hello world from macOS", .raw = "", .seconds = 3.0, .ms = 120, .model = "Cohere Nano" }, day1, null);
+    h.add(.{ .text = "Hola mundo", .raw = "Hello world", .seconds = 2.0, .ms = 140, .model = "Cohere 2B" }, day2, null);
+
+    const st = h.computeStats(day2 + 60);
+    try testing.expectEqual(@as(u64, 2), st.total_sessions);
+    try testing.expectEqual(@as(u64, 6), st.total_words);
+    try testing.expectEqual(@as(u64, 1), st.translated_count);
+    try testing.expectEqual(@as(u64, 2), st.active_days);
+    try testing.expectEqual(@as(u64, 2), st.current_streak_days);
+    try testing.expect(st.estimated_minutes_saved > 0);
+
+    try h.writeBackupFiles(dir, day2 + 60);
+    const json_path = try std.fs.path.join(gpa, &.{ dir, "codegraff-dictation-stats.json" });
+    defer gpa.free(json_path);
+    const csv_path = try std.fs.path.join(gpa, &.{ dir, "codegraff-dictation-stats.csv" });
+    defer gpa.free(csv_path);
+
+    const json_data = try std.Io.Dir.cwd().readFileAlloc(testing.io, json_path, gpa, .limited(65536));
+    defer gpa.free(json_data);
+    try testing.expect(std.mem.indexOf(u8, json_data, "\"total_words\": 6") != null);
+
+    const csv_data = try std.Io.Dir.cwd().readFileAlloc(testing.io, csv_path, gpa, .limited(65536));
+    defer gpa.free(csv_data);
+    try testing.expect(std.mem.indexOf(u8, csv_data, "id,at,words,seconds,ms,translated,model,text") != null);
+    try testing.expect(std.mem.indexOf(u8, csv_data, "\"Hola mundo\"") != null);
+
+    const md = try h.exportMarkdownSummaryAlloc(gpa, day2 + 60);
+    defer gpa.free(md);
+    try testing.expect(std.mem.indexOf(u8, md, "Total words:** 6") != null);
 }
