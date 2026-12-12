@@ -8,10 +8,8 @@ Checked against the manifest the release workflow just generated:
      signature that verifies with the public key baked into the app
      (`release_verify_key` in apps/nano/src/updates_host.zig).
   2. Every file the manifest lists exists and has the listed sha256.
-  3. Every asset name a shipped updater asks for is listed (see
-     LEGACY_ASSETS): the macOS app tarball the 0.2.x app and `harness update`
-     download, the Linux tarballs the headless updater downloads, the Windows
-     zip, and the stable download aliases.
+  3. Every supported updater asset is listed (see LEGACY_ASSETS). The Mac
+     bridge keeps the original filename; macOS 15+ uses a distinct archive.
   4. The `harness` CLI inside the macOS app tarball still prints the lines the
      previous app's update view matches (`relaunch Harness to finish`). The
      0.2.262 app runs the on-disk CLI and reads its stdout, so a CLI that only
@@ -27,7 +25,7 @@ Checked against the manifest the release workflow just generated:
 
 Usage:
   check_update_feed.py --manifest manifest.json --version 0.2.267 --assets dist \
-      [--app-tarball dist/harness-0.2.267-macos-arm64-app.tar.gz]
+      [--app-tarball dist/harness-0.2.267-macos-arm64-min15-app.tar.gz]
   check_update_feed.py --manifest-url URL --version 0.2.266 --asset-base URL
 
 `--asset-base` downloads each listed asset to hash it (live feed check).
@@ -50,11 +48,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPDATES_HOST = os.path.join(ROOT, "apps/nano/src/updates_host.zig")
 WAIVERS = os.path.join(ROOT, "scripts/update-compat-waivers.json")
 
-# Names that updaters in the wild request, per release version. Taken from
-# updates_host.zig (`macAppArtifactAlloc`, `headlessArtifactAlloc`),
+# Required assets for supported updaters, per release version. Taken from
+# updates_host.zig (`macAppArtifactForMajorAlloc`, `headlessArtifactAlloc`),
 # windows_update.zig, and the stable links the site and installers use.
+BRIDGE_APP = "harness-{v}-macos-arm64-app.tar.gz"
+NATIVE_APP = "harness-{v}-macos-arm64-min15-app.tar.gz"
 LEGACY_ASSETS = [
-    "harness-{v}-macos-arm64-app.tar.gz",
+    BRIDGE_APP, NATIVE_APP,
     "harness-{v}-macos-arm64.dmg",
     "harness-{v}-linux-x86_64.tar.gz",
     "harness-{v}-linux-aarch64.tar.gz",
@@ -146,7 +146,7 @@ APP_BUNDLE_ID = "harness.codegraff.app"
 APP_EXECUTABLE = "harness-nano"
 
 
-def tarball_layout_errors(app_tarball: str) -> list[str]:
+def tarball_layout_errors(app_tarball: str, minimum: str = "15.0") -> list[str]:
     errors: list[str] = []
     with tarfile.open(app_tarball) as tar:
         members = {m.name.removeprefix("./").rstrip("/"): m for m in tar.getmembers()}
@@ -167,6 +167,8 @@ def tarball_layout_errors(app_tarball: str) -> list[str]:
             errors.append(f"{app_tarball}: no {TARBALL_APP}/Contents/Info.plist")
         else:
             info = plistlib.loads(tar.extractfile(plist).read())
+            if info.get("LSMinimumSystemVersion") != minimum:
+                errors.append(f"{app_tarball}: expected LSMinimumSystemVersion {minimum}")
             if info.get("CFBundleIdentifier") != APP_BUNDLE_ID:
                 errors.append(f"{app_tarball}: bundle ID {info.get('CFBundleIdentifier')!r} is not {APP_BUNDLE_ID!r}")
             if info.get("CFBundleExecutable") != APP_EXECUTABLE:
@@ -203,22 +205,32 @@ def check(manifest: dict, version: str, hash_of, pubkey: bytes,
             errors.append(f"{name}: listed in the manifest but not found")
         elif got != want:
             errors.append(f"{name}: sha256 {got} does not match the manifest ({want})")
+    bridge = BRIDGE_APP.format(v=version)
+    native = NATIVE_APP.format(v=version)
+    if (isinstance(files.get(bridge), dict) and isinstance(files.get(native), dict)
+            and files[bridge].get("sha256") == files[native].get("sha256")):
+        errors.append(f"{bridge} and {native} must be different builds")
     for pattern in LEGACY_ASSETS:
         name = pattern.format(v=version)
         if name not in files:
             errors.append(f"{name}: an updater in the wild asks for it, but the manifest does not list it")
     if app_tarball:
-        errors.extend(tarball_layout_errors(app_tarball))
+        bridge_path = os.path.join(os.path.dirname(app_tarball), bridge)
         waivers = load_waivers() if waivers is None else waivers
-        for wid, needle in LEGACY_CLI_MARKERS.items():
-            if cli_has(app_tarball, needle):
+        for archive, minimum in ((app_tarball, "15.0"), (bridge_path, "12.0")):
+            if not os.path.isfile(archive):
+                errors.append(f"{archive}: missing local archive")
                 continue
-            msg = (f"{wid}: the harness CLI no longer prints {needle.decode()!r}, which the "
-                   "previous app's update view needs after it swaps the bundle")
-            if wid in waivers:
-                warnings.append(f"waived until {waivers[wid]['expires']}: {msg} ({waivers[wid]['reason']})")
-            else:
-                errors.append(msg)
+            errors.extend(tarball_layout_errors(archive, minimum=minimum))
+            for wid, needle in LEGACY_CLI_MARKERS.items():
+                if cli_has(archive, needle):
+                    continue
+                msg = (f"{archive}: {wid}: the harness CLI no longer prints {needle.decode()!r}, which the "
+                       "previous app's update view needs after it swaps the bundle")
+                if wid in waivers:
+                    warnings.append(f"waived until {waivers[wid]['expires']}: {msg} ({waivers[wid]['reason']})")
+                else:
+                    errors.append(msg)
     return errors, warnings
 
 

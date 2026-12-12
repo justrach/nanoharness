@@ -189,11 +189,15 @@ impl TranscriptFrame {
     }
 }
 
-/// When `next` is `prev` plus text appended to exactly one text-bodied part
-/// (text or reasoning; same position, all other fields and parts identical),
-/// the change is a [`TextAppend`]. Any other difference falls back to a full
-/// upsert.
-fn try_text_append(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> Option<TextAppend> {
+enum EntryChange {
+    Unchanged,
+    Append(TextAppend),
+    Replace,
+}
+
+/// Decide equality and text-append eligibility in one pass: a streaming
+/// entry may have megabytes of unchanged parts before the growing tail.
+fn entry_change(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> EntryChange {
     if prev.id != next.id
         || prev.role != next.role
         || prev.created_at != next.created_at
@@ -203,7 +207,7 @@ fn try_text_append(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> Op
         || prev.prompt_quotes != next.prompt_quotes
         || prev.parts.len() != next.parts.len()
     {
-        return None;
+        return EntryChange::Replace;
     }
     let mut append = None;
     for (p, n) in prev.parts.iter().zip(&next.parts) {
@@ -216,19 +220,25 @@ fn try_text_append(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> Op
                 MessagePart::Reasoning { id: pid, text: pt },
                 MessagePart::Reasoning { id: nid, text: nt },
             ) => ((pid, pt), (nid, nt)),
-            _ => return None,
+            _ => return EntryChange::Replace,
         };
-        if pid != nid || !nt.starts_with(pt.as_str()) || append.is_some() {
-            return None;
+        if append.is_some() || pid != nid || !nt.starts_with(pt.as_str()) {
+            return EntryChange::Replace;
         }
-        append = Some(TextAppend {
-            entry: next.id.clone(),
-            part: nid.clone(),
-            text: nt[pt.len()..].to_string(),
-            len: nt.len(),
-        });
+        append = Some((nid, &nt[pt.len()..], nt.len()));
     }
-    append
+    match append {
+        // Preserve the existing frame choice: duration alone needs an upsert,
+        // but a text append's eligibility does not depend on duration.
+        Some((part, text, len)) => EntryChange::Append(TextAppend {
+            entry: next.id.clone(),
+            part: part.clone(),
+            text: text.to_string(),
+            len,
+        }),
+        None if prev.duration_ms == next.duration_ms => EntryChange::Unchanged,
+        None => EntryChange::Replace,
+    }
 }
 
 /// Diff two transcript states into a frame. An entry is upserted when it is
@@ -259,14 +269,15 @@ pub fn diff_transcript(
         match prev_by_id.get(entry.id.as_str()) {
             Some((prev_ix, prev_entry)) => {
                 let prev_after = prev_ix.checked_sub(1).map(|p| prev[p].id.as_str());
-                if *prev_entry == entry && prev_after == after {
-                    continue;
-                }
-                if prev_after == after
-                    && let Some(text_append) = try_text_append(prev_entry, entry)
-                {
-                    append.push(text_append);
-                    continue;
+                if prev_after == after {
+                    match entry_change(prev_entry, entry) {
+                        EntryChange::Unchanged => continue,
+                        EntryChange::Append(text_append) => {
+                            append.push(text_append);
+                            continue;
+                        }
+                        EntryChange::Replace => {}
+                    }
                 }
                 upsert.push(TranscriptUpsert {
                     after: after.map(str::to_string),
@@ -318,14 +329,18 @@ pub fn diff_transcript_shared(
         match prev_by_id.get(entry.id.as_str()) {
             Some((prev_ix, prev_entry)) => {
                 let prev_after = prev_ix.checked_sub(1).map(|p| prev[p].id.as_str());
-                if prev_after == after && (Arc::ptr_eq(prev_entry, entry) || *prev_entry == entry) {
-                    continue;
-                }
-                if prev_after == after
-                    && let Some(text_append) = try_text_append(prev_entry, entry)
-                {
-                    append.push(text_append);
-                    continue;
+                if prev_after == after {
+                    if Arc::ptr_eq(prev_entry, entry) {
+                        continue;
+                    }
+                    match entry_change(prev_entry, entry) {
+                        EntryChange::Unchanged => continue,
+                        EntryChange::Append(text_append) => {
+                            append.push(text_append);
+                            continue;
+                        }
+                        EntryChange::Replace => {}
+                    }
                 }
                 upsert.push(TranscriptUpsert {
                     after: after.map(str::to_string),
@@ -647,6 +662,48 @@ mod tests {
     }
 
     #[test]
+    fn streaming_delta_does_not_rescan_large_unchanged_parts() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // A growing segment can carry substantial finished text before the
+        // active part. Distinct allocations model separately decoded entries.
+        let mut prev = entry("reply", "café");
+        prev.parts.push(MessagePart::Reasoning {
+            id: "finished".into(),
+            text: "x".repeat(1024 * 1024),
+        });
+        let mut next = prev.clone();
+        let MessagePart::Text { text, .. } = &mut next.parts[0] else {
+            unreachable!();
+        };
+        text.push('!');
+        let mut prev = [Arc::new(prev)];
+        let mut next = [Arc::new(next)];
+        let mut ratios = [0.0; 7];
+        for ratio in &mut ratios {
+            let mut elapsed = [0.0; 2];
+            for time in &mut elapsed {
+                let start = Instant::now();
+                for _ in 0..96 {
+                    black_box(diff_transcript_shared(black_box(&prev), black_box(&next)));
+                }
+                *time = start.elapsed().as_secs_f64();
+                Arc::get_mut(&mut prev[0]).unwrap().parts.swap(0, 1);
+                Arc::get_mut(&mut next[0]).unwrap().parts.swap(0, 1);
+            }
+            *ratio = elapsed[1] / elapsed[0];
+        }
+        ratios.sort_by(f64::total_cmp);
+        let median = ratios[ratios.len() / 2];
+        eprintln!("streaming diff cost with active part last / first: {median:.2}×");
+        assert!(
+            median < 1.50,
+            "same unchanged bytes were scanned twice: {median:.2}×"
+        );
+    }
+
+    #[test]
     fn streaming_reasoning_tick_is_a_text_append() {
         let mut b0 = entry("b", "prompt");
         b0.parts = vec![MessagePart::Reasoning {
@@ -668,6 +725,27 @@ mod tests {
             other => panic!("expected delta, got {other:?}"),
         }
         apply(&[b0], &[b1]);
+    }
+
+    #[test]
+    fn duration_preserves_existing_append_and_upsert_choices() {
+        let prev = entry("b", "café");
+        let mut duration_only = prev.clone();
+        duration_only.duration_ms = Some(20);
+        let frame = diff_transcript(&[prev.clone()], &[duration_only]);
+        assert!(
+            matches!(frame, TranscriptFrame::Delta { upsert, append, .. }
+            if upsert.len() == 1 && append.is_empty())
+        );
+
+        let mut with_append = entry("b", "café!");
+        with_append.duration_ms = Some(20);
+        let frame = diff_transcript(&[prev], &[with_append]);
+        assert!(
+            matches!(frame, TranscriptFrame::Delta { upsert, append, .. }
+            if upsert.is_empty() && append.len() == 1 && append[0].text == "!"
+                && append[0].len == "café!".len())
+        );
     }
 
     #[test]

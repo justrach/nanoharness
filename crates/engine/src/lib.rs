@@ -310,7 +310,7 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
-        // Resolved once: on macOS it spawns `scutil`, on the Ready path.
+        // Resolve once and reuse for the workspace and preview services.
         let device_name = local_device_name(&device_id);
         let workspace = WorkspaceHost::open(
             store,
@@ -1662,27 +1662,25 @@ async fn run_org_onboarding(auth: Auth) {
 
 /// Best-effort human name for this device's registry row.
 fn local_device_name(device_id: &str) -> String {
-    select_local_device_name(
-        [
-            std::env::var("HARNESS_DEVICE_NAME").ok(),
-            native_friendly_device_name(),
-            std::env::var("HOSTNAME").ok(),
-            gethostname::gethostname().into_string().ok(),
-            std::fs::read_to_string("/etc/hostname").ok(),
-        ],
-        device_id,
-        std::env::consts::OS,
-    )
+    let candidates: [fn() -> Option<String>; 5] = [
+        || std::env::var("HARNESS_DEVICE_NAME").ok(),
+        native_friendly_device_name,
+        || std::env::var("HOSTNAME").ok(),
+        || gethostname::gethostname().into_string().ok(),
+        || std::fs::read_to_string("/etc/hostname").ok(),
+    ];
+    select_local_device_name(candidates, device_id, std::env::consts::OS)
 }
 
-fn select_local_device_name(
-    candidates: impl IntoIterator<Item = Option<String>>,
+fn select_local_device_name<const N: usize>(
+    candidates: [impl FnOnce() -> Option<String>; N],
     device_id: &str,
     platform: &str,
 ) -> String {
+    // Successful overrides/native names should not pay for OS or file fallbacks.
     candidates
         .into_iter()
-        .flatten()
+        .filter_map(|probe| probe())
         .map(|name| name.trim().to_string())
         .find(|name| !name.is_empty())
         .unwrap_or_else(|| {
@@ -1731,14 +1729,43 @@ fn native_friendly_device_name() -> Option<String> {
 mod device_name_tests {
     use super::select_local_device_name;
 
-    fn name(candidates: &[Option<&str>], device_id: &str, platform: &str) -> String {
+    fn name<const N: usize>(
+        candidates: &[Option<&str>; N],
+        device_id: &str,
+        platform: &str,
+    ) -> String {
         select_local_device_name(
-            candidates
-                .iter()
-                .map(|candidate| candidate.map(str::to_string)),
+            candidates.map(|candidate| move || candidate.map(str::to_owned)),
             device_id,
             platform,
         )
+    }
+
+    #[test]
+    fn startup_device_name_only_probes_through_the_first_usable_source() {
+        let lookup_counts = [
+            (
+                [Some(" Override "), Some("Native"), None, None, None],
+                "Override",
+            ),
+            ([Some(" "), Some(" Native "), None, None, None], "Native"),
+            ([None, None, None, Some(" "), Some(" file ")], "file"),
+        ]
+        .map(|(sources, expected)| {
+            let calls = &std::cell::Cell::new(0);
+            let probes = sources.map(|source| {
+                move || {
+                    calls.set(calls.get() + 1);
+                    source.map(str::to_owned)
+                }
+            });
+            assert_eq!(
+                select_local_device_name(probes, "fixture-id", "macos"),
+                expected
+            );
+            calls.get()
+        });
+        assert_eq!(lookup_counts, [1, 2, 5], "device-name lookups per case");
     }
 
     #[test]

@@ -37,10 +37,12 @@ Download the latest signed release from **[Releases](https://github.com/justrach
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **macOS (Apple Silicon)** | `CodeGraff-macos-arm64.dmg` | Same bytes as `Harness-macos-arm64.dmg` (kept for existing links). Developer ID signed &amp; notarized; auto-updates in-app |
+| **macOS 15+ (Apple Silicon)** | `CodeGraff-macos-arm64.dmg` | Same bytes as `Harness-macos-arm64.dmg` (kept for existing links). Developer ID signed &amp; notarized; auto-updates in-app |
 | **Windows (x64)** | `CodeGraff-windows-x86_64.zip` | Same bytes as `Harness-windows-x86_64.zip`. Portable `harness.exe`; keep `harness-update.json` beside it for in-app updates |
 | **Arch Linux** | `harness-VERSION-linux-x86_64.pkg.tar.zst` (or `-aarch64`) | Install via `sudo pacman -U ./harness-*.pkg.tar.zst` (Vulkan driver required; updates via pacman) |
 | **Linux (headless / other distros)** | `harness-VERSION-linux-x86_64.tar.gz` (or `-aarch64`) | Unpack and run `./install.sh` (installs to `~/.local/bin`). Or `curl -fsSL https://edge.codegraff.com/install.sh \| sh`. |
+
+**Existing Mac installations:** Update normally. Older updaters receive a macOS 12-compatible bridge. Starting with the next release, the app selects the macOS 15+ build on newer Macs and keeps macOS 12–14 on the compatibility build. Some optional tools require macOS 15.
 
 ### Download with curl
 
@@ -49,7 +51,7 @@ Download the latest signed release from **[Releases](https://github.com/justrach
 
 These commands download the package to the current directory; they do not install it.
 
-**macOS (Apple Silicon):**
+**macOS (Apple Silicon, macOS 15 or later):**
 
 ```sh
 curl -fLO https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-macos-arm64.dmg

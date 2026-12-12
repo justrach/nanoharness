@@ -7,6 +7,7 @@
 //! latches that make one physical key press act once.
 const std = @import("std");
 const workspace = @import("workspace.zig");
+const motion = @import("motion_rules.zig");
 
 /// An appearance action the palette runs (`AppearanceMode`).
 pub const Appearance = enum { toggle, system, light, dark };
@@ -95,6 +96,7 @@ pub const Entry = union(enum) {
                 .zen => "Switch to Zen mode (simple flat view)",
                 .developer => "Switch to Developer mode (full hierarchy)",
                 .design => "Switch to Design mode (Paper canvas)",
+                .editor => "Switch to Editor mode (files and text editing)",
             },
             .toggle_part => |part| switch (part) {
                 .open_workspaces_tree => "Toggle open workspaces tree",
@@ -124,6 +126,7 @@ pub const Entry = union(enum) {
             .tab_overview => "Tab overview grid all open sessions workspaces",
             .toggle_side_panel => "Toggle right side panel diff changes browser",
             .toggle_files => "Toggle files explorer panel",
+            .ui_mode => |m| if (m == .editor) "Switch to Editor mode workspace preset files explorer text editing" else e.label(),
             .toggle_terminal => "Toggle terminal actions dock",
             .chat_history => "Chat history recent sessions",
             .open_model_picker => "Switch model agent reasoning",
@@ -434,6 +437,11 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
     }
     const opposite: Appearance = if (ctx.dark) .light else .dark;
     const current: Appearance = if (ctx.dark) .dark else .light;
+    const modes = comptime blk: {
+        var entries: [motion.UiMode.all.len]Entry = undefined;
+        for (motion.UiMode.all, 0..) |m, i| entries[i] = .{ .ui_mode = m };
+        break :blk entries;
+    };
     const extra = [_]Entry{
         .split_down,
         .close_tab,
@@ -445,9 +453,8 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
         .{ .theme = opposite },
         .{ .theme = current },
         .custom_theme_studio,
-        .{ .ui_mode = .zen },
-        .{ .ui_mode = .developer },
-        .{ .ui_mode = .design },
+    };
+    const parts = [_]Entry{
         .{ .toggle_part = .open_workspaces_tree },
         .{ .toggle_part = .git_checkout_chrome },
         .{ .toggle_part = .prompt_rail },
@@ -456,11 +463,13 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
         .{ .toggle_part = .row_tech_badges },
         .{ .toggle_part = .multi_axis_filters },
     };
-    for (extra) |e| {
-        if (matchEntryScore(trimmed, e, ctx.chat_pinned)) |s| {
-            if (rlen < ranked.len) {
-                ranked[rlen] = .{ .entry = e, .total = s, .order = rlen };
-                rlen += 1;
+    for ([_][]const Entry{ &extra, &modes, &parts }) |section| {
+        for (section) |e| {
+            if (matchEntryScore(trimmed, e, ctx.chat_pinned)) |s| {
+                if (rlen < ranked.len) {
+                    ranked[rlen] = .{ .entry = e, .total = s, .order = rlen };
+                    rlen += 1;
+                }
             }
         }
     }

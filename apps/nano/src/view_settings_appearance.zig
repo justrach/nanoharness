@@ -16,6 +16,8 @@ const set = @import("view_settings.zig");
 const groups = @import("control_group.zig");
 const import_view = @import("view_settings_theme_import.zig");
 const App = @import("app.zig").App;
+const motion = @import("motion_rules.zig");
+const sidebar = @import("view_sidebar.zig");
 const Color = ui.Color;
 
 pub const Mode = enum { system, light, dark };
@@ -139,13 +141,28 @@ fn customThemeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const motion = @import("motion_rules.zig");
     const ui_mode = a.settings.uiMode();
-    const dev = ui_mode == .developer;
     const profile = a.settings.hierarchyProfile();
     const base_profile = motion.HierarchyProfile.ofMode(ui_mode);
     const customized = !std.meta.eql(profile, base_profile);
-
+    const desc = if (customized)
+        c.print("Customized {s} layout · individual parts overridden", .{ui_mode.label()})
+    else switch (ui_mode) {
+        .zen => "Zen mode · calm single flat session list without hierarchy clutter",
+        .developer => "Developer mode · full workspaces tree, project groups, git footer & rail",
+        .design => "Design mode · Design Canvas and a flat session list",
+        .editor => "Editor mode · Files explorer and a wider text editor",
+    };
+    const opts = comptime blk: {
+        var choices: [motion.UiMode.all.len]groups.Option = undefined;
+        for (motion.UiMode.all, 0..) |m, i| choices[i] = .{ .label = m.label(), .icon = sidebar.modeIcon(m) };
+        break :blk choices;
+    };
+    const reset_w = if (customized) compactActionWidth(c, "Reset") + 8 else 0;
+    const trailing = reset_w + groups.width(c, &opts);
+    // Keep a single row at normal widths; when the settings column is
+    // narrow, give the full-label picker its own line rather than clipping it.
+    const fits_row = set.inner_w >= 2 + 2 * 20 + 36 + 2 * 14 + 136 + trailing;
     const cd = card(c, k);
     defer cd.end();
     {
@@ -155,49 +172,14 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.key(c, "settings-mode-preset");
         const r = set.row(c, k, true, false);
         defer r.end();
-        set.tile(c, k, if (dev) .terminal else .@"magic-stick-3");
-        const desc = if (customized)
-            c.print("Customized {s} layout · individual parts overridden", .{ui_mode.label()})
-        else switch (ui_mode) {
-            .zen => "Zen mode · calm single flat session list without hierarchy clutter",
-            .developer => "Developer mode · full workspaces tree, project groups, git footer & rail",
-            .design => "Design mode · Design Canvas and a flat session list",
-        };
-        const shortcuts = @import("shortcuts.zig");
-        var shortcut_buf: [64]u8 = undefined;
-        const chord = c.print("{s}", .{shortcuts.chordBadge(&shortcut_buf, shortcuts.cycle_ui_mode)});
-        const opts = [_]groups.Option{
-            .{ .label = "Zen", .icon = .@"magic-stick-3" },
-            .{ .label = "Developer", .icon = .terminal },
-            .{ .label = "Design", .icon = .@"palette-search" },
-        };
-        const trailing = (if (customized) compactActionWidth(c, "Reset") + 8 else 0) + kbdHintWidth(c, chord) + 8 + groups.width(c, &opts);
-        words(c, k, "Mode preset", desc, trailing);
-        const right = ui.div(c).row().grow().justifyEnd().gap(8).itemsCenter();
-        defer right.end();
-        if (customized) {
-            if (compactAction(c, k, "Reset", true)) {
-                a.settings.applyUiMode(ui_mode);
-                a.redraw();
-            }
-        }
-        kit.kbdHint(c, k, chord);
-        const modes = [_]motion.UiMode{ .zen, .developer, .design };
-        const current: usize = switch (ui_mode) {
-            .zen => 0,
-            .developer => 1,
-            .design => 2,
-        };
-        if (groups.pick(c, k, "Workspace mode", &opts, current, true, .radio_button, .settings)) |i| {
-            const was_design = a.settings.uiMode() == .design;
-            a.settings.applyUiMode(modes[i]);
-            if (modes[i] == .design) {
-                @import("app_panels.zig").openDesignCanvas(a);
-            } else if (was_design) {
-                @import("app_panels.zig").closeDesignCanvas(a);
-            }
-            a.redraw();
-        }
+        set.tile(c, k, sidebar.modeIcon(ui_mode));
+        words(c, k, "Mode preset", desc, if (fits_row) trailing else 0);
+        if (fits_row) workspaceModeControls(c, a, k, &opts, ui_mode, customized, trailing);
+    }
+    if (!fits_row) {
+        const controls = ui.div(c).row().wFull().px(20).pb(14);
+        defer controls.end();
+        workspaceModeControls(c, a, k, &opts, ui_mode, customized, @max(set.inner_w - 42 - reset_w, 80));
     }
 
     const items = [_]struct { part: motion.MovingPart, icon: icons.Name, title: []const u8, desc: []const u8 }{
@@ -216,6 +198,27 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.tile(c, k, it.icon);
         words(c, k, it.title, it.desc, 32);
         if (switch_(c, k, profile.partEnabled(it.part), 0)) a.settings.toggleMovingPart(it.part);
+    }
+}
+
+fn workspaceModeControls(c: *ui.Context, a: *App, k: theme.Colors, opts: []const groups.Option, mode_now: motion.UiMode, customized: bool, max_picker_width: f32) void {
+    const right = ui.div(c).row().grow().justifyEnd().gap(8).itemsCenter();
+    defer right.end();
+    if (customized and compactAction(c, k, "Reset", true)) {
+        a.settings.applyUiMode(mode_now);
+        a.redraw();
+    }
+    const modes = motion.UiMode.all;
+    const current = std.mem.indexOfScalar(motion.UiMode, modes, mode_now).?;
+    if (groups.pickFit(c, k, "Workspace mode", opts, current, true, .radio_button, .settings, max_picker_width)) |i| {
+        const next = modes[i];
+        a.settings.applyUiMode(next);
+        if (next == .design) {
+            @import("app_panels.zig").openDesignCanvas(a);
+        } else if (mode_now == .design) {
+            @import("app_panels.zig").closeDesignCanvas(a);
+        }
+        a.redraw();
     }
 }
 
@@ -913,11 +916,6 @@ fn widthRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
-/// `kbdHint`'s width for `label`.
-fn kbdHintWidth(c: *ui.Context, label: []const u8) f32 {
-    return 10 + @floor(c.text.width(label, .{ .size = 10, .mono = true }) + 1);
-}
-
 /// `compactAction`'s width for `label`.
 fn compactActionWidth(c: *ui.Context, label: []const u8) f32 {
     return 20 + @ceil(c.text.width(label, .{ .size = 11.5, .line_height = 11.5 * phi }));
@@ -1189,7 +1187,7 @@ test "appearance: every pick-one control is the same segmented group, right-alig
     // Each choice is a radio button in a group, at least 32 tall.
     const groups_on_page = [_]struct { name: []const u8, labels: []const []const u8 }{
         .{ .name = "Interface font", .labels = &.{ "Nanosans", "Geist", "System" } },
-        .{ .name = "Workspace mode", .labels = &.{ "Zen", "Developer", "Design" } },
+        .{ .name = "Workspace mode", .labels = &.{ "Zen", "Developer", "Design", "Editor" } },
         .{ .name = "Reduce motion", .labels = &.{ "System", "On", "Off" } },
         .{ .name = "Motion physics", .labels = &.{ "Standard", "Expressive", "Crisp" } },
     };

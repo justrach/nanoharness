@@ -26,6 +26,20 @@ pub fn strip(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         items[at] = item;
         at += 1;
     };
+    if (attachments.hasFailure(a)) {
+        ui.key(c, "attachment-failures");
+        const errors = ui.div(c).column().wFull().maxH(110).px(16).pt(12).gap(6).scrollY();
+        defer errors.end();
+        for (items) |item| {
+            if (item.status != .failed) continue;
+            const reason = item.failure orelse "";
+            const card = ui.div(c).column().wFull().px(10).py(7).gap(2).rounded(8).bg(k.danger.alpha(if (k.dark) 0.14 else 0.08));
+            defer card.end();
+            ui.text(c, c.print("Upload failed: {s}", .{item.name}), .{ .size = 12, .weight = .semibold, .color = k.danger, .wrap = true });
+            if (reason.len != 0) ui.text(c, reason, .{ .size = 12, .color = k.text, .wrap = true });
+            ui.text(c, "Remove this attachment to send without it.", .{ .size = 12, .color = k.muted, .wrap = true });
+        }
+    }
     const per_row: usize = @intFromFloat(@max(1, @floor((w - 32 + 8) / 64)));
     const area = ui.div(c).column().wFull().maxH(148).px(16).pt(12).gap(8).scrollY().scrollbar(.{ .overlay = k.muted.alpha(0.45) });
     defer area.end();

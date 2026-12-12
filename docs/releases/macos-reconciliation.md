@@ -53,7 +53,7 @@ staging directory and outside tracked source, for example under `target/qa/`:
   "artifactSha256": {
     "Harness-macos-arm64.dmg": "<SHA-256>",
     "harness-<release version>-macos-arm64.dmg": "<SHA-256>",
-    "harness-<release version>-macos-arm64-app.tar.gz": "<SHA-256>"
+    "harness-<release version>-macos-arm64-min15-app.tar.gz": "<SHA-256>"
   },
   "checks": {
     "launch": false,

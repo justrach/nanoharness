@@ -65,6 +65,9 @@ pub const Editor = struct {
     focus: bool = false,
     focused: bool = false,
     preview: bool = false,
+    source_first_on_read: bool = false,
+    caret_position: CaretPosition = .{},
+    syntax: @import("editor_syntax.zig").Cache = .{},
     /// What the pane shows (`file_preview.route`): the editor only for text.
     surface: preview.Route = .text,
     /// The file's size as the last read gave it.
@@ -95,6 +98,7 @@ pub const Editor = struct {
         }
         if (a.tabs.layout()) |layout| e.origin.pane = layout.identities[layout.focus];
         e.preview = std.mem.endsWith(u8, path, ".md") or std.mem.endsWith(u8, path, ".markdown");
+        e.source_first_on_read = e.preview and a.settings.uiMode() == .editor;
         return e;
     }
     pub fn destroy(e: *Editor) void {
@@ -105,6 +109,7 @@ pub const Editor = struct {
         }
         e.resetPicture();
         if (e.pending) |pending| a.gpa.free(pending.text);
+        e.syntax.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&e.buffer);
         a.gpa.free(e.path);
         a.gpa.free(e.baseline);
@@ -133,9 +138,17 @@ pub const Editor = struct {
         return e.pending != null or e.revision != e.saved_revision or !std.mem.eql(u8, e.baseline, e.buffer.text());
     }
     pub fn changed(e: *Editor) void {
+        e.invalidateCaretPosition();
         e.revision +%= 1;
         e.armAutosave();
         e.app.redraw();
+    }
+    pub fn invalidateCaretPosition(e: *Editor) void {
+        e.caret_position = .{};
+    }
+    pub fn caretPosition(e: *Editor, caret: usize) CaretPosition {
+        e.caret_position = e.caret_position.move(e.buffer.text(), caret);
+        return e.caret_position;
     }
     pub fn armAutosave(e: *Editor) void {
         e.autosave_at = if (e.app.settings.get(.files_autosave_enabled) and e.editable and !e.composing and !e.conflict)
@@ -197,6 +210,7 @@ pub const Editor = struct {
         e.app.gpa.free(e.baseline);
         e.baseline = baseline;
         e.buffer.set(text);
+        e.invalidateCaretPosition();
         const checkout = try e.app.gpa.dupe(u8, str(value, "checkoutId") orelse "");
         e.app.gpa.free(e.checkout);
         e.checkout = checkout;
@@ -216,6 +230,10 @@ pub const Editor = struct {
         e.editable = e.checkout.len > 0 and e.hash.len > 0 and writable_encoding and writable_ending and within_limit and
             !(if (truncated) |v| v != .bool or v.bool else true) and (reason == null or reason.? == .null) and
             validText(text, e.encoding, e.ending);
+        // Choose a default only for a new editor, never on reload or a mode
+        // switch that would overwrite the person's Source/Preview choice.
+        if (e.source_first_on_read and e.editable and e.app.settings.uiMode() == .editor) e.preview = false;
+        e.source_first_on_read = false;
         e.conflict = false;
         e.revision = 0;
         e.saved_revision = 0;
@@ -231,6 +249,8 @@ pub const Editor = struct {
         gpa.free(e.baseline);
         e.baseline = &.{};
         e.buffer.set("");
+        e.invalidateCaretPosition();
+        e.source_first_on_read = false;
         gpa.free(e.hash);
         e.hash = &.{};
         e.editable = false;
@@ -421,11 +441,72 @@ pub const Editor = struct {
         e.autosave_at = null;
         e.composing = false;
         e.buffer.set(e.baseline);
+        e.invalidateCaretPosition();
         e.revision +%= 1;
         e.saved_revision = e.revision;
         e.errorMessage(null);
     }
 };
+
+/// Logical (not word-wrapped) position. Columns count Unicode scalar
+/// values, as the field's left/right caret movement does, not UTF-8 bytes.
+const CaretPosition = struct {
+    byte: usize = 0,
+    line: usize = 1,
+    column: usize = 1,
+
+    /// Within the same text, walk only the distance the caret moved. Going
+    /// backward across a newline also needs the start of the destination line.
+    fn move(old: CaretPosition, text: []const u8, caret: usize) CaretPosition {
+        var to = @min(caret, text.len);
+        while (to > 0 and to < text.len and !scalarStart(text[to])) to -= 1;
+        var pos = old;
+        pos.byte = to;
+        if (to >= old.byte) {
+            for (text[old.byte..to]) |b| {
+                if (b == '\n') {
+                    pos.line += 1;
+                    pos.column = 1;
+                } else if (scalarStart(b)) pos.column += 1;
+            }
+        } else {
+            const crossed = text[to..old.byte];
+            const lines = std.mem.count(u8, crossed, "\n");
+            pos.line -= lines;
+            if (lines == 0) {
+                pos.column -= scalarCount(crossed);
+            } else {
+                const start = if (std.mem.lastIndexOfScalar(u8, text[0..to], '\n')) |lf| lf + 1 else 0;
+                pos.column = 1 + scalarCount(text[start..to]);
+            }
+        }
+        return pos;
+    }
+
+    fn scalarStart(b: u8) bool {
+        return b & 0xc0 != 0x80;
+    }
+
+    fn scalarCount(text: []const u8) usize {
+        var count: usize = 0;
+        for (text) |b| if (scalarStart(b)) {
+            count += 1;
+        };
+        return count;
+    }
+};
+
+test "editor mode logical caret counts Unicode scalars and newlines in both directions" {
+    const text = "é😀\n字\n";
+    var pos = (CaretPosition{}).move(text, text.len);
+    try std.testing.expectEqual(CaretPosition{ .byte = text.len, .line = 3 }, pos);
+    pos = pos.move(text, "é😀".len);
+    try std.testing.expectEqual(CaretPosition{ .byte = 6, .column = 3 }, pos);
+    pos = pos.move(text, "é".len);
+    try std.testing.expectEqual(CaretPosition{ .byte = 2, .column = 2 }, pos);
+    pos = pos.move(text, "é😀\n字".len);
+    try std.testing.expectEqual(CaretPosition{ .byte = 10, .line = 2, .column = 2 }, pos);
+}
 
 /// Only live workspace editors can schedule writes. Navigation may park an
 /// editor, but never changes its capture of the file, checkout, or device.

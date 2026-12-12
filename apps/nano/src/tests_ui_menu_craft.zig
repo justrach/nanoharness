@@ -338,11 +338,12 @@ test "menu craft: the view menu's stops run top to bottom as drawn" {
     for ([_]bool{ false, true }) |zen| for ([_]bool{ false, true }) |compact| {
         const n = menus.viewKeyCount(zen, compact);
         try testing.expectEqual(@import("motion_rules.zig").UiMode.zen, menus.viewStop(zen, compact, 0).?.mode);
-        try testing.expectEqual(@import("motion_rules.zig").MovingPart.open_workspaces_tree, menus.viewStop(zen, compact, 3).?.part);
-        try testing.expectEqual(@as(usize, 0), menus.viewStop(zen, compact, 7).?.group);
+        try testing.expectEqual(@import("motion_rules.zig").UiMode.editor, menus.viewStop(zen, compact, 3).?.mode);
+        try testing.expectEqual(@import("motion_rules.zig").MovingPart.open_workspaces_tree, menus.viewStop(zen, compact, 4).?.part);
+        try testing.expectEqual(@as(usize, 0), menus.viewStop(zen, compact, 8).?.group);
         try testing.expect(menus.viewStop(zen, compact, n - 1).? == .appearance);
         try testing.expect(menus.viewStop(zen, compact, n) == null);
-        if (!zen) try testing.expect(menus.viewStop(zen, compact, 10).? == .compact);
+        if (!zen) try testing.expect(menus.viewStop(zen, compact, 11).? == .compact);
         try testing.expectEqual(menus.Choice.archived, menus.viewStop(zen, compact, n - 2).?.display);
     };
 }

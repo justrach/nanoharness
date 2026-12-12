@@ -1,8 +1,9 @@
 /-
-  Nano/UiMode3.lean — 3-mode UX contract:
+  Nano/UiMode3.lean — workspace mode UX contract:
     - `.zen` (Dia-esque calm chat focus)
     - `.developer` (full workspace actions, filters, git, prompt rail)
     - `.design` (Paper-inspired canvas & design inspector)
+    - `.editor` (calm session chrome with terminal, files, and panel toggles)
 -/
 
 namespace Nano.UiMode3
@@ -11,6 +12,7 @@ inductive UiMode
   | zen
   | developer
   | design
+  | editor
 deriving DecidableEq, Repr, BEq, Inhabited
 
 structure ModePolicy where
@@ -72,11 +74,26 @@ def profileOf : UiMode → ModePolicy
       suppressesPromos := true
       composerCornerRadius := 16
       trailingButtonCount := 2 }
+  | .editor =>
+    { showsWorkspaceTree := false
+      showsMultiAxisFilters := false
+      showsRowTechBadges := false
+      showsGitCheckoutChrome := false
+      showsPromptRail := false
+      showsActionToolbar := false
+      showsGroupedSections := false
+      showsDevTrailingToggles := true
+      showsDesignCanvasToggle := false
+      showsZenNewSessionBox := true
+      suppressesPromos := true
+      composerCornerRadius := 16
+      trailingButtonCount := 3 }
 
 def nextMode : UiMode → UiMode
   | .zen => .developer
   | .developer => .design
-  | .design => .zen
+  | .design => .editor
+  | .editor => .zen
 
 def trailingReservePx (m : UiMode) (settingsOpen : Bool) : Nat :=
   if settingsOpen then 0
@@ -104,12 +121,8 @@ theorem cramped_slot_preserves_tab_budget (m : UiMode) (availPx lastSlotPx : Nat
     (h : availPx < 420 ∨ lastSlotPx < 240) :
     effectiveTrailingReservePx m false availPx lastSlotPx = 36 := by
   unfold effectiveTrailingReservePx effectiveTrailingCount
-  cases m
-  · simp
-  · have hnot : ¬(420 ≤ availPx ∧ 240 ≤ lastSlotPx) := by omega
-    simp [Bool.and_eq_true, decide_eq_true_eq, hnot]
-  · have hnot : ¬(420 ≤ availPx ∧ 240 ≤ lastSlotPx) := by omega
-    simp [Bool.and_eq_true, decide_eq_true_eq, hnot]
+  have hnot : ¬(420 ≤ availPx ∧ 240 ≤ lastSlotPx) := by omega
+  cases m <;> simp [Bool.and_eq_true, decide_eq_true_eq, hnot]
 
 theorem zen_has_zero_dev_chrome :
     let p := profileOf .zen
@@ -144,12 +157,16 @@ theorem design_mode_enables_canvas_and_hides_dev_noise :
     p.suppressesPromos = true := by
   decide
 
+theorem editor_keeps_zen_chrome_with_dev_controls :
+    profileOf .editor = { profileOf .zen with showsDevTrailingToggles := true, trailingButtonCount := 3 } := by
+  rfl
+
 theorem settings_open_hides_trailing (m : UiMode) :
     trailingReservePx m true = 0 := by
   rfl
 
-theorem mode_cycle_period_3 (m : UiMode) :
-    nextMode (nextMode (nextMode m)) = m := by
+theorem mode_cycle_period_4 (m : UiMode) :
+    nextMode (nextMode (nextMode (nextMode m))) = m := by
   cases m <;> rfl
 
 theorem composer_radius_consistent (m : UiMode) :

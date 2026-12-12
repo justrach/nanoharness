@@ -17,6 +17,7 @@ const sidebar = @import("view_sidebar.zig");
 const mg = @import("menu_geometry.zig");
 const mk = @import("view_menu_kit.zig");
 const App = @import("app.zig").App;
+const motion = @import("motion_rules.zig");
 const S = ui.Shortcut;
 
 const phi: f32 = 1.618;
@@ -565,15 +566,15 @@ pub fn viewItemCountFor(zen: bool, compact: bool) usize {
     return if (zen) groups.len + displayRowsFor(true, compact).len else viewItemCount(compact);
 }
 
-const modes = [_]@import("motion_rules.zig").UiMode{ .zen, .developer, .design };
-const parts = [_]@import("motion_rules.zig").MovingPart{ .open_workspaces_tree, .git_checkout_chrome, .prompt_rail, .action_toolbar };
-/// The stops above Sessions: the three mode pills, then the Workspace switches.
+const modes = motion.UiMode.all;
+const parts = [_]motion.MovingPart{ .open_workspaces_tree, .git_checkout_chrome, .prompt_rail, .action_toolbar };
+/// The stops above Sessions: the mode pills, then the Workspace switches.
 const head_stops = modes.len + parts.len;
 
 /// What the view menu's keyboard row `index` is, top to bottom as drawn.
 pub const Stop = union(enum) {
-    mode: @import("motion_rules.zig").UiMode,
-    part: @import("motion_rules.zig").MovingPart,
+    mode: motion.UiMode,
+    part: motion.MovingPart,
     group: usize,
     compact,
     display: Choice,
@@ -623,8 +624,8 @@ fn runStop(a: *App, stop: Stop) void {
     }
 }
 
-/// Zen, Developer or Design, with Design's canvas opened or closed.
-fn applyMode(a: *App, mode: @import("motion_rules.zig").UiMode) void {
+/// Apply a workspace preset, with Design's canvas opened or closed.
+fn applyMode(a: *App, mode: motion.UiMode) void {
     a.view.menus.open = null;
     const was_design = a.settings.uiMode() == .design;
     a.settings.applyUiMode(mode);
@@ -702,7 +703,6 @@ pub fn chosen(a: *const App, ch: Choice) bool {
 /// Organize, Sort, and Last activity pick one and close their menu; Show's switch.
 pub fn choose(a: *App, ch: Choice) void {
     const s = &a.settings;
-    const motion = @import("motion_rules.zig");
     if (ch.activity()) |win| {
         s.setText("sidebarLastActivity", win.key());
         closeSubmenu(&a.view.menus);
@@ -760,7 +760,7 @@ fn sectionHeading(c: *ui.Context, k: theme.Colors, title: []const u8) void {
 
 fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     const m = &a.view.menus;
-    const w: f32 = @max(252, sidebar.widthOf(a) - 2 * 8);
+    const w: f32 = @max(264, sidebar.widthOf(a) - 2 * 8);
     // Topbar triggers drop cleanly below `[⋯]` without covering it; footer
     // triggers open upward. Always clamped to the window bounds.
     const raw_x = if (r.y < 80) @max(8, r.x + r.w - w) else r.x + r.w - 1 + 6;
@@ -777,23 +777,15 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     // no row and opens no other group.
     const holding = m.aim.update(c, if (m.open != null) m.sub_rect else null, m.sub_side);
     {
-        const motion = @import("motion_rules.zig");
         const mode = a.settings.uiMode();
-        const dev = mode == .developer;
-        const des = mode == .design;
         const profile = a.settings.hierarchyProfile();
         const customized = !std.meta.eql(profile, motion.HierarchyProfile.ofMode(mode));
         {
             const hdr = ui.div(c).row().wFull().px(8).pt(4).pb(3).gap(6).itemsCenter();
             defer hdr.end();
             ui.text(c, tracked(c, "Mode"), .{ .size = 10, .line_height = 10 * phi, .weight = .semibold, .color = k.muted });
-            {
-                var buf: [64]u8 = undefined;
-                const badge = @import("shortcuts.zig").chordBadge(&buf, @import("shortcuts.zig").cycle_ui_mode);
-                ui.spacer(c);
-                kit.glyphText(c, c.alloc().dupe(u8, badge) catch "", .{ .size = 10, .line_height = 13, .color = k.faint });
-            }
             if (customized) {
+                ui.spacer(c);
                 ui.key(c, "sidebar-mode-reset");
                 const reset = ui.div(c).row().h(18).px(6).center().rounded(5).bg(k.ink(0.06)).hover(k.selected).control();
                 defer reset.end();
@@ -808,41 +800,45 @@ fn view(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
         {
             const seg = ui.div(c).row().wFull().p(3).gap(3).rounded(8).bg(k.ink(if (k.dark) 0.08 else 0.055));
             defer seg.end();
-            inline for (.{
-                .{ motion.UiMode.zen, "sidebar-preset-zen", icons.Name.@"magic-stick-3", "Zen", !dev and !des, 0 },
-                .{ motion.UiMode.developer, "sidebar-view-developer-mode", icons.Name.terminal, "Dev", dev, 1 },
-                .{ motion.UiMode.design, "sidebar-preset-design", icons.Name.@"palette-search", "Design", des, 2 },
-            }) |item| {
-                ui.key(c, item[1]);
-                var pill = ui.div(c).row().grow().w(0).h(28).gap(4).center().rounded(6).control();
-                if (item[4]) pill = pill.bg(if (k.frosted) k.card else k.background).border(k.border_strong).borderW(1);
+            c.addA11y(seg.index, .group, "Workspace mode", "", false, true);
+            for (modes, 0..) |choice, i| {
+                ui.key(c, switch (choice) {
+                    .zen => "sidebar-preset-zen",
+                    .developer => "sidebar-view-developer-mode",
+                    .design => "sidebar-preset-design",
+                    .editor => "sidebar-preset-editor",
+                });
+                const selected = choice == mode;
+                var pill = ui.div(c).row().grow().w(0).h(28).gap(3).center().rounded(6).control();
+                if (selected) pill = pill.bg(if (k.frosted) k.card else k.background).border(k.border_strong).borderW(1);
                 defer pill.end();
                 // In the keys' order too; the chosen mode keeps its raised pill,
                 // ringed when the keys are on it.
-                if (stopHover(c, m, pill, item[5], x, w)) {
-                    if (item[4]) _ = pill.border(k.accent.alpha(0.6)) else _ = pill.bg(k.selected);
+                if (stopHover(c, m, pill, i, x, w)) {
+                    if (selected) _ = pill.border(k.accent.alpha(0.6)) else _ = pill.bg(k.selected);
                 }
-                icons.icon(c, item[2], 12, if (item[4]) k.text else k.muted, 0);
-                ui.text(c, item[3], .{ .size = 11.5, .line_height = 14, .weight = if (item[4]) .semibold else .regular, .color = if (item[4]) k.text else k.muted });
-                if (pill.clicked()) applyMode(a, item[0]);
+                c.addA11y(pill.index, .radio_button, choice.label(), "", selected, true);
+                const color = if (selected) k.text else k.muted;
+                icons.icon(c, sidebar.modeIcon(choice), 12, color, 0);
+                ui.text(c, sidebar.modePillLabel(choice), .{ .size = 11.5, .line_height = 14, .weight = if (selected) .semibold else .regular, .color = color });
+                if (pill.clicked()) applyMode(a, choice);
             }
         }
         const desc_box = ui.div(c).row().wFull().px(8).pt(2).pb(4);
         defer desc_box.end();
         const desc = if (customized)
-            (if (dev) "Customized Developer layout" else if (des) "Customized Design layout" else "Customized Zen layout")
-        else if (des)
-            "Artboard canvas, DESIGN.md audit & pins"
-        else if (dev)
-            "Grouped projects, git controls & rail"
-        else
-            "Minimal single-list workspace";
+            c.print("Customized {s} layout", .{mode.label()})
+        else switch (mode) {
+            .zen => "Minimal single-list workspace",
+            .developer => "Grouped projects, git controls & rail",
+            .design => "Artboard canvas, DESIGN.md audit & pins",
+            .editor => "Files explorer and a wider text editor",
+        };
         ui.text(c, desc, .{ .size = 11, .line_height = 14, .wrap = true, .color = k.muted });
     }
     separator(c, k, w);
     sectionHeading(c, k, "Workspace");
     {
-        const motion = @import("motion_rules.zig");
         const profile = a.settings.hierarchyProfile();
         const entries = [_]struct { part: motion.MovingPart, text: []const u8, icon: icons.Name }{
             .{ .part = .open_workspaces_tree, .text = "Open workspaces", .icon = .widget },

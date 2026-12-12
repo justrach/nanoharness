@@ -103,6 +103,10 @@ pub const Panels = struct {
     gpa: Allocator,
     host_open: bool = false,
     files_open: bool = false,
+    /// null outside Editor or after a manual choice. An automatic explorer
+    /// never owns a panel that the user had already opened.
+    editor_auto_files: ?bool = null,
+    editor_mode: bool = false,
     tabs: std.ArrayList(Tab) = .empty,
     /// Closed surfaces remain alive until the frame using their labels ends.
     retired: std.ArrayList(Tab) = .empty,

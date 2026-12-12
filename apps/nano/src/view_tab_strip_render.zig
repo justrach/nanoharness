@@ -104,6 +104,7 @@ pub fn trailingModeButtonsWidth(a: *const App) f32 {
         .zen => .zen,
         .developer => .developer,
         .design => .design,
+        .editor => .editor,
     };
     const policy = ux_m.profileOf(mode);
     const tm = vu.trailingMetrics(a);

@@ -654,6 +654,38 @@ test "pasted-text preview opens on click, scrolls, copies a selection, and close
     try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
 }
 
+test "attachment upload failure names the file and stays with the draft until removed" {
+    const attachments = @import("app_attachments.zig");
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"UploadChunk":{},"UploadCommit":{"$err":"This device does not support data uploads."}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.composer.set("Keep this draft");
+    try attachments.stage(&h.a, "sample.png", @embedFile("icons/project-default.png"));
+    h.t.settle(0.3);
+    const item = h.a.attachments.items.items[0];
+    try testing.expect(item.status == .failed);
+    h.a.send();
+    h.t.settle(0.3);
+    h.snap("upload-failure");
+    try testing.expect(h.t.containsText("Upload failed: sample.png"));
+    try testing.expect(h.t.containsText("This device does not support data uploads."));
+    try testing.expect(!h.t.containsText("Wait for the attachments"));
+    try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+    h.a.openChat("synthetic-other", null);
+    h.t.settle(0.2);
+    try testing.expect(!h.t.containsText("This device does not support data uploads."));
+    h.a.openChat("input", null);
+    h.t.settle(0.2);
+    try testing.expect(h.t.containsText("Upload failed: sample.png"));
+    item.remove();
+    h.t.settle(0.2);
+    try testing.expect(!h.t.containsText("Upload failed: sample.png"));
+}
+
 test "pasted-text preview keeps retry and remove separate and closes on chat change" {
     const attachments = @import("app_attachments.zig");
     var h: Harness = undefined;
@@ -670,6 +702,7 @@ test "pasted-text preview keeps retry and remove separate and closes on chat cha
     h.t.settle(0.3);
     const item = h.a.attachments.items.items[0];
     try testing.expect(item.status == .failed);
+    try testing.expect(h.t.containsText("Synthetic upload failed"));
     var tile = try pastedTextTile(&h);
     h.t.click(tile.x + 28, tile.y + 28);
     h.t.settle(0.2);
@@ -688,6 +721,7 @@ test "pasted-text preview keeps retry and remove separate and closes on chat cha
     h.t.click(tile.x + 46, tile.y + 46);
     h.t.settle(0.3);
     try testing.expect(item.status == .ready);
+    try testing.expect(!h.t.containsText("Synthetic upload failed"));
     try testing.expect(!h.t.hasText("Close preview"));
     tile = try pastedTextTile(&h);
     h.t.click(tile.x + 46, tile.y + 10);

@@ -189,6 +189,9 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_fullscreen_chrome.zig").updatePeek(c, a);
     if (shown == null) strip.rendering.updateWindowedPeek(c, a);
     c.setZoom(a.settings.uiFontSize() / 16.0);
+    const editor_mode = a.settings.uiMode() == .editor;
+    const editor_file = editor_mode and strip.hasHost(a) and if (a.panels.activeTab()) |t| t.kind == .file else false;
+    @import("app_files.zig").syncEditorMode(a, editor_mode, !editor_file or c.size.w >= 1440);
     if (!a.offscreen and c.time < a.view.resize_until) c.frameIn(1.0 / 120.0);
     a.syncPeers();
     // Replies can arrive after select() marked the chat seen. Clear their
@@ -258,7 +261,12 @@ pub fn view(a: *App, c: *ui.Context) void {
         const top_inset: f32 = if (fs) chrome.fs_top_inset else chrome.header_height;
         const layout = a.tabs.layout();
         const github_host = strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
-        const preferred_host = if (github_host) @max(chrome.right_pane_default, a.settings.rightPaneWidth()) else a.settings.rightPaneWidth();
+        const preferred_host = if (editor_file and a.settings.number("rightPaneWidth") == null)
+            chrome.editorWidth(c.size.w - a.view.sidebar_width)
+        else if (github_host)
+            @max(chrome.right_pane_default, a.settings.rightPaneWidth())
+        else
+            a.settings.rightPaneWidth();
         a.view.chrome = chrome.zenFrameWithTop(c.size.w, c.size.h, a.view.sidebar_width, side_width, top_inset, strip.chatCount(a), if (layout) |s| s.axis == .horizontal and !s.zoomed else true, strip.hasHost(a), strip.hasFiles(a), preferred_host);
         transcript_view.slide_chat_width = if (a.view.sidebar_tween) |tw|
             (if (strip.layoutExpanded(a) != null) null else chrome.zenFrameWithTop(c.size.w, c.size.h, @max(tw.from, tw.to), side_width, top_inset, strip.chatCount(a), if (layout) |s| s.axis == .horizontal and !s.zoomed else true, strip.hasHost(a), strip.hasFiles(a), preferred_host).chat_width)
@@ -1449,7 +1457,7 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
     const shortcuts = @import("shortcuts.zig");
     var shortcut_buf: [64]u8 = undefined;
     ui.key(c, "titlebar-ui-mode-pill");
-    if (kit.iconButton(c, k, if (dev) .terminal else .@"magic-stick-3", .{
+    if (kit.iconButton(c, k, sidebar.modeIcon(mode), .{
         .size = 24,
         .on = dev,
         .tip = .{ .text = c.print("{s} ({s})", .{ modePillTip(mode), shortcuts.chordBadge(&shortcut_buf, shortcuts.cycle_ui_mode) }), .delay = @import("view_tooltip.zig").delayFor(.title_bar) },
@@ -1462,12 +1470,13 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
 }
 
 /// What the mode pill's click (and ⇧⌘M) does from `mode`: Zen and
-/// Developer swap, and Design returns to Zen (`UiMode.flip`).
+/// Developer swap, and the other presets return to Zen (`UiMode.flip`).
 pub fn modePillTip(mode: @import("motion_rules.zig").UiMode) []const u8 {
     return switch (mode.flip()) {
         .zen => "Switch to Zen mode",
         .developer => "Switch to Developer mode",
         .design => "Switch to Design mode",
+        .editor => "Switch to Editor mode",
     };
 }
 
@@ -1484,6 +1493,7 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
         .zen => .zen,
         .developer => .developer,
         .design => .design,
+        .editor => .editor,
     };
     const policy = ux_m.profileOf(mode);
     const tm = vu.trailingMetrics(a);

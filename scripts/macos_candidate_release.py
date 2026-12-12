@@ -84,7 +84,7 @@ def expected_names(version: str) -> tuple[str, ...]:
     return (
         "Harness-macos-arm64.dmg",
         f"harness-{version}-macos-arm64.dmg",
-        f"harness-{version}-macos-arm64-app.tar.gz",
+        f"harness-{version}-macos-arm64-min15-app.tar.gz",
     )
 
 
@@ -263,7 +263,7 @@ def prepare(args: argparse.Namespace) -> None:
     graff = args.graff_version
     source = args.package_dir
     dmg = source / f"harness-{version}-macos-arm64.dmg"
-    app_tarball = source / f"harness-{version}-macos-arm64-app.tar.gz"
+    app_tarball = source / f"harness-{version}-macos-arm64-min15-app.tar.gz"
     app_hashes = check_bundle(source / TARBALL_APP, version, graff)
     require(
         check_app_tarball(app_tarball, version, graff) == app_hashes,
@@ -343,7 +343,7 @@ def upload(args: argparse.Namespace) -> None:
     require(manifest == make_manifest(version, dist), "manifest does not match staged bytes")
     require_verified_candidate(args, manifest)
     app_hashes = check_app_tarball(
-        dist / f"harness-{version}-macos-arm64-app.tar.gz", version, args.graff_version
+        dist / f"harness-{version}-macos-arm64-min15-app.tar.gz", version, args.graff_version
     )
     require(
         check_dmg(dist / f"harness-{version}-macos-arm64.dmg", version, args.graff_version)

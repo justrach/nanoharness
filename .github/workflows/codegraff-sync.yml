@@ -102,7 +102,7 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           ./scripts/heavy-build.sh scripts/package-macos.sh
-          test -f target/package/*-macos-arm64-app.tar.gz
+          test -f target/package/*-macos-arm64-min15-app.tar.gz
       - name: Record included revisions
         if: steps.selected.outputs.tag != '' && steps.cache.outputs.cache-hit != 'true'
         env:
@@ -129,7 +129,7 @@ jobs:
         with:
           name: harness-${{ matrix.channel }}-macos-${{ steps.selected.outputs.tag }}-${{ steps.selected.outputs.sha }}-${{ github.sha }}
           path: |
-            target/package/*-macos-arm64-app.tar.gz
+            target/package/*-macos-arm64-min15-app.tar.gz
             target/package/codegraff-release.txt
           if-no-files-found: error
           retention-days: 7

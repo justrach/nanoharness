@@ -517,6 +517,7 @@ pub const UiMode3 = struct {
         zen = 0,
         developer = 1,
         design = 2,
+        editor = 3,
     };
 
     pub const ModePolicy = struct {
@@ -582,6 +583,21 @@ pub const UiMode3 = struct {
                 .composer_corner_radius = 16,
                 .trailing_button_count = 2,
             },
+            .editor => .{
+                .shows_workspace_tree = false,
+                .shows_multi_axis_filters = false,
+                .shows_row_tech_badges = false,
+                .shows_git_checkout_chrome = false,
+                .shows_prompt_rail = false,
+                .shows_action_toolbar = false,
+                .shows_grouped_sections = false,
+                .shows_dev_trailing_toggles = true,
+                .shows_design_canvas_toggle = false,
+                .shows_zen_new_session_box = true,
+                .suppresses_promos = true,
+                .composer_corner_radius = 16,
+                .trailing_button_count = 3,
+            },
         };
     }
 
@@ -589,7 +605,8 @@ pub const UiMode3 = struct {
         return switch (m) {
             .zen => .developer,
             .developer => .design,
-            .design => .zen,
+            .design => .editor,
+            .editor => .zen,
         };
     }
 

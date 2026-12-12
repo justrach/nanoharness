@@ -1,0 +1,93 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "surface": "opaque",
+  "uiMode": "editor",
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic/fieldnotes",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Field notes",
+      "cwd": "/synthetic/fieldnotes",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [{ "id": "text", "kind": "text", "text": "Open the river route helper." }]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 2000,
+        "createdAt": 1793491202000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "read-route",
+            "kind": "tool",
+            "call": { "kind": "readFile", "path": "/synthetic/fieldnotes/route.zig" },
+            "resolved": true,
+            "output": "Synthetic route helper"
+          },
+          { "id": "answer", "kind": "text", "text": "The route helper is ready to review." }
+        ]
+      }
+    ]
+  },
+  "replies": {
+    "ListWorkspaceDirectory": { "entries": [] },
+    "ReadWorkspaceFile": {
+      "checkoutId": "synthetic-checkout",
+      "path": "route.zig",
+      "text": "const std = @import(\"std\");\n\nconst route = \"River path\";\n\npub fn routeName(open: bool) []const u8 {\n    if (open) return route;\n    return \"Closed\";\n}\n\ntest \"the river path is open\" {\n    try std.testing.expectEqualStrings(route, routeName(true));\n}\n",
+      "contentHash": "synthetic-hash",
+      "size": 250,
+      "encoding": "utf8",
+      "lineEnding": "lf",
+      "truncated": false
+    }
+  },
+  "steps": [
+    { "click": "Worked for 2s" },
+    { "click": "Read 1 file" },
+    { "click": "route.zig" },
+    { "expect": "const route = \"River path\";" },
+    { "expect": "Ln " },
+    { "expect": "10" },
+    { "expect": "12" },
+    { "snap": "editor-source-windowed" },
+    { "press": "ctrl+cmd+f" },
+    { "expect": "const route = \"River path\";" },
+    { "expect": "Ln " },
+    { "expect": "10" },
+    { "expect": "12" },
+    { "snap": "editor-source-fullscreen" }
+  ]
+}

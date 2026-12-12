@@ -880,15 +880,12 @@ struct Capture {
     truncated: bool,
 }
 
+use crate::git_actions::git_command;
+
 /// Run git capturing stdout under a hard byte ceiling — the child is killed once
 /// the cap is hit, so an arbitrarily large repository diff never buffers fully.
 async fn capture_git(cwd: &Path, args: &[&str], max_bytes: usize) -> Result<Capture, EngineError> {
-    let mut cmd = tokio::process::Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.as_std_mut().creation_flags(0x08000000);
-    }
+    let mut cmd = git_command();
     cmd.arg("-C").arg(cwd).args(args);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
@@ -1574,12 +1571,7 @@ async fn run_git_for_path_batch(
     fixed_args: &[OsString],
     paths: &[Vec<u8>],
 ) -> Result<(), EngineError> {
-    let mut command = tokio::process::Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.as_std_mut().creation_flags(0x08000000);
-    }
+    let mut command = git_command();
     command
         .arg("-C")
         .arg(root)
@@ -1846,12 +1838,7 @@ async fn apply_reverse_hunk_patch(root: &Path, path: &str, patch: &str) -> Resul
             "single-hunk patch line counts do not match header".into(),
         ));
     }
-    let mut command = tokio::process::Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.as_std_mut().creation_flags(0x08000000);
-    }
+    let mut command = git_command();
     command
         .arg("-C")
         .arg(root)
@@ -2089,12 +2076,7 @@ pub async fn snapshot_tree(root: &Path) -> Result<String, EngineError> {
         chrono::Utc::now().timestamp_micros()
     ));
     let run = |args: &[&str]| {
-        let mut cmd = tokio::process::Command::new("git");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.as_std_mut().creation_flags(0x08000000);
-        }
+        let mut cmd = git_command();
         cmd.arg("-C").arg(root).args(args);
         cmd.env("GIT_INDEX_FILE", &index);
         cmd.stdin(std::process::Stdio::null());
@@ -2224,6 +2206,41 @@ pub async fn capture_turn_diff(
         truncated,
         checksum,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn diff_git_isolation() {
+    use std::ffi::OsStr;
+
+    let command = git_command();
+    let env = |name: &str| {
+        command
+            .as_std()
+            .get_envs()
+            .find_map(|(key, value)| (key == name).then_some(value))
+    };
+
+    // Some(None) is an explicit removal; a missing entry still inherits.
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_NAMESPACE",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS",
+    ] {
+        assert_eq!(env(key), Some(None), "{key} must be explicitly removed");
+    }
+    assert_eq!(env("GIT_TERMINAL_PROMPT"), Some(Some(OsStr::new("0"))));
+    assert_eq!(env("GCM_INTERACTIVE"), Some(Some(OsStr::new("never"))));
 }
 
 #[cfg(test)]

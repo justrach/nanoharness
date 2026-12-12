@@ -170,6 +170,8 @@ pub const Options = struct {
     /// Provenance-backed backgrounds for byte ranges in a multiline field.
     range_wash_context: ?*anyopaque = null,
     range_wash_provider: ?RangeWashProvider = null,
+    /// Color visible multiline rows without changing shaping or hit testing.
+    decoration: ?lines_mod.Decoration = null,
 };
 
 /// `t` through `filter`, into `out` (truncated to it).
@@ -593,7 +595,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             provider(opts.range_wash_context, c.alloc(), s, result.changed, e.undo.restored)
         else
             &.{} else &.{};
-        const d = lines_mod.draw(c, s, e, style, lines, view_h, if (sideways) view_w else null, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.caret, washes);
+        const d = lines_mod.draw(c, s, e, style, lines, view_h, if (sideways) view_w else null, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.caret, washes, opts.decoration);
         c.scroll.put(c.gpa, it.id, e.scroll_y) catch {};
         if (sideways and it.rect != null) @import("scroll_x.zig").setScroll(c, it.id, .x, e.scroll_x);
         result.line = d.line;

@@ -71,6 +71,12 @@ pub const slot_room_for_close: f32 = 136;
 pub const device_room: f32 = 120;
 pub const panel_min: f32 = 220;
 pub const right_pane_default: f32 = 520;
+
+/// The side-panel allocator still protects the minimum width of every
+/// adjacent pane, including when the user pins the file tree open.
+pub fn editorWidth(workspace: f32) f32 {
+    return @max(right_pane_default, workspace * 0.68);
+}
 /// Below this, repository controls and readable diffs need a focused outlet.
 pub const github_min_width: f32 = 420;
 pub const new_tab_room: f32 = 24 + gutter;

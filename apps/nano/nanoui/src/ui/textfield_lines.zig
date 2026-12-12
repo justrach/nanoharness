@@ -140,6 +140,14 @@ fn washEdges(c: *Context, s: []const u8, style: types.TextStyle, l: Line, start:
     return .{ x0 - left, x1 + right };
 }
 
+/// Optional paint-only decoration for visible rows, after input and scroll
+/// have settled. Offsets into the source are bytes; returned color spans are
+/// local to the row. Only the first row of a logical line gets a number.
+pub const Decoration = struct {
+    context: *anyopaque,
+    row: *const fn (*anyopaque, std.mem.Allocator, []const u8, usize, usize, ?usize, f32) []const types.Span,
+};
+
 pub const Drawn = struct {
     /// The caret's place in the field's content, scrolled.
     caret: types.Point,
@@ -152,7 +160,7 @@ pub const Drawn = struct {
 /// over a spacer as tall as the lines): selection, text, composition and
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
 /// keep the caret in view within `view_h`; else where the wheel left it.
-pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, sideways_w: ?f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, washes: []const RangeWash) Drawn {
+pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, sideways_w: ?f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, washes: []const RangeWash, decoration: ?Decoration) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
@@ -182,9 +190,17 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
     _ = c.leaf(.{ .width = .{ .px = content_w }, .height = .{ .px = total } }, .none, null);
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
+    var number: usize = 0;
     for (lines, 0..) |l, row| {
         const y = @as(f32, @floatFromInt(row)) * lh;
-        if (y + lh < e.scroll_y or y > e.scroll_y + view_h) continue;
+        if (y > e.scroll_y + view_h) break;
+        const first = decoration != null and (row == 0 or l.start > lines[row - 1].stop);
+        if (first) number += 1;
+        if (y + lh < e.scroll_y) continue;
+        const spans = if (decoration) |d|
+            d.row(d.context, c.alloc(), s, l.start, l.end, if (first) number else null, y - e.scroll_y)
+        else
+            &.{};
         for (washes) |wash| {
             const start = @max(wash.start, l.start);
             const end = @min(wash.end, l.end);
@@ -210,7 +226,7 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
             const x1 = caretX(c, s, style, l, @min(hi, l.end)) + past;
             if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.selection, .offset = .{ .x = x0, .y = y } }, .none, null);
         }
-        if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text } }, null);
+        if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text, .spans = spans } }, null);
         if (focused) if (e.marked) |m| if (m[1] > l.start and m[0] < l.stop) {
             const x0 = caretX(c, s, style, l, @max(m[0], l.start));
             const x1 = caretX(c, s, style, l, @min(m[1], l.end));

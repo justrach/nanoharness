@@ -53,7 +53,7 @@ class MacosCandidateReleaseTests(unittest.TestCase):
     def test_only_macos_artifacts_are_permitted(self):
         self.assertEqual(set(expected_names("1.2.3")), {
             "Harness-macos-arm64.dmg", "harness-1.2.3-macos-arm64.dmg",
-            "harness-1.2.3-macos-arm64-app.tar.gz",
+            "harness-1.2.3-macos-arm64-min15-app.tar.gz",
         })
         self.assertEqual(companion_names("1.2.3"), ())
         with tempfile.TemporaryDirectory() as directory:

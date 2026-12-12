@@ -2488,7 +2488,8 @@ pub const App = struct {
         const message = if (quote_result) |result| result.text else text;
         const prompt_quotes = if (quote_result) |result| result.quotes else &.{};
         const attached = attachments.prompt(a, message) catch {
-            a.setNotice("Wait for the attachments to finish, or remove/retry the failed file.");
+            // Failed files already explain the blocker beside their tiles.
+            if (!attachments.hasFailure(a)) a.setNotice("Wait for the attachments to finish, or remove/retry the failed file.");
             return a.redraw();
         };
         defer if (attached) |p| a.gpa.free(p);

@@ -81,6 +81,7 @@ def expected_names(version: str) -> tuple[str, ...]:
         "Harness-macos-arm64.dmg",
         f"harness-{version}-macos-arm64.dmg",
         f"harness-{version}-macos-arm64-app.tar.gz",
+        f"harness-{version}-macos-arm64-min15-app.tar.gz",
         "Harness-windows-x86_64.zip",
         *companion_names(version),
     )
@@ -161,7 +162,7 @@ def check_macho_minos(binary: Path, max_version: tuple[int, ...]) -> None:
     )
 
 
-def check_bundle(bundle: Path, version: str, graff_version: str) -> tuple[str, ...]:
+def check_bundle(bundle: Path, version: str, graff_version: str, minimum_major: int = 15) -> tuple[str, ...]:
     require(bundle.is_dir(), f"missing app bundle: {bundle}")
     actual = run(
         "plutil", "-extract", "CFBundleShortVersionString", "raw",
@@ -173,6 +174,11 @@ def check_bundle(bundle: Path, version: str, graff_version: str) -> tuple[str, .
         bundle / "Contents/Info.plist",
     ).strip()
     require(bundle_id == "harness.codegraff.app", f"unexpected app ID: {bundle_id}")
+    minimum = run(
+        "plutil", "-extract", "LSMinimumSystemVersion", "raw",
+        bundle / "Contents/Info.plist",
+    ).strip()
+    require(minimum == f"{minimum_major}.0", f"unexpected macOS minimum: {minimum}")
     for exe in (
         bundle / "Contents/MacOS/harness",
         bundle / "Contents/MacOS/harness-nano",
@@ -180,18 +186,22 @@ def check_bundle(bundle: Path, version: str, graff_version: str) -> tuple[str, .
         bundle / "Contents/Resources/bin/harness-github-runners",
     ):
         require(exe.is_file(), f"{bundle} missing executable {exe.relative_to(bundle)}")
-        check_macho_minos(exe, (12, 0))
+        check_macho_minos(exe, (minimum_major, 0))
         check_developer_id(exe)
-    check_macho_minos(bundle / "Contents/Resources/bin/graff", (15, 0))
-    check_macho_minos(bundle / "Contents/Resources/bin/codedb", (15, 0))
+    for tool in ("graff", "codedb", "flint", "nano"):
+        binary = bundle / "Contents/Resources/bin" / tool
+        if binary.exists() or (minimum_major == 15 and tool in ("graff", "codedb")):
+            check_macho_minos(binary, (minimum_major, 0))
     check_developer_id(bundle)
     run("xcrun", "stapler", "validate", bundle)
-    check_graff_version(bundle, graff_version)
-    return bundle_hashes(bundle)
+    if (bundle / "Contents/Resources/bin/graff").exists():
+        check_graff_version(bundle, graff_version)
+    # Only the native build is compared with the DMG.
+    return bundle_hashes(bundle) if minimum_major == 15 else ()
 
 
 def check_app_tarball(
-    archive: Path, version: str, graff_version: str
+    archive: Path, version: str, graff_version: str, minimum_major: int = 15
 ) -> tuple[str, ...]:
     with tempfile.TemporaryDirectory(prefix="harness-release-check-") as temp:
         with tarfile.open(archive, "r:gz") as stream:
@@ -206,7 +216,7 @@ def check_app_tarball(
                 f"app archive contains paths outside {TARBALL_APP}",
             )
             stream.extractall(temp, filter="data")
-        return check_bundle(Path(temp) / TARBALL_APP, version, graff_version)
+        return check_bundle(Path(temp) / TARBALL_APP, version, graff_version, minimum_major)
 
 
 def check_dmg(dmg: Path, version: str, graff_version: str) -> tuple[str, ...]:
@@ -287,7 +297,9 @@ def prepare(args: argparse.Namespace) -> None:
     graff = args.graff_version
     source = args.package_dir
     dmg = source / f"harness-{version}-macos-arm64.dmg"
-    app_tarball = source / f"harness-{version}-macos-arm64-app.tar.gz"
+    app_tarball = source / f"harness-{version}-macos-arm64-min15-app.tar.gz"
+    bridge = source / f"harness-{version}-macos-arm64-app.tar.gz"
+    check_app_tarball(bridge, version, graff, minimum_major=12)
     app_hashes = check_bundle(source / TARBALL_APP, version, graff)
     require(
         check_app_tarball(app_tarball, version, graff) == app_hashes,
@@ -301,7 +313,7 @@ def prepare(args: argparse.Namespace) -> None:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    for path in [dmg, app_tarball]:
+    for path in [dmg, app_tarball, bridge]:
         shutil.copy2(path, out / path.name)
     for name in companion_names(version):
         found = sorted(args.other_dir.rglob(name))
@@ -354,8 +366,11 @@ def upload(args: argparse.Namespace) -> None:
     dist = args.out
     manifest = json.loads((dist / "manifest.json").read_text())
     require(manifest == make_manifest(version, dist), "manifest does not match staged bytes")
+    check_app_tarball(
+        dist / f"harness-{version}-macos-arm64-app.tar.gz", version, args.graff_version, minimum_major=12
+    )
     app_hashes = check_app_tarball(
-        dist / f"harness-{version}-macos-arm64-app.tar.gz", version, args.graff_version
+        dist / f"harness-{version}-macos-arm64-min15-app.tar.gz", version, args.graff_version
     )
     require(
         check_dmg(dist / f"harness-{version}-macos-arm64.dmg", version, args.graff_version)

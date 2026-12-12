@@ -1305,8 +1305,8 @@ impl DocHost {
     pub fn set_workspace(&self, workspace: WorkspaceHost) {
         let chats = workspace.watch_chats();
         if self.inner.workspace.set(workspace).is_ok() {
-            self.spawn_cutover_watcher(chats);
-            self.spawn_migration_sweep();
+            self.spawn_cutover_watcher(chats.clone());
+            self.spawn_migration_sweep(chats);
         }
     }
 
@@ -1317,52 +1317,77 @@ impl DocHost {
     /// viewing a chat used to pin it. Every safety gate stays (s2 room
     /// joined, 2s frontier quiet, no live writer, no pending commands,
     /// frontier seal at the flip) — only the trigger changes: the host owns
-    /// migrating its chats. Aborted seeds retry after a gap; a migrated
-    /// fleet makes the tick a cheap no-op scan.
-    fn spawn_migration_sweep(&self) {
+    /// migrating its chats. Aborted seeds retry after a gap; with no owned
+    /// legacy chats, wait for a registry change instead of ticking.
+    fn spawn_migration_sweep(&self, mut chats: watch::Receiver<Vec<harness_proto::Chat>>) {
         const TICK: std::time::Duration = std::time::Duration::from_secs(30);
         const RETRY_GAP_MS: i64 = 10 * 60 * 1000;
+        let Some(edge) = self.inner.config.edge.clone() else {
+            return; // edge-less engine: nothing to migrate onto
+        };
         let host = self.clone();
         self.spawn_worker(async move {
+            let device = &host.inner.config.device_id;
             let mut attempted: HashMap<String, i64> = HashMap::new();
-            loop {
+            while Self::migration_sweep_tick(&mut chats, device, async {
                 tokio::time::sleep(TICK).await;
-                let Some(edge) = host.inner.config.edge.clone() else {
-                    return; // edge-less engine: nothing to migrate onto
-                };
-                let Some(ws) = host.workspace() else { continue };
-                let chats: Vec<harness_proto::Chat> = ws.watch_chats().borrow().clone();
-                let device = host.inner.config.device_id.clone();
+            })
+            .await
+            .is_ok()
+            {
                 let now = now_ms();
-                let candidate = chats.into_iter().find(|c| {
-                    c.device_id == device
-                        && c.room_gen.unwrap_or(1) < 2
-                        && !attempted
-                            .get(&c.id)
-                            .is_some_and(|t| now - *t <= RETRY_GAP_MS)
-                });
-                let Some(chat) = candidate else { continue };
-                attempted.insert(chat.id.clone(), now);
+                let candidate = chats
+                    .borrow()
+                    .iter()
+                    .find(|c| {
+                        Self::needs_chat2_migration(c, device)
+                            && !attempted
+                                .get(&c.id)
+                                .is_some_and(|t| now - *t <= RETRY_GAP_MS)
+                    })
+                    .map(|c| c.id.clone());
+                let Some(chat_id) = candidate else { continue };
                 // A cached (warm) handle never re-enters open()'s build path,
                 // so arm the quiet-waiter directly; a cold chat opens, which
                 // arms it on the way up.
-                let cached = lock(&host.inner.handles).get(&chat.id).cloned();
+                let cached = lock(&host.inner.handles).get(&chat_id).cloned();
                 match cached {
                     Some(handle) => {
                         if handle.room_gen < 2 && !handle.retired.load(Ordering::Relaxed) {
-                            tracing::debug!(chat = %chat.id, "migration sweep: arming seed on warm s2 chat");
-                            host.spawn_chat2_seed_when_quiet(edge, &chat.id, &handle);
+                            tracing::debug!(chat = %chat_id, "migration sweep: arming seed on warm s2 chat");
+                            host.spawn_chat2_seed_when_quiet(edge.clone(), &chat_id, &handle);
                         }
                     }
                     None => {
-                        tracing::debug!(chat = %chat.id, "migration sweep: opening cold s2 chat to seed");
-                        if let Err(err) = host.open(&chat.id) {
-                            tracing::warn!(chat = %chat.id, error = %err, "migration sweep open failed");
+                        tracing::debug!(chat = %chat_id, "migration sweep: opening cold s2 chat to seed");
+                        if let Err(err) = host.open(&chat_id) {
+                            tracing::warn!(chat = %chat_id, error = %err, "migration sweep open failed");
                         }
                     }
                 }
+                attempted.insert(chat_id, now);
             }
         });
+    }
+
+    fn needs_chat2_migration(chat: &harness_proto::Chat, device: &str) -> bool {
+        chat.device_id == device && !chat.on_chat2()
+    }
+
+    async fn migration_sweep_tick(
+        chats: &mut watch::Receiver<Vec<harness_proto::Chat>>,
+        device: &str,
+        tick: impl std::future::Future<Output = ()>,
+    ) -> Result<(), watch::error::RecvError> {
+        // wait_for checks the current rows and subsequent publications. The
+        // borrowed rows are released before the timer or any migration work.
+        drop(
+            chats
+                .wait_for(|rows| rows.iter().any(|c| Self::needs_chat2_migration(c, device)))
+                .await?,
+        );
+        tick.await;
+        Ok(())
     }
 
     /// Live cutover convergence: when a registry chat row flips to roomGen 2
@@ -7120,6 +7145,68 @@ mod source_context_tests {
         );
         assert!(context.head_sha.is_some());
         assert!(!context.checkout_id.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod migration_sweep_tests {
+    use super::DocHost;
+    use harness_proto::Chat;
+    use std::cell::Cell;
+    use tokio::sync::watch;
+
+    fn chat(id: &str, device: &str, generation: Option<u32>) -> Chat {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "deviceId": device,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "archived": false,
+            "roomGen": generation,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn migration_sweep_does_not_poll_timer_without_owned_legacy_chats() {
+        let (tx, mut rx) = watch::channel(Vec::new());
+        let timer_polls = Cell::new(0);
+        let tick = || async { timer_polls.set(timer_polls.get() + 1) };
+        {
+            let mut sweep = std::pin::pin!(DocHost::migration_sweep_tick(&mut rx, "host", tick()));
+            let result = futures::poll!(sweep.as_mut());
+            assert_eq!(
+                timer_polls.get(),
+                0,
+                "empty registry polled a migration timer"
+            );
+            assert!(result.is_pending());
+
+            tx.send_replace(vec![
+                chat("current", "host", Some(2)),
+                chat("remote", "peer", None),
+            ]);
+            assert!(futures::poll!(sweep.as_mut()).is_pending());
+            assert_eq!(timer_polls.get(), 0, "no owned legacy chats");
+
+            tx.send_replace(vec![chat("legacy", "host", None)]);
+            assert!(matches!(
+                futures::poll!(sweep.as_mut()),
+                std::task::Poll::Ready(Ok(()))
+            ));
+            assert_eq!(
+                timer_polls.get(),
+                1,
+                "owned legacy chat should arm the timer"
+            );
+        }
+        tx.send_replace(vec![chat("legacy", "host", Some(2))]);
+        let mut sweep = std::pin::pin!(DocHost::migration_sweep_tick(&mut rx, "host", tick()));
+        assert!(futures::poll!(sweep.as_mut()).is_pending());
+        assert_eq!(
+            timer_polls.get(),
+            1,
+            "migration finished; timer must park again"
+        );
     }
 }
 

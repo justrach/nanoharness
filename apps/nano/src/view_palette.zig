@@ -1072,11 +1072,7 @@ fn entryIcon(k: theme.Colors, e: Entry) icons.Name {
         .stop_run => .@"danger-triangle",
         .copy_chat_link => .copy,
         .custom_theme_studio, .custom_theme => .@"magic-stick-3",
-        .ui_mode => |m| switch (m) {
-            .zen => .@"magic-stick-3",
-            .developer => .terminal,
-            .design => .@"palette-search",
-        },
+        .ui_mode => |m| sidebar.modeIcon(m),
         .toggle_part => .tuning,
         else => .terminal,
     };
@@ -1099,7 +1095,11 @@ fn commandHint(a: *const App, e: Entry, buf: []u8) ?[]const u8 {
         .toggle_side_panel => shortcuts.badge(buf, comboFor(a, "toggleChanges")),
         .toggle_files => shortcuts.badge(buf, comboFor(a, "toggleFiles")),
         .toggle_terminal => shortcuts.badge(buf, comboFor(a, "toggleTerminal")),
-        .ui_mode => |m| shortcuts.badge(buf, if (m == .design) "mod-alt-d" else "mod-shift-m"),
+        .ui_mode => |m| switch (m) {
+            .zen, .developer => shortcuts.badge(buf, "mod-shift-m"),
+            .design => shortcuts.badge(buf, "mod-alt-d"),
+            .editor => null,
+        },
         else => null,
     };
 }

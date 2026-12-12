@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # macOS packaging: build the release binary for the host arch and produce
 #   target/package/harness-<version>-macos-<arch>.dmg          (user download)
-#   target/package/harness-<version>-macos-<arch>-app.tar.gz   (auto-updater)
+#   target/package/harness-<version>-macos-<arch>-min15-app.tar.gz   (macOS 15+)
+#   target/package/harness-<version>-macos-<arch>-app.tar.gz         (macOS 12 bridge)
 # (unsigned unless CODESIGN_IDENTITY is set). The DMG holds CodeGraff.app; the
 # updater tarball holds the same signed bundle as Harness.app, because every
 # shipped updater (0.2.262 on) stages only a top-level Harness.app. The app
@@ -29,18 +30,17 @@ VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | sed 's/.*"\(.*\)".*/\1/')"
 ARCH="$(uname -m)" # arm64 on Apple silicon runners
 ZIG_ARCH="$ARCH"
 [[ "$ZIG_ARCH" == "arm64" ]] && ZIG_ARCH=aarch64
-# Pin Zig's deployment target to LSMinimumSystemVersion (12.0) so binaries built
-# on newer macOS hosts (e.g. macOS 27) run on macOS 12.0 and every version above
-# it. Keep this unexported: Rust's aarch64-apple-darwin already defaults to
+# Build Zig for the bundle's minimum, not the packaging host's macOS.
+# Keep this unexported: Rust's aarch64-apple-darwin already defaults to
 # minos 11.0, and exporting MACOSX_DEPLOYMENT_TARGET into dist proc-macro builds
 # breaks rustc dylib loading on macOS 27.
-MIN_MACOS="${MIN_MACOS:-12.0}"
+MIN_MACOS="$(plutil -extract LSMinimumSystemVersion raw "$ROOT/dist/macos/Info.plist")"
 OUT_DIR="$ROOT/target/package"
 APP="$OUT_DIR/Harness.app"
 DMG_APP_NAME="CodeGraff.app"
 DMG_STAGE="$OUT_DIR/dmg-stage"
 DMG="$OUT_DIR/harness-$VERSION-macos-$ARCH.dmg"
-APP_TARBALL="$OUT_DIR/harness-$VERSION-macos-$ARCH-app.tar.gz"
+APP_TARBALL="$OUT_DIR/harness-$VERSION-macos-$ARCH-min15-app.tar.gz"
 if [[ -n "${GRAFF_BINARY:-}" ]]; then
   [[ -x "$GRAFF_BINARY" ]] || { echo "GRAFF_BINARY is not executable" >&2; exit 1; }
 fi
@@ -73,12 +73,15 @@ fi
 
 rm -rf "$APP" "$DMG_STAGE" "$OUT_DIR"/harness-*-macos-*.dmg "$OUT_DIR"/harness-*-macos-*-app.tar.gz
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
-(cd "$ROOT/apps/nano" && "$ROOT/scripts/heavy-build.sh" zig build -Doptimize=ReleaseSafe -Dtarget="${ZIG_ARCH}-macos.${MIN_MACOS}")
+install_frontend() {
+local prefix="$1"
+(cd "$ROOT/apps/nano" && "$ROOT/scripts/heavy-build.sh" zig build -Doptimize=ReleaseSafe -Dtarget="${ZIG_ARCH}-macos.${MIN_MACOS}" --prefix "$prefix")
 install -m 755 "$ENGINE_BINARY" "$APP/Contents/MacOS/harness-engine"
-install -m 755 "$ROOT/apps/nano/zig-out/bin/harness" "$APP/Contents/MacOS/harness"
-install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-nano" "$APP/Contents/MacOS/harness-nano"
-install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-github-runners" "$APP/Contents/Resources/bin/harness-github-runners"
+install -m 755 "$prefix/bin/harness" "$APP/Contents/MacOS/harness"
+install -m 755 "$prefix/bin/harness-nano" "$APP/Contents/MacOS/harness-nano"
+install -m 755 "$prefix/bin/harness-github-runners" "$APP/Contents/Resources/bin/harness-github-runners"
 sed "s/__VERSION__/$VERSION/" "$ROOT/dist/macos/Info.plist" >"$APP/Contents/Info.plist"
+plutil -replace LSMinimumSystemVersion -string "$MIN_MACOS" "$APP/Contents/Info.plist"
 # ADR 0008: Verify both binaries inside the bundle carry the exact Cargo.toml
 # release version so a stale build cache can never trigger an update loop.
 CLI_VER="$("$APP/Contents/MacOS/harness" --version | awk '{print $2}')"
@@ -90,6 +93,8 @@ if [[ "$(strings "$APP/Contents/MacOS/harness-nano" | grep -Fc "version = \"$VER
   echo "error: harness-nano binary does not embed version $VERSION (stale .zig-cache)" >&2
   exit 1
 fi
+}
+install_frontend "$ROOT/apps/nano/zig-out"
 # graff ships inside the bundle (Contents/Resources/bin/graff): the app seeds
 # ~/.harness/bin/graff from it and links `graff` onto the PATH. GRAFF_BINARY
 # overrides; otherwise the latest codegraff release, checked against its
@@ -167,7 +172,7 @@ fi
 
 # Guard against host-stamped macOS deployment targets (e.g. building on a
 # newer macOS host without pinning minos, which breaks launch on older macOS).
-check_macho_minos() {
+macho_supports() {
   local bin="$1"
   local max_minos="$2"
   local minos
@@ -180,19 +185,25 @@ check_macho_minos() {
     echo "error: $bin has no LC_BUILD_VERSION minos" >&2
     exit 1
   fi
-  if ! python3 -c '
+  python3 -c '
 import sys
 def parse(v): return tuple(int(p) for p in v.split("."))
 sys.exit(0 if parse(sys.argv[1]) <= parse(sys.argv[2]) else 1)
-' "$minos" "$max_minos"; then
-    echo "error: $bin requires macOS $minos (expected <= $max_minos)" >&2
+' "$minos" "$max_minos"
+}
+check_macho_minos() {
+  if ! macho_supports "$1" "$2"; then
+    echo "error: $1 is not compatible with macOS $2" >&2
     exit 1
   fi
 }
+check_frontend() {
 check_macho_minos "$APP/Contents/MacOS/harness" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/MacOS/harness-nano" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/MacOS/harness-engine" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/Resources/bin/harness-github-runners" "$MIN_MACOS"
+}
+check_frontend
 check_macho_minos "$APP/Contents/Resources/bin/graff" "15.0"
 check_macho_minos "$APP/Contents/Resources/bin/codedb" "15.0"
 if [[ -f "$APP/Contents/Resources/bin/flint" ]]; then
@@ -231,19 +242,24 @@ if [[ -n "${CODESIGN_KEYCHAIN:-}" ]]; then
   KEYCHAIN_ARGS=(--keychain "$CODESIGN_KEYCHAIN")
 fi
 
+sign_and_archive() {
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   # Hardened runtime + secure timestamp are both notarization requirements.
   # (No --deep: Apple deprecated it; the bundle is a single Mach-O anyway.)
   # graff keeps codegraff's notarized signature unless it isn't Developer ID
   # signed yet (a local GRAFF_BINARY build).
+  if [[ -f "$APP/Contents/Resources/bin/graff" ]]; then
   codesign --verify --strict "$APP/Contents/Resources/bin/graff" 2>/dev/null &&
     codesign -dv "$APP/Contents/Resources/bin/graff" 2>&1 | grep -q "Authority=Developer ID Application" ||
     codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/graff"
+  fi
+  if [[ -f "$APP/Contents/Resources/bin/codedb" ]]; then
   # codedb likewise: keep a Developer ID signature, else sign it ourselves so
   # the bundle notarizes.
   codesign --verify --strict "$APP/Contents/Resources/bin/codedb" 2>/dev/null &&
     codesign -dv "$APP/Contents/Resources/bin/codedb" 2>&1 | grep -q "Authority=Developer ID Application" ||
     codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/codedb"
+  fi
   if [[ -f "$APP/Contents/Resources/bin/flint" ]]; then
     codesign --verify --strict "$APP/Contents/Resources/bin/flint" 2>/dev/null &&
       codesign -dv "$APP/Contents/Resources/bin/flint" 2>&1 | grep -q "Authority=Developer ID Application" ||
@@ -328,6 +344,31 @@ fi
 # AppleDouble `._Harness.app` entries (extended attributes) beside the bundle.
 COPYFILE_DISABLE=1 tar -czf "$APP_TARBALL" -C "$OUT_DIR" Harness.app
 echo "packaged: $APP_TARBALL"
+}
+
+# The legacy name must always be safe for clients that predate OS routing.
+# Reuse resources and the Rust engine, but rebuild every Zig executable, then
+# sign and staple independently. Never seed an incompatible optional tool.
+(
+  BRIDGE_DIR="$(mktemp -d "$OUT_DIR/bridge.XXXXXX")"
+  trap 'rm -rf "$BRIDGE_DIR"' EXIT
+  APP_TARBALL="$OUT_DIR/harness-$VERSION-macos-$ARCH-app.tar.gz"
+  ditto "$APP" "$BRIDGE_DIR/Harness.app"
+  OUT_DIR="$BRIDGE_DIR"
+  APP="$OUT_DIR/Harness.app"
+  MIN_MACOS=12.0
+  install_frontend "$ROOT/apps/nano/zig-out/bridge"
+  check_frontend
+  for tool in graff codedb flint nano; do
+    bin="$APP/Contents/Resources/bin/$tool"
+    if [[ -f "$bin" ]] && ! macho_supports "$bin" "$MIN_MACOS"; then
+      echo "omitting $tool from the macOS $MIN_MACOS bridge"
+      rm -f "$bin"
+    fi
+  done
+  sign_and_archive
+)
+sign_and_archive
 
 # The DMG's copy carries the user-facing name. `ditto` keeps the signature
 # and stapled ticket intact: neither covers the bundle's folder name.

@@ -43,6 +43,11 @@ mod tests {
         (
             "engine/src/dictation.rs",
             "pub async fn start_download_with_env(",
+            "self.start_download_with_env_for(None, get_env)",
+        ),
+        (
+            "engine/src/dictation.rs",
+            "pub async fn start_download_with_env_for(",
             "privacy::blocked_message",
         ),
         (

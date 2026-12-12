@@ -56,6 +56,8 @@ const FILE_SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
 const GITHUB_AVATAR_TIMEOUT: Duration = Duration::from_secs(6);
 const FILE_INDEX_TTL: Duration = Duration::from_secs(10);
 const FILE_INDEX_MAX_ENTRIES: usize = 250_000;
+const FILE_INDEX_MAX_ROOTS: usize = 4;
+const FILE_SEARCH_MAX_FEATURED: usize = 64;
 /// When `@` file indexing runs directly against the user's home directory,
 /// bound recursion depth and skip OS-managed / cache trees so indexing stays
 /// responsive and never triggers macOS TCC folder prompts.
@@ -75,7 +77,6 @@ const HOME_SKIP_TOP_DIRS: &[&str] = &[
     ".rustup",
     ".local",
 ];
-const RANK_BUFFER: usize = 1_024;
 pub const GIT_HISTORY_DEFAULT_LIMIT: usize = 100;
 pub const GIT_HISTORY_MAX_LIMIT: usize = 200;
 
@@ -162,7 +163,6 @@ impl ReposInner {
 
 struct IndexedPath {
     path: String,
-    haystack: nucleo_matcher::Utf32String,
     is_dir: bool,
 }
 
@@ -1745,6 +1745,21 @@ impl Repos {
         query: String,
         featured_paths: Vec<String>,
     ) -> Result<Vec<FileSearchMatch>, EngineError> {
+        if query
+            .chars()
+            .nth(crate::workspace_files::MAX_SEARCH_QUERY_CHARS)
+            .is_some()
+        {
+            return Err(EngineError::Other(format!(
+                "file search query must not exceed {} characters",
+                crate::workspace_files::MAX_SEARCH_QUERY_CHARS
+            )));
+        }
+        if featured_paths.len() > FILE_SEARCH_MAX_FEATURED {
+            return Err(EngineError::Other(format!(
+                "file search accepts at most {FILE_SEARCH_MAX_FEATURED} featured paths"
+            )));
+        }
         let deadline = tokio::time::Instant::now() + FILE_SEARCH_TIMEOUT;
         let gate = {
             let mut searches = self
@@ -1755,6 +1770,7 @@ impl Repos {
             if let Some(gate) = searches.get(&root).and_then(std::sync::Weak::upgrade) {
                 gate
             } else {
+                searches.retain(|_, weak| weak.strong_count() != 0);
                 let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
                 searches.insert(root.clone(), std::sync::Arc::downgrade(&gate));
                 gate
@@ -1771,14 +1787,12 @@ impl Repos {
         std::thread::Builder::new()
             .name("file-search".into())
             .spawn(move || {
-                let _gate = gate;
-                let _ = tx.send(search_files_cached(
-                    &cache.file_index,
-                    &root,
-                    &query,
-                    &featured_paths,
-                    || worker_cancelled.load(Ordering::Relaxed),
-                ));
+                let result =
+                    search_files_cached(&cache.file_index, &root, &query, &featured_paths, || {
+                        worker_cancelled.load(Ordering::Relaxed)
+                    });
+                drop(gate);
+                let _ = tx.send(result);
             })
             .map_err(|e| EngineError::Other(format!("file search failed: {e}")))?;
         match tokio::time::timeout_at(deadline, rx).await {
@@ -2370,14 +2384,14 @@ fn compact_history_commits(
         .collect()
 }
 
-type RankedFileMatch = (Option<usize>, u32, String, bool);
+type RankedFileMatch<P> = (Option<usize>, u32, P, bool);
 
-fn compare_file_matches(
-    query: &str,
-    (featured_a, score_a, path_a, dir_a): &RankedFileMatch,
-    (featured_b, score_b, path_b, dir_b): &RankedFileMatch,
+fn compare_file_matches<P: AsRef<str>>(
+    empty_query: bool,
+    (featured_a, score_a, path_a, dir_a): &RankedFileMatch<P>,
+    (featured_b, score_b, path_b, dir_b): &RankedFileMatch<P>,
 ) -> std::cmp::Ordering {
-    let empty_query = query.trim().is_empty();
+    let (path_a, path_b) = (path_a.as_ref(), path_b.as_ref());
     featured_a
         .is_none()
         .cmp(&featured_b.is_none())
@@ -2440,6 +2454,22 @@ fn search_files_cached<F: Fn() -> bool + Sync>(
             });
             if let Ok(mut indexes) = cache.lock() {
                 indexes.retain(|_, index| index.built.elapsed() < FILE_INDEX_TTL);
+                // Share the single-walk entry budget across retained projects.
+                // In-flight readers own an Arc and can finish after eviction.
+                while indexes.len() >= FILE_INDEX_MAX_ROOTS
+                    || indexes.values().map(|i| i.entries.len()).sum::<usize>()
+                        + index.entries.len()
+                        > FILE_INDEX_MAX_ENTRIES
+                {
+                    let Some(oldest) = indexes
+                        .iter()
+                        .min_by_key(|(_, i)| i.built)
+                        .map(|(root, _)| root.clone())
+                    else {
+                        break;
+                    };
+                    indexes.remove(&oldest);
+                }
                 indexes.insert(root.clone(), index.clone());
             }
             index
@@ -2568,7 +2598,6 @@ fn walk_file_index_in<F: Fn() -> bool + Sync>(
                 return ignore::WalkState::Continue;
             }
             batch.items.push(IndexedPath {
-                haystack: nucleo_matcher::Utf32String::from(relative.as_str()),
                 path: relative,
                 is_dir: entry.file_type().is_some_and(|kind| kind.is_dir()),
             });
@@ -2602,6 +2631,9 @@ fn rank_file_matches(
     let featured: HashMap<String, usize> = featured_paths
         .iter()
         .filter_map(|path| {
+            if path.len() > 4096 {
+                return None;
+            }
             let path = Path::new(path);
             let full = if path.is_absolute() {
                 path.to_path_buf()
@@ -2617,37 +2649,65 @@ fn rank_file_matches(
             paths.entry(path).or_insert(rank);
             paths
         });
-    let mut matcher = nucleo_matcher::Matcher::new({
+    let empty = query.trim().is_empty();
+    let mut scoring = (!query.is_empty()).then(|| {
         let mut config = nucleo_matcher::Config::DEFAULT;
         config.set_match_paths();
-        config
+        let pattern = nucleo_matcher::pattern::Pattern::parse(
+            query,
+            nucleo_matcher::pattern::CaseMatching::Smart,
+            nucleo_matcher::pattern::Normalization::Smart,
+        );
+        (pattern, nucleo_matcher::Matcher::new(config))
     });
-    let pattern = nucleo_matcher::pattern::Pattern::parse(
-        query,
-        nucleo_matcher::pattern::CaseMatching::Smart,
-        nucleo_matcher::pattern::Normalization::Smart,
-    );
-    let mut matches: Vec<RankedFileMatch> = Vec::new();
+    // Only eight results reach the composer. Keep them sorted and borrowed
+    // from the index; most candidates need just one comparison with the last.
+    let mut matches = Vec::with_capacity(FILE_SEARCH_MAX_RESULTS);
+    // Borrow ASCII paths directly and reuse one conversion buffer for Unicode.
+    let mut scratch = Vec::new();
     for entry in entries {
-        let Some(score) = pattern.score(entry.haystack.slice(..), &mut matcher) else {
-            continue;
+        let score = if let Some((pattern, matcher)) = &mut scoring {
+            let haystack = if entry.path.is_ascii() {
+                nucleo_matcher::Utf32Str::Ascii(entry.path.as_bytes())
+            } else {
+                // Match Utf32String::from even when every grapheme starts with
+                // ASCII, e.g. decomposed accents on macOS. Utf32Str::new can
+                // incorrectly return the original multibyte bytes as ASCII.
+                scratch.clear();
+                scratch.extend(nucleo_matcher::chars::graphemes(&entry.path));
+                nucleo_matcher::Utf32Str::Unicode(&scratch)
+            };
+            let Some(score) = pattern.score(haystack, matcher) else {
+                continue;
+            };
+            score
+        } else {
+            0
         };
-        matches.push((
+        let candidate = (
             featured.get(&entry.path).copied(),
             score,
-            entry.path.clone(),
+            entry.path.as_str(),
             entry.is_dir,
-        ));
-        if matches.len() >= RANK_BUFFER {
-            matches.sort_by(|a, b| compare_file_matches(query, a, b));
-            matches.truncate(FILE_SEARCH_MAX_RESULTS);
+        );
+        if matches.len() == FILE_SEARCH_MAX_RESULTS {
+            if !compare_file_matches(empty, &candidate, &matches[FILE_SEARCH_MAX_RESULTS - 1])
+                .is_lt()
+            {
+                continue;
+            }
+            matches.pop();
         }
+        let at =
+            matches.partition_point(|item| compare_file_matches(empty, item, &candidate).is_le());
+        matches.insert(at, candidate);
     }
-    matches.sort_by(|a, b| compare_file_matches(query, a, b));
-    matches.truncate(FILE_SEARCH_MAX_RESULTS);
     matches
         .into_iter()
-        .map(|(_, _, path, is_dir)| FileSearchMatch { path, is_dir })
+        .map(|(_, _, path, is_dir)| FileSearchMatch {
+            path: path.to_owned(),
+            is_dir,
+        })
         .collect()
 }
 
@@ -3153,6 +3213,151 @@ tmpfs /run tmpfs rw 0 0
         assert!(matches.iter().any(|entry| entry.path == "README.md"));
     }
 
+    async fn assert_search_limits_preflight(query: String, featured: Vec<String>, limit: &str) {
+        let fixture = tempfile::tempdir().unwrap();
+        let repos =
+            Repos::with_worktrees_root(fixture.path(), "test", fixture.path().join("worktrees"));
+        let existing = fixture.path().join("checkout");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("note.txt"), "").unwrap();
+        let missing = fixture.path().join("missing-checkout");
+
+        let existing_result = repos
+            .search_files(existing, query.clone(), featured.clone())
+            .await;
+        let missing_result = repos.search_files(missing, query, featured).await;
+        let gates = repos.inner.file_searches.lock().unwrap().len();
+        let indexes = repos.inner.file_index.lock().unwrap().len();
+        let input_error = existing_result.as_ref().err().map(ToString::to_string);
+        let missing_error = missing_result.as_ref().err().map(ToString::to_string);
+        assert!(
+            input_error
+                .as_deref()
+                .is_some_and(|error| error.contains(limit))
+                && input_error == missing_error
+                && gates == 0
+                && indexes == 0,
+            "expected the same {limit}-limit error for both roots before creating search state; \
+             existing={existing_result:?}, missing={missing_result:?}, gates={gates}, indexes={indexes}"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_limits_reject_257_unicode_characters_before_search_setup() {
+        assert_search_limits_preflight("文".repeat(257), Vec::new(), "256").await;
+    }
+
+    #[tokio::test]
+    async fn search_limits_reject_65_featured_paths_before_search_setup() {
+        let featured = (0..65).map(|i| format!("note-{i}.txt")).collect();
+        assert_search_limits_preflight(String::new(), featured, "64").await;
+    }
+
+    #[tokio::test]
+    async fn search_limits_accept_256_unicode_characters() {
+        let root = tempfile::tempdir().unwrap();
+        let repos = Repos::with_worktrees_root(root.path(), "test", root.path().join("worktrees"));
+        std::fs::write(root.path().join("文.txt"), "").unwrap();
+        let query = "文 ".repeat(127) + "文文";
+        assert_eq!(query.chars().count(), 256);
+        // Use two matching characters for the final atom as well.
+        std::fs::write(root.path().join("文文.txt"), "").unwrap();
+
+        let results = repos
+            .search_files(root.path().into(), query, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(results.first().map(|m| m.path.as_str()), Some("文文.txt"));
+    }
+
+    #[tokio::test]
+    async fn search_limits_accept_and_rank_64_relative_and_absolute_featured_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let repos = Repos::with_worktrees_root(root.path(), "test", root.path().join("worktrees"));
+        let featured: Vec<_> = (0..64)
+            .rev()
+            .map(|i| {
+                let name = format!("note-{i:02}.txt");
+                let absolute = root.path().join(&name);
+                std::fs::write(&absolute, "").unwrap();
+                if i % 2 == 0 {
+                    name
+                } else {
+                    absolute.to_str().unwrap().to_owned()
+                }
+            })
+            .collect();
+
+        let results = repos
+            .search_files(root.path().into(), String::new(), featured)
+            .await
+            .unwrap();
+        let ranked: Vec<_> = results.iter().take(2).map(|m| m.path.as_str()).collect();
+        assert_eq!(ranked, ["note-63.txt", "note-62.txt"]);
+    }
+
+    #[tokio::test]
+    async fn search_limits_ignore_overlong_featured_paths_without_losing_valid_hints() {
+        let root = tempfile::tempdir().unwrap();
+        let repos = Repos::with_worktrees_root(root.path(), "test", root.path().join("worktrees"));
+        std::fs::create_dir(root.path().join("é")).unwrap();
+        for name in ["a.txt", "y.txt", "z.txt"] {
+            std::fs::write(root.path().join(name), "").unwrap();
+        }
+        // A lexical alias of z.txt, but too long in bytes (not in chars).
+        let overlong = "é/../".repeat(682) + "z.txt";
+        assert_eq!(overlong.len(), 4097);
+        assert!(overlong.chars().count() < 4096);
+
+        let results = repos
+            .search_files(
+                root.path().into(),
+                String::new(),
+                vec![overlong, "y.txt".into()],
+            )
+            .await
+            .unwrap();
+        let ranked: Vec<_> = results.iter().take(3).map(|m| m.path.as_str()).collect();
+        assert_eq!(ranked, ["y.txt", "a.txt", "z.txt"]);
+    }
+
+    #[tokio::test]
+    async fn search_limits_ignore_outside_root_featured_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repos =
+            Repos::with_worktrees_root(fixture.path(), "test", fixture.path().join("worktrees"));
+        let root = fixture.path().join("checkout");
+        let sibling = fixture.path().join("checkout-sibling");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        for name in ["a.txt", "y.txt", "z.txt"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        std::fs::write(sibling.join("z.txt"), "").unwrap();
+        #[allow(unused_mut)] // Unix also checks resolution through a symlink.
+        let mut featured = vec![
+            sibling.join("z.txt").to_str().unwrap().to_owned(),
+            "../checkout-sibling/z.txt".into(),
+            "y.txt".into(),
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(sibling.join("z.txt"), root.join("zz-link.txt")).unwrap();
+            featured.insert(0, "zz-link.txt".into());
+        }
+
+        let expected = repos
+            .search_files(root.clone(), String::new(), vec!["y.txt".into()])
+            .await
+            .unwrap();
+        let actual = repos
+            .search_files(root, String::new(), featured)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.first().map(|m| m.path.as_str()), Some("y.txt"));
+    }
+
     #[test]
     fn search_files_prefers_filename_matches() {
         let root = tempfile::tempdir().unwrap();
@@ -3171,6 +3376,87 @@ tmpfs /run tmpfs rw 0 0
             .position(|entry| entry.path == "composer/docs/readme.md")
             .unwrap();
         assert!(composer < path_only);
+    }
+
+    #[test]
+    fn file_search_preserves_decomposed_grapheme_matching() {
+        let path = "cafe\u{301}.txt";
+        let entry = IndexedPath {
+            path: path.into(),
+            is_dir: false,
+        };
+        let query = "^cafe.txt$";
+        assert!(score(query, path).is_some());
+        assert_eq!(
+            rank_file_matches(&[entry], Path::new(""), query, &[]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn file_search_ranking_avoids_repeated_batch_sorts() {
+        // Synthetic cached index in non-lexical walk order. Compare the original
+        // 1024-candidate batches with the live ranker, excluding the disk walk.
+        let entries: Vec<_> = (0..32_768)
+            .map(|i| {
+                let n = (i * 7919) % 32_768;
+                let path = format!("src/{}/module_{n:05}", "nested/".repeat(n % 4));
+                IndexedPath {
+                    path,
+                    is_dir: n % 7 == 0,
+                }
+            })
+            .collect();
+        let root = tempfile::tempdir().unwrap();
+        let baseline = || {
+            let mut batch = Vec::new();
+            for entry in &entries {
+                batch.push((None, 0, entry.path.clone(), entry.is_dir));
+                if batch.len() == 1024 {
+                    batch.sort_by(|a, b| compare_file_matches(true, a, b));
+                    batch.truncate(FILE_SEARCH_MAX_RESULTS);
+                }
+            }
+            batch.sort_by(|a, b| compare_file_matches(true, a, b));
+            batch.truncate(FILE_SEARCH_MAX_RESULTS);
+            batch
+                .into_iter()
+                .map(|(_, _, path, is_dir)| FileSearchMatch { path, is_dir })
+                .collect::<Vec<_>>()
+        };
+        let mut slow = std::time::Duration::MAX;
+        let mut fast = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let expected = baseline();
+            slow = slow.min(start.elapsed());
+            let start = std::time::Instant::now();
+            let actual = rank_file_matches(&entries, root.path(), "", &[]);
+            fast = fast.min(start.elapsed());
+            assert_eq!(actual, expected);
+        }
+        eprintln!("32K cached empty query: batch sort {slow:?}, live {fast:?}");
+        assert!(fast * 3 < slow, "expected 3x faster than batch sorting");
+    }
+
+    #[tokio::test]
+    async fn search_limits_bound_retained_indexes_and_dead_gates() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repos = Repos::with_worktrees_root(fixture.path(), "test", fixture.path().join("wt"));
+        for i in 0..12 {
+            let root = fixture.path().join(format!("project-{i}"));
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("café.txt"), "").unwrap();
+            let hits = repos
+                .search_files(root, "café".into(), vec![])
+                .await
+                .unwrap();
+            assert_eq!(hits[0].path, "café.txt");
+        }
+        let indexes = repos.inner.file_index.lock().unwrap().len();
+        let gates = repos.inner.file_searches.lock().unwrap().len();
+        eprintln!("12 projects: {indexes} cached indexes, {gates} search gates");
+        assert!(indexes <= 4 && gates <= 1);
     }
 
     #[test]

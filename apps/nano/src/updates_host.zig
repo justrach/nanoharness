@@ -86,9 +86,22 @@ pub fn headlessArtifactAlloc(gpa: Allocator, version: []const u8) ![]u8 {
     return std.fmt.allocPrint(gpa, "harness-{s}-{s}-{s}.tar.gz", .{ version, k.os, k.arch });
 }
 
-/// `harness-<ver>-macos-<arch>-app.tar.gz` (`mac_app_artifact`).
-pub fn macAppArtifactAlloc(gpa: Allocator, version: []const u8) ![]u8 {
-    return std.fmt.allocPrint(gpa, "harness-{s}-macos-{s}-app.tar.gz", .{ version, platformKey().arch });
+/// The bridge is built for 12 but may be running on a newer Mac. Check the
+/// running product version, not the deployment target or Darwin kernel major.
+fn runningMacMajor() ?u32 {
+    if (builtin.os.tag != .macos) return null;
+    var buf: [64]u8 = undefined;
+    var len: usize = buf.len;
+    if (std.c.sysctlbyname("kern.osproductversion", &buf, &len, null, 0) != 0 or len > buf.len) return null;
+    const product = std.mem.sliceTo(buf[0..len], 0);
+    const dot = std.mem.indexOfScalar(u8, product, '.') orelse return null;
+    return std.fmt.parseInt(u32, product[0..dot], 10) catch null;
+}
+
+/// Pre-bridge updaters always request the unsuffixed, 12-compatible archive.
+pub fn macAppArtifactForMajorAlloc(gpa: Allocator, version: []const u8, major: ?u32) ![]u8 {
+    const track = if ((major orelse 0) >= 15) "-min15" else "";
+    return std.fmt.allocPrint(gpa, "harness-{s}-macos-{s}{s}-app.tar.gz", .{ version, platformKey().arch, track });
 }
 
 /// Ed25519 public key baked into the app (`scripts/gen-release-key.py`, see
@@ -322,6 +335,8 @@ pub const Updater = struct {
     automatic: bool,
     edge_url: []const u8,
     current_version: []const u8,
+    /// The macOS host major version, or null if it could not be determined.
+    macos_major: ?u32 = null,
     /// `HARNESS_RELEASES_URL`, when set.
     releases_override: ?[]const u8 = null,
     /// Refuse ApplyUpdate unless the manifest carries a valid Ed25519 `sig`.
@@ -594,22 +609,30 @@ pub const Updater = struct {
     }
 
     /// `stage_mac_app`: download and unpack the app tarball into
-    /// `{data_dir}/updates/<ver>/Harness.app` (idempotent); the staged bundle's
+    /// `{data_dir}/updates/<ver>/<archive>/<digest>/Harness.app`; the staged bundle's
     /// path in `arena`, or why not. The manifest must give the tarball's
     /// SHA-256: an app update is never installed unverified.
     pub fn stageMacApp(self: *Updater, arena: Allocator, m: Manifest, data_dir: []const u8) !union(enum) { ok: []const u8, err: []const u8 } {
         if (builtin.os.tag != .macos)
             return .{ .err = try std.fmt.allocPrint(arena, "macOS app updates are not supported on {s}", .{@tagName(builtin.os.tag)}) };
-        const file = try macAppArtifactAlloc(arena, m.version);
-        if (m.sha256For(file) == null)
+        const file = try macAppArtifactForMajorAlloc(arena, m.version, self.macos_major);
+        const raw = m.sha256For(file) orelse
             return .{ .err = try std.fmt.allocPrint(arena, "stable macOS update is missing the {s} checksum", .{file}) };
         if (!validVersion(m.version)) return .{ .err = "the release names an invalid version" };
         const io = self.io orelse return .{ .err = "updates need file access" };
-        const dir = try std.fmt.allocPrint(arena, "{s}/updates/{s}", .{ data_dir, m.version });
-        if (try stagedMacApp(arena, io, dir)) |staged| return .{ .ok = staged };
-        std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+        const digest = std.mem.trim(u8, raw, " \t\r\n");
+        if (digest.len != 64) return .{ .err = "invalid macOS update checksum" };
+        for (digest) |c| if (!std.ascii.isHex(c)) return .{ .err = "invalid macOS update checksum" };
+        const cache = try std.fmt.allocPrint(arena, "{s}/updates/{s}/{s}/{s}", .{ data_dir, m.version, file, digest });
+        if (try stagedMacApp(arena, io, cache)) |staged| return .{ .ok = staged };
+        // tar can write the executable before failing. Publish only a complete
+        // extraction; concurrent attempts never unpack into one another's tree.
+        var rnd: [8]u8 = undefined;
+        io.random(&rnd);
+        const dir = try std.fmt.allocPrint(arena, "{s}.stage-{x}", .{ cache, rnd });
         std.Io.Dir.cwd().createDirPath(io, dir) catch |e|
             return .{ .err = try std.fmt.allocPrint(arena, "creating {s}: {s}", .{ dir, @errorName(e) }) };
+        defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
         const tarball = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, file });
         if (try self.download(arena, io, m, file, tarball)) |e| return .{ .err = e };
         var out = try self.runner.run(arena, .{ .argv = &.{ "tar", "-xzf", tarball, "-C", dir }, .timeout_ms = 10 * 60_000 });
@@ -619,8 +642,13 @@ pub const Updater = struct {
             }) };
         }
         std.Io.Dir.cwd().deleteFile(io, tarball) catch {};
-        if (try stagedMacApp(arena, io, dir)) |staged| return .{ .ok = staged };
-        return .{ .err = try std.fmt.allocPrint(arena, "app tarball {s} did not contain CodeGraff.app or Harness.app", .{file}) };
+        const staged = try stagedMacApp(arena, io, dir) orelse
+            return .{ .err = try std.fmt.allocPrint(arena, "app tarball {s} did not contain CodeGraff.app or Harness.app", .{file}) };
+        std.Io.Dir.rename(std.Io.Dir.cwd(), dir, std.Io.Dir.cwd(), cache, io) catch |e| {
+            if (try stagedMacApp(arena, io, cache)) |other| return .{ .ok = other };
+            return .{ .err = try std.fmt.allocPrint(arena, "moving {s} into place: {s}", .{ cache, @errorName(e) }) };
+        };
+        return .{ .ok = try std.fs.path.join(arena, &.{ cache, std.fs.path.basename(staged) }) };
     }
 
     /// The release tarball holds `Harness.app`, the only name shipped
@@ -1179,7 +1207,7 @@ pub fn updateCommandOpts(u: *Updater, arena: Allocator, data_dir: ?[]const u8, c
     if (check_only) return 1;
     switch (u.install.kind) {
         .mac_app => {
-            try out.print("downloading {s}\u{2026}\n", .{try macAppArtifactAlloc(arena, m.version)});
+            try out.print("downloading {s}\u{2026}\n", .{try macAppArtifactForMajorAlloc(arena, m.version, u.macos_major)});
             try out.flush();
             const dir = data_dir orelse {
                 try err_w.writeAll("error: no data folder to stage the update in\n");
@@ -1260,6 +1288,7 @@ pub fn runUpdateCli(gpa: Allocator, io: std.Io, edge_url: []const u8, data_dir: 
         .automatic = false,
         .edge_url = edge_url,
         .current_version = @import("build_info").version,
+        .macos_major = runningMacMajor(),
         .releases_override = override,
         .legacy_cli_lines = stdoutIsPipe(),
         .http = .{ .ctx = &io_slot, .get_fn = stdGet, .download_fn = stdDownload },
@@ -1468,6 +1497,7 @@ pub fn runUpdateDaemon(gpa: Allocator, io: std.Io, edge_url: []const u8) !void {
             .automatic = autoUpdateFrom(proc.getenv("HARNESS_AUTO_UPDATE")),
             .edge_url = edge_url,
             .current_version = @import("build_info").version,
+            .macos_major = runningMacMajor(),
             .releases_override = override,
             .http = .{ .ctx = null, .get_fn = stdGet, .download_fn = stdDownload },
             .runner = .{ .run_fn = noSpawn },
@@ -1578,6 +1608,7 @@ pub fn forEngine(comptime Host: type, host: *Host) !*Updater {
             .automatic = autoUpdateFrom(proc.getenv("HARNESS_AUTO_UPDATE")),
             .edge_url = try gpa.dupe(u8, host.auth.edge_url orelse ""),
             .current_version = @import("build_info").version,
+            .macos_major = runningMacMajor(),
             .releases_override = override,
             .http = .{ .get_fn = stdGet, .download_fn = stdDownload },
             .runner = .{ .run_fn = noSpawn },
@@ -1927,6 +1958,7 @@ fn testUpdater(kind: InstallKind, path: []const u8, http: Http, runner: proc.Run
         .automatic = true,
         .edge_url = "https://edge.example",
         .current_version = "0.2.100",
+        .macos_major = 15,
         .http = http,
         .runner = runner,
         .restarter = restart,
@@ -2376,15 +2408,165 @@ const AppTarEffect = struct {
     }
 };
 
-test "fix-sec 8: stage_mac_app requires the tarball's checksum and stages Harness.app" {
+test "bridge: select the app archive for the macOS host major version" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const version = "0.2.101";
+    const arch = platformKey().arch;
+    const legacy = try std.fmt.allocPrint(a, "harness-{s}-macos-{s}-app.tar.gz", .{ version, arch });
+    const native = try std.fmt.allocPrint(a, "harness-{s}-macos-{s}-min15-app.tar.gz", .{ version, arch });
+    const cases = [_]struct { major: ?u32, expected: []const u8 }{
+        .{ .major = 12, .expected = legacy },
+        .{ .major = 13, .expected = legacy },
+        .{ .major = 14, .expected = legacy },
+        .{ .major = 15, .expected = native },
+        .{ .major = 26, .expected = native },
+        .{ .major = null, .expected = legacy },
+    };
+    for (cases) |case| {
+        try testing.expectEqualStrings(case.expected, try macAppArtifactForMajorAlloc(a, version, case.major));
+    }
+}
+
+test "bridge: native staging does not reuse a legacy bundle staged for the same version" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const version = "0.2.101";
+    const old_stage = "updates/" ++ version ++ "/Harness.app";
+    try tmp.dir.createDirPath(testing.io, old_stage ++ "/Contents/MacOS");
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = old_stage ++ "/Contents/MacOS/" ++ app_bin,
+        .data = "previously staged legacy app",
+    });
+
+    const legacy = try std.fmt.allocPrint(a, "harness-{s}-macos-{s}-app.tar.gz", .{ version, platformKey().arch });
+    const native = try std.fmt.allocPrint(a, "harness-{s}-macos-{s}-min15-app.tar.gz", .{ version, platformKey().arch });
+    const legacy_bytes = "legacy archive";
+    const native_bytes = "native archive";
+    var legacy_digest: [32]u8 = undefined;
+    var native_digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(legacy_bytes, &legacy_digest, .{});
+    std.crypto.hash.sha2.Sha256.hash(native_bytes, &native_digest, .{});
+    const files = try json.parseFromSliceLeaky(json.Value, a, try std.fmt.allocPrint(
+        a,
+        "{{\"{s}\":{{\"sha256\":\"{s}\"}},\"{s}\":{{\"sha256\":\"{s}\"}}}}",
+        .{ legacy, &std.fmt.bytesToHex(legacy_digest, .lower), native, &std.fmt.bytesToHex(native_digest, .lower) },
+    ), .{});
+    const routes = [_]FakeHttp.Route{
+        .{ .suffix = native, .status = 200, .body = native_bytes },
+    };
+    var fh: FakeHttp = .{ .routes = &routes };
+    var fr: FakeRestart = .{};
+    var tar = proc.FakeRunner.init(gpa, &.{.{ .prefix = "tar -xzf", .effect = AppTarEffect.unpack }});
+    defer tar.deinit();
+    var u = testUpdater(.mac_app, "/Applications/Harness.app", fh.http(), tar.runner(), fr.restarter(), testing.io);
+    defer u.deinit();
+    u.macos_major = 15;
+
+    const staged = try u.stageMacApp(a, .{ .version = version, .files = files.object }, data_dir);
+    try testing.expect(staged == .ok);
+    try testing.expectEqual(@as(usize, 1), fh.calls);
+    try testing.expectEqual(@as(usize, 1), tar.calls.items.len);
+    try testing.expect(!std.mem.eql(u8, staged.ok, try std.fs.path.join(a, &.{ data_dir, old_stage })));
+    const staged_exe = try std.fs.path.join(a, &.{ staged.ok, "Contents/MacOS", app_bin });
+    try testing.expectEqualStrings("#!/bin/sh\n", try std.Io.Dir.cwd().readFileAlloc(testing.io, staged_exe, a, .limited(64)));
+}
+
+test "bridge: staging refuses a checksum listed only under the other app archive name" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const version = "0.2.101";
+    const legacy = try std.fmt.allocPrint(a, "harness-{s}-macos-{s}-app.tar.gz", .{ version, platformKey().arch });
+    const native = try std.fmt.allocPrint(a, "harness-{s}-macos-{s}-min15-app.tar.gz", .{ version, platformKey().arch });
+    // Both names serve matching bytes: even so, the checksum has to belong to the selected name.
+    const bytes = "synthetic archive";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    const routes = [_]FakeHttp.Route{
+        .{ .suffix = legacy, .status = 200, .body = bytes },
+        .{ .suffix = native, .status = 200, .body = bytes },
+    };
+    var fh: FakeHttp = .{ .routes = &routes };
+    var fr: FakeRestart = .{};
+    var tar = proc.FakeRunner.init(gpa, &.{.{ .prefix = "tar -xzf", .effect = AppTarEffect.unpack }});
+    defer tar.deinit();
+    var u = testUpdater(.mac_app, "/Applications/Harness.app", fh.http(), tar.runner(), fr.restarter(), testing.io);
+    defer u.deinit();
+
+    for ([_]?u32{ 14, null, 15 }, [_][]const u8{ legacy, legacy, native }, [_][]const u8{ native, native, legacy }) |major, selected, other| {
+        u.macos_major = major;
+        const text = try std.fmt.allocPrint(a, "{{\"{s}\":{{\"sha256\":\"{s}\"}}}}", .{ other, &std.fmt.bytesToHex(digest, .lower) });
+        const files = try json.parseFromSliceLeaky(json.Value, a, text, .{});
+        const result = try u.stageMacApp(a, .{ .version = version, .files = files.object }, data_dir);
+        try testing.expectEqual(@as(usize, 0), fh.calls);
+        try testing.expectEqual(@as(usize, 0), tar.calls.items.len);
+        try testing.expect(result == .err);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(a, "stable macOS update is missing the {s} checksum", .{selected}), result.err);
+    }
+}
+
+test "bridge: retry after partial extraction and never reuse a different digest" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data_dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    var fh: FakeHttp = .{ .routes = &.{.{ .suffix = "-app.tar.gz", .status = 200, .body = "app bytes" }} };
+    var fr: FakeRestart = .{};
+    var tar = proc.FakeRunner.init(gpa, &.{
+        // tar can write the executable before running out of space.
+        .{ .prefix = "tar -xzf", .effect = AppTarEffect.unpack, .code = 1 },
+        .{ .prefix = "tar -xzf", .effect = AppTarEffect.unpack },
+    });
+    defer tar.deinit();
+    var u = testUpdater(.mac_app, "/Applications/Harness.app", fh.http(), tar.runner(), fr.restarter(), testing.io);
+    defer u.deinit();
+    u.macos_major = 12;
+    const version = "0.2.101";
+    const artifact = try macAppArtifactForMajorAlloc(a, version, u.macos_major);
+    for ([_][]const u8{ "app bytes", "replacement" }, 0..) |body, i| {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(body, &digest, .{});
+        const text = try std.fmt.allocPrint(a, "{{\"{s}\":{{\"sha256\":\"{s}\"}}}}", .{ artifact, &std.fmt.bytesToHex(digest, .lower) });
+        const files = try json.parseFromSliceLeaky(json.Value, a, text, .{});
+        const manifest: Updater.Manifest = .{ .version = version, .files = files.object };
+        if (i == 0) {
+            try testing.expect((try u.stageMacApp(a, manifest, data_dir)) == .err);
+            try testing.expect((try u.stageMacApp(a, manifest, data_dir)) == .ok);
+            try testing.expectEqual(@as(usize, 2), tar.calls.items.len);
+        } else {
+            const changed = try u.stageMacApp(a, manifest, data_dir);
+            try testing.expect(changed == .err and std.mem.startsWith(u8, changed.err, "checksum mismatch"));
+        }
+    }
+}
+
+test "fix-sec 8 bridge: stage_mac_app requires the tarball's checksum and stages Harness.app" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const data_dir = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
     defer gpa.free(data_dir);
-    const artifact = try macAppArtifactAlloc(gpa, "0.2.101");
+    const artifact = try macAppArtifactForMajorAlloc(gpa, "0.2.101", 15);
     defer gpa.free(artifact);
+    try testing.expect(std.mem.endsWith(u8, artifact, "-min15-app.tar.gz"));
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash("app bytes", &digest, .{});
     var fh: FakeHttp = .{ .routes = &.{.{ .suffix = "-app.tar.gz", .status = 200, .body = "app bytes" }} };
@@ -2405,9 +2587,11 @@ test "fix-sec 8: stage_mac_app requires the tarball's checksum and stages Harnes
     const files_text = try std.fmt.allocPrint(a, "{{\"files\":{{\"{s}\":{{\"sha256\":\"{s}\"}}}}}}", .{ artifact, &std.fmt.bytesToHex(digest, .lower) });
     const verified = try json.parseFromSliceLeaky(json.Value, a, files_text, .{});
     const staged = try u.stageMacApp(a, .{ .version = "0.2.101", .files = verified.object.get("files").?.object }, data_dir);
-    try testing.expect(std.mem.endsWith(u8, staged.ok, "/updates/0.2.101/Harness.app"));
-    // Staged once: a second call reuses it.
-    _ = try u.stageMacApp(a, .{ .version = "0.2.101", .files = verified.object.get("files").?.object }, data_dir);
+    try testing.expect(std.mem.endsWith(u8, staged.ok, "/Harness.app"));
+    // Staged once: a second call for the same variant reuses it.
+    const again = try u.stageMacApp(a, .{ .version = "0.2.101", .files = verified.object.get("files").?.object }, data_dir);
+    try testing.expectEqualStrings(staged.ok, again.ok);
+    try testing.expectEqual(@as(usize, 1), fh.calls);
     try testing.expectEqual(@as(usize, 1), tar.calls.items.len);
 }
 
@@ -2443,7 +2627,7 @@ test "updates: `harness-engine update` swaps a macOS app for the verified releas
     const a = arena.allocator();
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash("app bytes", &digest, .{});
-    const artifact = try macAppArtifactAlloc(a, "0.2.101");
+    const artifact = try macAppArtifactForMajorAlloc(a, "0.2.101", 15);
     const manifest = try std.fmt.allocPrint(a, "{{\"version\":\"0.2.101\",\"files\":{{\"{s}\":{{\"sha256\":\"{s}\"}}}}}}", .{ artifact, &std.fmt.bytesToHex(digest, .lower) });
     const routes = [_]FakeHttp.Route{
         .{ .suffix = "/manifest.json", .status = 200, .body = manifest },
@@ -2678,7 +2862,7 @@ const MacInstall = struct {
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash("app bytes", &digest, .{});
         self.routes = .{
-            .{ .suffix = "/manifest.json", .status = 200, .body = try std.fmt.allocPrint(a, "{{\"version\":\"{s}\",\"files\":{{\"{s}\":{{\"sha256\":\"{s}\"}}}}}}", .{ version, try macAppArtifactAlloc(a, version), &std.fmt.bytesToHex(digest, .lower) }) },
+            .{ .suffix = "/manifest.json", .status = 200, .body = try std.fmt.allocPrint(a, "{{\"version\":\"{s}\",\"files\":{{\"{s}\":{{\"sha256\":\"{s}\"}}}}}}", .{ version, try macAppArtifactForMajorAlloc(a, version, self.u.macos_major), &std.fmt.bytesToHex(digest, .lower) }) },
             .{ .suffix = "-app.tar.gz", .status = 200, .body = "app bytes" },
         };
         self.http.routes = &self.routes;

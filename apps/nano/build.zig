@@ -2,13 +2,13 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     // Match Windows' installed Rust/SDK toolchain by default, and pin macOS
-    // builds to LSMinimumSystemVersion (12.0) so building on newer macOS hosts
-    // stays runnable on macOS 12.0 and all newer releases. An explicit
+    // builds to LSMinimumSystemVersion (15.0) so building on newer macOS hosts
+    // stays runnable on macOS 15.0 and all newer releases. An explicit
     // -Dtarget always overrides these defaults.
     const target = b.standardTargetOptions(.{
         .default_target = switch (b.graph.host.result.os.tag) {
             .windows => .{ .abi = .msvc },
-            .macos => .{ .os_version_min = .{ .semver = .{ .major = 12, .minor = 0, .patch = 0 } } },
+            .macos => .{ .os_version_min = .{ .semver = .{ .major = 15, .minor = 0, .patch = 0 } } },
             else => .{},
         },
     });

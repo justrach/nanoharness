@@ -1027,12 +1027,16 @@ pub const UiMode = enum {
     zen,
     developer,
     design,
+    editor,
+
+    pub const all = std.enums.values(UiMode);
 
     pub fn key(m: UiMode) []const u8 {
         return switch (m) {
             .zen => "zen",
             .developer => "developer",
             .design => "design",
+            .editor => "editor",
         };
     }
 
@@ -1041,24 +1045,25 @@ pub const UiMode = enum {
             .zen => "Zen",
             .developer => "Developer",
             .design => "Design",
+            .editor => "Editor",
         };
     }
 
-    /// Involutive quick toggle between Zen and Developer (leaving Design returns to Zen).
+    /// Quick toggle between Zen and Developer. Other presets return to Zen.
     pub fn flip(m: UiMode) UiMode {
         return switch (m) {
             .zen => .developer,
-            .developer => .zen,
-            .design => .zen,
+            .developer, .design, .editor => .zen,
         };
     }
 
-    /// 3-mode cycle (`Nano.UiMode3.nextMode`): Zen -> Developer -> Design -> Zen.
+    /// Full preset cycle (`Nano.UiMode3.nextMode`), distinct from the quick toggle.
     pub fn cycle(m: UiMode) UiMode {
         return switch (m) {
             .zen => .developer,
             .developer => .design,
-            .design => .zen,
+            .design => .editor,
+            .editor => .zen,
         };
     }
 };
@@ -1128,10 +1133,12 @@ pub const HierarchyProfile = struct {
     shows_action_toolbar: bool,
     flat_session_list: bool,
     shows_design_canvas_toggle: bool = false,
+    editor_first: bool = false,
 
     pub fn ofMode(m: UiMode) HierarchyProfile {
         return switch (m) {
-            .zen => .{
+            .zen, .editor => .{
+                .editor_first = m == .editor,
                 .shows_open_workspaces_tree = false,
                 .shows_multi_axis_filters = false,
                 .shows_row_tech_badges = false,
@@ -1195,6 +1202,7 @@ pub const HierarchyProfile = struct {
     }
 
     pub fn effectiveMode(p: HierarchyProfile) UiMode {
+        if (p.editor_first) return .editor;
         if (std.meta.eql(p, ofMode(.zen))) return .zen;
         if (std.meta.eql(p, ofMode(.design))) return .design;
         return .developer;
@@ -1248,9 +1256,10 @@ test "lean UiMode state machine: default is zen, toggle is involutive, and zen f
         };
     }
 
-    // 3-mode cycle has period 3 and Design mode enables the Design Canvas while hiding dev chrome.
-    for ([_]UiMode{ .zen, .developer, .design }) |m| {
-        try std.testing.expectEqual(m, m.cycle().cycle().cycle());
+    // The full cycle visits every preset exactly once.
+    for (UiMode.all, 0..) |m, i| {
+        try std.testing.expectEqual(UiMode.all[(i + 1) % UiMode.all.len], m.cycle());
+        try std.testing.expectEqual(m, HierarchyProfile.ofMode(m).effectiveMode());
     }
     const des = HierarchyProfile.ofMode(.design);
     try std.testing.expect(des.shows_design_canvas_toggle);

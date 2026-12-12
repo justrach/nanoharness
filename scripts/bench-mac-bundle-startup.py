@@ -161,7 +161,7 @@ def main():
     architecture = {"arm64": "aarch64", "x86_64": "x86_64"}.get(platform.machine())
     if architecture is None:
         parser.error("unsupported macOS architecture")
-    target = architecture + "-macos.12.0"
+    target = architecture + "-macos.15.0"
 
     baseline = subprocess.check_output(
         ["git", "show", f"{BASE}:{SOURCE}"], cwd=ROOT, text=True

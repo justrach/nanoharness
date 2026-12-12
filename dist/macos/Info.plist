@@ -37,7 +37,7 @@
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>15.0</string>
     <!-- The composer's mic: dictation hears the microphone through Codex's
          voice helper, which macOS attributes to Harness. -->
     <key>NSMicrophoneUsageDescription</key>

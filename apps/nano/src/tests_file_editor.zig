@@ -883,3 +883,328 @@ test "file editor read-only snapshots and invalid paths never gain write authori
     }
     for ([_][]const u8{ "", "/absolute", "../escape", "a/../escape", "C:/outside", "a\\..\\outside", "a//b", ".git/config", "a/.GIT/config" }) |path| try testing.expect(!editors.validPath(path));
 }
+
+const mode_settings = @import("view_settings.zig");
+
+fn openWorkspaceModePicker(h: *Harness) !void {
+    mode_settings.open(&h.a);
+    h.t.settle(0.2);
+    try h.t.clickText("Appearance");
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Mode preset"));
+    // The theme gallery is above this card. clickText uses actual coordinates
+    // and does not scroll an offscreen option into view.
+    const preset = h.t.findText("Mode preset").?;
+    h.t.scroll(780, 500, 250 - preset.y);
+    h.t.settle(0.3);
+    const visible = h.t.findText("Mode preset").?;
+    try testing.expect(visible.y > 40 and visible.y + visible.h < h.t.size.h);
+}
+
+test "editor mode is a fourth Appearance choice and opens the Files explorer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListWorkspaceDirectory":{"entries":[{"path":"survey.txt","name":"survey.txt","kind":"file"}]}}
+    );
+    try testing.expect(!h.t.hasText("Search files"));
+    try openWorkspaceModePicker(&h);
+    for ([_][]const u8{ "Zen", "Developer", "Design" }) |label| try testing.expect(h.t.hasText(label));
+    try testing.expect(!h.t.hasText("Chat"));
+    if (!h.t.hasText("Editor")) return error.MissingEditorModeChoice;
+    try h.t.clickText("Editor");
+    h.t.settle(0.2);
+    try testing.expectEqualStrings("editor", h.a.settings.uiMode().key());
+    try h.t.clickText("Back");
+    _ = h.a.engine.pump();
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Search files"));
+    try testing.expect(h.t.hasText("survey.txt"));
+}
+
+test "editor mode gives a text file most of the window" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h, writable);
+    // Opening a regular text file never opts a user into the new mode.
+    const before = h.a.settings.uiMode();
+    const e = try open(&h);
+    h.t.settle(0.2);
+    try testing.expectEqual(before, h.a.settings.uiMode());
+    const standard = h.t.ctx.rects.get(e.field) orelse return error.MissingStandardEditorField;
+
+    h.a.settings.apply("{\"uiMode\":\"editor\"}");
+    h.t.settle(0.2);
+    const wide = h.t.ctx.rects.get(e.field) orelse return error.MissingWideEditorField;
+    try testing.expect(wide.w > h.t.size.w / 2);
+    try testing.expect(wide.w > standard.w);
+
+    // The preset supplies a default, not a replacement for an explicit size.
+    h.a.settings.setNumber("rightPaneWidth", 600);
+    h.t.settle(0.2);
+    try testing.expectApproxEqAbs(@as(f32, 600), h.a.view.chrome.host_width, 0.1);
+}
+
+test "editor mode status follows caret movement and typing" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.apply("{\"uiMode\":\"editor\"}");
+    try connect(&h, writable);
+    const e = try open(&h);
+    h.t.settle(0.2);
+    // Single-line input, so Home is deterministic regardless of the entry caret.
+    h.t.key(.home);
+    h.t.settle(0.1);
+    const at_start = h.t.hasText("Ln 1, Col 1");
+    h.t.key(.enter);
+    h.t.typeText("abc");
+    h.t.settle(0.1);
+    try testing.expectEqualStrings("\nabcoriginal", e.buffer.text());
+    const after_typing = h.t.hasText("Ln 2, Col 4");
+    h.t.key(.left);
+    h.t.settle(0.1);
+    try testing.expect(at_start);
+    try testing.expect(after_typing);
+    try testing.expect(h.t.hasText("Ln 2, Col 3"));
+    try testing.expect(!h.t.hasText("Ln 2, Col 4"));
+}
+
+test "editor mode is restored from the persisted workspace preset" {
+    const Store = @import("settings.zig").Store;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/ui-settings.json", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    {
+        var original: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+        defer original.deinit();
+        original.setText("uiMode", "editor");
+    }
+    var restored: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+    defer restored.deinit();
+    restored.load();
+    try testing.expectEqualStrings("editor", restored.text("uiMode") orelse return error.ModeWasNotPersisted);
+    try testing.expectEqualStrings("editor", restored.uiMode().key());
+}
+
+test "editor mode opens Markdown source first without changing the existing presets" {
+    for ([_][]const u8{ "zen", "developer", "design", "editor" }) |preset| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.settings.setText("uiMode", preset);
+        try connect(&h,
+            \\{"ReadWorkspaceFile":{"checkoutId":"checkout-original","path":"notes.md","text":"# Synthetic Markdown","contentHash":"hash-original","size":20,"encoding":"utf8","lineEnding":"lf","truncated":false}}
+        );
+        files.openFile(&h.a, "notes.md");
+        _ = h.a.engine.pump();
+        h.t.settle(0.2);
+        if (std.mem.eql(u8, preset, "editor")) {
+            try testing.expect(h.t.hasText("# Synthetic Markdown"));
+            try testing.expect(h.t.hasText("Preview"));
+            try h.t.clickText("Preview");
+            h.t.settle(0.2);
+        }
+        try testing.expect(h.t.hasText("Synthetic Markdown"));
+        try testing.expect(h.t.hasText("Source"));
+        try testing.expect(!h.t.containsText("Ln "));
+    }
+}
+
+test "editor mode preserves dirty file text when switching away and back" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h, writable);
+    h.a.settings.setText("uiMode", "editor");
+    const e = try open(&h);
+    h.t.settle(0.2);
+    h.press(.{ .key = 'a', .cmd = true });
+    h.t.typeText("synthetic unsaved text");
+    h.t.settle(0.2);
+    try testing.expect(e.dirty());
+
+    try openWorkspaceModePicker(&h);
+    try h.t.clickText("Developer");
+    h.t.settle(0.2);
+    try testing.expectEqualStrings("developer", h.a.settings.uiMode().key());
+    try h.t.clickText("Back");
+    h.t.settle(0.2);
+    try testing.expect(!h.t.containsText("Ln "));
+
+    try openWorkspaceModePicker(&h);
+    if (!h.t.hasText("Editor")) return error.MissingEditorModeChoice;
+    try h.t.clickText("Editor");
+    h.t.settle(0.2);
+    try h.t.clickText("Back");
+    const reopened = try open(&h);
+    h.t.settle(0.2);
+    try testing.expectEqualStrings("synthetic unsaved text", reopened.buffer.text());
+    try testing.expect(reopened.dirty());
+    try testing.expect(h.t.hasText("synthetic unsaved text"));
+    try testing.expectEqual(@as(usize, 1), try count(&h, "ReadWorkspaceFile"));
+    try testing.expectEqual(@as(usize, 0), try count(&h, "WriteWorkspaceFile"));
+}
+
+const source_ui = @import("nanoui").ui;
+
+fn openZigSource(h: *Harness, text: []const u8) !*Editor {
+    const path = "survey.zig";
+    const reply = try std.json.Stringify.valueAlloc(testing.allocator, .{ .ReadWorkspaceFile = .{
+        .checkoutId = "checkout-original",
+        .path = path,
+        .text = text,
+        .contentHash = "synthetic-source-hash",
+        .size = text.len,
+        .encoding = "utf8",
+        .lineEnding = "lf",
+        .truncated = false,
+    } }, .{});
+    defer testing.allocator.free(reply);
+    try connect(h, reply);
+    files.openFile(&h.a, path);
+    _ = h.a.engine.pump();
+    const e = h.a.panels.tabs.items[h.a.panels.active].editor orelse return error.NoEditor;
+    try testing.expect(!e.loading and e.editable);
+    h.t.settle(0.2);
+    return e;
+}
+
+const SourceRow = struct {
+    text: []const u8,
+    rect: source_ui.Rect,
+    color: source_ui.Color,
+    spans: []const source_ui.Span,
+};
+
+fn editorSourceRow(h: *Harness, e: *Editor, line: []const u8) !SourceRow {
+    const nodes = h.t.ctx.nodes.items;
+    for (nodes) |node| {
+        if (node.content != .text or !std.mem.eql(u8, line, node.content.text.str)) continue;
+        var parent = node.parent;
+        while (parent != std.math.maxInt(u32)) : (parent = nodes[parent].parent) {
+            if (nodes[parent].id == e.field) return .{
+                .text = node.content.text.str,
+                .rect = node.rect,
+                .color = node.content.text.color,
+                .spans = node.content.text.spans,
+            };
+        }
+    }
+    return error.MissingEditableSourceRow;
+}
+
+fn sourceTokenIsColored(row: SourceRow, token: []const u8) bool {
+    const start = std.mem.indexOf(u8, row.text, token) orelse return false;
+    for (row.spans) |span| {
+        if (span.start <= start and span.end >= start + token.len) {
+            if (span.color) |color| if (!std.meta.eql(color, row.color)) return true;
+        }
+    }
+    return false;
+}
+
+test "editor source colors Zig tokens live while Developer stays plain" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const prefix = "const synthetic_route = ";
+    const initial = prefix ++ "true;";
+    const replacement = "\"River path\"";
+    const updated = prefix ++ replacement ++ ";";
+    const e = try openZigSource(&h, initial);
+    const first = try editorSourceRow(&h, e, initial);
+    const colored_initial = sourceTokenIsColored(first, "const") and sourceTokenIsColored(first, "true") and
+        !sourceTokenIsColored(first, "synthetic_route");
+
+    // Replace the literal through the same edit ops a native input method sends.
+    h.t.textOps(&.{
+        .{ .select = .{ .anchor = prefix.len, .caret = initial.len - 1 } },
+        .{ .insert = replacement },
+        .{ .command = .move_left },
+    });
+    h.t.settle(0.2);
+    try testing.expectEqualStrings(updated, e.buffer.text());
+    try testing.expect(e.dirty());
+    const focused = h.t.ctx.focused_text orelse return error.MissingEditorFocus;
+    try testing.expectEqual(e.field, focused.id);
+    try testing.expectEqualStrings(updated, focused.text);
+    try testing.expectEqual(@as(usize, prefix.len + replacement.len - 1), focused.caret);
+    try testing.expectEqual(focused.caret, focused.anchor);
+    const edited = try editorSourceRow(&h, e, updated);
+    const colored_edit = sourceTokenIsColored(edited, replacement) and !sourceTokenIsColored(edited, "synthetic_route");
+
+    h.a.settings.applyUiMode(.developer);
+    h.t.settle(0.2);
+    try testing.expectEqualStrings("developer", h.a.settings.uiMode().key());
+    try testing.expectEqualStrings(updated, e.buffer.text());
+    const developer = try editorSourceRow(&h, e, updated);
+    for (developer.spans) |span| try testing.expect(span.color == null);
+    try testing.expect(!h.t.hasText("1"));
+
+    if (!colored_initial) return error.EditorSourceInitialTokensArePlain;
+    if (!colored_edit) return error.EditorSourceEditDidNotRecolor;
+}
+
+fn expectGutterAt(number: source_ui.Rect, source_row: source_ui.Rect) !void {
+    // The label belongs to this row and sits to the left of its text. Neither
+    // the gutter width nor the font metrics need to match a fixed value.
+    const center = number.y + number.h / 2;
+    try testing.expect(number.x + number.w <= source_row.x);
+    try testing.expect(center >= source_row.y and center < source_row.y + source_row.h);
+}
+
+test "editor source numbers logical lines, not soft wraps" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    h.a.settings.set(.files_word_wrap, false);
+    const comment = "// Synthetic boardwalk survey: Follow the river past the reeds, then turn north at the stone bridge. " ++
+        "Stay on the marked boardwalk across the marsh until the trail returns to the river. " ++
+        "Record the water level at the gauge without stepping off the path, then return to the ranger station. " ++
+        "Leave any equipment at the station for the next field team.";
+    const last = "const synthetic_bank = true;";
+    const source = comment ++ "\n\n" ++ last;
+    const e = try openZigSource(&h, source);
+    const unwrapped = try editorSourceRow(&h, e, last);
+    try testing.expect(h.t.hasText(comment));
+
+    h.a.settings.set(.files_word_wrap, true);
+    h.t.settle(0.2);
+    const wrapped = try editorSourceRow(&h, e, last);
+    try testing.expect(!h.t.hasText(comment));
+    try testing.expect(wrapped.rect.y > unwrapped.rect.y);
+    // The caret gives the source row of the empty line, which has no text node.
+    const blank_at = comment.len + 1;
+    h.t.textOps(&.{.{ .select = .{ .anchor = blank_at, .caret = blank_at } }});
+    h.t.settle(0.2);
+    const blank = h.t.ctx.focused_text orelse return error.MissingEditorFocus;
+    try testing.expectEqual(blank_at, blank.caret);
+    const one = h.t.findText("1") orelse return error.MissingFirstLogicalGutterNumber;
+    const two = h.t.findText("2") orelse return error.MissingBlankLineGutterNumber;
+    const three = h.t.findText("3") orelse return error.MissingThirdLogicalGutterNumber;
+    try testing.expect(one.y < two.y and two.y < three.y);
+    try expectGutterAt(two, blank.caret_rect);
+    try expectGutterAt(three, wrapped.rect);
+    try testing.expect(!h.t.hasText("4"));
+
+    // Insert a real newline before the last line; only a logical edit adds a
+    // gutter label. The original wrapped comment still occupies several rows.
+    const last_at = source.len - last.len;
+    h.t.textOps(&.{
+        .{ .select = .{ .anchor = last_at, .caret = last_at } },
+        .{ .command = .insert_line_break },
+    });
+    h.t.settle(0.2);
+    try testing.expectEqualStrings(comment ++ "\n\n\n" ++ last, e.buffer.text());
+    try testing.expect(h.t.hasText("Ln 4, Col 1"));
+    const after = try editorSourceRow(&h, e, last);
+    const four = h.t.findText("4") orelse return error.MissingInsertedLogicalGutterNumber;
+    try expectGutterAt(four, after.rect);
+    try testing.expect(!h.t.hasText("5"));
+}

@@ -964,6 +964,29 @@ fn list_directory_blocking(
     cursor: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<WorkspaceDirectoryPage, WorkspaceFilesError> {
+    // Reject invalid page requests before walking, sorting and hashing up to
+    // MAX_DIRECTORY_ENTRIES files. Only the fingerprint needs a fresh scan.
+    let cursor = cursor.map(decode_cursor).transpose()?;
+    if let Some(cursor) = &cursor {
+        if cursor.version != 1
+            || cursor.directory != directory.wire_path()
+            || cursor.include_ignored != include_ignored
+        {
+            return Err(WorkspaceFilesError::BadParams(
+                "directory cursor does not match this request; restart listing".into(),
+            ));
+        }
+        if cursor.fingerprint.len() != 64
+            || !cursor.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(bad_path("invalid directory cursor fingerprint"));
+        }
+        if cursor.offset > MAX_DIRECTORY_ENTRIES {
+            return Err(bad_path(
+                "directory cursor is out of range; restart listing",
+            ));
+        }
+    }
     let target = checked_directory(root, directory)?;
     let visible_paths = include_ignored.then(|| filtered_directory_paths(root, &target));
     let mut builder = ignore::WalkBuilder::new(&target);
@@ -1040,15 +1063,6 @@ fn list_directory_blocking(
     });
     let fingerprint = directory_fingerprint(&entries);
     let offset = if let Some(cursor) = cursor {
-        let cursor = decode_cursor(cursor)?;
-        if cursor.version != 1
-            || cursor.directory != directory.wire_path()
-            || cursor.include_ignored != include_ignored
-        {
-            return Err(WorkspaceFilesError::BadParams(
-                "directory cursor does not match this request; restart listing".into(),
-            ));
-        }
         if cursor.fingerprint != fingerprint {
             return Err(WorkspaceFilesError::BadParams(
                 "directory changed between pages; restart listing".into(),
@@ -1995,6 +2009,12 @@ fn encode_cursor(cursor: &DirectoryCursor) -> String {
 }
 
 fn decode_cursor(cursor: &str) -> Result<DirectoryCursor, WorkspaceFilesError> {
+    // A path byte expands to at most six JSON bytes (\u00xx), then two
+    // hex digits per byte. Allow room for all fixed fields and the SHA-256.
+    const MAX_CURSOR_BYTES: usize = (6 * MAX_RELATIVE_PATH_BYTES + 256) * 2;
+    if cursor.len() > MAX_CURSOR_BYTES {
+        return Err(bad_path("directory cursor is too long"));
+    }
     let bytes = decode_hex(cursor)
         .ok_or_else(|| WorkspaceFilesError::BadParams("invalid directory cursor".into()))?;
     serde_json::from_slice(&bytes)
@@ -2128,8 +2148,120 @@ mod tests {
         }
     }
 
+    fn cursor_for(directory: &WorkspaceRelativePath) -> DirectoryCursor {
+        DirectoryCursor {
+            version: 1,
+            directory: directory.wire_path(),
+            include_ignored: false,
+            offset: 0,
+            fingerprint: directory_fingerprint(&[]),
+        }
+    }
+
+    // A missing root makes directory access fail immediately, without a timing assertion.
+    fn cursor_result_with_missing_root(
+        directory: &WorkspaceRelativePath,
+        cursor: Option<&str>,
+    ) -> WorkspaceFilesError {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap().join("missing");
+        list_directory_blocking(&root, directory, false, cursor, &no_cancel()).unwrap_err()
+    }
+
+    fn assert_cursor_rejected_before_directory_access(
+        directory: &WorkspaceRelativePath,
+        cursor: &str,
+    ) {
+        let error = cursor_result_with_missing_root(directory, Some(cursor));
+        assert!(
+            matches!(error, WorkspaceFilesError::BadParams(_)),
+            "expected cursor BadParams before accessing the missing root, got {error:?}"
+        );
+    }
+
     #[test]
-    fn list_orders_directories_pages_and_detects_stale_cursors() {
+    fn cursor_rejects_invalid_hex_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        assert_cursor_rejected_before_directory_access(&directory, "zz");
+    }
+
+    #[test]
+    fn cursor_rejects_invalid_json_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        assert_cursor_rejected_before_directory_access(&directory, &hex(b"{"));
+    }
+
+    #[test]
+    fn cursor_rejects_oversized_json_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        let mut json = serde_json::to_vec(&cursor_for(&directory)).unwrap();
+        // Trailing whitespace keeps every field valid and changes only the size.
+        json.resize(64 * 1024, b' ');
+        assert!(serde_json::from_slice::<DirectoryCursor>(&json).is_ok());
+        assert_cursor_rejected_before_directory_access(&directory, &hex(&json));
+    }
+
+    #[test]
+    fn cursor_rejects_malformed_fingerprint_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        let mut cursor = cursor_for(&directory);
+        for fingerprint in ["a".repeat(63), "z".repeat(64)] {
+            cursor.fingerprint = fingerprint;
+            assert_cursor_rejected_before_directory_access(&directory, &encode_cursor(&cursor));
+        }
+    }
+
+    #[test]
+    fn cursor_rejects_wrong_version_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        let mut cursor = cursor_for(&directory);
+        cursor.version = 2;
+        assert_cursor_rejected_before_directory_access(&directory, &encode_cursor(&cursor));
+    }
+
+    #[test]
+    fn cursor_rejects_wrong_directory_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("notes").unwrap();
+        let cursor = cursor_for(&WorkspaceRelativePath::directory("drafts").unwrap());
+        assert_cursor_rejected_before_directory_access(&directory, &encode_cursor(&cursor));
+    }
+
+    #[test]
+    fn cursor_rejects_wrong_ignore_mode_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        let mut cursor = cursor_for(&directory);
+        cursor.include_ignored = true;
+        assert_cursor_rejected_before_directory_access(&directory, &encode_cursor(&cursor));
+    }
+
+    #[test]
+    fn cursor_rejects_offset_above_directory_entry_limit_before_directory_access() {
+        let directory = WorkspaceRelativePath::directory("").unwrap();
+        let mut cursor = cursor_for(&directory);
+        cursor.offset = MAX_DIRECTORY_ENTRIES + 1;
+        assert_cursor_rejected_before_directory_access(&directory, &encode_cursor(&cursor));
+    }
+
+    #[test]
+    fn cursor_preflight_allows_maximally_escaped_path_and_max_offset() {
+        // U+0001 is allowed by the path validator and takes six bytes in JSON.
+        // The fixture need not be creatable on the host filesystem.
+        let directory =
+            WorkspaceRelativePath::directory(&"\u{0001}".repeat(MAX_RELATIVE_PATH_BYTES)).unwrap();
+        let mut cursor = cursor_for(&directory);
+        cursor.offset = MAX_DIRECTORY_ENTRIES;
+        let encoded = encode_cursor(&cursor);
+        assert!(encoded.len() > MAX_RELATIVE_PATH_BYTES * 6 * 2);
+
+        let error = cursor_result_with_missing_root(&directory, Some(&encoded));
+        assert!(
+            matches!(error, WorkspaceFilesError::Io(_)),
+            "expected a valid boundary cursor to reach the directory check, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn cursor_list_orders_directories_pages_and_detects_stale_cursors() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("Zoo")).unwrap();
         std::fs::create_dir(root.path().join("alpha")).unwrap();

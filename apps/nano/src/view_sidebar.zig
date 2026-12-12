@@ -2191,25 +2191,24 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
     sidebarThemeButton(c, a, k, app_dark);
     {
         const mode = a.settings.uiMode();
-        const dev = mode == .developer;
-        const des = mode == .design;
-        const label = if (dev) "Dev" else if (des) "Design" else "Zen";
-        const icon_name: icons.Name = if (dev) .terminal else if (des) .@"palette-search" else .@"magic-stick-3";
+        const emphasized = mode != .zen;
+        const label = modePillLabel(mode);
+        const icon_name = modeIcon(mode);
         ui.key(c, "sidebar-ui-mode-pill");
         var pill = tip.on(
             ui.div(c).row().h(26).px(6).gap(4).itemsCenter().rounded(6)
-                .bg(if (dev or des) k.ink(0.08) else .transparent)
-                .border(if (dev or des) k.muted.alpha(0.35) else k.muted.alpha(0.22)).borderW(1)
-                .hover(k.hover),
+                .bg(if (emphasized) k.ink(0.08) else .transparent)
+                .border(if (emphasized) k.muted.alpha(0.35) else k.muted.alpha(0.22)).borderW(1)
+                .hover(k.hover).control(),
             k,
-            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
+            .{ .text = tip.withChord(c, modeActionLabel(c, mode), @import("shortcuts.zig").cycle_ui_mode), .delay = tip.delayFor(.sidebar) },
         );
-        const pill_clicked = pill.clicked();
+        const pill_clicked = @import("control_behavior.zig").activate(c, pill, k, modeActionLabel(c, mode), true, false);
         const pill_rclick = kit.secondaryClicked(pill);
         {
             defer pill.end();
-            icons.icon(c, icon_name, 12, if (dev or des) k.text else k.muted, 0);
-            ui.text(c, label, .{ .size = 11, .line_height = 14, .weight = if (dev or des) .semibold else theme.ui_medium_weight, .color = if (dev or des) k.text else k.muted });
+            icons.icon(c, icon_name, 12, if (emphasized) k.text else k.muted, 0);
+            ui.text(c, label, .{ .size = 11, .line_height = 14, .weight = if (emphasized) .semibold else theme.ui_medium_weight, .color = if (emphasized) k.text else k.muted });
         }
         if (pill_clicked) {
             a.settings.toggleUiMode();
@@ -2267,10 +2266,23 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) 
     }
 }
 
-/// The footer's mode pill does what the title bar's does: the same words
-/// (`view.modePillTip`) and the same fixed key.
-fn modeTip(c: *ui.Context, mode: @import("motion_rules.zig").UiMode) []const u8 {
-    return tip.withChord(c, @import("view.zig").modePillTip(mode), @import("shortcuts.zig").cycle_ui_mode);
+/// The narrow sidebar uses the short form of Developer on its pills.
+pub fn modePillLabel(mode: @import("motion_rules.zig").UiMode) []const u8 {
+    return if (mode == .developer) "Dev" else mode.label();
+}
+
+pub fn modeIcon(mode: @import("motion_rules.zig").UiMode) icons.Name {
+    return switch (mode) {
+        .zen => .@"magic-stick-3",
+        .developer => .terminal,
+        .design => .@"palette-search",
+        .editor => .@"file-code",
+    };
+}
+
+/// Announce both the current preset and the quick toggle's destination.
+fn modeActionLabel(c: *ui.Context, mode: @import("motion_rules.zig").UiMode) []const u8 {
+    return c.print("{s} mode · {s}", .{ mode.label(), @import("view.zig").modePillTip(mode) });
 }
 
 /// The theme button names what a click does, as the palette does.
@@ -2380,23 +2392,22 @@ fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     ui.spacer(c);
     {
         const mode = a.settings.uiMode();
-        const dev = mode == .developer;
-        const des = mode == .design;
-        const label = if (dev) "Dev" else if (des) "Design" else "Zen";
-        const icon_name: icons.Name = if (dev) .terminal else if (des) .@"palette-search" else .@"magic-stick-3";
+        const emphasized = mode != .zen;
+        const label = modePillLabel(mode);
+        const icon_name = modeIcon(mode);
         ui.key(c, "sidebar-ui-mode-pill");
         var pill = tip.on(
             ui.div(c).row().h(26).px(7).gap(4).itemsCenter().rounded(7)
-                .bg(if (dev or des) k.ink(0.065) else .transparent)
+                .bg(if (emphasized) k.ink(0.065) else .transparent)
                 .border(k.border.alpha(0.55)).borderW(1)
-                .hover(k.hover),
+                .hover(k.hover).control(),
             k,
-            .{ .text = modeTip(c, mode), .delay = tip.delayFor(.sidebar) },
+            .{ .text = tip.withChord(c, modeActionLabel(c, mode), @import("shortcuts.zig").cycle_ui_mode), .delay = tip.delayFor(.sidebar) },
         );
         defer pill.end();
-        icons.icon(c, icon_name, 12, if (dev or des) k.text else k.muted, 0);
-        ui.text(c, label, .{ .size = 11, .line_height = 14, .weight = if (dev or des) .semibold else theme.ui_medium_weight, .color = if (dev or des) k.text else k.muted });
-        if (pill.clicked()) {
+        icons.icon(c, icon_name, 12, if (emphasized) k.text else k.muted, 0);
+        ui.text(c, label, .{ .size = 11, .line_height = 14, .weight = if (emphasized) .semibold else theme.ui_medium_weight, .color = if (emphasized) k.text else k.muted });
+        if (@import("control_behavior.zig").activate(c, pill, k, modeActionLabel(c, mode), true, false)) {
             a.settings.toggleUiMode();
             a.redraw();
         } else if (kit.secondaryClicked(pill)) {

@@ -30,7 +30,15 @@ const space = 'nano-demo-project';
 let ws;
 const deadline = Date.now() + 30000;
 for (;;) {
-  ws = new WebSocket(`ws://127.0.0.1:${port}`);
+  // The engine writes a fresh bearer after binding this demo's loopback port.
+  const token = await fs.readFile(`${process.env.HARNESS_DATA_DIR}/ipc-token-${port}`, 'utf8')
+    .catch(e => { if (e.code !== 'ENOENT') throw e; return ''; });
+  if (!token.trim()) {
+    assert(Date.now() < deadline, 'Demo engine did not create its IPC token');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    continue;
+  }
+  ws = new WebSocket(`ws://127.0.0.1:${port}`, {headers: {Authorization: `Bearer ${token.trim()}`}});
   const opened = await new Promise(resolve => {
     ws.addEventListener('open', () => resolve(true), {once: true});
     ws.addEventListener('error', () => resolve(false), {once: true});
@@ -267,7 +275,7 @@ def build_binaries(base):
     profile = build / 'offline.sb'
     profile.write_text('(version 1)\n(allow default)\n(deny network*)\n', encoding='utf-8')
     commands = [
-        (ROOT, [ROOT / 'scripts/heavy-build.sh', 'cargo', 'build', '-p', 'harness',
+        (ROOT, [ROOT / 'scripts/heavy-build.sh', 'cargo', 'build', '-p', 'harness-engine', '--bin', 'harness-engine',
                 '--profile', 'app-dev', '--offline', '--target-dir', target]),
         (ROOT / 'apps/nano', [ROOT / 'scripts/heavy-build.sh', 'zig', 'build',
                              '-Doptimize=ReleaseSafe', '--prefix', build / 'nano',
@@ -282,7 +290,7 @@ def build_binaries(base):
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         if result.returncode:
             raise RuntimeError('Build failed; see this session\'s build/{}.log'.format(index))
-    return target / 'app-dev/harness', build / 'nano/bin/harness-nano'
+    return target / 'app-dev/harness-engine', build / 'nano/bin/harness-nano'
 
 
 def local_binary(value, default):
@@ -314,7 +322,7 @@ def stage_bundle(base, nano, env, profile):
             'CFBundleName': 'CodeGraff Nano Demo', 'CFBundleDisplayName': 'CodeGraff Nano Demo',
             'CFBundleExecutable': wrapper.name, 'CFBundlePackageType': 'APPL',
             'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
-            'LSMinimumSystemVersion': '13.0', 'NSPrincipalClass': 'NSApplication',
+            'LSMinimumSystemVersion': '15.0', 'NSPrincipalClass': 'NSApplication',
             'NSHighResolutionCapable': True,
         }, file)
     run(['/usr/bin/codesign', '--force', '--sign', '-', app], cwd=base, env=env)
@@ -426,7 +434,7 @@ def launch(args):
             target = Path(os.environ.get('CARGO_TARGET_DIR', str(ROOT / 'target')))
             if not target.is_absolute():
                 target = ROOT / target
-            harness = local_binary(args.engine, target / 'debug/harness')
+            harness = local_binary(args.engine, target / 'debug/harness-engine')
             nano = local_binary(args.nano, ROOT / 'apps/nano/zig-out/bin/harness-nano')
         else:
             harness, nano = build_binaries(base)
@@ -537,7 +545,7 @@ def launch(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--no-build', action='store_true', help='use already-built checkout-local executables')
-    parser.add_argument('--engine', help='checkout-local harness executable (requires --no-build)')
+    parser.add_argument('--engine', help='checkout-local harness-engine executable (requires --no-build)')
     parser.add_argument('--nano', help='checkout-local Nano executable (requires --no-build)')
     parser.add_argument('--snapshot', metavar='PATH', help='hidden validation; save PNG under SESSION/snapshots/PATH, then stop')
     parser.add_argument('--stop', metavar='SESSION', help='stop exact owned processes in SESSION (or latest); never build/open')

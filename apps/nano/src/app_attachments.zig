@@ -60,6 +60,7 @@ pub const Item = struct {
     id: [36]u8,
     path: ?[]u8 = null,
     status: enum { staged, uploading, ready, failed } = .staged,
+    failure: ?[]u8 = null,
     request: ?u64 = null,
     offset: usize = 0,
     seq: usize = 0,
@@ -70,6 +71,7 @@ pub const Item = struct {
         gpa.free(item.owner);
         gpa.free(item.name);
         gpa.free(item.bytes);
+        if (item.failure) |reason| gpa.free(reason);
         if (item.target) |t| gpa.free(t);
         if (item.path) |p| gpa.free(p);
         gpa.destroy(item);
@@ -97,6 +99,8 @@ pub const Item = struct {
 
     pub fn start(item: *Item) void {
         if (item.path != null or !item.app.engine.up() or item.removed) return;
+        if (item.failure) |reason| item.app.retireSlice(reason);
+        item.failure = null;
         item.status = .uploading;
         item.offset = 0;
         item.seq = 0;
@@ -157,7 +161,9 @@ pub const Item = struct {
 
     fn failed(item: *Item, why: []const u8) void {
         item.status = .failed;
-        item.app.setNotice(why);
+        // RPC error strings are borrowed. Keep the reason with this draft,
+        // not in the window notice that Send or another chat can replace.
+        item.failure = item.app.gpa.dupe(u8, std.mem.trim(u8, why, " \r\n\t")) catch null;
         item.app.redraw();
     }
 };
@@ -202,6 +208,11 @@ pub fn isImageName(name: []const u8) bool {
     for ([_][]const u8{ "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff" }) |e| {
         if (std.ascii.eqlIgnoreCase(ext[1..], e)) return true;
     }
+    return false;
+}
+
+pub fn hasFailure(a: *const App) bool {
+    for (a.attachments.items.items) |item| if (item.active(a) and item.status == .failed) return true;
     return false;
 }
 

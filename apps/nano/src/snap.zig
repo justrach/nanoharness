@@ -437,7 +437,9 @@ fn copyFixed(dst: []u8, len_slot: *usize, src: []const u8) void {
 fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !void {
     if (scene.get("localDictation")) |v| if (v == .object) localDictation(a, v.object);
     if (str(scene, "uiMode")) |m| {
-        if (std.mem.eql(u8, m, "zen")) a.settings.applyUiMode(.zen) else if (std.mem.eql(u8, m, "developer")) a.settings.applyUiMode(.developer) else if (std.mem.eql(u8, m, "design")) a.settings.applyUiMode(.design);
+        for (@import("motion_rules.zig").UiMode.all) |mode| {
+            if (std.mem.eql(u8, m, mode.key())) a.settings.applyUiMode(mode);
+        }
     }
     if (str(scene, "darkTheme")) |id| a.settings.setTheme(true, id);
     if (str(scene, "lightTheme")) |id| a.settings.setTheme(false, id);

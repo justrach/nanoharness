@@ -16,6 +16,34 @@ fn host(a: *const App) ?[]const u8 {
     return dev;
 }
 
+/// On entry (including a restored preset), offer the tree until a file is
+/// open. In a wide workspace it can stay beside the file. Explicit panel
+/// choices take precedence for the rest of this visit to Editor.
+pub fn syncEditorMode(a: *App, editor: bool, show_tree: bool) void {
+    const p = &a.panels;
+    if (p.editor_mode != editor) {
+        p.editor_mode = editor;
+        if (editor and !p.files_open) p.editor_auto_files = false;
+    }
+    const previous = p.editor_auto_files orelse return;
+    if (p.files_open != previous) {
+        p.editor_auto_files = null;
+        return;
+    }
+    const show = editor and show_tree and a.selected != null;
+    p.editor_auto_files = if (editor) show else null;
+    if (show == previous) return;
+    p.files_open = show;
+    if (show) {
+        open(a);
+    } else {
+        if (a.view.strip.expanded) |panel| if (panel == .files) {
+            a.view.strip.expanded = null;
+        };
+        if (a.view.strip.focused == .files) a.view.strip.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
+    }
+}
+
 pub fn toggle(a: *App) void {
     a.panels.files_open = !a.panels.files_open;
     if (a.panels.files_open) open(a);

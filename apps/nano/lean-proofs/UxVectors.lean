@@ -112,8 +112,12 @@ private def emitTabCycle : IO Unit := do
         IO.println s!"tabcycle,{tot},{cur},{b2u fwd},{stepFlatTab tot cur fwd}"
 
 private def emitMode3 : IO Unit := do
-  let mId (m : Nano.UiMode3.UiMode) : Nat := match m with | .zen => 0 | .developer => 1 | .design => 2
-  for m in [Nano.UiMode3.UiMode.zen, .developer, .design] do
+  let mId (m : Nano.UiMode3.UiMode) : Nat := match m with
+    | .zen => 0
+    | .developer => 1
+    | .design => 2
+    | .editor => 3
+  for m in [Nano.UiMode3.UiMode.zen, .developer, .design, .editor] do
     let p := profileOf m
     for settingsOpen in [false, true] do
       IO.println s!"mode3,{mId m},{b2u settingsOpen},{b2u p.showsWorkspaceTree},{b2u p.showsMultiAxisFilters},{b2u p.showsRowTechBadges},{b2u p.showsGitCheckoutChrome},{b2u p.showsPromptRail},{b2u p.showsActionToolbar},{b2u p.showsGroupedSections},{b2u p.showsDevTrailingToggles},{b2u p.showsDesignCanvasToggle},{b2u p.showsZenNewSessionBox},{b2u p.suppressesPromos},{p.composerCornerRadius},{p.trailingButtonCount},{trailingReservePx m settingsOpen},{mId (nextMode m)}"

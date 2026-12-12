@@ -1,5 +1,13 @@
 # Stable release
 
+**Mac updates:** Ship two independently built, signed and stapled archives at
+one version on every stable release. Never alias them. Pre-bridge clients
+(including those skipping releases) request `harness-<version>-macos-arm64-app.tar.gz`.
+This is the macOS 12 build, without optional tools that require newer macOS.
+On the next version check the bridge selects `-arm64-min15-app.tar.gz` on
+macOS 15+ and the original name on 12–14 or unknown systems. There is no
+same-version reinstall. The default DMG remains the macOS 15+ build.
+
 With the macOS signing secrets set on the repository (`MACOS_CERT_P12`,
 `MACOS_CERT_PASSWORD`, `AC_API_KEY_P8`, `AC_API_KEY_ID`, `AC_API_ISSUER_ID`),
 pushing the tag is the whole release: the workflow builds, signs, notarizes

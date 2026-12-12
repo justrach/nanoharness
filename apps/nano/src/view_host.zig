@@ -12,12 +12,14 @@ const file_icons = @import("file_icons.zig");
 const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const panels = @import("app_panels.zig");
+const file_editor = @import("app_file_editor.zig");
 const highlight = @import("highlight.zig");
 const preview = @import("file_preview.zig");
 const App = @import("app.zig").App;
 
 pub const width: f32 = 520;
 const band_h: f32 = 38;
+const file_status_h: f32 = 26;
 
 pub fn host(c: *ui.Context, a: *App, k: theme.Colors) void {
     const bg = @import("view_panel_chrome.zig").zenPageBg(k);
@@ -357,11 +359,12 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
     const previewable = @import("view_file_render.zig").isPreviewable(path);
     // Only text is saved; a picture or a file that isn't shown has nothing to.
     const text_surface = if (editor) |e| e.surface == .text else true;
+    const dirty = if (editor) |e| e.dirty() else false;
     {
         // What's right of the path, measured first, so the path gets the rest.
         var right: f32 = 0;
         if (editor) |e| {
-            if (e.dirty()) right += crumb_gap + c.text.width("Modified", crumb_style);
+            if (dirty) right += crumb_gap + c.text.width("Modified", crumb_style);
             if (e.editable and previewable) right += crumb_gap + buttonWidth(c, if (e.preview) "Source" else "Preview");
             if (text_surface) right += crumb_gap + buttonWidth(c, if (e.pending != null) "Saving…" else "Save file");
             right += crumb_gap + buttonWidth(c, "Reload file");
@@ -371,7 +374,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         const room = @max(0, a.view.chrome.host_width - 24 - right - 12 - crumb_gap);
         breadcrumb(c, k, path, room);
         if (editor) |e| {
-            if (e.dirty()) ui.text(c, "Modified", .{ .size = 11, .color = k.muted });
+            if (dirty) ui.text(c, "Modified", .{ .size = 11, .color = k.muted });
             if (e.editable) {
                 if (previewable) {
                     if (fileButton(c, k, if (e.preview) "Source" else "Preview", true)) {
@@ -381,9 +384,9 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 }
             }
             if (text_surface) {
-                if (fileButton(c, k, if (e.pending != null) "Saving…" else "Save file", e.editable and !e.composing and e.dirty() and e.pending == null and !e.conflict)) _ = e.save();
+                if (fileButton(c, k, if (e.pending != null) "Saving…" else "Save file", e.editable and !e.composing and dirty and e.pending == null and !e.conflict)) _ = e.save();
             }
-            if (fileButton(c, k, "Reload file", e.pending == null and !e.loading and e.picture.status != .loading)) @import("app_file_editor.zig").requestReload(a, e);
+            if (fileButton(c, k, "Reload file", e.pending == null and !e.loading and e.picture.status != .loading)) file_editor.requestReload(a, e);
         }
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
@@ -393,8 +396,10 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         if (e.error_text) |message| ui.text(c, message, .{ .size = 12, .color = if (e.editable) k.danger else k.muted, .wrap = true });
         e.focused = false;
         if (e.editable and !e.preview) {
-            const body = ui.div(c).column().wFull().grow().h(0).p(12).scrollY();
-            defer body.end();
+            const show_status = a.settings.uiMode() == .editor;
+            var source: SourceRows = .{ .editor = e, .palette = k.syntax };
+            const gutter: f32 = if (show_status) source.width(c) else 0;
+            const body = ui.div(c).column().wFull().grow().h(0).p(12).pl(12 + gutter).scrollY();
             ui.key(c, c.print("workspace-file-editor-{d}", .{e.id}));
             e.field = c.peekId(null);
             if (e.focus) {
@@ -411,7 +416,8 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 c.selection.clear();
                 c.changed = true;
             }
-            const lines: u16 = @intFromFloat(std.math.clamp((a.view.chrome.height - 100) / 19, 4, 200));
+            const body_height = a.view.chrome.height - 100 - (if (show_status) file_status_h else 0);
+            const lines: u16 = @intFromFloat(std.math.clamp(body_height / 19, 4, 200));
             const result = ui.textField(c, &e.buffer, .{
                 .placeholder = "Edit file…",
                 .width = .fill,
@@ -422,6 +428,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 .multiline = true,
                 .word_wrap = a.settings.get(.files_word_wrap),
                 .reversible_preedit = true,
+                .decoration = if (show_status) .{ .context = &source, .row = SourceRows.decorate } else null,
                 .max_lines = lines,
             });
             e.focused = result.focused;
@@ -432,11 +439,18 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 // Arm for the confirmed edit; tick still pauses while marked.
                 e.composing = false;
                 e.changed();
+            } else if (result.preedit_changed or e.composing != result.composing) {
+                // Focus loss can restore the preedit's original bytes without
+                // reporting a committed edit (or arming autosave).
+                e.invalidateCaretPosition();
             }
             e.composing = result.composing;
             if (!e.composing and e.pending == null and a.panels.file_close.intent == null) {
                 if (e.autosave_at) |deadline| c.frameIn(@floatCast(@max(0, deadline - c.time)));
             }
+            if (show_status) source.draw(c, k, gutter, @min(result.lines, lines), e.caretPosition(result.caret).line);
+            body.end();
+            if (show_status) fileStatus(c, k, e, result.caret + @as(usize, @intFromBool(inserted_break)));
             return;
         }
         return previewFile(c, a, k, path, e.buffer.text(), e.target.chatId, if (e.checkout.len > 0) e.checkout else null);
@@ -445,6 +459,60 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
     if (f.loading) return centered(c, k, "Loading…");
     const text = f.text orelse return centered(c, k, f.reason orelse "This file can't be shown.");
     previewFile(c, a, k, path, text, a.selected, null);
+}
+
+/// The field owns wrapping and input. Its visible row offsets also place
+/// these labels, outside the horizontal scroller and the selectable text.
+const SourceRows = struct {
+    editor: *file_editor.Editor,
+    palette: highlight.Palette,
+    labels: std.ArrayList(struct { number: usize, y: f32 }) = .empty,
+    begun: bool = false,
+
+    const style: ui.TextStyle = .{ .size = 11, .line_height = 19, .mono = true };
+
+    fn width(self: *SourceRows, c: *ui.Context) f32 {
+        const count = 1 + std.mem.count(u8, self.editor.buffer.text(), "\n");
+        return 12 + @ceil(c.text.width(c.print("{d}", .{@max(100, count)}), style));
+    }
+
+    fn decorate(ctx: *anyopaque, arena: std.mem.Allocator, text: []const u8, start: usize, end: usize, number: ?usize, y: f32) []const ui.Span {
+        const self: *SourceRows = @ptrCast(@alignCast(ctx));
+        const e = self.editor;
+        if (!self.begun) {
+            e.syntax.begin(e.app.gpa, text, langOf(e.path));
+            self.begun = true;
+        }
+        if (number) |n| self.labels.append(arena, .{ .number = n, .y = y }) catch {};
+        return e.syntax.spans(arena, text, start, end, self.palette);
+    }
+
+    fn draw(self: *SourceRows, c: *ui.Context, k: theme.Colors, gutter: f32, rows: usize, current: usize) void {
+        const column = ui.div(c).absolute().offset(-gutter, 2).size(gutter, 19 * @as(f32, @floatFromInt(rows))).clip();
+        defer column.end();
+        for (self.labels.items) |label| {
+            const text = c.print("{d}", .{label.number});
+            const x = gutter - 12 - c.text.width(text, style);
+            _ = c.leaf(.{ .absolute = true, .offset = .{ .x = x, .y = label.y } }, .{ .text = .{
+                .str = text,
+                .style = style,
+                .color = if (label.number == current) k.accent else k.muted,
+            } }, null);
+        }
+    }
+};
+
+fn fileStatus(c: *ui.Context, k: theme.Colors, e: *file_editor.Editor, caret: usize) void {
+    const position = e.caretPosition(caret);
+    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    const row = ui.div(c).row().wFull().h(file_status_h - 1).px(12).gap(12).itemsCenter().clip();
+    defer row.end();
+    const style: ui.TextStyle = .{ .size = 11, .color = k.muted, .tabular = true };
+    ui.text(c, c.print("Ln {d}, Col {d}", .{ position.line, position.column }), style);
+    ui.spacer(c);
+    // Show the on-disk format used on save; the editor buffer is LF UTF-8.
+    ui.text(c, if (std.mem.eql(u8, e.ending, "crlf")) "CRLF" else "LF", style);
+    ui.text(c, if (std.mem.eql(u8, e.encoding, "utf8Bom")) "UTF-8 BOM" else "UTF-8", style);
 }
 
 /// The path as "root › … › folder › file", shortened in the middle by whole
@@ -499,7 +567,7 @@ fn breadcrumb(c: *ui.Context, k: theme.Colors, path: []const u8, room: f32) void
 }
 
 /// A file that isn't text: its picture, or why there's none.
-fn previewSurface(c: *ui.Context, a: *App, k: theme.Colors, e: *@import("app_file_editor.zig").Editor) void {
+fn previewSurface(c: *ui.Context, a: *App, k: theme.Colors, e: *file_editor.Editor) void {
     var size_buf: [32]u8 = undefined;
     const size = preview.sizeLabel(&size_buf, e.size);
     switch (e.surface) {
@@ -539,7 +607,7 @@ fn notice(c: *ui.Context, a: *const App, k: theme.Colors, glyph: icons.Name, tit
 
 /// The picture, scaled down to fit the pane and centred, with its pixel
 /// size and file size under it. No gutter, no caret: nothing to edit.
-fn picture(c: *ui.Context, a: *App, k: theme.Colors, e: *@import("app_file_editor.zig").Editor) void {
+fn picture(c: *ui.Context, a: *App, k: theme.Colors, e: *file_editor.Editor) void {
     const bytes = e.picture.bytes;
     const format = preview.sniff(bytes) orelse return notice(c, a, k, .@"file-image", "Couldn't load this image", "Its contents aren't an image this pane can draw.");
     if (!ui.imageTypeDecodes(format.mime())) return notice(c, a, k, .@"file-image", "Can't preview this image here", c.print("This system can't draw {s} images.", .{format.mime()}));

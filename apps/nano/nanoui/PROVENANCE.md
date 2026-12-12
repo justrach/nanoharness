@@ -35,6 +35,11 @@ GraphemeBreakTest corpus and word/pointer boundary vectors. Harness's
 `deep interface doubleclick` tests exercise production native rendering
 and source-byte Copy across glyph-cell edges.
 
+Harness-local `src/ui/textfield.zig` and `src/ui/textfield_lines.zig` expose an
+optional visible-row decoration callback for the desktop Editor's syntax colors
+and line numbers. It runs after input and scroll resolution and does not alter
+the editable string or its byte offsets.
+
 Harness-local desktop termination gating adds the optional
 `Options.should_terminate` predicate to `src/app.zig`, `src/linux/app.zig`
 and `src/windows/app.zig`. `App.quit` checks it before changing lifecycle

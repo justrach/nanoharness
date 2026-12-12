@@ -10,7 +10,11 @@ app (`apps/nano/src`).
    gets its preferred width (the saved side-pane width, 520 by default) while
    every other panel keeps its 220 pt minimum; when the window is too narrow
    for that, it gets an equal share. This is `sidePanelShare` in
-   `panel_chrome.zig`. Stacked panels stay equal.
+   `panel_chrome.zig`. Stacked panels stay equal. In **Editor** mode, a file
+   requests 68% of the workspace (at least 520 pt before fitting) unless
+   a side-pane width has been saved. The Files tree opens with the chat
+   and makes room for an open file in narrower windows. Manually opening
+   or closing Files takes priority.
 2. **Later ones join the same side panel.** They don't open another.
 3. **The chat stays on screen.** Opening a link keeps the chat selected and
    showing in its own panel.

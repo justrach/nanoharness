@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for the stable desktop manifest contract."""
 
+import plistlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,13 @@ class StableMacosReleaseTests(unittest.TestCase):
         for alias, target in ALIASES.items():
             (dist / alias).write_bytes((dist / target.format(version=version)).read_bytes())
 
+    def test_mac_app_requires_sequoia(self):
+        dist = Path(__file__).resolve().parents[1] / "dist/macos"
+        for name in ("Info.plist", "Info-dev.plist"):
+            with self.subTest(name=name):
+                plist = plistlib.loads((dist / name).read_bytes())
+                self.assertEqual(plist["LSMinimumSystemVersion"], "15.0")
+
     def test_manifest_hashes_all_release_assets_and_aliases_match(self):
         with tempfile.TemporaryDirectory() as directory:
             dist = Path(directory)
@@ -41,14 +49,17 @@ class StableMacosReleaseTests(unittest.TestCase):
 
     def test_every_platform_the_updaters_download_is_a_release_asset(self):
         names = set(expected_names("1.2.3"))
-        # updates_host.zig: macOS app tarball, Linux tarballs, Windows exe.
+        # Shipped Mac updaters need the Monterey bridge at the legacy filename;
+        # bridge-aware clients on Sequoia and newer need the native archive.
         for name in [
             "harness-1.2.3-macos-arm64-app.tar.gz",
+            "harness-1.2.3-macos-arm64-min15-app.tar.gz",
             "harness-1.2.3-linux-x86_64.tar.gz",
             "harness-1.2.3-linux-aarch64.tar.gz",
             "harness-1.2.3-windows-x86_64.exe",
         ]:
-            self.assertIn(name, names)
+            with self.subTest(name=name):
+                self.assertIn(name, names)
         self.assertTrue(all(n.startswith("harness-1.2.3-") for n in companion_names("1.2.3")))
 
     def test_exact_graff_release_excludes_dirty_and_dev_builds(self):

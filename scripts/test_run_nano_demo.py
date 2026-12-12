@@ -29,6 +29,23 @@ class DemoTests(unittest.TestCase):
             (self.base / directory).mkdir()
         self.env = demo.runtime_env(self.base, 49123)
 
+    @unittest.skipUnless(shutil.which('node'), 'Node required for the demo bootstrap')
+    def test_bootstrap_uses_only_the_demo_port_bearer(self):
+        (self.base / 'data/ipc-token-49123').write_text('fixture-only\n')
+        (self.base / 'data/ipc-token-49124').write_text('wrong-port')
+        script = self.base / 'bootstrap.mjs'
+        script.write_text('''
+globalThis.WebSocket = class {
+  constructor(url, options) {
+    assert.equal(url, 'ws://127.0.0.1:49123');
+    assert.equal(options?.headers?.Authorization, 'Bearer fixture-only');
+    process.exit(0);
+  }
+};
+''' + demo.BOOTSTRAP)
+        subprocess.run([shutil.which('node'), script, '49123', self.base, self.base / 'report'],
+                       cwd=self.base, env=self.env, check=True, timeout=5)
+
     def test_environment_is_allowlisted_not_inherited(self):
         with mock.patch.dict(os.environ, {'GH_TOKEN': 'synthetic-secret', 'HARNESS_DATA_DIR': '/not-demo',
                                           'HARNESS_MOCK_ERROR': '1', 'SSH_AUTH_SOCK': '/not-demo'}):
@@ -107,7 +124,8 @@ class DemoTests(unittest.TestCase):
         with mock.patch.object(demo, 'seed_zig_packages'):
             with mock.patch.object(demo.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run:
                 engine, nano = demo.build_binaries(self.base)
-        self.assertTrue(str(engine).startswith(str(self.base / 'build')))
+        self.assertEqual(engine, self.base / 'build/target/app-dev/harness-engine')
+        self.assertIn('harness-engine', run.call_args_list[0].args[0])
         self.assertTrue(str(nano).startswith(str(self.base / 'build')))
         self.assertEqual(run.call_count, 2)
         for call in run.call_args_list:

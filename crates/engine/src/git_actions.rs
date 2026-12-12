@@ -60,19 +60,12 @@ async fn read_bounded(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Never return stderr: hooks, credentials and transport errors can contain secrets.
-async fn git(root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
+/// Start from the selected checkout, not the launching terminal's Git state.
+pub(crate) fn git_command() -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command
-        .current_dir(root)
-        .arg("--literal-pathspecs")
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true);
     // A host engine must not accidentally inherit a terminal's alternate index,
     // object store, injected config, repository, or pathspec interpretation.
@@ -93,6 +86,25 @@ async fn git(root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
     ] {
         command.env_remove(key);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.as_std_mut().creation_flags(0x08000000);
+    }
+    command
+}
+
+/// Never return stderr: hooks, credentials and transport errors can contain secrets.
+async fn git(root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
+    let mut command = git_command();
+    command
+        .current_dir(root)
+        .arg("--literal-pathspecs")
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(test)]
     {
         let home = TEST_GIT_HOME

@@ -24,8 +24,8 @@ half-open preview.
 
 ## Already built / hidden validation
 
-To use this checkout's existing `target/debug/harness` (or
-`$CARGO_TARGET_DIR/debug/harness`) and `apps/nano/zig-out/bin/harness-nano`:
+To use this checkout's existing `target/debug/harness-engine` (or
+`$CARGO_TARGET_DIR/debug/harness-engine`) and `apps/nano/zig-out/bin/harness-nano`:
 
 ```sh
 python3 scripts/run-nano-demo.py --no-build
@@ -34,7 +34,7 @@ python3 scripts/run-nano-demo.py --no-build
 For a different **checkout-local** engine build:
 
 ```sh
-python3 scripts/run-nano-demo.py --no-build --engine target/app-dev/harness
+python3 scripts/run-nano-demo.py --no-build --engine target/app-dev/harness-engine
 ```
 
 `--nano PATH` can likewise select a checkout-local Nano executable, with

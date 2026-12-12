@@ -235,8 +235,14 @@ jobs:
           xcrun stapler validate target/package/harness-*-macos-arm64.dmg
           # The updater tarball keeps Harness.app (shipped updaters stage only
           # that name); the DMG ships the same bundle as CodeGraff.app.
-          tar -tzf target/package/harness-*-macos-arm64-app.tar.gz \
-            | awk -F/ '$1 != "Harness.app" { bad = 1; print "unexpected tarball entry: " $0 } END { exit bad }'
+          for archive in target/package/harness-*-macos-arm64-{,min15-}app.tar.gz; do
+            tar -tzf "$archive" | awk -F/ '$1 != "Harness.app" { bad = 1; print "unexpected tarball entry: " $0 } END { exit bad }'
+            unpacked="$(mktemp -d)"
+            tar -xzf "$archive" -C "$unpacked"
+            codesign --verify --strict --deep --verbose=2 "$unpacked/Harness.app"
+            xcrun stapler validate "$unpacked/Harness.app"
+            rm -rf "$unpacked"
+          done
           mnt="$(mktemp -d)"
           hdiutil attach -readonly -nobrowse -mountpoint "$mnt" target/package/harness-*-macos-arm64.dmg
           trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
@@ -336,7 +342,7 @@ jobs:
             test -f "dist/harness-$ver-$platform" \
               || { echo "missing artifact for tag v$ver: $platform — check builds and Cargo.toml version"; exit 1; }
           done
-          for platform in macos-arm64.dmg macos-arm64-app.tar.gz; do
+          for platform in macos-arm64.dmg macos-arm64-app.tar.gz macos-arm64-min15-app.tar.gz; do
             test -f "dist/harness-$ver-$platform" \
               || { echo "missing artifact for tag v$ver: $platform — check builds and Cargo.toml version"; exit 1; }
           done
@@ -380,7 +386,7 @@ jobs:
           python3 -m pip install --quiet cryptography
           python3 scripts/check_update_feed.py \
             --manifest manifest.json --version "$VERSION" --assets dist \
-            --app-tarball "dist/harness-$VERSION-macos-arm64-app.tar.gz"
+            --app-tarball "dist/harness-$VERSION-macos-arm64-min15-app.tar.gz"
       - uses: softprops/action-gh-release@v2
         with:
           name: CodeGraff v${{ env.VERSION }}
