@@ -1,6 +1,38 @@
-//! One-shot clangd queries in one unsaved buffer. All public offsets are UTF-8 bytes.
+//! One synthetic clangd document per session. Public offsets are UTF-8 bytes.
 const std = @import("std");
 const testing = std.testing;
+
+const Connection = struct {
+    child: std.process.Child,
+    buffer: [4096]u8 = undefined,
+    output: std.Io.File.Reader = undefined,
+    version: i32 = 0,
+    uri: []const u8,
+    last: Analysis = .{},
+};
+
+/// Move-only: the app parks one connection between jobs. Its reader points
+/// into the same heap allocation, even when ownership moves to the worker.
+pub const Session = struct {
+    conn: ?*Connection = null,
+    expires: f64 = 0,
+
+    pub fn pid(self: *const Session) ?std.process.Child.Id {
+        return if (self.conn) |conn| conn.child.id else null;
+    }
+
+    pub fn close(self: *Session, io: std.Io) void {
+        const conn = self.conn orelse return;
+        self.* = .{};
+        @import("worker_process.zig").kill(io, &conn.child);
+        std.heap.page_allocator.destroy(conn);
+    }
+
+    pub fn run(self: *Session, io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: ?usize, analysis: ?*Analysis) !?usize {
+        errdefer self.close(io);
+        return query(self, io, gpa, path, text, caret, analysis);
+    }
+};
 
 pub const Analysis = struct {
     count: usize = 0,
@@ -29,15 +61,19 @@ fn copyText(dest: []u8, src: []const u8) usize {
 /// A null caret requests diagnostics only. Returned text is owned by the value.
 pub fn analyze(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: ?usize) !Analysis {
     var analysis: Analysis = .{};
-    _ = try query(io, gpa, path, text, caret, &analysis);
+    var session: Session = .{};
+    defer session.close(io);
+    _ = try session.run(io, gpa, path, text, caret, &analysis);
     return analysis;
 }
 
 pub fn definition(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: usize) !?usize {
-    return query(io, gpa, path, text, caret, null);
+    var session: Session = .{};
+    defer session.close(io);
+    return session.run(io, gpa, path, text, caret, null);
 }
 
-fn query(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: ?usize, analysis: ?*Analysis) !?usize {
+fn query(session: *Session, io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: ?usize, analysis: ?*Analysis) !?usize {
     if (comptime @import("builtin").os.tag != .macos) return error.UnsupportedPlatform;
     if (text.len > 1024 * 1024) return error.DocumentTooLarge;
     const uri = try virtualUri(path);
@@ -47,7 +83,7 @@ fn query(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8,
     var race = Race.init(io, &events);
     defer race.cancelDiscard();
     try race.concurrent(.timeout, std.Io.sleep, .{ io, .fromSeconds(5), .awake });
-    try race.concurrent(.result, lookup, .{ io, gpa, uri, text, pos, analysis });
+    try race.concurrent(.result, lookup, .{ session, io, gpa, uri, text, pos, analysis });
     return switch (try race.await()) {
         .result => |result| result,
         .timeout => error.Timeout,
@@ -62,62 +98,74 @@ pub fn supported(path: []const u8) bool {
     return true;
 }
 
-// One server per explicit invocation. No project configuration, index, or
-// inherited shell environment. Never pass a checkout path to the child.
-fn lookup(io: std.Io, gpa: std.mem.Allocator, uri: []const u8, text: []const u8, pos: ?Position, analysis: ?*Analysis) anyerror!?usize {
-    const process = @import("worker_process.zig");
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
+// No project configuration, index, inherited shell environment or checkout path.
+fn connect(io: std.Io, a: std.mem.Allocator, uri: []const u8) !*Connection {
+    const conn = try std.heap.page_allocator.create(Connection);
+    errdefer std.heap.page_allocator.destroy(conn);
     var env = std.process.Environ.Map.init(a);
     try env.put("PATH", "/usr/bin:/bin");
-    var child = try std.process.spawn(io, .{
+    conn.* = .{ .uri = uri, .child = try std.process.spawn(io, .{
         .argv = &.{ "/usr/bin/clangd", "--enable-config=0", "--background-index=0", "--pch-storage=memory", "--sync", "--log=error" },
         .environ_map = &env,
         .cwd = .{ .path = "/" },
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .ignore,
-    });
-    defer process.kill(io, &child);
-    const input = child.stdin.?;
-    var buf: [4096]u8 = undefined;
-    var output = child.stdout.?.readerStreaming(io, &buf);
+    }) };
+    errdefer @import("worker_process.zig").kill(io, &conn.child);
+    const input = conn.child.stdin.?;
+    conn.output = conn.child.stdout.?.readerStreaming(io, &conn.buffer);
     try send(a, io, input, .{ .jsonrpc = "2.0", .id = 1, .method = "initialize", .params = .{ .processId = null, .rootUri = null, .capabilities = .{ .textDocument = .{ .hover = .{ .contentFormat = .{"plaintext"} } } } } });
-    _ = try response(a, &output.interface, 1, null);
+    _ = try response(a, &conn.output.interface, 1, null);
     try send(a, io, input, .{ .jsonrpc = "2.0", .method = "initialized", .params = .{} });
-    const language: []const u8 = if (std.mem.endsWith(u8, uri, ".c")) "c" else "cpp";
-    try send(a, io, input, .{ .jsonrpc = "2.0", .method = "textDocument/didOpen", .params = .{
-        .textDocument = .{ .uri = uri, .languageId = language, .version = 1, .text = text },
-    } });
-    // With --sync, didOpen publishes before the next response, even if the
-    // next request is shutdown. A publication replaces the whole previous set.
-    var diagnostics = Diagnostics{ .uri = uri };
-    const sink = if (analysis != null) &diagnostics else null;
-    var target: ?usize = null;
-    if (pos) |at| {
-        const method: []const u8 = if (analysis != null) "textDocument/hover" else "textDocument/definition";
-        try send(a, io, input, .{ .jsonrpc = "2.0", .id = 2, .method = method, .params = .{
-            .textDocument = .{ .uri = uri },
-            .position = at,
-        } });
-        const result = try response(a, &output.interface, 2, sink);
-        if (analysis) |out| {
-            if (result == .object) {
-                const contents = result.object.get("contents") orelse return error.BadFrame;
-                const value = if (contents == .object) contents.object.get("value") orelse return error.BadFrame else contents;
-                if (value == .string) out.detail_len = copyText(&out.detail, value.string);
-            }
-        } else target = try resultOffset(text, uri, result);
+    return conn;
+}
+
+fn lookup(session: *Session, io: std.Io, gpa: std.mem.Allocator, uri: []const u8, text: []const u8, pos: ?Position, analysis: ?*Analysis) anyerror!?usize {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (session.conn) |old| {
+        if (!std.mem.eql(u8, old.uri, uri) or old.version == std.math.maxInt(i32)) session.close(io);
     }
-    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 3, .method = "shutdown", .params = null });
-    _ = try response(a, &output.interface, 3, sink);
-    if (analysis) |out| try diagnostics.collect(text, out);
-    try send(a, io, input, .{ .jsonrpc = "2.0", .method = "exit" });
-    input.close(io);
-    child.stdin = null;
-    if (!(try process.wait(io, &child)).success()) return error.ServerExited;
-    return target;
+    if (session.conn == null) session.conn = try connect(io, a, uri);
+    const conn = session.conn.?;
+    const input = conn.child.stdin.?;
+    conn.version += 1;
+    if (conn.version == 1) {
+        const language: []const u8 = if (std.mem.endsWith(u8, uri, ".c")) "c" else "cpp";
+        try send(a, io, input, .{ .jsonrpc = "2.0", .method = "textDocument/didOpen", .params = .{
+            .textDocument = .{ .uri = uri, .languageId = language, .version = 1, .text = text },
+        } });
+    } else {
+        try send(a, io, input, .{ .jsonrpc = "2.0", .method = "textDocument/didChange", .params = .{
+            .textDocument = .{ .uri = uri, .version = conn.version },
+            .contentChanges = .{.{ .text = text }},
+        } });
+    }
+    // --sync publishes changes before the next response. A cheap hover at
+    // the document start is the barrier when no symbol was requested.
+    const id = @as(i64, conn.version) + 1;
+    const method: []const u8 = if (analysis != null) "textDocument/hover" else "textDocument/definition";
+    try send(a, io, input, .{ .jsonrpc = "2.0", .id = id, .method = method, .params = .{
+        .textDocument = .{ .uri = uri },
+        .position = pos orelse Position{ .line = 0, .character = 0 },
+    } });
+    var diagnostics = Diagnostics{ .uri = uri, .version = conn.version };
+    const result = try response(a, &conn.output.interface, id, &diagnostics);
+    // clangd omits unchanged diagnostics. An explicit empty list clears them.
+    if (diagnostics.published) {
+        conn.last = .{};
+        try diagnostics.collect(text, &conn.last);
+    }
+    const out = analysis orelse return resultOffset(text, uri, result);
+    out.* = conn.last;
+    if (pos != null and result == .object) {
+        const contents = result.object.get("contents") orelse return error.BadFrame;
+        const value = if (contents == .object) contents.object.get("value") orelse return error.BadFrame else contents;
+        if (value == .string) out.detail_len = copyText(&out.detail, value.string);
+    }
+    return null;
 }
 
 fn send(a: std.mem.Allocator, io: std.Io, input: std.Io.File, message: anytype) !void {
@@ -130,6 +178,8 @@ fn send(a: std.mem.Allocator, io: std.Io, input: std.Io.File, message: anytype) 
 const Diagnostics = struct {
     uri: []const u8,
     items: []const std.json.Value = &.{},
+    version: i32,
+    published: bool = false,
 
     fn notify(self: *Diagnostics, msg: std.json.Value) !void {
         const method = msg.object.get("method") orelse return;
@@ -140,6 +190,8 @@ const Diagnostics = struct {
         if (uri != .string or !std.mem.eql(u8, self.uri, uri.string)) return;
         const list = params.object.get("diagnostics") orelse return error.BadFrame;
         if (list != .array) return error.BadFrame;
+        if (params.object.get("version")) |v| if (v != .integer or v.integer != self.version) return;
+        self.published = true;
         self.items = list.array.items;
     }
 

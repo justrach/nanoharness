@@ -152,6 +152,7 @@ pub fn status(c: *ui.Context, e: *Editor, k: Colors) void {
     if (button(c, k, "Live checks", e.live)) {
         e.cancelDefinition();
         e.live = !e.live;
+        if (!e.live) e.releaseServer();
         e.analysis = .{};
         e.check_at = if (e.live) c.time else null;
         e.liveTick(c);

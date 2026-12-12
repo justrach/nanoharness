@@ -534,6 +534,8 @@ pub const App = struct {
     engine: engine_mod.Engine,
     workers: @import("app_workers.zig").Workers = .{},
     definition_job: ?*@import("app_file_editor.zig").DefinitionJob = null,
+    editor_server: @import("editor_lsp.zig").Session = .{},
+    editor_server_owner: ?*@import("app_file_editor.zig").Editor = null,
     window: ?*nanoui.Window = null,
     performance: @import("performance.zig").State = .{},
     spaces: workspace.Spaces,
@@ -763,6 +765,8 @@ pub const App = struct {
         if (a.workers.stopped) return;
         a.dictation.stopRunning();
         a.workers.stop(a.io);
+        a.editor_server.close(a.io);
+        a.editor_server_owner = null;
         if (comptime @import("builtin").os.tag == .windows) @import("view_updates.zig").cleanupWindowsUpdate(a);
     }
 

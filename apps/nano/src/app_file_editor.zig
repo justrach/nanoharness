@@ -111,6 +111,7 @@ pub const Editor = struct {
     pub fn destroy(e: *Editor) void {
         const a = e.app;
         e.cancelDefinition();
+        e.releaseServer();
         if (!a.engine.stopping.load(.acquire)) {
             if (e.read_id) |id| a.engine.cancel(id);
             if (e.save_id) |id| a.engine.cancel(id);
@@ -171,6 +172,12 @@ pub const Editor = struct {
         };
         e.definition_note = null;
         e.hover_at = null;
+    }
+    pub fn releaseServer(e: *Editor) void {
+        const a = e.app;
+        if (a.editor_server_owner != e) return;
+        a.editor_server.close(a.io);
+        a.editor_server_owner = null;
     }
     pub fn liveTick(e: *Editor, c: *ui.Context) void {
         if (!e.live or !e.canDefine() or e.composing or e.app.panels.file_close.intent != null) return;
@@ -563,6 +570,12 @@ test "editor mode logical caret counts Unicode scalars and newlines in both dire
 pub fn tick(a: *App, now: f64) ?f64 {
     const enabled = a.settings.get(.files_autosave_enabled);
     var next: ?f64 = null;
+    if (a.editor_server_owner) |owner| {
+        const tab = a.panels.activeTab();
+        if (now >= a.editor_server.expires or !a.panels.host_open or tab == null or tab.?.editor != owner or !owner.live or !owner.canDefine()) {
+            owner.releaseServer();
+        } else next = a.editor_server.expires;
+    }
     for (a.panels.tabs.items) |tab| if (tab.editor) |e| {
         if (!enabled) {
             e.autosave_at = null;
@@ -749,6 +762,7 @@ pub const DefinitionJob = struct {
     text: []u8,
     path: []u8,
     kind: Kind,
+    session: @import("editor_lsp.zig").Session = .{},
     analysis: anyerror!@import("editor_lsp.zig").Analysis = .{},
     result: anyerror!?usize = null,
     message: workers.Message = .{ .finish = finish },
@@ -762,6 +776,16 @@ pub const DefinitionJob = struct {
         const text = try a.gpa.dupe(u8, e.buffer.text());
         errdefer a.gpa.free(text);
         job.* = .{ .app = a, .editor = e, .caret = caret, .path = path, .text = text, .kind = kind };
+        // Only one worker owns the pipes. A different editor, even with
+        // the same path, must never reuse the previous synthetic document.
+        if (a.editor_server_owner) |owner| {
+            if (owner == e and e.live and a.now < a.editor_server.expires) {
+                job.session = a.editor_server;
+                a.editor_server = .{};
+                a.editor_server_owner = null;
+            } else owner.releaseServer();
+        }
+        errdefer job.session.close(a.io);
         try a.workers.start(a.io, work, .{ job, &a.workers, a.io });
         a.definition_job = job;
         e.definition_note = switch (kind) {
@@ -773,9 +797,12 @@ pub const DefinitionJob = struct {
     fn work(job: *DefinitionJob, owner: *workers.Workers, io: std.Io) void {
         const lsp = @import("editor_lsp.zig");
         if (job.kind == .definition) {
-            job.result = lsp.definition(io, std.heap.page_allocator, job.path, job.text, job.caret);
+            job.result = job.session.run(io, std.heap.page_allocator, job.path, job.text, job.caret, null);
         } else {
-            job.analysis = lsp.analyze(io, std.heap.page_allocator, job.path, job.text, if (job.kind == .hover) job.caret else null);
+            var analysis: lsp.Analysis = .{};
+            if (job.session.run(io, std.heap.page_allocator, job.path, job.text, if (job.kind == .hover) job.caret else null, &analysis)) |_| {
+                job.analysis = analysis;
+            } else |err| job.analysis = err;
         }
         owner.post(&job.message);
     }
@@ -786,6 +813,7 @@ pub const DefinitionJob = struct {
         defer a.gpa.destroy(job);
         defer a.gpa.free(job.text);
         defer a.gpa.free(job.path);
+        defer job.session.close(a.io);
         if (!apply) return;
         const e = job.editor orelse return;
         defer a.redraw();
@@ -794,6 +822,12 @@ pub const DefinitionJob = struct {
         if (job.kind == .diagnostics and e.live) e.check_at = a.now;
         const tab = a.panels.activeTab() orelse return;
         if (tab.editor != e or !a.panels.host_open or a.panels.file_close.intent != null or !e.canDefine()) return;
+        if (e.live and job.session.pid() != null) {
+            a.editor_server = job.session;
+            job.session = .{};
+            a.editor_server.expires = a.now + 30;
+            a.editor_server_owner = e;
+        }
         if (job.kind != .diagnostics and (!e.focused or e.caret_position.byte != job.caret)) return;
         if (job.kind != .definition) {
             e.check_at = null;

@@ -1135,7 +1135,10 @@ test "editor tools live clangd reports an error and clears after edits" {
     edit(e, "int f(void) { return 1; }\n");
     h.t.advance(0.3);
     try testing.expect(h.a.definition_job == null);
-    h.t.advance(0.5);
+    // Observe the scheduling frame itself: the next tick can already
+    // drain a warm server's answer and clear definition_job.
+    h.t.time += 0.5;
+    h.t.frame();
     try testing.expect(h.a.definition_job != null);
     try h.a.workers.group.await(testing.io);
     h.a.workers.drain();
@@ -1143,6 +1146,50 @@ test "editor tools live clangd reports an error and clears after edits" {
     try testing.expect(!h.t.hasText("1 issue"));
     try testing.expect(e.definition_note == null);
     try testing.expect(e.dirty());
+}
+
+test "editor tools live clangd reuses one opt-in process until idle" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const e = try openSource(&h, "session.c", "int f(void) { return missing; }\n");
+    h.t.advance(0.8);
+    try testing.expect(h.a.definition_job == null);
+    try testing.expect(h.a.editor_server.pid() == null);
+
+    try h.t.clickText("Live checks");
+    h.t.settle(1.2);
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expect(std.mem.find(u8, e.analysis.message(), "missing") != null);
+    const pid = h.a.editor_server.pid() orelse return error.MissingEditorServer;
+    try testing.expect(pid > 0);
+    try testing.expect(std.c.kill(pid, @fromBackingInt(@intCast(0))) == 0);
+
+    edit(e, "int f(void) { return unresolved; }\n");
+    h.t.advance(0.3);
+    try testing.expect(h.a.definition_job == null);
+    // Observe the scheduling frame itself: the next tick can already
+    // drain a warm server's answer and clear definition_job.
+    h.t.time += 0.5;
+    h.t.frame();
+    try testing.expect(h.a.definition_job != null);
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expect(std.mem.find(u8, e.analysis.message(), "unresolved") != null);
+    try testing.expect(std.mem.find(u8, e.analysis.message(), "missing") == null);
+    try testing.expectEqual(pid, h.a.editor_server.pid() orelse return error.MissingEditorServer);
+    try testing.expect(std.c.kill(pid, @fromBackingInt(@intCast(0))) == 0);
+    try testing.expectEqual(@as(usize, 0), try count(&h, "WriteWorkspaceFile"));
+
+    _ = editors.tick(&h.a, h.a.now + 31);
+    try testing.expect(h.a.editor_server.pid() == null);
+    try testing.expect(std.posix.errno(std.c.kill(pid, @fromBackingInt(@intCast(0)))) == .SRCH);
 }
 
 test "editor tools Vim K and gd inspect then jump without inserting commands" {
@@ -1187,11 +1234,13 @@ test "editor LSP F12 jumps within an unsaved buffer without saving" {
     e.buffer.want_caret = before.len;
     h.t.settle(0.1);
     try testing.expect(h.t.hasText("F12 Definition"));
+    try testing.expect(h.a.editor_server.pid() == null);
     h.t.key(.f12);
     try h.a.workers.group.await(testing.io);
     h.a.workers.drain();
     h.t.settle(0.1);
     try testing.expectEqual(@as(usize, prefix.len), h.t.ctx.focused_text.?.caret);
+    try testing.expect(h.a.editor_server.pid() == null);
     try testing.expectEqualStrings(text, e.buffer.text());
     try testing.expect(e.dirty());
     try testing.expectEqual(@as(usize, 0), try count(&h, "WriteWorkspaceFile"));

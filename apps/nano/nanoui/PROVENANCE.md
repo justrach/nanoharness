@@ -42,6 +42,11 @@ optional visible-row decoration callback for the desktop Editor's syntax colors
 and line numbers. It runs after input and scroll resolution and does not alter
 the editable string or its byte offsets.
 
+Editor-mode changes in `src/ui/keymap{,_vim}.zig` bound counts and avoid
+splitting UTF-8 characters. `src/ui/{textfield,undo}.zig` add opt-in, buffer-owned
+storage for undo snapshots above 1 KiB. Upstream has its own long-field undo
+implementation; do not overlay this backport when updating the pin.
+
 Harness-local desktop termination gating adds the optional
 `Options.should_terminate` predicate to `src/app.zig`, `src/linux/app.zig`
 and `src/windows/app.zig`. `App.quit` checks it before changing lifecycle
