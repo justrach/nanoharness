@@ -66,23 +66,11 @@ pub const Layout = struct { width: f32, glyphs: []const Glyph };
 /// A line of wrapped text: a byte range and its width.
 pub const Line = struct { start: usize, end: usize, width: f32 };
 
-const FontKey = struct { size_bits: u32, weight: types.Weight, mono: bool, italic: bool, system: bool, tabular: bool, rounded: bool, serif: bool, has_at: bool, family: u64, css_weight: u16, stretch: u16 };
+const keys = @import("text_keys.zig");
+const FontKey = keys.Font;
 
 fn fontKey(style: types.TextStyle) FontKey {
-    return .{
-        .size_bits = @bitCast(style.size),
-        .weight = style.weight,
-        .mono = style.mono,
-        .italic = style.italic,
-        .system = style.system_font,
-        .tabular = style.tabular,
-        .rounded = style.rounded and !style.mono,
-        .serif = style.serif and !style.mono,
-        .has_at = if (style.family) |f| std.mem.indexOfScalar(u8, f, '@') != null else false,
-        .family = if (style.family) |f| std.hash.Wyhash.hash(0x66, f) else 0,
-        .css_weight = style.css_weight,
-        .stretch = style.stretch,
-    };
+    return keys.font(style, true);
 }
 
 pub const TextSystem = struct {
@@ -242,15 +230,15 @@ pub const TextSystem = struct {
         var fks: std.ArrayList(FontKey) = .empty;
         defer fks.deinit(self.gpa);
         var fit = self.fonts.keyIterator();
-        while (fit.next()) |k| if (k.has_at) fks.append(self.gpa, k.*) catch {};
+        while (fit.next()) |k| if (k.flags.has_at) fks.append(self.gpa, k.*) catch {};
         for (fks.items) |k| if (self.fonts.fetchRemove(k)) |kv| cf.CFRelease(kv.value.ref);
         fks.clearRetainingCapacity();
         var tit = self.tables.keyIterator();
-        while (tit.next()) |k| if (k.has_at) fks.append(self.gpa, k.*) catch {};
+        while (tit.next()) |k| if (k.flags.has_at) fks.append(self.gpa, k.*) catch {};
         for (fks.items) |k| _ = self.tables.remove(k);
         fks.clearRetainingCapacity();
         var sit = self.stacks.keyIterator();
-        while (sit.next()) |k| if (k.has_at) fks.append(self.gpa, k.*) catch {};
+        while (sit.next()) |k| if (k.flags.has_at) fks.append(self.gpa, k.*) catch {};
         for (fks.items) |k| if (self.stacks.fetchRemove(k)) |kv| if (kv.value) |x| x.destroy(self.gpa);
         evictScopedLayouts(self.gpa, &self.layouts);
         evictScopedLayouts(self.gpa, &self.previous);
@@ -349,8 +337,8 @@ pub const TextSystem = struct {
         } else {
             ref = fonts.create(if (style.mono) self.mono_family else if (style.system_font) null else self.family, style.size * self.zoom, types.Weight.of(style.weightValue()), style.italic, style.mono);
             if (style.tabular) ref = fonts.tabular(ref);
-            if (fontKey(style).rounded) ref = fonts.rounded(ref);
-            if (fontKey(style).serif) ref = fonts.serif(ref);
+            if (fk.flags.rounded) ref = fonts.rounded(ref);
+            if (fk.flags.serif) ref = fonts.serif(ref);
             ref = simulator_emoji.apply(ref, self.simulator_cascade);
         }
         const zero_char = [1]u16{'0'};
@@ -370,21 +358,7 @@ pub const TextSystem = struct {
     }
 
     pub fn key(s: []const u8, style: types.TextStyle, extra: u64) u64 {
-        const has_at = if (style.family) |f| std.mem.indexOfScalar(u8, f, '@') != null else false;
-        const Fixed = extern struct { size: f32, mono_scale: f32, tracking: f32, css_weight: u16, stretch: u16, weight: u8, flags: u8, pad: u16 = 0 };
-        const flags: u8 = @as(u8, @intFromBool(style.mono)) |
-            (@as(u8, @intFromBool(style.italic)) << 1) |
-            (@as(u8, @intFromBool(style.system_font)) << 2) |
-            (@as(u8, @intFromBool(style.tabular)) << 3) |
-            (@as(u8, @intFromBool(style.rounded)) << 4) |
-            (@as(u8, @intFromBool(style.serif)) << 5) |
-            (@as(u8, @intFromBool(style.ligatures)) << 6);
-        const fixed: Fixed = .{ .size = style.size, .mono_scale = style.mono_scale, .tracking = style.tracking, .css_weight = style.css_weight, .stretch = style.stretch, .weight = @backingInt(style.weight), .flags = flags };
-        var h = std.hash.Wyhash.init(extra);
-        h.update(s);
-        h.update(std.mem.asBytes(&fixed));
-        if (style.family) |f| h.update(f);
-        return (h.final() & ~@as(u64, 1)) | @intFromBool(has_at);
+        return keys.layout(s, style, extra, true);
     }
 
     /// `s` in `style`'s fonts, each character in the one that has it.

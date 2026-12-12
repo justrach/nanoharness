@@ -121,6 +121,27 @@ the 384-point paint skirt upstream decodes ahead into), `tests_tooltip_parity.zi
 `motion/tests_scheme.zig`, and the tests in `layout.zig`, `pacing.zig` and
 `text_selection.zig`.
 
+## Desktop rendering and text caches
+
+These patches adapt local work in the nanoui tree based on `b4ebf0b` to
+the pinned release. `src/ui/metal4.zig` shares the existing pipeline and
+three buffer slots. A compatible device uses Metal 4 for single-pass SDR
+frames. Glass, groups, external textures, HDR, app-owned encodes, logged
+frames and live resize keep the original queue. Set `NANOUI_METAL4=0`
+to force it. When switching queues, wait for submitted frames and release
+their retained resources. An app may hold unsubmitted commands while
+taking a snapshot, so readback has a private buffer fallback. Group
+composites bind the gradient resource and the backdrop arguments use the
+shader's alignment.
+
+`text_keys.zig` shares font and layout keys across the native and portable
+text backends. Keep the marker for scoped CoreText eviction. The Apple
+run-font cache checks object identity first. Portable glyph keys are packed.
+
+Run `../../../scripts/heavy-build.sh zig build test-harness-render` here
+on native Metal and with `-Dportable=true`. Rebuild the runtime and desktop
+client together after changing the renderer layout.
+
 ## Taken from upstream instead of the old local copies
 
 These were carried here before and v0.14.18 now has them: scroll edge fades

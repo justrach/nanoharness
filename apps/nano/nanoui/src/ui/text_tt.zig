@@ -55,19 +55,11 @@ pub const Glyph = struct { font: u16, glyph: u16, x: f32, y: f32, index: u32 = 0
 pub const Layout = struct { width: f32, glyphs: []const Glyph };
 pub const Line = struct { start: usize, end: usize, width: f32 };
 
-const FontKey = struct { size_bits: u32, weight: types.Weight, mono: bool, italic: bool, system: bool, family: u64, css_weight: u16, stretch: u16 };
+const keys = @import("text_keys.zig");
+const FontKey = keys.Font;
 
 fn fontKey(style: types.TextStyle) FontKey {
-    return .{
-        .size_bits = @bitCast(style.size),
-        .weight = style.weight,
-        .mono = style.mono,
-        .italic = style.italic,
-        .system = style.system_font,
-        .family = if (style.family) |f| std.hash.Wyhash.hash(0x66, f) else 0,
-        .css_weight = style.css_weight,
-        .stretch = style.stretch,
-    };
+    return keys.font(style, false);
 }
 
 pub const TextSystem = struct {
@@ -307,16 +299,7 @@ pub const TextSystem = struct {
     }
 
     pub fn key(s: []const u8, style: types.TextStyle, extra: u64) u64 {
-        var h = std.hash.Wyhash.init(extra);
-        h.update(s);
-        h.update(std.mem.asBytes(&style.size));
-        h.update(std.mem.asBytes(&style.mono_scale));
-        h.update(&.{ @backingInt(style.weight), @intFromBool(style.mono), @intFromBool(style.italic), @intFromBool(style.system_font), @intFromBool(style.tabular) });
-        h.update(std.mem.asBytes(&style.tracking));
-        if (style.family) |f| h.update(f);
-        h.update(std.mem.asBytes(&style.css_weight));
-        h.update(std.mem.asBytes(&style.stretch));
-        return h.final();
+        return keys.layout(s, style, extra, false);
     }
 
     pub fn layout(self: *TextSystem, s: []const u8, style: types.TextStyle) Layout {

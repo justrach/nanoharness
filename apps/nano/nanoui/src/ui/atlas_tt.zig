@@ -38,7 +38,7 @@ pub const RunFont = struct {
     embolden: f32 = 0,
 };
 
-const Key = struct { font: u16, glyph: u16, bin: u8 };
+const Key = packed struct(u64) { font: u16, glyph: u16, bin: u8, reserved: u24 = 0 };
 const SymbolKey = struct { name: u64, size_bits: u32, weight: u8 };
 
 pub const Atlas = struct {
