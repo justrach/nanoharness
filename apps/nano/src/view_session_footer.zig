@@ -231,7 +231,7 @@ fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32) voi
 
 /// `footer_label`: a 12-point glyph and words (or 28px icon-only when tight), quiet, 20 tall.
 fn label(c: *ui.Context, k: theme.Colors, icon: icons.Name, text: []const u8, show_words: bool, word_cap: f32) void {
-    const color = k.muted.alpha(0.6);
+    const color = k.metadata(0.6);
     if (!show_words or word_cap < 18) {
         const b = @import("view_tooltip.zig").on(ui.div(c).row().size(28, 20).center(), k, .{ .text = text });
         defer b.end();

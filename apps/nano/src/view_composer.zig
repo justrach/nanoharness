@@ -322,7 +322,8 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
             ui.div(c).row().wFull();
         if (shape == .expanded) c.node(area.index).style.min_height = textarea_min;
         defer area.end();
-        if (shape == .compact) attachButtons(c, a, k, dictate.shown(a));
+        const compact_mic = shape == .compact and dictate.shown(a);
+        if (shape == .compact) attachButtons(c, a, k, compact_mic);
         {
             ui.key(c, "composer-text-inner");
             const base = ui.div(c).column().grow().w(0);
@@ -330,7 +331,10 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
             const text_gutter: f32 = if (w < 160) 10 else 16;
             const inner = if (shape == .compact) base else base.px(text_gutter - ui.TextFieldRangeWash.side_padding).pt(16 - 1.5).pb(4 + 1.5 - 4);
             defer inner.end();
-            input(c, a, k, shape);
+            // Compact capacity excludes an 8pt expansion reserve. Expanded
+            // gutters already include the field's range-wash side padding.
+            const text_w = if (shape == .compact) compactCapacity(w, compact_mic) + 8 else w - 2 - 2 * text_gutter;
+            input(c, a, k, shape, text_w);
         }
         if (shape == .compact) send(c, a, k, 8);
     }
@@ -531,16 +535,36 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     }
 }
 
-fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape) void {
+// nanoui draws even a multiline field's placeholder as one unwrapped line.
+// Use the current pane's writing width, not the window or last frame's rect.
+fn promptHint(c: *ui.Context, a: *const App, full: []const u8, width: f32) []const u8 {
+    const style: ui.TextStyle = .{ .size = text_size, .line_height = line_height };
+    if (c.text.width(full, style) <= width) return full;
+    const shorter: [2][]const u8 = if (a.engine.state != .connected) switch (a.engine_start.status) {
+        .idle => .{ "Connecting…", "Wait…" },
+        .starting => .{ "Starting engine…", "Starting…" },
+        .missing => .{ "Install CodeGraff", "Not installed" },
+        .failed => .{ "Engine failed", "Failed" },
+    } else if (a.queue_edit != null) .{ "Edit message…", "Edit…" } else .{ "Message…", "Ask…" };
+    for (shorter) |hint| if (c.text.width(hint, style) <= width) return hint;
+    return "";
+}
+
+fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) void {
     // Compact, GPUI's line sits half a point lower than nano's centred one.
     const box = if (shape == .compact) ui.div(c).row().wFull().px(8 - ui.TextFieldRangeWash.side_padding).pt(1).itemsCenter() else ui.div(c).column().wFull();
     defer box.end();
-    const placeholder = if (a.engine.state != .connected)
+    const full_hint = if (a.engine.state != .connected)
         @import("engine_start.zig").waiting(a)
     else if (a.queue_edit != null)
         "Edit queued message…"
     else
         "Do anything…";
+    const placeholder = promptHint(c, a, full_hint, text_w);
+    // Keep installation instructions and the log path available when elided.
+    if (placeholder.len != full_hint.len and a.composer.text().len == 0 and a.engine.state != .connected and
+        (a.engine_start.status == .missing or a.engine_start.status == .failed))
+        _ = @import("view_tooltip.zig").on(box, k, .{ .text = full_hint });
     attachments.paste(c, a);
     const field_id = c.peekId(null);
     keepFocus(c, a, field_id);

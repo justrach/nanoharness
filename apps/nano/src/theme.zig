@@ -14,6 +14,7 @@ pub const Colors = struct {
     dark: bool,
     is_harp: bool = false,
     is_warm_harp: bool = false,
+    is_codegraff: bool = false,
     active: Color = .transparent,
     frosted: bool = false,
     recommended_frosted: bool = false,
@@ -86,6 +87,12 @@ pub const Colors = struct {
     diff_del: Color,
     /// Codegraff's twelve syntax roles and the GPUI palette's Markdown six.
     syntax: @import("highlight.zig").Palette,
+
+    /// Codegraff has a solid secondary text tier. Applying opacity a second
+    /// time makes small labels disappear on the raised reading surface.
+    pub fn metadata(k: Colors, opacity: f32) Color {
+        return if (k.is_codegraff) k.faint else k.muted.alpha(opacity);
+    }
 
     /// White at `a` in dark, black at `a` in light.
     pub fn ink(k: Colors, a: f32) Color {
