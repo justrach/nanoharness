@@ -30,6 +30,8 @@ final class KeyboardDictationCoordinator {
     @ObservationIgnored private var silentKeepaliveNode: AVAudioSourceNode?
     @ObservationIgnored private var pcm16Data = Data()
     @ObservationIgnored private var isCapturing = false
+    @ObservationIgnored private var hasInputTap = false
+    @ObservationIgnored private var dictationID: UUID?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var startToken: UUID?
     @ObservationIgnored private var stopToken: UUID?
@@ -69,113 +71,129 @@ final class KeyboardDictationCoordinator {
     }
 
     func handleDictateDeepLink() {
-        isForegroundDictating = true
+        guard let id = prepareCapture(fromDeepLink: true) else { return }
         Task { @MainActor [weak self] in
-            await self?.beginCapture(fromDeepLink: true)
+            await self?.beginCapture(id: id, fromDeepLink: true)
         }
     }
 
     func activateWarmSession() async {
         do {
-            try configureBackgroundAudioSession()
-            startSilentKeepaliveGraph()
-            touchWarmHeartbeat()
-            bridge.state = .warmReady
-            phase = .readyWarm
-            startWarmHeartbeatLoop()
-            await warmInstalledCohereIfAvailable()
+            if try startWarmSession() {
+                await warmInstalledCohereIfAvailable()
+            }
         } catch {
             phase = .error(error.localizedDescription)
         }
     }
 
     func deactivateWarmSession() {
-        heartbeatTask?.cancel()
-        heartbeatTask = nil
-        stopAudioEngine()
-        bridge.warmHeartbeat = 0
+        dictationID = nil
+        stopWarmHeartbeatLoop()
+        _ = stopAndDrainPcm()
+        resetLiveFeedback()
         bridge.state = .idle
         phase = .idle
         isForegroundDictating = false
     }
 
     func finishDictation() async {
-        guard isCapturing else { return }
+        guard isCapturing, let id = dictationID else { return }
+        let settled = livePreviewSettledChunks.joined(separator: " ")
         let captured = stopAndDrainPcm()
         phase = .transcribing
         bridge.state = .transcribing
         statusSubtitle = "Transcribing on device…"
         KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
 
-        guard !captured.isEmpty, !VoiceCaptureRules.isSilent(pcm16Data: captured) else {
-            bridge.state = .error("No speech")
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-            phase = bridge.isWarmActive() ? .readyWarm : .idle
-            isForegroundDictating = false
+        guard !captured.isEmpty, !settled.isEmpty || !VoiceCaptureRules.isSilent(pcm16Data: captured) else {
+            reportDictationError("No speech", resumeWarm: true)
             return
         }
 
         do {
-            let (rawText, modelUsed) = try await transcribePCM(captured)
-            await deliverTranscript(rawText: rawText, modelUsed: modelUsed)
+            let (rawText, modelUsed) = try await transcribePCM(captured, settled: settled, id: id)
+            guard dictationID == id else { return }
+            await deliverTranscript(rawText: rawText, modelUsed: modelUsed, id: id)
         } catch {
-            bridge.state = .error(error.localizedDescription)
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-            phase = .error(error.localizedDescription)
-            isForegroundDictating = false
+            guard dictationID == id else { return }
+            reportDictationError(error.localizedDescription, resumeWarm: true)
         }
     }
 
     func cancelDictation() {
-        _ = stopAndDrainPcm()
-        liveLevel = 0
-        bridge.liveLevel = 0
-        bridge.clearLivePreviewText()
-        if bridge.isWarmActive() {
-            try? configureBackgroundAudioSession()
-            startSilentKeepaliveGraph()
+        guard dictationID != nil else {
+            isForegroundDictating = false
+            return
         }
-        bridge.state = bridge.isWarmActive() ? .warmReady : .idle
-        KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-        phase = bridge.isWarmActive() ? .readyWarm : .idle
+        // Before a warm acknowledgement, the keyboard may already be falling back
+        // to its own recorder. Don't start another audio graph in that case.
+        let resumeWarm = (isForegroundDictating && isCapturing) || bridge.state == .recording
+            || phase == .transcribing || phase == .translating
+        dictationID = nil
+        _ = stopAndDrainPcm()
+        resetLiveFeedback()
         isForegroundDictating = false
+        settleAfterDictation(resumeWarm: resumeWarm)
+        KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
     }
 
     private func handleDarwinStart() async {
-        await beginCapture(fromDeepLink: false)
+        guard phase == .readyWarm, bridge.state == .warmReady,
+              bridge.canStartWarmCapture(), warmSessionEnabled, isKeepaliveRunning,
+              let id = prepareCapture(fromDeepLink: false) else { return }
+        await beginCapture(id: id, fromDeepLink: false)
     }
 
-    private func beginCapture(fromDeepLink: Bool) async {
-        guard !isCapturing else { return }
-        let granted = await requestMicrophonePermission()
+    private func prepareCapture(fromDeepLink: Bool) -> UUID? {
+        guard dictationID == nil else { return nil }
+        let id = UUID()
+        dictationID = id
+        stopWarmHeartbeatLoop()
+        bridge.state = .idle
+        stopAudioEngine()
+        resetLiveFeedback()
+        phase = .idle
+        isForegroundDictating = fromDeepLink
+        statusSubtitle = "Starting microphone…"
+        return id
+    }
+
+    private func beginCapture(id: UUID, fromDeepLink: Bool) async {
+        guard dictationID == id else { return }
+        let granted: Bool
+        if AVAudioApplication.shared.recordPermission == .granted {
+            granted = true
+        } else if fromDeepLink {
+            granted = await AVAudioApplication.requestRecordPermission()
+        } else {
+            granted = false
+        }
+        guard dictationID == id else { return }
         guard granted else {
-            bridge.state = .error("Allow Microphone in Settings")
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-            phase = .error("Microphone permission denied.")
+            reportDictationError("Allow Microphone in Settings", resumeWarm: false)
             return
         }
 
         do {
             try configureBackgroundAudioSession()
-            try startAudioCapture()
-            touchWarmHeartbeat()
-            startWarmHeartbeatLoop()
+            try startAudioCapture(id: id, fromDeepLink: fromDeepLink)
             phase = .listening
             statusSubtitle = fromDeepLink
                 ? "Listening… tap Done, then switch back to paste."
                 : "Listening hands-free in background…"
-            bridge.state = .recording
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-            Task { await warmInstalledCohereIfAvailable() }
+            if fromDeepLink {
+                bridge.state = .recording
+                KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.dictationID == id, self.isCapturing else { return }
+                await self.warmInstalledCohereIfAvailable()
+            }
         } catch {
-            bridge.state = .error(error.localizedDescription)
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-            phase = .error(error.localizedDescription)
+            _ = stopAndDrainPcm()
+            reportDictationError(error.localizedDescription, resumeWarm: false)
         }
-    }
-
-    private func requestMicrophonePermission() async -> Bool {
-        await AVAudioApplication.requestRecordPermission()
     }
 
     private func configureBackgroundAudioSession() throws {
@@ -188,12 +206,11 @@ final class KeyboardDictationCoordinator {
         try session.setActive(true)
     }
 
-    private func startAudioCapture() throws {
-        stopAudioEngine()
+    private func startAudioCapture(id: UUID, fromDeepLink: Bool) throws {
         pcm16Data.removeAll(keepingCapacity: true)
         let input = audioEngine.inputNode
         let hwFormat = input.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0 else {
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
             throw NSError(domain: "CodeGraffKeyboard", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Microphone input unavailable.",
             ])
@@ -209,7 +226,6 @@ final class KeyboardDictationCoordinator {
             ])
         }
 
-        input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2048, format: hwFormat) { [weak self] buffer, _ in
             let ratio = targetFormat.sampleRate / hwFormat.sampleRate
             let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
@@ -236,27 +252,49 @@ final class KeyboardDictationCoordinator {
             let rms = sqrt(sum / Double(max(1, n)))
             let level = max(0, min(1, (20 * log10(max(rms, 1e-6)) + 50) / 40))
             Task { @MainActor [weak self] in
-                guard let self, self.isCapturing else { return }
+                guard let self, self.dictationID == id, self.isCapturing else { return }
+                let firstChunk = self.pcm16Data.isEmpty
                 if self.pcm16Data.count < VoiceCaptureRules.maxAudioBytes {
                     self.pcm16Data.append(chunk)
                 }
                 self.liveLevel = level
                 self.bridge.liveLevel = level
+                if firstChunk, !fromDeepLink {
+                    self.bridge.state = .recording
+                    KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
+                }
                 self.feedLivePreview(pcm16Data: chunk)
             }
         }
-        isCapturing = true
-        bridge.clearLivePreviewText()
-        startLivePreviewIfInstalled(sampleRate: targetFormat.sampleRate)
+        hasInputTap = true
         try audioEngine.start()
+        guard audioEngine.isRunning else {
+            throw NSError(domain: "CodeGraffKeyboard", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Microphone input unavailable.",
+            ])
+        }
+        isCapturing = true
+        startLivePreviewIfInstalled(sampleRate: targetFormat.sampleRate, id: id)
     }
 
-    private func startSilentKeepaliveGraph() {
-        stopAudioEngine()
+    private var isKeepaliveRunning: Bool {
+        silentKeepaliveNode != nil && audioEngine.isRunning
+    }
+
+    private var warmSessionEnabled: Bool {
+        let settings = bridge.settings
+        return settings.keepWarmSession && settings.preferCohereWhenWarm
+    }
+
+    private func startSilentKeepaliveGraph() throws {
         let mainMixer = audioEngine.mainMixerNode
         let format = mainMixer.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { return }
-        let silent = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList in
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "CodeGraffKeyboard", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Background audio output unavailable.",
+            ])
+        }
+        let silent = AVAudioSourceNode(format: format) { _, _, _, audioBufferList in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             for buffer in abl {
                 guard let ptr = buffer.mData else { continue }
@@ -268,14 +306,22 @@ final class KeyboardDictationCoordinator {
         audioEngine.attach(silent)
         audioEngine.connect(silent, to: mainMixer, format: format)
         mainMixer.outputVolume = 0
-        try? audioEngine.start()
+        try audioEngine.start()
+        guard isKeepaliveRunning else {
+            throw NSError(domain: "CodeGraffKeyboard", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Background audio did not start.",
+            ])
+        }
     }
 
     private func stopAudioEngine() {
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if hasInputTap {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            hasInputTap = false
+        }
         if let silent = silentKeepaliveNode {
             audioEngine.detach(silent)
             silentKeepaliveNode = nil
@@ -291,7 +337,13 @@ final class KeyboardDictationCoordinator {
         return out
     }
 
-    private func startLivePreviewIfInstalled(sampleRate: Double) {
+    private func resetLiveFeedback() {
+        liveLevel = 0
+        bridge.liveLevel = 0
+        bridge.clearLivePreviewText()
+    }
+
+    private func startLivePreviewIfInstalled(sampleRate: Double, id: UUID) {
         stopLivePreview()
         guard let inFmt = AVAudioFormat(
             commonFormat: .pcmFormatInt16,
@@ -338,7 +390,7 @@ final class KeyboardDictationCoordinator {
                     }
                 }
             }
-            guard let locale = chosenLocale, !Task.isCancelled, self.isCapturing else {
+            guard let locale = chosenLocale, !Task.isCancelled, self.dictationID == id, self.isCapturing else {
                 cont.finish()
                 return
             }
@@ -364,7 +416,7 @@ final class KeyboardDictationCoordinator {
             }
 
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules),
-                  !Task.isCancelled, self.isCapturing else {
+                  !Task.isCancelled, self.dictationID == id, self.isCapturing else {
                 cont.finish()
                 return
             }
@@ -378,7 +430,7 @@ final class KeyboardDictationCoordinator {
                 cont.finish()
                 return
             }
-            guard !Task.isCancelled, self.isCapturing else {
+            guard !Task.isCancelled, self.dictationID == id, self.isCapturing else {
                 await analyzer.cancelAndFinishNow()
                 return
             }
@@ -392,11 +444,13 @@ final class KeyboardDictationCoordinator {
                 do {
                     if let speechMod {
                         for try await res in speechMod.results {
-                            self?.receiveLivePreview(String(res.text.characters), isFinal: res.isFinal)
+                            guard !Task.isCancelled, let self, self.dictationID == id else { return }
+                            self.receiveLivePreview(String(res.text.characters), isFinal: res.isFinal)
                         }
                     } else if let dictMod {
                         for try await res in dictMod.results {
-                            self?.receiveLivePreview(String(res.text.characters), isFinal: res.isFinal)
+                            guard !Task.isCancelled, let self, self.dictationID == id else { return }
+                            self.receiveLivePreview(String(res.text.characters), isFinal: res.isFinal)
                         }
                     }
                 } catch {}
@@ -406,9 +460,10 @@ final class KeyboardDictationCoordinator {
             } catch {
                 return
             }
+            guard !Task.isCancelled, self.dictationID == id, self.isCapturing else { return }
             let backlog = self.livePreviewPending
             self.livePreviewPending.removeAll()
-            for chunk in backlog where self.isCapturing && !Task.isCancelled {
+            for chunk in backlog {
                 self.feedLivePreview(pcm16Data: chunk)
             }
         }
@@ -507,20 +562,23 @@ final class KeyboardDictationCoordinator {
         await OnDeviceCohereManager.shared.warmUp(modelId: id)
     }
 
-    private func transcribePCM(_ pcm16Data: Data) async throws -> (String, String) {
-        if let cohereModel = preferredLocalCohereModelId() {
-            activeModelLabel = cohereModel == VoiceTranscriptionRules.cohere2BModelId ? "Cohere 2B" : "Cohere Nano"
-            let res = try await OnDeviceCohereManager.shared.transcribeAudio(pcm16Data: pcm16Data, modelId: cohereModel)
-            return (res.text, activeModelLabel)
-        }
-        activeModelLabel = "Apple Speech"
-        let wavURL = writeWavFile(pcm16Data: pcm16Data)
-        defer { try? FileManager.default.removeItem(at: wavURL) }
-        let text = try await transcribeWavWithAppleSpeech(wavURL)
+    private func transcribePCM(_ pcm16Data: Data, settled: String, id: UUID) async throws -> (String, String) {
+        let cohereModel = preferredLocalCohereModelId()
+        let text = try await KeyboardCapturePhase.recognize(settled: settled, primary: {
+            guard let cohereModel else { return "" }
+            self.activeModelLabel = cohereModel == VoiceTranscriptionRules.cohere2BModelId ? "Cohere 2B" : "Cohere Nano"
+            return try await OnDeviceCohereManager.shared.transcribeAudio(pcm16Data: pcm16Data, modelId: cohereModel).text
+        }, retry: {
+            guard self.dictationID == id else { throw CancellationError() }
+            self.activeModelLabel = "Apple Speech"
+            let wavURL = self.writeWavFile(pcm16Data: pcm16Data)
+            defer { try? FileManager.default.removeItem(at: wavURL) }
+            return try await self.transcribeWavWithAppleSpeech(wavURL, onDeviceOnly: cohereModel != nil)
+        })
         return (text, activeModelLabel)
     }
 
-    private func transcribeWavWithAppleSpeech(_ url: URL) async throws -> String {
+    private func transcribeWavWithAppleSpeech(_ url: URL, onDeviceOnly: Bool) async throws -> String {
         let preferred = Locale.current
         if let resolved = await resolveSpeechLocale(preferred: preferred) {
             let file = try AVAudioFile(forReading: url)
@@ -560,6 +618,8 @@ final class KeyboardDictationCoordinator {
                 if !joined.isEmpty { return joined }
             }
         }
+        // Recovering a local model failure must never introduce a network request.
+        if onDeviceOnly { return "" }
         return try await transcribeWavWithSFSpeechFallback(url, locale: preferred)
     }
 
@@ -610,15 +670,13 @@ final class KeyboardDictationCoordinator {
         }
     }
 
-    private func deliverTranscript(rawText: String, modelUsed: String) async {
+    private func deliverTranscript(rawText: String, modelUsed: String, id: UUID) async {
+        guard dictationID == id else { return }
         let settings = bridge.settings
         let tidied = DictationTextFormatter.tidy(rawText)
-        bridge.clearLivePreviewText()
+        resetLiveFeedback()
         guard !tidied.isEmpty else {
-            bridge.state = .error("No speech")
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-            phase = bridge.isWarmActive() ? .readyWarm : .idle
-            isForegroundDictating = false
+            reportDictationError("No speech", resumeWarm: true)
             return
         }
 
@@ -640,6 +698,7 @@ final class KeyboardDictationCoordinator {
             }
         }
 
+        guard dictationID == id else { return }
         let clean = DictationTextFormatter.formatForInsertion(
             raw: working,
             settings: settings,
@@ -647,57 +706,106 @@ final class KeyboardDictationCoordinator {
             appendSmartLeadingSpace: false
         )
 
-        let id = UUID().uuidString.lowercased()
+        let transcriptID = UUID().uuidString.lowercased()
         let now = Date().timeIntervalSince1970
         bridge.publishPendingTranscript(KeyboardPendingTranscript(
-            id: id,
+            id: transcriptID,
             text: clean,
             rawText: tidied,
             createdAt: now,
             translatedTarget: translatedTarget
         ))
         bridge.appendHistory(KeyboardDictationHistoryItem(
-            id: id,
+            id: transcriptID,
             text: clean,
             rawText: tidied,
             createdAt: now,
             model: modelUsed,
             translatedTarget: translatedTarget
         ))
-        touchWarmHeartbeat()
-        if settings.keepWarmSession {
-            try? configureBackgroundAudioSession()
-            startSilentKeepaliveGraph()
-        }
-        bridge.state = settings.keepWarmSession ? .warmReady : .idle
-        KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
-        phase = settings.keepWarmSession ? .readyWarm : .idle
-        statusSubtitle = "Ready — switch back to your app to insert text."
+        dictationID = nil
         isForegroundDictating = false
+        settleAfterDictation(resumeWarm: true)
+        statusSubtitle = "Ready — switch back to your app to insert text."
+        KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
     }
 
-    private func touchWarmHeartbeat() {
+    private func reportDictationError(_ message: String, resumeWarm: Bool) {
+        dictationID = nil
+        resetLiveFeedback()
+        phase = .error(message)
+        bridge.state = .error(message)
+        statusSubtitle = message
+        if resumeWarm { isForegroundDictating = false }
+        KeyboardDarwinNotification.post(KeyboardDarwinNotification.resultUpdated)
+
+        guard resumeWarm, warmSessionEnabled else { return }
+        // The bridge has a single state slot. Let the keyboard observe the error
+        // before replacing it with readiness for the next tap.
+        heartbeatTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.heartbeatTask = nil
+            guard self.dictationID == nil, self.bridge.state == .error(message), self.warmSessionEnabled else { return }
+            self.settleAfterDictation(resumeWarm: true)
+        }
+    }
+
+    private func settleAfterDictation(resumeWarm: Bool) {
+        if resumeWarm, (try? startWarmSession()) == true {
+            return
+        }
+        bridge.state = .idle
+        phase = .idle
+    }
+
+    private func startWarmSession() throws -> Bool {
+        guard dictationID == nil, warmSessionEnabled else { return false }
+        stopWarmHeartbeatLoop()
+        if bridge.state == .warmReady { bridge.state = .idle }
+        if phase == .readyWarm { phase = .idle }
+        stopAudioEngine()
+        do {
+            try configureBackgroundAudioSession()
+            try startSilentKeepaliveGraph()
+        } catch {
+            stopAudioEngine()
+            throw error
+        }
+        guard warmSessionEnabled else {
+            stopAudioEngine()
+            return false
+        }
+        phase = .readyWarm
+        bridge.state = .warmReady
         bridge.warmHeartbeat = Date().timeIntervalSince1970
+        startWarmHeartbeatLoop()
+        return true
+    }
+
+    private func stopWarmHeartbeatLoop() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        bridge.warmHeartbeat = 0
     }
 
     private func startWarmHeartbeatLoop() {
-        guard bridge.settings.keepWarmSession else { return }
-        heartbeatTask?.cancel()
         heartbeatTask = Task { @MainActor [weak self] in
             let start = Date()
-            while !Task.isCancelled, Date().timeIntervalSince(start) < KeyboardBridge.warmLifetimeSeconds {
-                guard let self, self.bridge.settings.keepWarmSession else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                guard Date().timeIntervalSince(start) < KeyboardBridge.warmLifetimeSeconds,
+                      self.warmSessionEnabled, self.isKeepaliveRunning,
+                      self.phase == .readyWarm, self.bridge.state == .warmReady else { break }
                 self.bridge.warmHeartbeat = Date().timeIntervalSince1970
-                try? await Task.sleep(for: .seconds(5))
             }
-            self?.bridge.warmHeartbeat = 0
-            if self?.isCapturing == false {
-                self?.stopAudioEngine()
-            }
-            if self?.phase == .readyWarm {
-                self?.phase = .idle
-                self?.bridge.state = .idle
-            }
+            // A cancelled loop no longer owns the shared state or audio engine.
+            guard !Task.isCancelled, let self else { return }
+            self.stopWarmHeartbeatLoop()
+            if self.bridge.state == .warmReady { self.bridge.state = .idle }
+            if self.phase == .readyWarm { self.phase = .idle }
+            self.stopAudioEngine()
         }
     }
 

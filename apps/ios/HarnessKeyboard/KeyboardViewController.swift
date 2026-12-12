@@ -124,8 +124,18 @@ final class KeyboardViewController: UIInputViewController {
         startPresenceHeartbeat()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        dictation.keyboardVisible = true
+        dictation.consumePendingTranscriptIfAny()
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        dictation.keyboardVisible = false
+        if dictation.phase == .armed || dictation.phase == .starting {
+            dictation.cancel()
+        }
         stopPresenceHeartbeat()
         KeyboardBridge.shared.recordKeyboardHidden()
         KeyboardStatsStore.shared.flush()

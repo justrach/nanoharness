@@ -8,6 +8,38 @@ enum KeyboardCapturePhase: Equatable {
     case transcribing
     case translating
 
+    static func localStartup(hasAudio: Bool) -> Self {
+        hasAudio ? .recording(viaWarmHost: false) : .starting
+    }
+
+    static func watchdogExpired(after delay: Duration) async -> Bool {
+        do { try await Task.sleep(for: delay) } catch { return false }
+        return !Task.isCancelled
+    }
+
+    /// Prefer a full recording over partial preview words. Cancellation is never a retry.
+    @MainActor
+    static func recognize(settled: String, primary: () async throws -> String,
+                          retry: () async throws -> String) async throws -> String {
+        var failure: Error?
+        for isRetry in [false, true] {
+            try Task.checkCancellation()
+            do {
+                let text = try await (isRetry ? retry() : primary())
+                try Task.checkCancellation()
+                if !DictationTextFormatter.tidy(text).isEmpty { return text }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if failure == nil { failure = error }
+            }
+        }
+        try Task.checkCancellation()
+        if !DictationTextFormatter.tidy(settled).isEmpty { return settled }
+        if let failure { throw failure }
+        return ""
+    }
+
     var isUIActive: Bool {
         switch self {
         case .starting, .recording, .transcribing, .translating:
