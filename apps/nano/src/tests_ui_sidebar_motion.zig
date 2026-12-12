@@ -117,9 +117,10 @@ const Harness = struct {
         try testing.expectEqual(@as(usize, 2), rail_ticks);
         // Read final layout rather than the composer's previous-frame anchor.
         var composer = false;
+        const column = @import("view_settings_appearance.zig").default_transcript_width;
         for (h.t.ctx.nodes.items) |node| {
-            if (node.rect.w == 736 and node.rect.h == 49) {
-                try testing.expectApproxEqAbs(panel_x + (h.a.view.chrome.chat_width - 736) / 2, node.rect.x, 1);
+            if (node.rect.w == column and node.rect.h == 49) {
+                try testing.expectApproxEqAbs(panel_x + (h.a.view.chrome.chat_width - column) / 2, node.rect.x, 1);
                 composer = true;
             }
         }
@@ -128,6 +129,32 @@ const Harness = struct {
         try testing.expect(answer.y >= 38 and answer.y + answer.h < h.t.size.h - 89);
     }
 };
+
+test "sidebar navigation shows distinguishing suffixes and opens the focused session" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic","deviceId":"d","title":"Review release notes for macOS","archived":false},
+        \\ {"id":"other","deviceId":"d","title":"Review release notes for Linux","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(0.5);
+    for ([_][]const u8{ "… macOS", "… Linux" }) |suffix| {
+        for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .text => |tx| if (n.rect.x < sidebar_width and std.mem.endsWith(u8, tx.str, suffix)) break,
+            else => {},
+        } else return error.MissingTitleSuffix;
+    }
+    for (0..60) |_| {
+        h.t.key(.tab);
+        const hint = h.t.ctx.tooltip.shown orelse continue;
+        if (std.mem.eql(u8, hint.text, "Review release notes for Linux")) break;
+    } else return error.MissingFocusedTitle;
+    h.t.key(.enter);
+    try testing.expectEqualStrings("other", h.a.selected orelse return error.MissingSelection);
+}
 
 test "Cmd+B has an intermediate main viewport width rather than unmounting immediately" {
     var h: Harness = undefined;
@@ -149,7 +176,7 @@ test "Cmd+B has an intermediate main viewport width rather than unmounting immed
     try testing.expectEqual(composer_id, h.a.view.composer_id);
     // Clipped-off sidebar rows cannot intercept chat-column input.
     // The row cuts its title with an ellipsis when it doesn't fit.
-    const row = textStarting(&h.t, "Other synthetic") orelse return error.MissingSidebarRow;
+    const row = textStarting(&h.t, "Other") orelse return error.MissingSidebarRow;
     h.t.click(h.origin() + 16, row.y + row.h / 2);
     try testing.expectEqualStrings("synthetic", h.a.selected.?);
     h.t.advance(0.3);
@@ -442,7 +469,16 @@ test "Cmd+B culls offscreen transcript entries during the sidebar tween" {
     try testing.expect(h.t.hasText("Synthetic reply 79 with a body line."));
     h.t.advance(0.3);
     try testing.expect(h.a.view.sidebar_tween == null);
-    try testing.expect(h.t.ctx.stats.nodes > tween_nodes * 2);
+    // The closed tree no longer includes the sidebar. Check all the replies
+    // directly rather than counting unrelated chrome and answer dividers.
+    var restored: usize = 0;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, "Synthetic reply ")) {
+            restored += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 80), restored);
     h.toggle();
     h.t.advance(0.3);
     try testing.expect(h.t.ctx.stats.nodes >= settled_nodes - 1);

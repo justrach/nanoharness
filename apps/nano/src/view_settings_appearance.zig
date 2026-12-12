@@ -59,7 +59,8 @@ pub fn withAccent(k: theme.Colors, a: *const App) theme.Colors {
     return out;
 }
 
-const default_transcript_width: f32 = 736;
+/// Keep long replies easy to follow without overriding a saved width.
+pub const default_transcript_width: f32 = 656;
 const transcript_width_step: f32 = 16;
 
 /// The conversation's column, 560 to 1200 by 16 (`transcriptWidth`).
@@ -773,7 +774,7 @@ fn fontOptions() [font_families.len]groups.Option {
 /// conversation runs. Code and terminal keep Nanosans Mono, said once under it.
 fn typographyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const settings_mod = @import("settings.zig");
-    {
+    const shown_width = blk: {
         const cd = card(c, k);
         defer cd.end();
         {
@@ -795,29 +796,47 @@ fn typographyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             };
         }
         textSizeRow(c, a, k);
-        widthRow(c, a, k);
-    }
+        break :blk widthRow(c, a, k);
+    };
     set.space(c, 8);
+    readingPreview(c, a, k, shown_width);
+}
+
+/// Keep the real reply type and line spacing, fitting the slider's full
+/// range into the settings column so even a wide draft changes the preview.
+fn readingPreview(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
+    const panel = ui.div(c).column().wFull().gap(6).itemsCenter();
+    defer panel.end();
     {
-        const note = ui.div(c).row().wFull();
+        const note = ui.div(c).row().wFull().justifyBetween();
         defer note.end();
+        // Match view_markdown.markdown's 15-point prose, including system zoom.
+        const px = @round(15 * c.text.zoom * 10) / 10;
+        ui.text(c, c.print("Message preview · {d} px", .{px}), set.st(c, 12, .{ .weight = .medium, .color = k.text }));
         ui.text(c, c.print("Code and terminal use {s}.", .{theme.face(.code).family}), set.st(c, 12, .{ .color = k.muted }));
     }
+    const sample = ui.div(c).column().w(set.inner_w * width / 1200).px(12).py(8).rounded(8).bg(k.ink(0.04));
+    defer sample.end();
+    @import("view_markdown.zig").markdown(c, k, "I updated the release notes in `README.md` and checked the links.", &a.view.copy_feedback);
 }
 
 const stepper_button: f32 = 32;
+
+fn scaleLabel(c: *ui.Context, size: f32) []const u8 {
+    const percent = 100 * size / @import("settings.zig").ui_font_size_default;
+    return c.print("{d}%", .{percent});
+}
 
 /// The stepper's readout: room for the widest size, so stepping never moves
 /// the buttons.
 fn sizeReadoutWidth(c: *ui.Context) f32 {
     const sizes = @import("settings.zig").ui_font_sizes;
     var widest: f32 = 0;
-    for (sizes) |s| widest = @max(widest, c.text.width(c.print("{d:.0} px", .{s}), kit.tabular(.{ .size = 12, .weight = .medium })));
+    for (sizes) |s| widest = @max(widest, c.text.width(scaleLabel(c, s), kit.tabular(.{ .size = 12, .weight = .medium })));
     return @ceil(widest) + 12;
 }
 
-/// "Text size": − 16 px +, over the sizes ⌘= and ⌘- step through
-/// (`ui_font_sizes`), showing the size in use.
+/// The saved size is a zoom reference, not the pixel size of a reply.
 fn textSizeRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     const settings_mod = @import("settings.zig");
     ui.key(c, "settings-ui-font-size");
@@ -828,15 +847,15 @@ fn textSizeRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     // name the minus key.
     const mod = if (@import("builtin").os.tag == .macos) "⌘" else "Ctrl+";
     const readout_w = sizeReadoutWidth(c);
-    words(c, k, "Text size", c.print("Scales the whole interface. {s}= and {s}- work anywhere.", .{ mod, mod }), 2 * 2 + 2 * 2 + 2 * stepper_button + readout_w);
+    words(c, k, "Interface scale", c.print("Scale text across the app with {s}= or {s}-.", .{ mod, mod }), 2 * 2 + 2 * 2 + 2 * stepper_button + readout_w);
     const end = rowEnd(c);
     defer end.end();
     const size = a.settings.uiFontSize();
     const sizes = settings_mod.ui_font_sizes;
-    const value = c.print("{d:.0} px", .{size});
+    const value = scaleLabel(c, size);
     const well = ui.div(c).row().p(2).gap(2).itemsCenter().rounded(8).bg(k.ink(if (k.dark) 0.08 else 0.055));
     defer well.end();
-    c.adjustable(well.index, .{ .label = "Text size", .value = value });
+    c.adjustable(well.index, .{ .label = "Interface scale", .value = value });
     var step: i32 = well.interaction().a11y_step;
     if (stepButton(c, k, "settings-ui-font-smaller", .minus, "Smaller text", size > sizes[0])) step = -1;
     {
@@ -876,14 +895,14 @@ const WidthDrag = struct { dragging: bool = false, draft: f32 = 0 };
 /// "Conversation width": a slider from 560 to 1,200 points by 16, its value
 /// beside it, and a reset to the default. A drag shows each step and writes
 /// the setting once, when it ends; VoiceOver's steps write each.
-fn widthRow(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn widthRow(c: *ui.Context, a: *App, k: theme.Colors) f32 {
     ui.key(c, "settings-transcript-width");
     const r = set.row(c, k, false, false);
     defer r.end();
     set.tile(c, k, .@"wrap-text");
     const value_w = @ceil(c.text.width("1200 px", kit.tabular(.{ .size = 12, .weight = .medium }))) + 4;
     const reset_w = compactActionWidth(c, "Reset to default");
-    words(c, k, "Conversation width", "Widest that messages and the composer get. Narrower windows fit.", slider_w + 12 + value_w + 12 + reset_w);
+    words(c, k, "Conversation width", "Maximum width for messages and the composer.", slider_w + 12 + value_w + 12 + reset_w);
     const ctl = ui.div(c).row().grow().justifyEnd().gap(12).itemsCenter();
     defer ctl.end();
     const width = transcriptWidth(a);
@@ -930,9 +949,11 @@ fn widthRow(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, c.print("{d:.0} px", .{shown}), kit.tabular(set.st(c, 12, .{ .weight = .medium, .color = k.text })));
     }
     if (compactAction(c, k, "Reset to default", shown != default_transcript_width)) {
-        a.settings.setNumber("transcriptWidth", default_transcript_width);
+        shown = default_transcript_width;
+        a.settings.setNumber("transcriptWidth", shown);
         c.changed = true;
     }
+    return shown;
 }
 
 /// `kbdHint`'s width for `label`.
@@ -977,6 +998,7 @@ const AppearanceFixture = struct {
     }
 
     fn view(a: *App, c: *ui.Context) void {
+        c.setZoom(a.settings.uiFontSize() / 16);
         applyUiFont(c, a);
         applyReduceMotion(c, a);
         const prev_w = set.inner_w;
@@ -1104,7 +1126,7 @@ test "appearance: Typography is the page's first section and holds the font, siz
     // One card: the three rows share the card that starts under the caption.
     const c = &f.t.ctx;
     const font_row = rowAround(c, textIndex(c, "Interface font").?).?;
-    const size_row = rowAround(c, textIndex(c, "Text size").?).?;
+    const size_row = rowAround(c, textIndex(c, "Interface scale").?).?;
     const width_row = rowAround(c, textIndex(c, "Conversation width").?).?;
     try testing.expectEqual(c.node(font_row).parent, c.node(size_row).parent);
     try testing.expectEqual(c.node(font_row).parent, c.node(width_row).parent);
@@ -1143,18 +1165,19 @@ test "appearance: text size steps through the app's sizes and shows the real one
     try f.init();
     defer f.deinit();
     const sizes = @import("settings.zig").ui_font_sizes;
-    try testing.expect(f.t.hasText("16 px"));
+    try testing.expect(f.t.hasText("100%"));
     const larger = try a11yRect(&f, .button, "Larger text");
     const smaller = try a11yRect(&f, .button, "Smaller text");
     try testing.expect(larger.h >= 32 and smaller.h >= 32);
     f.t.click(larger.x + larger.w / 2, larger.y + larger.h / 2);
     f.t.settle(0.2);
     try testing.expectEqual(@as(f32, 18), f.a.settings.uiFontSize());
-    try testing.expect(f.t.hasText("18 px"));
+    try testing.expect(f.t.hasText("112.5%"));
+    try testing.expect(f.t.hasText("Message preview · 16.9 px"));
     // ⌘- (what the stepper and the menu share) and the readout agree.
     f.a.stepZoom(-1);
     f.t.settle(0.2);
-    try testing.expect(f.t.hasText("16 px"));
+    try testing.expect(f.t.hasText("100%"));
     // Down to the smallest; − then does nothing.
     for (0..sizes.len) |_| {
         const s = try a11yRect(&f, .button, "Smaller text");
@@ -1162,14 +1185,14 @@ test "appearance: text size steps through the app's sizes and shows the real one
         f.t.settle(0.1);
     }
     try testing.expectEqual(sizes[0], f.a.settings.uiFontSize());
-    try testing.expect(f.t.hasText("12 px"));
+    try testing.expect(f.t.hasText("75%"));
 }
 
-test "appearance conversation width reads back click and drag and resets to 736 px" {
+test "appearance conversation width reads back click and drag and resets to 656 px" {
     var f: AppearanceFixture = undefined;
     try f.init();
     defer f.deinit();
-    try testing.expect(f.t.hasText("736 px"));
+    try testing.expect(f.t.hasText("656 px"));
     const slider_rect = try a11yRect(&f, .slider, "Conversation width");
     try testing.expect(slider_rect.h >= 32);
     const y = slider_rect.y + slider_rect.h / 2;
@@ -1183,8 +1206,8 @@ test "appearance conversation width reads back click and drag and resets to 736 
     try testing.expect(f.t.hasText("880 px"));
     try f.t.clickText("Reset to default");
     f.t.settle(0.2);
-    try testing.expectEqual(@as(?f64, 736), f.a.settings.number("transcriptWidth"));
-    try testing.expect(f.t.hasText("736 px"));
+    try testing.expectEqual(@as(?f64, 656), f.a.settings.number("transcriptWidth"));
+    try testing.expect(f.t.hasText("656 px"));
 }
 
 test "appearance: a width drag shows each step and writes the setting once, on release" {
@@ -1193,10 +1216,14 @@ test "appearance: a width drag shows each step and writes the setting once, on r
     defer f.deinit();
     const slider_rect = try a11yRect(&f, .slider, "Conversation width");
     const y = slider_rect.y + slider_rect.h / 2;
+    const sample = "I updated the release notes in README.md and checked the links.";
     f.t.down(slider_rect.x + 7, y);
+    const narrow = f.t.findText(sample) orelse return error.MissingPreview;
     f.t.move(slider_rect.x + slider_rect.w / 2, y);
     f.t.move(slider_rect.x + slider_rect.w - 7, y);
-    // Mid-drag: the readout follows, the setting is untouched.
+    // Mid-drag: the sample reflows and the readout follows without a save.
+    const wide = f.t.findText(sample) orelse return error.MissingPreview;
+    try testing.expect(wide.h < narrow.h);
     try testing.expect(f.t.hasText("1200 px"));
     try testing.expect(f.a.settings.number("transcriptWidth") == null);
     f.t.up();

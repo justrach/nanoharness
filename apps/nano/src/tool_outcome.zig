@@ -125,9 +125,9 @@ pub fn count(parts: []const tr.Part) Counts {
 }
 
 /// The outcome segments of a group's summary, in their fixed order:
-/// " · 1 blocked · 1 no match · 1 failed", each only when it isn't zero.
+/// " · 1 failed · 1 blocked · 1 no match", each only when it isn't zero.
 pub fn writeSegments(w: *std.Io.Writer, n: Counts, first: *bool) void {
-    const segs = [_]struct { usize, []const u8 }{ .{ n.blocked, "blocked" }, .{ n.no_match, "no match" }, .{ n.failed, "failed" } };
+    const segs = [_]struct { usize, []const u8 }{ .{ n.failed, "failed" }, .{ n.blocked, "blocked" }, .{ n.no_match, "no match" } };
     for (segs) |s| if (s[0] > 0) {
         if (!first.*) w.writeAll(" · ") catch {};
         first.* = false;
@@ -136,19 +136,18 @@ pub fn writeSegments(w: *std.Io.Writer, n: Counts, first: *bool) void {
 }
 
 /// How much of the outcome a short summary names.
-pub const Detail = enum { all, failures, none };
+pub const Detail = enum { all, issues, priority, none };
 
-/// The short summary a narrow group falls back to: "3 tool calls · 1
-/// blocked · 1 no match · 1 failed" with `.all`, only the failures ("3 tool
-/// calls · 1 failed") with `.failures`, which `title` tries next when the
-/// whole line won't fit, and the count alone with `.none`.
+/// As space shrinks, drop empty searches first, then retain the most
+/// important outcome (failed, otherwise blocked) before the count alone.
 pub fn shortLabel(buf: []u8, n: Counts, detail: Detail) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
     w.print("{d} tool call{s}", .{ n.calls, if (n.calls == 1) "" else "s" }) catch {};
     var first = false;
     switch (detail) {
         .all => writeSegments(&w, n, &first),
-        .failures => writeSegments(&w, .{ .failed = n.failed }, &first),
+        .issues => writeSegments(&w, .{ .failed = n.failed, .blocked = n.blocked }, &first),
+        .priority => writeSegments(&w, .{ .failed = n.failed, .blocked = if (n.failed == 0) n.blocked else 0 }, &first),
         .none => {},
     }
     return w.buffered();
@@ -205,8 +204,9 @@ test "tool outcome: a search's exit status is only its own in one pipeline" {
 test "tool outcome: a narrow summary's words" {
     var buf: [96]u8 = undefined;
     const n: Counts = .{ .calls = 3, .blocked = 1, .no_match = 1, .failed = 1 };
-    try testing.expectEqualStrings("3 tool calls · 1 blocked · 1 no match · 1 failed", shortLabel(&buf, n, .all));
-    try testing.expectEqualStrings("3 tool calls · 1 failed", shortLabel(&buf, n, .failures));
-    try testing.expectEqualStrings("3 tool calls", shortLabel(&buf, .{ .calls = 3, .blocked = 2 }, .failures));
+    try testing.expectEqualStrings("3 tool calls · 1 failed · 1 blocked · 1 no match", shortLabel(&buf, n, .all));
+    try testing.expectEqualStrings("3 tool calls · 1 failed · 1 blocked", shortLabel(&buf, n, .issues));
+    try testing.expectEqualStrings("3 tool calls · 1 failed", shortLabel(&buf, n, .priority));
+    try testing.expectEqualStrings("3 tool calls · 2 blocked", shortLabel(&buf, .{ .calls = 3, .blocked = 2 }, .priority));
     try testing.expectEqualStrings("1 tool call", shortLabel(&buf, .{ .calls = 1 }, .all));
 }

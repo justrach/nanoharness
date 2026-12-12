@@ -204,6 +204,47 @@ const OpenSession = struct {
     tabs: []const SessionTab,
 };
 
+/// Keep a short final word intact (platform, branch, issue number).
+/// Prefer complete words in prose and keep both ends of file-like names.
+fn navTitle(c: *ui.Context, label: []const u8, st: ui.TextStyle, room: f32) []const u8 {
+    if (room <= 0) return "";
+    if (c.text.width(label, st) <= room) return label;
+    // A fallback prompt can be thousands of characters; don't shape every
+    // character just to find its tail on each frame.
+    if (label.len > 512 or room < 64) return kit.ellipsized(c, label, st, room);
+    if (std.mem.lastIndexOfScalar(u8, label, ' ')) |space| {
+        const tail = label[space..];
+        const tail_w = c.text.width(tail, st);
+        if (tail.len > 1 and tail_w <= room * 0.44) {
+            const head = kit.ellipsized(c, label, st, room - tail_w);
+            if (std.mem.lastIndexOfScalar(u8, head, ' ')) |end| {
+                const words = c.print("{s}…{s}", .{ label[0..end], tail });
+                if (end >= 4 and c.text.width(words, st) <= room) return words;
+            }
+            const cut = c.print("{s}{s}", .{ head, tail });
+            if (c.text.width(cut, st) <= room) return cut;
+        }
+        if (std.mem.indexOfAny(u8, tail, "/._-#") == null) return kit.ellipsized(c, label, st, room);
+    }
+    return @import("view_tool_rows.zig").middleEllipsized(c, label, st, room);
+}
+
+/// The full name is available without opening the conversation. Use the
+/// same tooltip on keyboard focus and pointer hover, including hidden queues.
+fn navLabel(c: *ui.Context, k: theme.Colors, row: ui.Div, label: []const u8, st: ui.TextStyle, room: f32, extra: ?[]const u8) void {
+    const shown = navTitle(c, label, st, room);
+    ui.text(c, shown, st);
+    const hint = extra orelse if (!std.mem.eql(u8, shown, label)) label else return;
+    if (c.keyboard_modality and c.focus == row.id()) {
+        const anchor = rectOf(c, row) orelse return;
+        var opts = tip.options(k, .text, 0);
+        opts.side = .right;
+        c.tooltip.request = .{ .text = c.alloc().dupe(u8, hint) catch return, .anchor = anchor, .at = c.input.mouse, .opts = opts };
+    } else {
+        _ = tip.on(row, k, .{ .text = hint, .delay = tip.delayFor(.session_row), .beside = true });
+    }
+}
+
 /// Open workspace sessions (`⊞`) and all of their corresponding tabs nested
 /// underneath each session at the top of the ⌘B sidebar.
 pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -307,7 +348,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 }
             }
             const badge_room: f32 = if (multi_tabs) 28 else 0;
-            kit.ellipsisText(c, title, .{ .size = 13, .weight = if (multi_tabs) theme.ui_medium_weight else .regular, .line_height = kit.measured(13 * 1.618), .color = k.text }, @max(0, widthOf(a) - 2 * 8 - 2 * 8 - 20 - 7 - 22 - 7 - badge_room));
+            navLabel(c, k, row, title, .{ .size = 13, .weight = if (sess.active) theme.ui_medium_weight else .regular, .line_height = kit.measured(13 * 1.618), .color = k.text }, @max(0, widthOf(a) - 2 * 8 - 2 * 8 - 20 - 7 - 22 - 7 - badge_room), null);
             if (multi_tabs) {
                 const spacer = ui.div(c).row().grow();
                 spacer.end();
@@ -315,7 +356,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 defer pill.end();
                 ui.text(c, c.print("{d}", .{sess.tabs.len}), .{ .size = 10.5, .weight = theme.ui_medium_weight, .tabular = true, .color = k.muted });
             }
-            if (!closed and row.clicked()) {
+            if (!closed and @import("control_behavior.zig").activate(c, row, k, title, true, sess.active)) {
                 if (sess.ws != a.tabs.active) a.showTab(sess.ws);
             }
         }
@@ -369,8 +410,8 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                         openChatMark(c, a, k, t.chat_id, t.active, 13);
                     }
                 }
-                kit.ellipsisText(c, tab_title, .{ .size = 12.5, .line_height = kit.measured(12.5 * 1.5), .color = if (t.active) k.text else k.muted }, @max(0, widthOf(a) - 16 - 16 - 10 - 14 - 18 - 6 - 18));
-                if (!tclosed and trow.clicked()) {
+                navLabel(c, k, trow, tab_title, .{ .size = 12.5, .weight = if (t.active) .medium else .regular, .line_height = kit.measured(12.5 * 1.5), .color = if (t.active) k.text else k.muted }, @max(0, widthOf(a) - 16 - 16 - 10 - 14 - 18 - 6 - 18), null);
+                if (!tclosed and @import("control_behavior.zig").activate(c, trow, k, tab_title, true, t.active)) {
                     if (t.flat) {
                         a.showTab(t.tab orelse 0);
                     } else {
@@ -529,7 +570,7 @@ fn filterRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     const act = a.settings.lastActivity();
     const act_wrap = ui.div(c).row().wFull().px(10).gap(4).itemsCenter();
     defer act_wrap.end();
-    ui.text(c, "Window", .{ .size = 10, .color = k.muted.alpha(0.75) });
+    ui.text(c, "Window", .{ .size = 10, .color = k.metadata(0.75) });
     ui.spacer(c);
     inline for (.{
         .{ LastAct.d1, "1d" },
@@ -1253,7 +1294,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, prep: *Prepared, by: Groupin
                 a.newWorkspaceSession();
                 a.select(null, key);
                 a.new_no_project = false;
-            } else if (h.clicked()) {
+            } else if (@import("control_behavior.zig").activate(c, h, k, label, true, open)) {
                 a.view.toggleGroup(a.gpa, collapse, true);
                 open = a.view.groupOpen(collapse, true);
             }
@@ -1604,9 +1645,8 @@ pub fn rowMark(a: *const App, ch: workspace.Chat) session_state.State {
 }
 
 /// A row's secondary words (how long ago, the project, the branch).
-/// `subline` is half the muted ink laid over the shell, so it only reads
-/// on the bare shell; a lit row's fill takes the faint text role, which
-/// Codegraff Dark keeps at 4.5:1 on its selected and hovered fills.
+/// Codegraff uses solid secondary ink even at rest. Other themes may
+/// bake their subline into the shell, so use faint on a lit row.
 pub fn sublineInk(k: theme.Colors, lit: bool) ui.Color {
     return if (lit) k.faint else k.subline;
 }
@@ -1679,6 +1719,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
     const meta: f32 = if (o.pr != null) 16 else if (o.branch != null) 14 else 0;
     const h: f32 = if (meta == 0) 45 else 47 + meta;
     var r = ui.div(c).column().wFull().h(h).px(8).py(6).gap(2).rounded(10).clip();
+    if (o.follow_compact) c.addA11y(r.index, .button, chatLabel(ch), o.folder, o.lit, true);
     r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
@@ -1734,6 +1775,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
 fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: SearchRow) SearchHit {
     const l = Look.of(a);
     var r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter().rounded(8).clip();
+    c.addA11y(r.index, .button, chatLabel(ch), o.folder, o.lit, true);
     r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
@@ -1870,14 +1912,13 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         const time_w = if (hovered) @as(f32, 40) else c.text.width(time, .{ .size = 11 }) + 4;
         const far = remote(a, ch);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.84);
-        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        const title_st = kit.style(c, 13, 17, .{ .weight = if (selected) .medium else .regular, .color = tc });
         // The hover's controls take the chip's place.
         const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 8 - 16 - 16 - 14 - 16 - 12 - time_w - (if (!hovered and far) @as(f32, 18) else 0), 6, !hovered);
         {
-            var t = ui.div(c).row().grow().w(0).clip();
-            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
+            const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
-            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
+            navLabel(c, k, r, chatLabel(ch), title_st, q.fit.title_w, q.tip);
         }
         if (hovered) {
             const b = tip.on(ui.div(c).row().size(18, 18).center().rounded(4).hover(k.wash(0.10)), k, .{ .text = rowArchiveTip(c, a, ch), .delay = tip.delayFor(.session_row) });
@@ -1907,20 +1948,24 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     } else {
         const line = ui.div(c).row().wFull().h(18).gap(4).itemsCenter();
         defer line.end();
-        statusSlot(c, k, mark_state, ch.id);
+        if (mark_state == .idle) {
+            // Reserve the state column so activity never shifts a title.
+            const slot = ui.div(c).row().size(13, 14).center();
+            if (selected) ui.div(c).size(2.5, 14).rounded(1.25).bg(k.accent).end();
+            slot.end();
+        } else statusSlot(c, k, mark_state, ch.id);
         marksWith(c, a, k, ch, l, selected or hovered, sp);
         // In the frame's memory: the text is drawn after this returns.
         const time_w = if (hovered) 18 else c.text.width(time, .{ .size = 11, .tabular = true });
         const far = remote(a, ch);
         const tc = if (selected or hovered) k.text else if (ch.archived) k.text.alpha(0.55) else k.text.alpha(0.8);
-        const title_st = kit.style(c, 13, 17, .{ .color = tc });
+        const title_st = kit.style(c, 13, 17, .{ .weight = if (selected) .medium else .regular, .color = tc });
         // The card's inside, less the row's 8 a side and the list's inset.
         const q = queuedFit(c, a, ch, title_st, cardInnerW(a) - 16 - 16 - l.marksW() - 4 - 6 - time_w - (if (hovered or far) @as(f32, 22) else 0), 4, true);
         {
-            var t = ui.div(c).row().grow().w(0).clip();
-            if (q.tip) |s| t = tip.on(t, k, .{ .text = s, .delay = tip.delayFor(.session_row) });
+            const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
-            kit.ellipsisText(c, chatLabel(ch), title_st, q.fit.title_w);
+            navLabel(c, k, r, chatLabel(ch), title_st, q.fit.title_w, q.tip);
         }
         if (hovered) {
             // The archive control takes the remote slot while the pointer is here.
@@ -1964,7 +2009,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const drag = @import("view_drag.zig");
     const it = r.interaction();
     if (it.pressed and c.input.pressed) drag.press(c, a, ch.id, it.rect);
-    if (r.clicked() and !drag.dragging(a)) a.openChatInTab(ch.id);
+    if (@import("control_behavior.zig").activate(c, r, k, chatLabel(ch), true, selected) and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
 /// "2 queued" when follow-ups wait in a chat whose queue this client

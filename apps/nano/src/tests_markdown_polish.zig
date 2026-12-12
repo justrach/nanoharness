@@ -48,7 +48,7 @@ fn markerNodes(t: *ui.Tester, item: ui.Rect, out: []Node) []Node {
         const r = node.rect;
         if (r.w <= 0 or r.h <= 0 or r.w > 24) continue;
         if (r.x + r.w > item.x or r.x < item.x - 32) continue;
-        if (r.y + r.h <= item.y or r.y >= item.y + 22.5) continue;
+        if (r.y + r.h <= item.y or r.y >= item.y + @import("view_markdown.zig").prose_line) continue;
         if (n < out.len) {
             out[n] = node;
             n += 1;

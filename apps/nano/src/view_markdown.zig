@@ -19,8 +19,9 @@ const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
 const veil_mod = @import("veil.zig");
 
-/// Prose: 15 points on 22.5-point lines (`typography.rs`), set per frame.
-var body: ui.TextStyle = .{ .size = 15, .leading = 1.5, .wrap = true };
+/// Share the prose line box with the transcript's cold-row estimates.
+pub const prose_line: f32 = 24;
+var body: ui.TextStyle = .{ .size = 15, .line_height = prose_line, .wrap = true };
 
 /// The colors of the Markdown being drawn (the UI thread draws one at a time).
 var k: theme.Colors = theme.fallback(true);
@@ -213,7 +214,7 @@ fn veilElemId(block_ix: usize, kind: u8, row_ix: usize, col_ix: usize) usize {
 /// Draws the Markdown `src`.
 pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback: *kit.CopyFeedback) void {
     k = colors;
-    body = kit.style(c, 15, 22.5, .{ .wrap = true });
+    body = kit.style(c, 15, prose_line, .{ .wrap = true });
     const palette = inlinePalette(k);
     const blocks = if (active_stream) |s| streamBlocks(c, s, src, palette) else blk: {
         const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
@@ -1046,7 +1047,7 @@ test "a markdown list hangs its text about an em in, on one edge, and sits with 
         }
     };
     const em: f32 = 15;
-    const line_h: f32 = 22.5;
+    const line_h: f32 = 24;
     const lead = try Find.text(&tester, "I left three");
     const first = try Find.text(&tester, "#11 Alpha");
     const second = try Find.text(&tester, "#12 Beta");
@@ -1135,11 +1136,11 @@ test "list items sit 8 apart and 8 below their lead-in; other blocks 12" {
     try testing.expectEqual(@as(f32, 12), blockGap(code, li));
 }
 
-test "inline code is accent on the accent wash and list markers are accent; task boxes muted and success" {
+test "inline code keeps contrast on the accent wash and list markers are accent; task boxes muted and success" {
     const testing = std.testing;
     const colors = theme.builtin(false);
     const pal = inlinePalette(colors);
-    try testing.expect(std.meta.eql(pal.code, colors.accent));
+    try testing.expect(theme.contrast(pal.code, @import("themes.zig").over(colors.raised, pal.code_bg)) >= 4.5);
     try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
     try testing.expect(std.meta.eql(pal.link, colors.text));
     const paint = listPaint(colors);

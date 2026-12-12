@@ -169,7 +169,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
                     group = s.group();
                     const h = ui.div(c).row().px(8).pt(12).pb(4);
                     defer h.end();
-                    ui.text(c, group, st(c, 11, .{ .weight = .medium, .color = k.muted.alpha(0.6) }));
+                    ui.text(c, group, st(c, 11, .{ .weight = .medium, .color = k.metadata(0.6) }));
                 }
                 if (navRow(c, k, s, s == a.settings.section, false, nav_w)) show(a, s);
             }
@@ -352,7 +352,7 @@ pub fn words(c: *ui.Context, k: theme.Colors, title: []const u8, meta: []const u
     const w = ui.div(c).column().w(wordsWidth(trailing)).gap(1);
     defer w.end();
     ui.text(c, title, st(c, 13, .{ .weight = .medium, .color = k.text }));
-    ui.text(c, meta, st(c, 12, .{ .wrap = true, .color = k.muted.alpha(0.65) }));
+    ui.text(c, meta, st(c, 12, .{ .wrap = true, .color = k.metadata(0.65) }));
 }
 
 /// `toggle_switch` in its 40-point target: true when clicked.

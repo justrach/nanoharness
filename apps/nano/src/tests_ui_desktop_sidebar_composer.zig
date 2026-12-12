@@ -127,6 +127,13 @@ test "retention 194 open workspace rows use each chat harness mark" {
     h.a.openChat("codex", null);
     h.a.addChatTab(false);
     h.a.openChat("unknown", null);
+    // Idle rows reserve the status slot without drawing a dot. Give one
+    // conversation a pending question while its workspace retains its mark.
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"claude","status":"awaitingInput"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
     h.t.settle(1);
     h.snap("retention-194-mixed-harness");
     inline for (.{ .{ "Claude pane", "claude-mark" }, .{ "Codex pane", "openai-mark" }, .{ "Future pane", "graff-mark" } }) |pair| {
@@ -144,11 +151,14 @@ test "retention 194 open workspace rows use each chat harness mark" {
         };
         try testing.expect(found);
     }
-    // CodeGraff identity does not replace the ordinary list's independent dot.
-    var status_dot = false;
-    for (h.t.ctx.nodes.items) |node| {
-        if (node.rect.w == 6 and node.rect.h == 6 and node.rect.x < 30 and node.rect.y > 220 and node.style.background != null) status_dot = true;
-    }
+    // The ordinary list still shows the pending question beside Claude.
+    const row = for (h.t.ctx.a11y_items.items) |item| {
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (r.x < sidebar.widthOf(&h.a) and r.y > 220 and std.mem.eql(u8, item.label, "Claude pane")) break r;
+    } else return error.MissingClaudeSession;
+    const status_dot = for (h.t.ctx.nodes.items) |node| {
+        if (node.rect.w == 6 and node.rect.h == 6 and node.rect.x < 30 and node.rect.y >= row.y and node.rect.y + 6 <= row.y + row.h and node.style.background != null) break true;
+    } else false;
     try testing.expect(status_dot);
 }
 
@@ -234,6 +244,45 @@ test "desktop parity composer alignment matches the reference and compact width 
     try testing.expect(h.a.view.composer_anchor.?.h >= composer.expanded_min);
 }
 
+fn expectComposerHint(h: *Harness, expected: []const u8) !void {
+    h.t.settle(1);
+    const hint = h.t.ctx.node(textNode(&h.t, expected) orelse return error.NoComposerHint);
+    const field = for (h.t.ctx.nodes.items) |node| {
+        if (node.id == h.a.view.composer_id) break node.rect.inset(node.style.padding);
+    } else return error.NoComposerField;
+    const width = h.t.ctx.text.width(expected, hint.content.text.style);
+    try testing.expect(hint.rect.x >= field.x - 0.01);
+    try testing.expect(hint.rect.x + width <= field.x + field.w + 0.01);
+}
+
+test "desktop parity composer fits engine and editing hints beside a visible sidebar" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.openChatInTab("synthetic-chat");
+    try expectComposerHint(&h, "Waiting for the engine…");
+    h.t.resize(430, 640);
+    try expectComposerHint(&h, "Connecting…");
+    try testing.expect(h.a.view.composer_expanded);
+    const field_id = h.a.view.composer_id;
+    const start = &h.a.engine_start;
+    const Status = @import("engine_start.zig").Status;
+    for ([_]struct { Status, []const u8 }{ .{ .missing, "Install CodeGraff" }, .{ .failed, "Engine failed" } }) |case| {
+        start.status = case[0];
+        const detail = "Synthetic diagnostic with a long installation or log path";
+        @memcpy(start.message[0..detail.len], detail);
+        start.message_len = detail.len;
+        try expectComposerHint(&h, case[1]);
+    }
+    h.a.engine.state = .connected;
+    try expectComposerHint(&h, "Do anything…");
+    h.a.queue_edit = .{ .row = &.{}, .lease = &.{}, .base_hash = &.{}, .renew_at = std.math.inf(f64) };
+    try expectComposerHint(&h, "Edit message…");
+    h.t.resize(1200, 640);
+    try expectComposerHint(&h, "Edit queued message…");
+    try testing.expectEqual(field_id, h.a.view.composer_id);
+}
+
 test "desktop parity sidebar history is the footer's last control and has the sidebar's 700ms tooltip" {
     var h: Harness = undefined;
     try h.init(true);
@@ -265,7 +314,7 @@ test "desktop parity drafts and conversations share the compact dock and maximum
         try testing.expect(h.a.selected == null);
         const fresh = h.a.view.composer_anchor orelse return error.NoDraftComposer;
         try testing.expectApproxEqAbs(@as(f32, 49), fresh.h, 1);
-        try testing.expectApproxEqAbs(@as(f32, 736), fresh.w, 1);
+        try testing.expectApproxEqAbs(@import("view_settings_appearance.zig").default_transcript_width, fresh.w, 1);
         try testing.expect(fresh.y > 600);
         try testing.expect(!h.t.hasText("Working in"));
         const starter = h.t.findText("Build something new") orelse return error.NoStarter;
@@ -985,10 +1034,10 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     // Smooth 0.18s disclosure collapse & expand on "Activity".
     const hasCasualInSidebar = struct {
         fn check(t: *ui.Tester) bool {
-            for (t.ctx.nodes.items) |n| switch (n.content) {
-                .text => |tx| if (n.rect.x < 256 and std.mem.startsWith(u8, tx.str, "Casual Greeting")) return true,
-                else => {},
-            };
+            // The visible title can keep its last word instead of its middle.
+            for (t.ctx.a11y_items.items) |item| {
+                if (t.ctx.node(item.node_index).rect.x < 256 and std.mem.eql(u8, item.label, "Casual Greeting Session")) return true;
+            }
             return false;
         }
     }.check;

@@ -79,7 +79,7 @@ test "#814 a different working chat builds at least 5x fewer transcript nodes" {
     try history.appendSlice(testing.allocator, "{\"reset\":[");
     for (0..600) |i| {
         if (i > 0) try history.appendSlice(testing.allocator, ",");
-        try history.print(testing.allocator, "{{\"id\":\"a{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Synthetic paragraph {d} with **bold** words.\\n\\nAnother paragraph.\"}}]}}", .{ i, i });
+        try history.print(testing.allocator, "{{\"id\":\"a{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"## Findings\\n\\nSynthetic paragraph {d} with **bold** words.\\n\\n- First observation.\\n- Another observation with `code`.\"}}]}}", .{ i, i });
     }
     try history.appendSlice(testing.allocator, "]}");
     const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, history.items, .{});
