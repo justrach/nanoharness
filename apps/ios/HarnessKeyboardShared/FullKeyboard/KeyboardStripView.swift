@@ -360,8 +360,10 @@ final class KeyboardStripView: UIView {
             }
             let item = suggestions[idx]
             btn.isHidden = item.displayText.isEmpty
-            let isPill = item.willAutoReplace || item.kind == .revert
+            let isEmoji = item.kind == .emoji
+            let isPill = !isEmoji && (item.willAutoReplace || item.kind == .revert)
             let textColor = isPill ? palette.stripPillText : palette.stripText
+            let fontSize: CGFloat = isEmoji ? 20 : 15.5
             let weight: UIFont.Weight = isPill ? .semibold : .regular
 
             var cfg = btn.configuration ?? UIButton.Configuration.plain()
@@ -369,7 +371,7 @@ final class KeyboardStripView: UIView {
             cfg.baseForegroundColor = textColor
             cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming
-                out.font = UIFont.systemFont(ofSize: 15.5, weight: weight)
+                out.font = UIFont.systemFont(ofSize: fontSize, weight: weight)
                 out.foregroundColor = textColor
                 return out
             }

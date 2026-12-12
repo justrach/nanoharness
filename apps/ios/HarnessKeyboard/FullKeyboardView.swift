@@ -63,6 +63,9 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
     }
 
+    var smartQuotesType: UITextSmartQuotesType = .default
+    var smartDashesType: UITextSmartDashesType = .default
+
     var enablesReturnKeyAutomatically: Bool = false {
         didSet {
             if enablesReturnKeyAutomatically != oldValue {
@@ -126,6 +129,22 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     private var liveDictationOverlay: LiveDictationOverlayView?
     private var wordsRevealMask: StripRevealMask?
     private var isShowingRecordingUI = false
+
+    private struct PendingRetroactiveUndoDraft {
+        let wrong: String
+        let right: String
+        let next: String
+        let restoredPlain: String
+        let correctedPlain: String
+        let prefixPlain: String
+        let renderedCorrectedSpan: String
+        let renderedRestoredSpan: String
+    }
+
+    private var finishedWord: RetroactiveWordRepair.FinishedWord?
+    private var retroactiveRepair = RetroactiveWordRepair.State()
+    private var pendingRetroactiveUndoDraft: PendingRetroactiveUndoDraft?
+    private var isPerformingOwnEdit = false
 
     init(
         initialModel: FullKeyboardModel,
@@ -202,6 +221,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         previousCommittedWord = nil
         lastInsertionAppendedAutoSpace = false
         lastDoubleSpacePeriodAnchor = nil
+        finishedWord = nil
+        pendingRetroactiveUndoDraft = nil
+        retroactiveRepair.resetForField()
+        lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
     }
 
     func recordDoubleSpacePeriodApplied(anchor: String?) {
@@ -217,6 +240,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func syncSettings() {
         let s = dictation.settings
         autocorrect.isEnabled = s.autoCorrectEnabled
+        autocorrect.emojiSuggestionsEnabled = s.emojiSuggestionsEnabled
         adaptiveTouch.applyResetIfNeeded()
         typingLearning.applyResetIfNeeded()
         let customTargets = DictationTextFormatter.parseReplacements(s.replacements)
@@ -256,8 +280,12 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     func textContextDidChange() {
         let before = textProxyProvider().documentContextBeforeInput ?? ""
-        if before != lastContextPrefix {
-            lastContextPrefix = before
+        let externalChange = !isPerformingOwnEdit && before != lastContextPrefix
+        lastContextPrefix = before
+        if externalChange {
+            finishedWord = nil
+            pendingRetroactiveUndoDraft = nil
+            retroactiveRepair.cursorMoved()
         }
         if !before.hasSuffix(" ") {
             lastInsertionAppendedAutoSpace = false
@@ -826,7 +854,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     var textTarget: any KeyboardTextEditingTarget { textProxyProvider() }
 
-    private var isLearningFieldEligible: Bool {
+    private var isProseField: Bool {
         guard !isSecureTextEntry, autocorrectionType != .no else { return false }
         switch keyboardType {
         case .URL, .emailAddress, .webSearch, .asciiCapableNumberPad, .numberPad, .phonePad, .decimalPad:
@@ -834,6 +862,33 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         default:
             return true
         }
+    }
+
+    private var isLearningFieldEligible: Bool {
+        isProseField
+    }
+
+    private var isSmartQuotesActive: Bool {
+        dictation.settings.smartPunctuationEnabled && isProseField && SmartPunctuation.isQuotesOn(smartQuotesType)
+    }
+
+    private var isSmartDashesActive: Bool {
+        dictation.settings.smartPunctuationEnabled && isProseField && SmartPunctuation.isDashesOn(smartDashesType)
+    }
+
+    private func smartened(_ text: String, after previous: Character?, fullBefore: String? = nil) -> String {
+        guard isSmartQuotesActive else { return text }
+        if let fullBefore, SmartPunctuation.isInsideInlineCode(fullBefore) {
+            return text
+        }
+        return SmartPunctuation.curled(text, after: previous)
+    }
+
+    private func withOwnEdit(_ body: () -> Void) {
+        let wasOwn = isPerformingOwnEdit
+        isPerformingOwnEdit = true
+        defer { isPerformingOwnEdit = wasOwn }
+        body()
     }
 
     private func currentPersonalOffsets() -> [Character: CGVector] {
@@ -897,6 +952,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     func keyPlaneDidTapCharacter(_ event: KeyboardTapEvent) {
         clearSwipeUndoState()
+        retroactiveRepair.clearTransient()
         dictation.clearUndo()
         activeSwipePreview = nil
         let hadAutoSpace = lastInsertionAppendedAutoSpace
@@ -904,31 +960,65 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         lastDoubleSpacePeriodAnchor = nil
         KeyboardStatsStore.shared.recordCharacter()
 
+        let proxy = textProxyProvider()
         let charText = event.text
         let eatAutoSpacePunct: Set<String> = [".", ",", "!", "?", ";", ":"]
         let closingPunct: Set<String> = [".", ",", "!", "?", ";", ":", ")", "]"]
         if closingPunct.contains(charText) {
             if hadAutoSpace, eatAutoSpacePunct.contains(charText) {
-                let before = textProxyProvider().documentContextBeforeInput ?? ""
+                let before = proxy.documentContextBeforeInput ?? ""
                 if before.hasSuffix(" "),
                    before.count >= 2,
                    let prev = before.dropLast().last,
                    !prev.isWhitespace && !prev.isNewline {
-                    textProxyProvider().deleteBackward()
+                    withOwnEdit {
+                        proxy.deleteBackward()
+                    }
                 }
             }
-            commitCurrentWordOnBoundary(triggerChar: charText)
-            onInsertText?(charText)
+            let boundaryResult = commitCurrentWordOnBoundary(triggerChar: charText)
+            withOwnEdit {
+                onInsertText?(charText)
+            }
+            finalizeBoundaryAfterDelimiter(triggerChar: charText, boundaryResult: boundaryResult)
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             refreshSuggestions()
             return
         }
 
-        if !charText.trimmingCharacters(in: .whitespaces).isEmpty {
-            autocorrect.clearAppliedCorrectionIfMoved(beforeInput: textProxyProvider().documentContextBeforeInput)
+        let currentBefore = proxy.documentContextBeforeInput ?? ""
+        if charText == "-",
+           isSmartDashesActive,
+           currentBefore.last == "-",
+           !SmartPunctuation.isInsideInlineCode(currentBefore),
+           currentBefore.count < 2 || currentBefore[currentBefore.index(currentBefore.endIndex, offsetBy: -2)] != "\u{2014}" {
+            withOwnEdit {
+                proxy.deleteBackward()
+                onInsertText?(SmartPunctuation.emDash)
+            }
+            finishedWord = nil
+            tokenTaps.removeAll(keepingCapacity: true)
+            erasedWordBeforeRetype = nil
+            isErasingCurrentWord = false
+            adaptiveTouch.forget()
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
+            refreshSuggestions()
+            return
+        }
+
+        var textToInsert = charText
+        if (charText == "'" || charText == "\""),
+           isSmartQuotesActive,
+           !SmartPunctuation.isInsideInlineCode(currentBefore) {
+            textToInsert = SmartPunctuation.curled(charText, after: currentBefore.last)
+        }
+
+        if !textToInsert.trimmingCharacters(in: .whitespaces).isEmpty {
+            autocorrect.clearAppliedCorrectionIfMoved(beforeInput: currentBefore)
         }
 
         let shouldTrackLearning = dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible
-        if charText.count == 1, let ch = charText.first, (ch.isLetter || ch == "'" || ch == "’") {
+        if textToInsert.count == 1, let ch = textToInsert.first, (ch.isLetter || ch == "'" || ch == "’") {
             isErasingCurrentWord = false
             let usable = !event.claimed && !event.slid
             tokenTaps.append(usable ? event.point : nil)
@@ -936,13 +1026,17 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 adaptiveTouch.recordTap(letter: ch, point: event.point, usable: usable, layout: keyPlaneView.layout)
             }
         } else {
+            finishedWord = nil
             tokenTaps.removeAll(keepingCapacity: true)
             erasedWordBeforeRetype = nil
             isErasingCurrentWord = false
             adaptiveTouch.forget()
         }
 
-        onInsertText?(charText)
+        withOwnEdit {
+            onInsertText?(textToInsert)
+        }
+        lastContextPrefix = proxy.documentContextBeforeInput ?? ""
         refreshSuggestions()
     }
 
@@ -1011,25 +1105,40 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     func keyPlaneDidTapSpace() {
         clearSwipeUndoState()
+        retroactiveRepair.clearTransient()
         lastInsertionAppendedAutoSpace = false
         lastDoubleSpacePeriodAnchor = nil
         dictation.clearUndo()
-        commitCurrentWordOnBoundary(triggerChar: " ")
-        onSpace?()
+        let boundaryResult = commitCurrentWordOnBoundary(triggerChar: " ")
+        withOwnEdit {
+            onSpace?()
+        }
+        finalizeBoundaryAfterDelimiter(triggerChar: " ", boundaryResult: boundaryResult)
+        lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
         refreshSuggestions()
     }
 
     func keyPlaneDidTapReturn() {
         clearSwipeUndoState()
+        retroactiveRepair.clearTransient()
         lastInsertionAppendedAutoSpace = false
         lastDoubleSpacePeriodAnchor = nil
         dictation.clearUndo()
-        commitCurrentWordOnBoundary(triggerChar: "\n")
-        onReturn?()
+        let boundaryResult = commitCurrentWordOnBoundary(triggerChar: "\n")
+        withOwnEdit {
+            onReturn?()
+        }
+        finalizeBoundaryAfterDelimiter(triggerChar: "\n", boundaryResult: boundaryResult)
+        lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
         refreshSuggestions()
     }
 
     func keyPlaneDidDeleteBackward(fromHoldRepeat: Bool) {
+        if !fromHoldRepeat, let unit = activeRetroactiveUndo {
+            performRetroactiveUndo(unit)
+            return
+        }
+
         if !fromHoldRepeat,
            let anchor = lastDoubleSpacePeriodAnchor,
            let before = textProxyProvider().documentContextBeforeInput,
@@ -1037,9 +1146,13 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
            before.hasSuffix(". ") {
             lastDoubleSpacePeriodAnchor = nil
             lastInsertionAppendedAutoSpace = false
-            textProxyProvider().deleteBackward()
-            textProxyProvider().deleteBackward()
-            textProxyProvider().insertText(" ")
+            retroactiveRepair.clearTransient()
+            withOwnEdit {
+                textProxyProvider().deleteBackward()
+                textProxyProvider().deleteBackward()
+                textProxyProvider().insertText(" ")
+            }
+            lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
             var next = model
             next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
             model = next
@@ -1049,18 +1162,23 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
         lastDoubleSpacePeriodAnchor = nil
         lastInsertionAppendedAutoSpace = false
+        retroactiveRepair.clearTransient()
+        finishedWord = nil
 
         if !fromHoldRepeat, let swipedInserted = lastSwipedInsertedText, !swipedInserted.isEmpty {
             let before = textProxyProvider().documentContextBeforeInput ?? ""
             if before.hasSuffix(swipedInserted) {
-                for _ in 0..<swipedInserted.count {
-                    textProxyProvider().deleteBackward()
+                withOwnEdit {
+                    for _ in 0..<swipedInserted.count {
+                        textProxyProvider().deleteBackward()
+                    }
                 }
                 clearSwipeUndoState()
                 tokenTaps.removeAll(keepingCapacity: true)
                 erasedWordBeforeRetype = nil
                 isErasingCurrentWord = false
                 adaptiveTouch.forget()
+                lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
                 var next = model
                 next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
                 model = next
@@ -1082,23 +1200,162 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         if !tokenTaps.isEmpty {
             tokenTaps.removeLast()
         }
-        onDeleteBackward?()
+        withOwnEdit {
+            onDeleteBackward?()
+        }
+        lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
         autocorrect.clearAppliedCorrectionIfMoved(beforeInput: textProxyProvider().documentContextBeforeInput)
         refreshSuggestions()
     }
 
-    private func commitCurrentWordOnBoundary(triggerChar: String?) {
+    private struct BoundaryCommitResult {
+        let token: String?
+        let taps: [CGPoint?]
+        let didAutocorrect: Bool
+        let didRetroactive: Bool
+    }
+
+    private func commitCurrentWordOnBoundary(triggerChar: String?) -> BoundaryCommitResult {
         let proxy = textProxyProvider()
-        let before = proxy.documentContextBeforeInput ?? ""
-        let token = AutocorrectEngine.currentToken(in: before)
-        let didAutocorrect = applyPendingAutocorrectIfNeeded()
+        let rawBefore = proxy.documentContextBeforeInput ?? ""
+        let plainBefore = SmartPunctuation.plain(rawBefore)
+        let token = AutocorrectEngine.currentToken(in: rawBefore)
+        let plainToken = token.map(SmartPunctuation.plain)
+        let capturedTaps = tokenTaps
+        let shouldTrackLearning = dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible
+
+        let autoFix: String?
+        if let token {
+            autoFix = autocorrect.autoReplacement(
+                for: token,
+                in: rawBefore,
+                autocorrectionType: autocorrectionType,
+                keyboardType: keyboardType,
+                tokenTaps: capturedTaps,
+                layout: keyPlaneView.layout,
+                personalOffsets: currentPersonalOffsets()
+            )
+        } else {
+            autoFix = nil
+        }
+        let finalWordT = autoFix ?? plainToken
+
+        if let finished = finishedWord,
+           let plainToken,
+           let finalWordT,
+           let ending = triggerChar,
+           autocorrect.isEnabled {
+            let isProtected = finished.typed.contains("'")
+                || finished.typed.contains("\u{2019}")
+                || retroactiveRepair.isSuppressed(wrong: finished.text)
+                || autocorrect.isTermProtected(finished.text)
+                || finished.text.dropFirst().contains(where: \.isUppercase)
+                || (finished.text.first?.isUppercase == true && !finished.startsSentence && finished.text.count > 1 && finished.text != "I")
+
+            if let verified = RetroactiveWordRepair.canRewrite(
+                finished: finished,
+                plainToken: plainToken,
+                ending: ending,
+                rawBefore: rawBefore,
+                after: proxy.documentContextAfterInput,
+                selectedText: proxy.selectedText,
+                isProseField: isProseField,
+                currentEpoch: retroactiveRepair.selectionEpoch,
+                now: Date().timeIntervalSince1970,
+                isProtected: isProtected
+            ) {
+                let apostropheTarget = AutocorrectEngine.suggestOnlyContractions[finished.text.lowercased()] ?? finished.text
+                let lean = typingLearning.apostropheLean(from: finished.text, to: apostropheTarget)
+                var revisedTo = AutocorrectContextRules.retroactiveContextFix(
+                    word: finished.text,
+                    previous: finished.previous,
+                    next: finalWordT.lowercased(),
+                    startsSentence: finished.startsSentence,
+                    apostropheLean: lean
+                )
+                if let cand = revisedTo,
+                   (cand == finished.text || retroactiveRepair.isSuppressed(wrong: finished.text, right: cand)) {
+                    revisedTo = nil
+                }
+                if revisedTo == nil,
+                   let spatialChoice = RetroactiveWordRepair.chooseSpatialCandidate(
+                    from: finished.candidates,
+                    literal: finished.text,
+                    previous: finished.previous,
+                    next: finalWordT,
+                    typingLearning: typingLearning
+                   ) {
+                    let cased = AutocorrectEngine.matchCase(of: finished.text, onto: spatialChoice)
+                    if cased != finished.text && !retroactiveRepair.isSuppressed(wrong: finished.text, right: cased) {
+                        revisedTo = cased
+                    }
+                }
+
+                if let revisedTo {
+                    autocorrect.clearAppliedCorrection()
+                    let correctedPlain = revisedTo + " " + finalWordT
+                    let restoredPlain = finished.text + " " + finalWordT
+                    let originalSpanPlain = finished.text + " " + plainToken
+                    let prefixPlain = String(plainBefore.dropLast(originalSpanPlain.count))
+                    let renderedCorrectedSpan = smartened(correctedPlain, after: verified.charBeforeSpan, fullBefore: prefixPlain)
+                    let renderedRestoredSpan = smartened(restoredPlain, after: verified.charBeforeSpan, fullBefore: prefixPlain)
+                    let shared = RetroactiveWordRepair.sharedASCIIPrefixLength(
+                        verified.oldRawSpan,
+                        renderedCorrectedSpan,
+                        limit: min(finished.text.count, revisedTo.count)
+                    )
+                    let deleteCount = verified.oldRawSpan.count - shared
+                    let insertSlice = String(renderedCorrectedSpan.dropFirst(shared))
+
+                    withOwnEdit {
+                        for _ in 0..<deleteCount {
+                            proxy.deleteBackward()
+                        }
+                        if !insertSlice.isEmpty {
+                            proxy.insertText(insertSlice)
+                        }
+                    }
+
+                    pendingRetroactiveUndoDraft = PendingRetroactiveUndoDraft(
+                        wrong: finished.text,
+                        right: revisedTo,
+                        next: finalWordT,
+                        restoredPlain: restoredPlain,
+                        correctedPlain: correctedPlain,
+                        prefixPlain: prefixPlain,
+                        renderedCorrectedSpan: renderedCorrectedSpan,
+                        renderedRestoredSpan: renderedRestoredSpan
+                    )
+
+                    KeyboardStatsStore.shared.recordTypedWord()
+                    KeyboardStatsStore.shared.recordAutocorrectionApplied()
+                    if shouldTrackLearning {
+                        let afterBefore = proxy.documentContextBeforeInput ?? rawBefore
+                        adaptiveTouch.finishWord(token: token, corrected: autoFix, before: afterBefore)
+                        typingLearning.recordCommittedWord(finalWordT, previousWord: revisedTo)
+                    }
+                    previousCommittedWord = finalWordT
+                    finishedWord = nil
+                    erasedWordBeforeRetype = nil
+                    tokenTaps.removeAll(keepingCapacity: true)
+                    isErasingCurrentWord = false
+                    return BoundaryCommitResult(token: token, taps: capturedTaps, didAutocorrect: true, didRetroactive: true)
+                }
+            }
+        }
+
+        let didAutocorrect: Bool
+        if let token, let replacement = autoFix {
+            didAutocorrect = applyReplacement(for: token, replacement: replacement, rawBefore: rawBefore, proxy: proxy)
+        } else {
+            didAutocorrect = false
+        }
         if !didAutocorrect, let token, !token.isEmpty {
             KeyboardStatsStore.shared.recordTypedWord()
         }
 
-        let shouldTrackLearning = dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible
         if shouldTrackLearning {
-            let afterBefore = proxy.documentContextBeforeInput ?? before
+            let afterBefore = proxy.documentContextBeforeInput ?? rawBefore
             if didAutocorrect, let replacement = autocorrect.appliedCorrection?.corrected {
                 adaptiveTouch.finishWord(token: token, corrected: replacement, before: afterBefore)
                 previousCommittedWord = replacement
@@ -1125,13 +1382,96 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
         tokenTaps.removeAll(keepingCapacity: true)
         isErasingCurrentWord = false
+        return BoundaryCommitResult(token: token, taps: capturedTaps, didAutocorrect: didAutocorrect, didRetroactive: false)
+    }
+
+    private func finalizeBoundaryAfterDelimiter(triggerChar: String?, boundaryResult: BoundaryCommitResult) {
+        let proxy = textProxyProvider()
+        if let draft = pendingRetroactiveUndoDraft {
+            pendingRetroactiveUndoDraft = nil
+            let ending = triggerChar ?? ""
+            let renderedCorrectedFull = draft.renderedCorrectedSpan + ending
+            let renderedRestoredFull = draft.renderedRestoredSpan + ending
+            let expectedBefore = draft.prefixPlain + draft.correctedPlain + ending
+            let restoredExpectedBefore = draft.prefixPlain + draft.restoredPlain + ending
+            retroactiveRepair.liveUndo = RetroactiveWordRepair.UndoUnit(
+                wrong: draft.wrong,
+                right: draft.right,
+                next: draft.next,
+                restoredPlain: draft.restoredPlain,
+                correctedPlain: draft.correctedPlain,
+                ending: ending,
+                renderedCorrectedFull: renderedCorrectedFull,
+                renderedRestoredFull: renderedRestoredFull,
+                prefixPlain: draft.prefixPlain,
+                expectedBefore: expectedBefore,
+                restoredExpectedBefore: restoredExpectedBefore,
+                after: proxy.documentContextAfterInput
+            )
+            finishedWord = nil
+            if triggerChar == "." || triggerChar == "!" || triggerChar == "?" || triggerChar == "\n" {
+                previousCommittedWord = nil
+            }
+            return
+        }
+
+        if triggerChar == "." || triggerChar == "!" || triggerChar == "?" || triggerChar == "\n" || lastDoubleSpacePeriodAnchor != nil {
+            finishedWord = nil
+            previousCommittedWord = nil
+            return
+        }
+
+        guard triggerChar == " ",
+              !boundaryResult.didAutocorrect,
+              let typed = boundaryResult.token,
+              let rawBefore = proxy.documentContextBeforeInput,
+              rawBefore.hasSuffix(" ") else {
+            finishedWord = nil
+            return
+        }
+
+        let plainBefore = SmartPunctuation.plain(rawBefore)
+        let withoutSpacePlain = String(plainBefore.dropLast())
+        guard let word = AutocorrectEngine.currentToken(in: withoutSpacePlain),
+              rawBefore.count >= word.count + 1 else {
+            finishedWord = nil
+            return
+        }
+
+        let rawTrimmed = rawBefore.dropLast()
+        let rawWord = String(rawTrimmed.suffix(word.count))
+        let previous = AutocorrectEngine.previousWord(in: withoutSpacePlain, beforeToken: word)
+        let startsSentence = AutocorrectEngine.startsSentence(before: withoutSpacePlain, token: word)
+        let candidates = RetroactiveWordRepair.snapshotCandidates(
+            typed: word,
+            taps: boundaryResult.taps,
+            layout: keyPlaneView.layout,
+            personalOffsets: currentPersonalOffsets()
+        )
+        finishedWord = RetroactiveWordRepair.FinishedWord(
+            text: word,
+            typed: SmartPunctuation.plain(typed),
+            before: plainBefore,
+            rawBefore: rawBefore,
+            rawWord: rawWord,
+            previous: previous,
+            startsSentence: startsSentence,
+            after: proxy.documentContextAfterInput,
+            selectionEpoch: retroactiveRepair.selectionEpoch,
+            at: Date().timeIntervalSince1970,
+            candidates: candidates
+        )
     }
 
     func keyPlaneDidDeleteWordSwipeChanged() {
         clearSwipeUndoState()
+        retroactiveRepair.cursorMoved()
+        finishedWord = nil
+        pendingRetroactiveUndoDraft = nil
         lastInsertionAppendedAutoSpace = false
         lastDoubleSpacePeriodAnchor = nil
         dictation.clearUndo()
+        lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
         var next = model
         next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
         model = next
@@ -1150,13 +1490,19 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     func keyPlaneDidCompleteSwipe(_ candidates: [SwipeDecoder.Candidate], fallbackStartChar: String) {
         activeSwipePreview = nil
+        finishedWord = nil
+        pendingRetroactiveUndoDraft = nil
+        retroactiveRepair.clearTransient()
         lastInsertionAppendedAutoSpace = false
         lastDoubleSpacePeriodAnchor = nil
         dictation.clearUndo()
 
         guard let top = candidates.first else {
             KeyboardStatsStore.shared.recordCharacter()
-            onInsertText?(fallbackStartChar)
+            withOwnEdit {
+                onInsertText?(fallbackStartChar)
+            }
+            lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
             refreshSuggestions()
             return
         }
@@ -1164,13 +1510,16 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         let formattedTop = formatSwipedCandidate(top.word)
         let before = textProxyProvider().documentContextBeforeInput ?? ""
         let needsLeadingSpace: String
-        if let last = before.last, !last.isWhitespace && !last.isNewline && last != "(" && last != "[" && last != "\"" && last != "'" {
+        if let last = before.last, !last.isWhitespace && !last.isNewline && last != "(" && last != "[" && last != "\"" && last != "'" && last != "\u{201C}" && last != "\u{2018}" {
             needsLeadingSpace = " "
         } else {
             needsLeadingSpace = ""
         }
-        let inserted = needsLeadingSpace + formattedTop
-        textProxyProvider().insertText(inserted)
+        let inserted = needsLeadingSpace + smartened(formattedTop, after: needsLeadingSpace.isEmpty ? before.last : " ", fullBefore: before + needsLeadingSpace)
+        withOwnEdit {
+            textProxyProvider().insertText(inserted)
+        }
+        lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
         KeyboardStatsStore.shared.recordSwipedWord()
         if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
             typingLearning.recordCommittedWord(formattedTop, previousWord: previousCommittedWord)
@@ -1190,37 +1539,120 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
     // MARK: - Suggestions, Autocorrect & Undo
 
-    @discardableResult
-    private func applyPendingAutocorrectIfNeeded() -> Bool {
-        let proxy = textProxyProvider()
-        guard let before = proxy.documentContextBeforeInput,
-              let token = AutocorrectEngine.currentToken(in: before),
-              let replacement = autocorrect.autoReplacement(
-                for: token,
-                in: before,
-                autocorrectionType: autocorrectionType,
-                keyboardType: keyboardType,
-                tokenTaps: tokenTaps,
-                layout: keyPlaneView.layout,
-                personalOffsets: currentPersonalOffsets()
-              ) else {
-            return false
+    private func applyReplacement(
+        for token: String,
+        replacement: String,
+        rawBefore: String,
+        proxy: any KeyboardTextEditingTarget
+    ) -> Bool {
+        let prefixBeforeToken = String(rawBefore.dropLast(token.count))
+        let renderedReplacement = smartened(replacement, after: prefixBeforeToken.last, fullBefore: prefixBeforeToken)
+        withOwnEdit {
+            for _ in 0..<token.count {
+                proxy.deleteBackward()
+            }
+            proxy.insertText(renderedReplacement)
         }
-
-        for _ in 0..<token.count {
-            proxy.deleteBackward()
-        }
-        proxy.insertText(replacement)
-        let computedAnchor = String(before.dropLast(token.count)) + replacement
-        let updatedBefore = (proxy.documentContextBeforeInput?.hasSuffix(replacement) == true ? proxy.documentContextBeforeInput : nil) ?? computedAnchor
+        let computedAnchor = prefixBeforeToken + renderedReplacement
+        let updatedBefore = (proxy.documentContextBeforeInput?.hasSuffix(renderedReplacement) == true ? proxy.documentContextBeforeInput : nil) ?? computedAnchor
         autocorrect.recordAppliedCorrection(
             original: token,
-            corrected: replacement,
+            corrected: renderedReplacement,
             textBeforeAfterReplacement: updatedBefore
         )
         KeyboardStatsStore.shared.recordTypedWord()
         KeyboardStatsStore.shared.recordAutocorrectionApplied()
         return true
+    }
+
+    private var activeRetroactiveUndo: RetroactiveWordRepair.UndoUnit? {
+        guard let unit = retroactiveRepair.liveUndo,
+              isRetroactiveSpanIntact(expectedRaw: unit.renderedCorrectedFull, after: unit.after) else {
+            return nil
+        }
+        return unit
+    }
+
+    private var activeRetroactiveReapply: RetroactiveWordRepair.UndoUnit? {
+        guard let unit = retroactiveRepair.reapplyUnit,
+              isRetroactiveSpanIntact(expectedRaw: unit.renderedRestoredFull, after: unit.after) else {
+            return nil
+        }
+        return unit
+    }
+
+    private func isRetroactiveSpanIntact(expectedRaw: String, after expectedAfter: String?) -> Bool {
+        let proxy = textProxyProvider()
+        guard (proxy.selectedText ?? "").isEmpty,
+              proxy.documentContextAfterInput == expectedAfter,
+              let rawBefore = proxy.documentContextBeforeInput else {
+            return false
+        }
+        return rawBefore.utf16.count >= expectedRaw.utf16.count
+            && rawBefore.utf16.suffix(expectedRaw.utf16.count).elementsEqual(expectedRaw.utf16)
+    }
+
+    private func replaceMinimalRetroactiveSpan(from oldFull: String, to newFull: String, prefixCap: Int) {
+        let proxy = textProxyProvider()
+        let shared = RetroactiveWordRepair.sharedASCIIPrefixLength(oldFull, newFull, limit: prefixCap)
+        let deleteCount = oldFull.count - shared
+        let slice = String(newFull.dropFirst(shared))
+        withOwnEdit {
+            for _ in 0..<deleteCount {
+                proxy.deleteBackward()
+            }
+            if !slice.isEmpty {
+                proxy.insertText(slice)
+            }
+        }
+        lastContextPrefix = proxy.documentContextBeforeInput ?? ""
+    }
+
+    private func performRetroactiveUndo(_ unit: RetroactiveWordRepair.UndoUnit) {
+        retroactiveRepair.liveUndo = nil
+        autocorrect.clearAppliedCorrection()
+        tokenTaps.removeAll(keepingCapacity: true)
+        finishedWord = nil
+        pendingRetroactiveUndoDraft = nil
+        replaceMinimalRetroactiveSpan(
+            from: unit.renderedCorrectedFull,
+            to: unit.renderedRestoredFull,
+            prefixCap: min(unit.wrong.count, unit.right.count)
+        )
+        retroactiveRepair.suppress(wrong: unit.wrong, right: unit.right)
+        if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
+            adaptiveTouch.recordUndone()
+            typingLearning.recordCorrection(kind: .undone, typed: unit.right, final: unit.wrong)
+        }
+        retroactiveRepair.reapplyUnit = unit
+        previousCommittedWord = unit.next
+        KeyboardStatsStore.shared.recordAutocorrectionReverted()
+        var next = model
+        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
+        model = next
+        onModelChanged?(next)
+        refreshSuggestions()
+    }
+
+    private func performRetroactiveReapply(_ unit: RetroactiveWordRepair.UndoUnit) {
+        retroactiveRepair.reapplyUnit = nil
+        tokenTaps.removeAll(keepingCapacity: true)
+        finishedWord = nil
+        pendingRetroactiveUndoDraft = nil
+        replaceMinimalRetroactiveSpan(
+            from: unit.renderedRestoredFull,
+            to: unit.renderedCorrectedFull,
+            prefixCap: min(unit.wrong.count, unit.right.count)
+        )
+        retroactiveRepair.unsuppress(wrong: unit.wrong, right: unit.right)
+        retroactiveRepair.liveUndo = unit
+        previousCommittedWord = unit.next
+        KeyboardStatsStore.shared.recordAutocorrectionApplied()
+        var next = model
+        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
+        model = next
+        onModelChanged?(next)
+        refreshSuggestions()
     }
 
     private func refreshSuggestions() {
@@ -1240,6 +1672,24 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                     kind: idx == 0 ? .primary(autoReplace: true) : .swiped
                 )
             }
+        } else if let unit = activeRetroactiveUndo {
+            let before = textProxyProvider().documentContextBeforeInput
+            let isUpperStart = model.page == .letters && model.shift != .off
+            let base = autocorrect.suggestions(
+                beforeInput: before,
+                autocorrectionType: autocorrectionType,
+                keyboardType: keyboardType,
+                capitalizesNext: isUpperStart,
+                tokenTaps: tokenTaps,
+                layout: keyPlaneView.layout,
+                personalOffsets: currentPersonalOffsets()
+            )
+            items = [
+                KeyboardSuggestion(displayText: "“\(unit.wrong)”", replacement: unit.wrong, kind: .revert),
+            ]
+            for sug in base where sug.kind != .revert && items.count < 3 {
+                items.append(sug)
+            }
         } else {
             let before = textProxyProvider().documentContextBeforeInput
             let isUpperStart = model.page == .letters && model.shift != .off
@@ -1252,6 +1702,30 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 layout: keyPlaneView.layout,
                 personalOffsets: currentPersonalOffsets()
             )
+            if let reapply = activeRetroactiveReapply {
+                let reapplyItem = KeyboardSuggestion(
+                    displayText: reapply.right,
+                    replacement: reapply.correctedPlain,
+                    kind: .secondary
+                )
+                if !items.isEmpty {
+                    items.insert(reapplyItem, at: 0)
+                    items = Array(items.prefix(3))
+                } else {
+                    items = [reapplyItem]
+                }
+            }
+        }
+
+        if isSmartQuotesActive {
+            items = items.map { sug in
+                guard sug.kind != .emoji, sug.displayText.contains("'") else { return sug }
+                return KeyboardSuggestion(
+                    displayText: SmartPunctuation.curled(sug.displayText, after: nil),
+                    replacement: sug.replacement,
+                    kind: sug.kind
+                )
+            }
         }
 
         stripView.configure(
@@ -1269,22 +1743,76 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         playFunctionHaptic(.light)
         let proxy = textProxyProvider()
 
+        if suggestion.kind == .revert, let unit = activeRetroactiveUndo {
+            performRetroactiveUndo(unit)
+            return
+        }
+
         if suggestion.kind == .revert,
            let reverted = autocorrect.consumeRevert(),
-           let before = proxy.documentContextBeforeInput,
-           before.hasSuffix(reverted.corrected) {
-            for _ in 0..<reverted.corrected.count {
-                proxy.deleteBackward()
+           let before = proxy.documentContextBeforeInput {
+            if before.hasSuffix(reverted.corrected) {
+                withOwnEdit {
+                    for _ in 0..<reverted.corrected.count {
+                        proxy.deleteBackward()
+                    }
+                    proxy.insertText(reverted.original)
+                }
+            } else if let last = before.last, String(before.dropLast()).hasSuffix(reverted.corrected) {
+                let delimiter = String(last)
+                withOwnEdit {
+                    for _ in 0..<(reverted.corrected.count + 1) {
+                        proxy.deleteBackward()
+                    }
+                    proxy.insertText(reverted.original + delimiter)
+                }
+            } else {
+                return
             }
-            proxy.insertText(reverted.original)
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
                 adaptiveTouch.recordUndone()
                 typingLearning.recordCorrection(kind: .undone, typed: reverted.corrected, final: reverted.original)
             }
             tokenTaps.removeAll(keepingCapacity: true)
             erasedWordBeforeRetype = nil
+            finishedWord = nil
             previousCommittedWord = reverted.original
             KeyboardStatsStore.shared.recordAutocorrectionReverted()
+            refreshSuggestions()
+            return
+        }
+
+        if let reapply = activeRetroactiveReapply, suggestion.replacement == reapply.correctedPlain {
+            performRetroactiveReapply(reapply)
+            return
+        }
+
+        if suggestion.kind == .emoji {
+            retroactiveRepair.clearTransient()
+            finishedWord = nil
+            if let token = currentTypedWord(), !token.isEmpty {
+                withOwnEdit {
+                    for _ in 0..<token.count {
+                        proxy.deleteBackward()
+                    }
+                    proxy.insertText(suggestion.replacement + " ")
+                }
+            } else {
+                withOwnEdit {
+                    proxy.insertText(suggestion.replacement + " ")
+                }
+            }
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
+            lastInsertionAppendedAutoSpace = true
+            KeyboardStatsStore.shared.recordTypedWord()
+            tokenTaps.removeAll(keepingCapacity: true)
+            erasedWordBeforeRetype = nil
+            clearSwipeUndoState()
+            var next = model
+            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
+            model = next
+            onModelChanged?(next)
             refreshSuggestions()
             return
         }
@@ -1292,13 +1820,24 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         if let prevSwiped = lastSwipedInsertedText, !prevSwiped.isEmpty,
            let before = proxy.documentContextBeforeInput,
            before.hasSuffix(prevSwiped) {
+            retroactiveRepair.clearTransient()
+            finishedWord = nil
             let hadLeadingSpace = prevSwiped.hasPrefix(" ")
             let oldWord = prevSwiped.trimmingCharacters(in: .whitespaces)
-            for _ in 0..<prevSwiped.count {
-                proxy.deleteBackward()
+            let prefixBeforeSwiped = String(before.dropLast(prevSwiped.count))
+            let renderedTarget = smartened(
+                suggestion.replacement,
+                after: hadLeadingSpace ? " " : prefixBeforeSwiped.last,
+                fullBefore: prefixBeforeSwiped + (hadLeadingSpace ? " " : "")
+            )
+            let replacement = (hadLeadingSpace ? " " : "") + renderedTarget
+            withOwnEdit {
+                for _ in 0..<prevSwiped.count {
+                    proxy.deleteBackward()
+                }
+                proxy.insertText(replacement)
             }
-            let replacement = (hadLeadingSpace ? " " : "") + suggestion.replacement
-            proxy.insertText(replacement)
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible,
                !oldWord.isEmpty,
                oldWord.caseInsensitiveCompare(suggestion.replacement) != .orderedSame {
@@ -1312,6 +1851,8 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
 
         if suggestion.kind == .keepLiteral {
+            retroactiveRepair.clearTransient()
+            finishedWord = nil
             let before = proxy.documentContextBeforeInput
             autocorrect.suppressAndKeep(suggestion.replacement)
             if let token = currentTypedWord(), !token.isEmpty {
@@ -1325,7 +1866,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             }
             tokenTaps.removeAll(keepingCapacity: true)
             erasedWordBeforeRetype = nil
-            proxy.insertText(" ")
+            withOwnEdit {
+                proxy.insertText(" ")
+            }
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             lastInsertionAppendedAutoSpace = true
             clearSwipeUndoState()
             var next = model
@@ -1338,11 +1882,18 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
 
         if suggestion.kind == .nextWord || suggestion.kind == .secondary,
            currentTypedWord() == nil {
+            retroactiveRepair.clearTransient()
+            finishedWord = nil
+            let before = proxy.documentContextBeforeInput ?? ""
+            let rendered = smartened(suggestion.replacement, after: before.last, fullBefore: before)
             if dictation.settings.adaptiveTypingEnabled && isLearningFieldEligible {
                 typingLearning.recordCommittedWord(suggestion.replacement, previousWord: previousCommittedWord)
                 previousCommittedWord = suggestion.replacement
             }
-            proxy.insertText(suggestion.replacement + " ")
+            withOwnEdit {
+                proxy.insertText(rendered + " ")
+            }
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             lastInsertionAppendedAutoSpace = true
             KeyboardStatsStore.shared.recordTypedWord()
             clearSwipeUndoState()
@@ -1355,11 +1906,18 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         }
 
         if let token = currentTypedWord(), !token.isEmpty {
+            retroactiveRepair.clearTransient()
+            finishedWord = nil
             let before = proxy.documentContextBeforeInput ?? ""
-            for _ in 0..<token.count {
-                proxy.deleteBackward()
+            let prefixBeforeToken = String(before.dropLast(token.count))
+            let rendered = smartened(suggestion.replacement, after: prefixBeforeToken.last, fullBefore: prefixBeforeToken)
+            withOwnEdit {
+                for _ in 0..<token.count {
+                    proxy.deleteBackward()
+                }
+                proxy.insertText(rendered + " ")
             }
-            proxy.insertText(suggestion.replacement + " ")
+            lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             lastInsertionAppendedAutoSpace = true
             KeyboardStatsStore.shared.recordTypedWord()
             if suggestion.willAutoReplace {

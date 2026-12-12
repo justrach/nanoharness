@@ -9,9 +9,17 @@ protocol KeyboardTextEditingTarget: AnyObject {
     var documentContextBeforeInput: String? { get }
     var documentContextAfterInput: String? { get }
     var selectedText: String? { get }
+    var smartQuotesType: UITextSmartQuotesType? { get }
+    var smartDashesType: UITextSmartDashesType? { get }
     func insertText(_ text: String)
     func deleteBackward()
     func adjustTextPosition(byCharacterOffset offset: Int)
+}
+
+@MainActor
+extension KeyboardTextEditingTarget {
+    var smartQuotesType: UITextSmartQuotesType? { nil }
+    var smartDashesType: UITextSmartDashesType? { nil }
 }
 
 @MainActor
@@ -25,6 +33,8 @@ final class DocumentProxyTextTarget: KeyboardTextEditingTarget {
     var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
     var documentContextAfterInput: String? { proxy?.documentContextAfterInput }
     var selectedText: String? { proxy?.selectedText }
+    var smartQuotesType: UITextSmartQuotesType? { proxy?.smartQuotesType }
+    var smartDashesType: UITextSmartDashesType? { proxy?.smartDashesType }
     func insertText(_ text: String) { proxy?.insertText(text) }
     func deleteBackward() { proxy?.deleteBackward() }
     func adjustTextPosition(byCharacterOffset offset: Int) { proxy?.adjustTextPosition(byCharacterOffset: offset) }

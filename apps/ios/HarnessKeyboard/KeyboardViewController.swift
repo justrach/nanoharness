@@ -187,6 +187,8 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboardView.keyboardType = textDocumentProxy.keyboardType ?? .default
         fullKeyboardView.autocorrectionType = textDocumentProxy.autocorrectionType ?? .default
         fullKeyboardView.isSecureTextEntry = textDocumentProxy.isSecureTextEntry ?? false
+        fullKeyboardView.smartQuotesType = textDocumentProxy.smartQuotesType ?? .default
+        fullKeyboardView.smartDashesType = textDocumentProxy.smartDashesType ?? .default
     }
 
     private func loadSupplementaryLexicon() {
