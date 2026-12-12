@@ -9,6 +9,8 @@ protocol KeyboardTextEditingTarget: AnyObject {
     var documentContextBeforeInput: String? { get }
     var documentContextAfterInput: String? { get }
     var selectedText: String? { get }
+    var hasText: Bool { get }
+    var autocapitalizationType: UITextAutocapitalizationType? { get }
     var smartQuotesType: UITextSmartQuotesType? { get }
     var smartDashesType: UITextSmartDashesType? { get }
     func insertText(_ text: String)
@@ -18,6 +20,12 @@ protocol KeyboardTextEditingTarget: AnyObject {
 
 @MainActor
 extension KeyboardTextEditingTarget {
+    var hasText: Bool {
+        documentContextBeforeInput?.isEmpty == false
+            || documentContextAfterInput?.isEmpty == false
+            || selectedText?.isEmpty == false
+    }
+    var autocapitalizationType: UITextAutocapitalizationType? { nil }
     var smartQuotesType: UITextSmartQuotesType? { nil }
     var smartDashesType: UITextSmartDashesType? { nil }
 }
@@ -33,6 +41,8 @@ final class DocumentProxyTextTarget: KeyboardTextEditingTarget {
     var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
     var documentContextAfterInput: String? { proxy?.documentContextAfterInput }
     var selectedText: String? { proxy?.selectedText }
+    var hasText: Bool { proxy?.hasText ?? false }
+    var autocapitalizationType: UITextAutocapitalizationType? { proxy?.autocapitalizationType }
     var smartQuotesType: UITextSmartQuotesType? { proxy?.smartQuotesType }
     var smartDashesType: UITextSmartDashesType? { proxy?.smartDashesType }
     func insertText(_ text: String) { proxy?.insertText(text) }

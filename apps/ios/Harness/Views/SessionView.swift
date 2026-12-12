@@ -2,7 +2,6 @@
 // while input is requested, replacing the composer like the desktop). Reading
 // marks the chat seen (the synced LWW marker behind the green dot everywhere).
 
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -63,7 +62,7 @@ struct SessionView: View {
     @State private var attachmentDraft = AttachmentDraft()
     @State private var imageRecovery: SessionStore.ImageRecovery?
     @State private var pickingReplacementImages = false
-    @State private var replacementImages: [PhotosPickerItem] = []
+    @State private var replacementImages: [PickedPhoto] = []
     @State private var recoveryError: String?
     /// When the question panel last gave way to the composer (`StopGuard`).
     @State private var questionClosedAtMs: Int64?
@@ -866,8 +865,8 @@ struct SessionView: View {
                 Color.clear.frame(width: chatColumnWidth).seam(.trailing, chrome: Theme.surface)
             }
         }
-        .photosPicker(isPresented: $pickingReplacementImages, selection: $replacementImages,
-                      maxSelectionCount: imageRecovery?.refs.count, selectionBehavior: .ordered, matching: .images)
+        .themedPhotosPicker(isPresented: $pickingReplacementImages, selection: $replacementImages,
+                            orderedLimit: imageRecovery?.refs.count)
         .onChange(of: replacementImages) { _, selected in
             guard !selected.isEmpty, let recovery = imageRecovery else { return }
             replacementImages = []

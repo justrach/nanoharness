@@ -9,23 +9,7 @@ import UIKit
 @MainActor
 @Observable
 final class KeyboardLocalDictation {
-    enum Phase: Equatable {
-        case idle
-        case armed
-        case starting
-        case recording(viaWarmHost: Bool)
-        case transcribing
-        case translating
-
-        var isUIActive: Bool {
-            switch self {
-            case .starting, .recording, .transcribing, .translating:
-                true
-            case .idle, .armed:
-                false
-            }
-        }
-    }
+    typealias Phase = KeyboardCapturePhase
 
     enum BannerAction: Equatable {
         case dismiss
@@ -468,9 +452,7 @@ final class KeyboardLocalDictation {
             }
 
         case .samples(let pcm, let peak):
-            let isCapturingSamples = (phase == .recording(viaWarmHost: false) || phase == .armed)
-            guard isCapturingSamples else { return }
-            try? wavWriter?.append(pcm16Data: pcm, peak: peak)
+            guard phase.appendLocalSamples(to: wavWriter, pcm16Data: pcm, peak: peak) else { return }
             if #available(iOS 26.0, *) {
                 liveTranscriber?.append(pcm)
             }
