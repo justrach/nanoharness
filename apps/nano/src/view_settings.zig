@@ -29,7 +29,10 @@ pub fn st(c: *ui.Context, size: f32, base: ui.TextStyle) ui.TextStyle {
 }
 
 pub fn open(a: *App) void {
-    if (!a.view.settings_open) a.view.settings_search_focus = true;
+    if (!a.view.settings_open) {
+        a.view.settings_search_focus = true;
+        if (a.settings.section == .devices) a.view.devices.review();
+    }
     a.view.settings_open = true;
     a.view.account_menu = false;
     a.redraw();
@@ -44,6 +47,7 @@ pub fn close(a: *App) void {
 }
 
 fn show(a: *App, s: Section) void {
+    if (s == .devices and a.settings.section != .devices) a.view.devices.review();
     a.settings.setSection(s);
     a.view.settings_search.clear();
     a.redraw();

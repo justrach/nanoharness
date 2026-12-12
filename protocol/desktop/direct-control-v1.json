@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "fixtureSeedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "pairingCode": "2673-1f9c-b310",
+  "vectors": [
+    {
+      "purpose": "pair",
+      "envelope": {
+        "accountId": "fixture-account",
+        "hostId": "fixture-host",
+        "deviceId": "fixture-phone",
+        "publicKey": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+        "pairingId": "fixture-invitation",
+        "nonce": "fixture-nonce-a",
+        "operationId": "fixture-offer",
+        "method": "DirectControlOfferV1",
+        "body": "e30=",
+        "signature": "HIFV0J5iASAHL3BtdoLHDinu2GKgGOjjLA4Ax965ydbwfI+WD8IU5WXfeJLwqLM/wY3womw1LeoaXd5Zj4bUAA=="
+      },
+      "messageHex": "636f646567726166662f6469726563742d636f6e74726f6c2f76310000000004706169720000000f666978747572652d6163636f756e740000000c666978747572652d686f73740000000d666978747572652d70686f6e650000002c41364548762f504f454c3464634e3059353076416d57666b316a436270513166486479475a424a564d62673d00000012666978747572652d696e7669746174696f6e0000000f666978747572652d6e6f6e63652d610000000d666978747572652d6f6666657200000014446972656374436f6e74726f6c4f66666572563144136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "purpose": "action",
+      "envelope": {
+        "accountId": "fixture-account",
+        "hostId": "fixture-host",
+        "deviceId": "fixture-phone",
+        "publicKey": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+        "pairingId": "",
+        "nonce": "fixture-nonce-b",
+        "operationId": "fixture-action",
+        "method": "UploadCommit",
+        "body": "eyJmaWxlTmFtZSI6InN5bnRoZXRpYyBlzIEg4pyoLnBuZyIsICJ1cGxvYWRJZCI6ImZpeHR1cmUifQ==",
+        "signature": "gQCm9WuapuCA5Gaoe59rjC81VQ6og5KQs2hxAKBYPS/gMQ99mjyZx6wJ7lxP+MPf06YahWB7PE8+2wVkp8m3BA=="
+      },
+      "messageHex": "636f646567726166662f6469726563742d636f6e74726f6c2f76310000000006616374696f6e0000000f666978747572652d6163636f756e740000000c666978747572652d686f73740000000d666978747572652d70686f6e650000002c41364548762f504f454c3464634e3059353076416d57666b316a436270513166486479475a424a564d62673d000000000000000f666978747572652d6e6f6e63652d620000000e666978747572652d616374696f6e0000000c55706c6f6164436f6d6d6974af8a5828171dea9dabfd379d112be3453236d4c06ae2297275a01d3645bb79e7"
+    },
+    {
+      "purpose": "action",
+      "envelope": {
+        "accountId": "fixture-account",
+        "hostId": "fixture-host",
+        "deviceId": "fixture-phone",
+        "publicKey": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+        "pairingId": "",
+        "nonce": "fixture-nonce-c",
+        "operationId": "fixture-watch",
+        "method": "WatchTerminal",
+        "body": "eyJ0ZXJtaW5hbElkIjoiZml4dHVyZS1zaGVsbCJ9",
+        "signature": "DDvJuVS2eEdF814Yj5oniB/pI1Hm9S5V4vfK3a2n2LtSZffiADkxHQxv5C7j3sjGPQlmix2M/RDxiCeDcwLTBw=="
+      },
+      "messageHex": "636f646567726166662f6469726563742d636f6e74726f6c2f76310000000006616374696f6e0000000f666978747572652d6163636f756e740000000c666978747572652d686f73740000000d666978747572652d70686f6e650000002c41364548762f504f454c3464634e3059353076416d57666b316a436270513166486479475a424a564d62673d000000000000000f666978747572652d6e6f6e63652d630000000d666978747572652d77617463680000000d57617463685465726d696e616c2d848b9376f881e88114166efc945e05259316d06466f925d447d2ca90423a21"
+    }
+  ]
+}

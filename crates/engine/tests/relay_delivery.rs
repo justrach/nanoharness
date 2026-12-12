@@ -11,6 +11,12 @@
 // full `Response` — its size is not ours to shrink.
 #![allow(clippy::result_large_err)]
 
+#[path = "support/direct_controls.rs"]
+mod direct_controls;
+
+use direct_controls::{ACCOUNT, ORG, Peer, development_auth, resolve};
+use serde_json::json;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,7 +33,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 
 use harness_adapters::{Harness, HarnessError, RunControls};
 use harness_doc::{MessageRole, MessageStatus, SessionCommandPayload};
-use harness_engine::{EngineCore, HarnessRegistry};
+use harness_engine::{EngineCore, EngineProfile, HarnessRegistry};
 use harness_proto::{
     AgentEvent, Device, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
@@ -184,8 +190,14 @@ fn registry() -> Arc<HarnessRegistry> {
 fn assemble(dir: &std::path::Path, device_id: &str) -> EngineCore {
     std::fs::create_dir_all(dir).expect("create data dir");
     std::fs::write(dir.join("device-id"), device_id).expect("write device id");
-    let core =
-        EngineCore::assemble(dir, registry(), HarnessId::Mock, None).expect("engine assembles");
+    let core = EngineCore::assemble_with_profile(
+        EngineProfile::development(dir, ORG, ACCOUNT),
+        registry(),
+        HarnessId::Mock,
+        None,
+    )
+    .expect("engine assembles");
+    core.set_auth(development_auth(dir, ACCOUNT));
     core.registry.set_remote_control(true);
     core
 }
@@ -208,14 +220,31 @@ async fn rows_dark_command_delivers_over_the_peer_relay_exactly_once() {
 
     // Engine B hosts its device room on the fake relay.
     let core_b = assemble(&dirs.path().join("b"), "device-b");
-    core_b.registry.approve_remote_device("device-a");
+    let peer = Peer::new("device-a", 6);
+    let relay = core_b.relay_rpc_service();
+    let admin = core_b.rpc_service();
+    peer.pair(admin.as_ref(), relay.as_ref()).await;
+    let refusal = peer
+        .call(
+            relay.as_ref(),
+            methods::UPLOAD_COMMIT,
+            json!({ "uploadId": "none", "fileName": "synthetic.png" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refusal.to_string().contains("needs approval"), "{refusal}");
+    let pending = core_b.registry.pending_remote_approvals().pop().unwrap();
+    resolve(admin.as_ref(), &pending.id, true, true)
+        .await
+        .unwrap();
     let _host = core_b.start_host_relay(&relay_url);
 
     // Engine A dials peers through the same relay — and has NO edge, so its
     // chat2 rows can never flush (the rows-dark half of the incident shape).
     let core_a = assemble(&dirs.path().join("a"), "device-a");
     let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken(ACCOUNT.into())));
+    link_config.direct_control = Some(Arc::new(peer));
     link_config.probe_timeout = Duration::from_secs(5);
     core_a.set_links(LinkCache::new(link_config));
 

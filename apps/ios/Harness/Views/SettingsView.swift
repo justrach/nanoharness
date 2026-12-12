@@ -218,10 +218,16 @@ struct SettingsView: View {
                 }
                 .harnessListRow()
 
-                // A Mac's iOS Simulators, live on this phone. Only Macs run
-                // them, so the row is hidden until one of your computers is a Mac.
-                if !model.simulatorMacs.isEmpty {
-                    Section("Devices") {
+                Section("Devices") {
+                    NavigationLink {
+                        DirectControlPairingView()
+                    } label: {
+                        Text("Pair a device")
+                    }
+                    .accessibilityIdentifier("settings-pair-device")
+
+                    // Only Macs run iOS Simulators. Pairing isn't Mac-specific.
+                    if !model.simulatorMacs.isEmpty {
                         NavigationLink {
                             SimulatorsView()
                         } label: {
@@ -229,8 +235,8 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("settings-simulators")
                     }
-                    .harnessListRow()
                 }
+                .harnessListRow()
 
                 // Shown on every device: the choice applies whenever the window is narrow (a phone, iPhone Duo's
                 // outer display, a narrow iPad window). Wide windows always show the list beside the session.

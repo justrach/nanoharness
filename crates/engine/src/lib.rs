@@ -30,6 +30,7 @@ pub mod custom_theme_gen;
 mod device_login;
 pub mod dictation;
 pub mod diff_sync;
+mod direct_control;
 pub mod doc_host;
 pub mod external_history;
 pub mod flint;
@@ -197,7 +198,7 @@ pub struct EngineCore {
     pub dictation: Arc<dictation::DictationManager>,
     workspace_scope: WorkspaceScope,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
-    auth: std::sync::Mutex<Option<Auth>>,
+    auth: Arc<std::sync::Mutex<Option<Auth>>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
     links: std::sync::Mutex<Option<Arc<harness_rpc::LinkCache>>>,
     /// Release checker (attached by [`Engine::assemble_runtime`]) — the
@@ -301,6 +302,9 @@ impl EngineCore {
         // memory so a prefs-file or env opt-in works without the GUI.
         registry.load_prefs(data_dir);
         registry.apply_env_opt_ins();
+        let auth = Arc::new(std::sync::Mutex::new(None));
+        *registry.direct_controls() =
+            direct_control::DirectControls::new(&profile, &device_id, auth.clone());
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
@@ -444,7 +448,7 @@ impl EngineCore {
             flint,
             dictation,
             workspace_scope: profile.scope(),
-            auth: std::sync::Mutex::new(None),
+            auth,
             links: std::sync::Mutex::new(None),
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
@@ -667,10 +671,9 @@ impl EngineCore {
         let names: crate::rpc::DeviceNames =
             std::sync::Arc::new(move |device_id: &str| doc_host.device_name(device_id));
         std::sync::Arc::new(rpc::RemoteRelayRpc::new(
-            crate::rpc::RelayRpc::wrap_named(
+            crate::rpc::RelayRpc::for_engine(
                 self.rpc_service_arriving(crate::doc_host::Arrival::Relay),
                 self.registry.clone(),
-                self.device_id.clone(),
                 names,
             ),
             self.device_id.clone(),
@@ -1097,6 +1100,8 @@ impl Drop for EngineRuntime {
     }
 }
 
+mod direct_control_outgoing;
+
 impl Engine {
     pub fn new(config: EngineConfig) -> Self {
         Self { config }
@@ -1298,6 +1303,7 @@ impl Engine {
             registry.set_sandbox_host(true);
         }
         let preview_org = profile.org_id().to_string();
+        let caller_profile = profile.clone();
         let core = match lock {
             Some(lock) => EngineCore::assemble_with_profile_locked_device(
                 profile,
@@ -1328,6 +1334,7 @@ impl Engine {
         let host_relay = edge.as_ref().map(|edge| {
             let mut link_config =
                 harness_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
+            core.configure_direct_control_links(&mut link_config, &caller_profile);
             // Registry-dark dial gate: devices with no recent presence fail
             // fast with zero dials; presence returning un-parks them (the
             // peer-alive hook below clears any cooldown at the same moment).

@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use harness_adapters::{Harness, HarnessError, mock::MockHarness};
 use harness_proto::{AgentEvent, Autonomy, DoneStatus, HarnessId, ReasoningLevel, SteeringMode};
+use harness_rpc::{RemoteApproval, RpcError};
+
+use crate::direct_control::{DirectControls, VerifiedCaller};
 
 /// What `ListHarnesses` reports per harness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,6 +318,15 @@ enum Slot {
     },
 }
 
+struct PendingRemote {
+    item: RemoteApproval,
+    /// Only a verified direct call can park a request with a binding. Chat2
+    /// command approvals cannot authorize direct controls.
+    caller: Option<VerifiedCaller>,
+}
+
+const MAX_PENDING_DIRECT_APPROVALS: usize = 128;
+
 pub struct HarnessRegistry {
     pub(crate) installs: crate::rpc::Installations,
     slots: Mutex<HashMap<HarnessId, Slot>>,
@@ -329,13 +341,13 @@ pub struct HarnessRegistry {
     /// Live view of `keep_awake` for the engine's power-assertion task.
     keep_awake: tokio::sync::watch::Sender<bool>,
     /// Parked remote actions (chat2 drain + first ControlRpc).
-    pending_remote: Mutex<Vec<harness_rpc::RemoteApproval>>,
+    pending_remote: Mutex<Vec<PendingRemote>>,
     remote_approvals: tokio::sync::watch::Sender<Vec<harness_rpc::RemoteApproval>>,
     /// Command ids the user approved once (not persisted).
     one_shot_commands: Mutex<HashSet<String>>,
-    /// "Allow once" on parked relayed RPCs: each admits one retry of that
-    /// request from that device (not persisted, spent on use, short-lived).
-    relay_once_grants: Mutex<Vec<harness_rpc::RelayOnceGrant>>,
+    /// The direct-control lock serializes auth/freshness/consent with policy
+    /// changes. Take it before the pending-approval or prefs locks.
+    direct_controls: Mutex<DirectControls>,
     /// Per-device Ed25519 + X25519, loaded from `{data_dir}/device-keys.json`.
     device_keys: Mutex<Option<harness_sync::DeviceKeypair>>,
     /// Whether this engine runs inside a headless cloud sandbox
@@ -365,7 +377,7 @@ impl HarnessRegistry {
             pending_remote: Mutex::new(Vec::new()),
             remote_approvals: tokio::sync::watch::Sender::new(Vec::new()),
             one_shot_commands: Mutex::new(HashSet::new()),
-            relay_once_grants: Mutex::new(Vec::new()),
+            direct_controls: Mutex::new(DirectControls::default()),
             device_keys: Mutex::new(None),
             sandbox_host: AtomicBool::new(false),
             prefs_path: Mutex::new(None),
@@ -669,13 +681,15 @@ impl HarnessRegistry {
     /// next RPC; turning it off does not drop the socket (nudges and the
     /// peer-link probe still need it).
     pub fn set_remote_control(&self, enabled: bool) {
+        let mut controls = self.direct_controls();
         self.prefs().remote_control = enabled;
-        self.persist_prefs();
         if !enabled {
-            // Turning remote control off withdraws every unspent "Allow
-            // once": turning it back on later must not revive them.
-            self.relay_once_grants().clear();
+            // Turning it back on cannot revive old proofs or Allow once.
+            controls.clear_transient();
+            self.prune_direct_approvals(&controls);
         }
+        drop(controls);
+        self.persist_prefs();
     }
 
     pub fn e2ee(&self) -> bool {
@@ -743,118 +757,128 @@ impl HarnessRegistry {
             .approved_remote_devices
             .retain(|id| id != device_id);
         self.persist_prefs();
-        self.relay_once_grants()
-            .retain(|grant| grant.device_id != device_id);
     }
 
-    fn relay_once_grants(&self) -> MutexGuard<'_, Vec<harness_rpc::RelayOnceGrant>> {
-        self.relay_once_grants
+    pub(crate) fn direct_controls(&self) -> MutexGuard<'_, DirectControls> {
+        self.direct_controls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Spend the "Allow once" grant that admits this exact request from this
-    /// device at `now`, if there is one. Expired grants are dropped on the
-    /// way. Check and removal happen under one lock, so concurrent retries
-    /// cannot both be admitted.
-    pub fn take_relay_once_grant(
-        &self,
-        device_id: &str,
-        method: &str,
-        request_digest: &str,
-        now: std::time::Instant,
-    ) -> bool {
-        let mut grants = self.relay_once_grants();
-        grants.retain(|grant| !grant.expired(now));
-        let Some(ix) = grants
-            .iter()
-            .position(|grant| grant.admits(device_id, method, request_digest, now))
-        else {
-            return false;
-        };
-        grants.swap_remove(ix);
-        true
-    }
-
-    pub fn pending_remote_approvals(&self) -> Vec<harness_rpc::RemoteApproval> {
+    fn pending_remote(&self) -> MutexGuard<'_, Vec<PendingRemote>> {
         self.pending_remote
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
     }
 
-    pub fn watch_remote_approvals(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<harness_rpc::RemoteApproval>> {
+    fn publish_remote_approvals(&self, pending: &[PendingRemote]) {
+        self.remote_approvals
+            .send_replace(pending.iter().map(|p| p.item.clone()).collect());
+    }
+
+    pub(crate) fn prune_direct_approvals(&self, controls: &DirectControls) {
+        let mut pending = self.pending_remote();
+        let count = pending.len();
+        pending.retain(|p| {
+            p.caller
+                .as_ref()
+                .is_none_or(|caller| controls.current(caller))
+        });
+        if pending.len() != count {
+            self.publish_remote_approvals(&pending);
+        }
+    }
+
+    pub fn pending_remote_approvals(&self) -> Vec<RemoteApproval> {
+        let mut controls = self.direct_controls();
+        controls.refresh_auth();
+        self.prune_direct_approvals(&controls);
+        self.pending_remote()
+            .iter()
+            .map(|p| p.item.clone())
+            .collect()
+    }
+
+    pub fn watch_remote_approvals(&self) -> tokio::sync::watch::Receiver<Vec<RemoteApproval>> {
+        let mut controls = self.direct_controls();
+        controls.refresh_auth();
+        self.prune_direct_approvals(&controls);
         self.remote_approvals.subscribe()
     }
 
-    pub fn park_remote_approval(&self, item: harness_rpc::RemoteApproval) {
-        let mut pending = self
-            .pending_remote
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+    pub fn park_remote_approval(&self, item: RemoteApproval) {
+        self.park_remote(PendingRemote { item, caller: None });
+    }
+
+    pub(crate) fn park_verified_approval(&self, item: RemoteApproval, caller: VerifiedCaller) {
+        self.park_remote(PendingRemote {
+            item,
+            caller: Some(caller),
+        });
+    }
+
+    fn park_remote(&self, entry: PendingRemote) {
+        let mut pending = self.pending_remote();
+        let item = &entry.item;
         if pending.iter().any(|p| {
-            p.command_id == item.command_id
-                && p.method == item.method
-                && p.device_id == item.device_id
+            p.caller == entry.caller
+                && p.item.command_id == item.command_id
+                && p.item.method == item.method
+                && p.item.device_id == item.device_id
+                && p.item.request_digest == item.request_digest
         }) {
             return;
         }
-        pending.push(item);
-        let snapshot = pending.clone();
-        drop(pending);
-        self.remote_approvals.send_replace(snapshot);
+        if entry.caller.is_some()
+            && pending.iter().filter(|p| p.caller.is_some()).count() >= MAX_PENDING_DIRECT_APPROVALS
+            && let Some(oldest) = pending.iter().position(|p| p.caller.is_some())
+        {
+            pending.remove(oldest);
+        }
+        pending.push(entry);
+        self.publish_remote_approvals(&pending);
     }
 
-    pub fn resolve_remote_approval(&self, id: &str, allow: bool, always: bool) -> bool {
-        self.resolve_remote_approval_at(id, allow, always, std::time::Instant::now())
-    }
-
-    /// [`Self::resolve_remote_approval`] with the clock a new "Allow once"
-    /// grant starts from.
-    pub fn resolve_remote_approval_at(
+    pub(crate) fn resolve_remote_approval(
         &self,
         id: &str,
         allow: bool,
         always: bool,
-        now: std::time::Instant,
-    ) -> bool {
-        let mut pending = self
-            .pending_remote
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(idx) = pending.iter().position(|p| p.id == id) else {
-            return false;
+    ) -> Result<RemoteApproval, RpcError> {
+        let mut controls = self.direct_controls();
+        controls.refresh_auth();
+        self.prune_direct_approvals(&controls);
+        let mut pending = self.pending_remote();
+        let Some(idx) = pending.iter().position(|p| p.item.id == id) else {
+            return Err(RpcError::Failed("unknown remote approval".into()));
         };
-        let item = pending.remove(idx);
-        let snapshot = pending.clone();
-        drop(pending);
-        self.remote_approvals.send_replace(snapshot);
-        if allow {
+        let PendingRemote { item, caller } = &pending[idx];
+        if allow && let Some(caller) = caller {
+            if !self.remote_control() {
+                return Err(RpcError::Failed("Remote control is off".into()));
+            }
+            controls.grant(
+                caller,
+                item.method.as_deref().unwrap_or_default(),
+                item.request_digest.as_deref(),
+                always,
+                tokio::time::Instant::now(),
+            )?;
+        } else if allow && let Some(command_id) = &item.command_id {
             if always {
                 self.approve_remote_device(&item.device_id);
-            } else if item.kind == "rpc"
-                && item.allow_once
-                && let (Some(method), Some(request_digest)) = (&item.method, &item.request_digest)
-                && harness_rpc::relay_allow_once_method(method)
-                && harness_rpc::relay_caller_identified(&item.device_id)
-            {
-                self.relay_once_grants().push(harness_rpc::RelayOnceGrant {
-                    device_id: item.device_id.clone(),
-                    method: method.clone(),
-                    request_digest: request_digest.clone(),
-                    granted_at: now,
-                });
             }
-            if let Some(command_id) = item.command_id {
-                self.one_shot_commands
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(command_id);
-            }
+            self.one_shot_commands
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(command_id.clone());
         }
-        allow
+        let chosen = pending.remove(idx);
+        if always && allow && chosen.caller.is_some() {
+            pending.retain(|p| p.caller != chosen.caller);
+        }
+        self.publish_remote_approvals(&pending);
+        Ok(chosen.item)
     }
 
     pub fn command_approved(&self, command_id: &str) -> bool {
@@ -866,14 +890,9 @@ impl HarnessRegistry {
 
     /// One-shot allow for a parked command id (does not persist the device).
     pub fn allow_command_once(&self, command_id: &str) {
-        let mut pending = self
-            .pending_remote
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        pending.retain(|p| p.command_id.as_deref() != Some(command_id));
-        let snapshot = pending.clone();
-        drop(pending);
-        self.remote_approvals.send_replace(snapshot);
+        let mut pending = self.pending_remote();
+        pending.retain(|p| p.item.command_id.as_deref() != Some(command_id));
+        self.publish_remote_approvals(&pending);
         self.one_shot_commands
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -883,13 +902,11 @@ impl HarnessRegistry {
     /// Drain parked `kind == "command"` approvals once remote control is
     /// enabled, returning deduplicated `chat_id`s to re-drain.
     pub fn take_parked_command_chats(&self) -> Vec<String> {
-        let mut pending = self
-            .pending_remote
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pending = self.pending_remote();
         let mut chats = Vec::new();
         let mut removed = false;
-        pending.retain(|item| {
+        pending.retain(|p| {
+            let item = &p.item;
             if item.kind == "command" {
                 removed = true;
                 if let Some(chat_id) = &item.chat_id
@@ -902,10 +919,8 @@ impl HarnessRegistry {
                 true
             }
         });
-        let snapshot = removed.then(|| pending.clone());
-        drop(pending);
-        if let Some(snapshot) = snapshot {
-            self.remote_approvals.send_replace(snapshot);
+        if removed {
+            self.publish_remote_approvals(&pending);
         }
         chats
     }

@@ -1,13 +1,8 @@
 // How the phone names itself on a relayed request (#418, #421, #422).
 //
-// A host reads the caller of a relayed ControlRpc request from its params
-// only; the relay's `from` header is a connection id, not a device. A gated
-// method (UploadCommit, the terminal calls, SwitchRef, CreateWorktree,
-// QueueCommand, ...) that names no device is refused outright, so
-// `DeviceRelayClient` stamps this phone's id on every call and stream. The
-// rule is shared with the computer's engine (`harness_rpc::stamp_relay_caller`)
-// through apps/parity/vectors/relay-caller.json; the plan is
-// docs/test-plans/ios-relay-caller-id.md.
+// Legacy APIs (including status probes) still use this label, but it is
+// not caller verification. First-action methods use DirectControlV1 instead.
+// The label rule is shared through apps/parity/vectors/relay-caller.json.
 
 import Foundation
 

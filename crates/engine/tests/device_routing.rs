@@ -28,7 +28,7 @@ use harness_adapters::{Harness, HarnessError, RunControls};
 use harness_doc::SessionCommandPayload;
 use harness_engine::{
     BranchHeadContext, ChangeRequestError, CheckoutChangeRequestLookup, CheckoutChangeRequests,
-    CheckoutSourceContext, EngineCore, HarnessRegistry,
+    CheckoutSourceContext, EngineCore, EngineProfile, HarnessRegistry,
 };
 use harness_proto::{
     AgentEvent, ChangeRequestState, ChangeRequestSummary, DoneStatus, HarnessId, Model,
@@ -38,6 +38,9 @@ use harness_rpc::{
     DeviceFrameHeader, HostRelay, HostRelayConfig, LinkCache, LinkCacheConfig, RpcError, RpcReply,
     RpcService, StaticToken, decode_device_frame, encode_device_frame, methods,
 };
+
+#[path = "support/direct_controls.rs"]
+mod direct_controls;
 
 // ---------------------------------------------------------------------------
 // Minimal in-memory device room (route-only subset of the DO semantics)
@@ -216,6 +219,101 @@ fn assemble(dir: &std::path::Path, device_id: &str) -> EngineCore {
     // `remote_control.rs` / `admit_relay_rpc`.
     core.registry.set_remote_control(true);
     core
+}
+
+fn assemble_signed(dir: &std::path::Path, device_id: &str) -> (EngineCore, EngineProfile) {
+    std::fs::create_dir_all(dir).expect("create data dir");
+    std::fs::write(dir.join("device-id"), device_id).expect("write device id");
+    let profile = EngineProfile::development(dir, direct_controls::ORG, direct_controls::ACCOUNT);
+    let core =
+        EngineCore::assemble_with_profile(profile.clone(), registry(), HarnessId::Mock, None)
+            .expect("signed engine assembles");
+    core.set_auth(direct_controls::development_auth(
+        dir,
+        direct_controls::ACCOUNT,
+    ));
+    core.registry.set_remote_control(true);
+    (core, profile)
+}
+
+async fn pair_and_always_allow_over_relay(
+    core_a: &EngineCore,
+    core_b: &EngineCore,
+    target_device_id: &str,
+) {
+    let client_a = harness_rpc::memory_client(core_a.rpc_service());
+    let admin_b = core_b.rpc_service();
+    let begun = direct_controls::unary(
+        admin_b.as_ref(),
+        "BeginControlPairing",
+        serde_json::json!({}),
+    )
+    .await
+    .expect("begin pairing on host");
+    let pairing_id = begun["pairingId"].as_str().expect("pairing id").to_string();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        match client_a
+            .call(
+                "OfferControlPairingToPeer",
+                serde_json::json!({ "targetDeviceId": target_device_id }),
+            )
+            .await
+        {
+            Ok(_) => break,
+            Err(error) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "relay pairing offer never reached host: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+
+    let state =
+        direct_controls::unary(admin_b.as_ref(), "GetControlPairing", serde_json::json!({}))
+            .await
+            .expect("get pairing candidate");
+    let candidate = &state["candidate"];
+    direct_controls::unary(
+        admin_b.as_ref(),
+        "ConfirmControlPairing",
+        serde_json::json!({
+            "pairingId": pairing_id,
+            "deviceId": candidate["deviceId"],
+            "publicKey": candidate["publicKey"],
+            "code": candidate["code"],
+        }),
+    )
+    .await
+    .expect("confirm pairing on host");
+
+    // First verified direct-control call parks for host consent; approve with
+    // Always allow so subsequent test calls execute immediately.
+    let err = client_a
+        .call(
+            methods::CLOSE_TERMINAL,
+            serde_json::json!({
+                "terminalId": "consent-probe",
+                "targetDeviceId": target_device_id,
+            }),
+        )
+        .await
+        .expect_err("first verified direct action parks for consent");
+    assert!(
+        err.to_string().to_ascii_lowercase().contains("approv"),
+        "expected parked approval refusal, got: {err}"
+    );
+    let pending = core_b.registry.pending_remote_approvals();
+    let item = pending
+        .iter()
+        .find(|p| p.device_id == core_a.device_id)
+        .expect("paired caller parked on host");
+    direct_controls::resolve(admin_b.as_ref(), &item.id, true, true)
+        .await
+        .expect("always allow paired caller");
 }
 
 async fn git(cwd: &std::path::Path, args: &[&str]) {
@@ -706,16 +804,17 @@ async fn target_device_id_routes_over_the_relay() {
     let dirs = tempfile::tempdir().expect("tempdir");
 
     // Engine B hosts its device room on the fake relay.
-    let core_b = assemble(&dirs.path().join("b"), "device-b");
-    core_b.registry.approve_remote_device("device-a");
+    let (core_b, _profile_b) = assemble_signed(&dirs.path().join("b"), "device-b");
     let _host = core_b.start_host_relay(&relay_url);
 
     // Engine A dials peers through the same relay.
-    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let (core_a, profile_a) = assemble_signed(&dirs.path().join("a"), "device-a");
     let mut link_config =
         LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
     link_config.probe_timeout = Duration::from_secs(5);
+    core_a.configure_direct_control_links(&mut link_config, &profile_a);
     core_a.set_links(LinkCache::new(link_config));
+    pair_and_always_allow_over_relay(&core_a, &core_b, "device-b").await;
 
     // Seed a transcript on B only — proves reads come from B, not A's (empty) doc.
     let handle_b = core_b.doc_host.open("chat-remote").expect("open chat on B");
@@ -1216,7 +1315,7 @@ async fn terminal_stream_proxies_over_the_relay() {
 
     // Engine B hosts its device room; its chat row (via its space) pins the
     // terminal cwd.
-    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let (core_b, _profile_b) = assemble_signed(&dirs.path().join("b"), "device-b");
     core_b
         .workspace
         .create_space(
@@ -1231,14 +1330,15 @@ async fn terminal_stream_proxies_over_the_relay() {
         .workspace
         .create_chat("chat-term", Some("space-term"), None, None, None)
         .expect("chat row on B");
-    core_b.registry.approve_remote_device("device-a");
     let _host = core_b.start_host_relay(&relay_url);
 
-    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let (core_a, profile_a) = assemble_signed(&dirs.path().join("a"), "device-a");
     let mut link_config =
         LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
     link_config.probe_timeout = Duration::from_secs(5);
+    core_a.configure_direct_control_links(&mut link_config, &profile_a);
     core_a.set_links(LinkCache::new(link_config));
+    pair_and_always_allow_over_relay(&core_a, &core_b, "device-b").await;
     let client = harness_rpc::memory_client(core_a.rpc_service());
 
     // OpenTerminal forwards to B once the relay session is up.
@@ -1329,7 +1429,7 @@ async fn workspace_file_surface_proxies_over_the_relay() {
     let repo_b = dirs.path().join("repo-b");
     init_workspace_repo(&repo_b).await;
 
-    let core_b = assemble(&dirs.path().join("b-files"), "device-b");
+    let (core_b, _profile_b) = assemble_signed(&dirs.path().join("b-files"), "device-b");
     core_b
         .workspace
         .create_space(
@@ -1344,14 +1444,15 @@ async fn workspace_file_surface_proxies_over_the_relay() {
         .workspace
         .create_chat("chat-files", Some("space-files"), None, None, None)
         .expect("chat on B");
-    core_b.registry.approve_remote_device("device-a");
     let _host = core_b.start_host_relay(&relay_url);
 
-    let core_a = assemble(&dirs.path().join("a-files"), "device-a");
+    let (core_a, profile_a) = assemble_signed(&dirs.path().join("a-files"), "device-a");
     let mut link_config =
         LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
     link_config.probe_timeout = Duration::from_secs(5);
+    core_a.configure_direct_control_links(&mut link_config, &profile_a);
     core_a.set_links(LinkCache::new(link_config));
+    pair_and_always_allow_over_relay(&core_a, &core_b, "device-b").await;
     let client = harness_rpc::memory_client(core_a.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -1560,6 +1661,32 @@ async fn workspace_file_surface_proxies_over_the_relay() {
 
     core_a.shutdown().await;
     core_b.shutdown().await;
+}
+
+#[tokio::test]
+async fn starting_pairing_on_a_peer_is_local_and_reports_unavailable_routes() {
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core = assemble(&dirs.path().join("solo"), "fixture-host");
+    let local = harness_rpc::memory_client(core.rpc_service());
+    let remote = harness_rpc::memory_client(core.relay_rpc_service());
+    let method = "OfferControlPairingToPeer";
+    let target = serde_json::json!({"targetDeviceId": "fixture-peer"});
+    let err = remote.call(method, target.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("not forwardable"), "{err}");
+    let err = local.call(method, target).await.unwrap_err();
+    assert!(
+        err.to_string().contains("remote routing unavailable"),
+        "{err}"
+    );
+    let err = local
+        .call(
+            method,
+            serde_json::json!({"targetDeviceId": "fixture-host"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("another device"), "{err}");
+    core.shutdown().await;
 }
 
 #[tokio::test]
@@ -1897,7 +2024,8 @@ async fn remote_relay_rejects_non_forwardable() {
     let core_b = assemble(&dirs.path().join("b"), "device-b");
     let _host = core_b.start_host_relay(&relay_url);
 
-    let mut link_config = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
+    let mut link_config =
+        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
     link_config.probe_timeout = Duration::from_secs(5);
     let links = LinkCache::new(link_config);
 

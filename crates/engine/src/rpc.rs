@@ -65,12 +65,14 @@ use harness_proto::{
     WorkspaceScope,
 };
 use harness_rpc::{LinkCache, RpcError, RpcReply, RpcService, methods, parse_params};
+use harness_sync::direct_control::{CALL, CHALLENGE, Envelope, OFFER, Purpose};
 
 use crate::agent_accounts::AgentAccounts;
 use crate::auth::Auth;
 use crate::change_requests::CheckoutChangeRequests;
 use crate::diff_sync::CheckoutDiffSync;
-use crate::doc_host::DocHost;
+use crate::direct_control::{self as control, Refusal as ControlRefusal, VerifiedCaller};
+use crate::doc_host::{Arrival, DocHost};
 use crate::project_actions::ProjectActionsStore;
 use crate::registry::HarnessRegistry;
 use crate::repos::{Repos, home_dir};
@@ -155,13 +157,29 @@ fn remote_control_reply(registry: &HarnessRegistry) -> serde_json::Value {
 /// Device-row name for an id, for refusal texts; `None` when unnamed.
 pub type DeviceNames = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Host-relay wrapper: the same [`EngineRpc`] the local IPC socket serves,
-/// with [`harness_rpc::admit_relay_caller`] in front. Compromised-edge frames
-/// cannot flip the gate (`SetRemoteControl` is local-only), cannot apply
-/// updates or autonomy, and first execution / file write / terminal from a
-/// remote caller parks until a person on this computer approves.
+enum RelayDispatch {
+    Service(std::sync::Arc<dyn RpcService>),
+    Engine(std::sync::Arc<EngineRpc>),
+}
+
+impl RelayDispatch {
+    async fn handle(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        caller: Option<&VerifiedCaller>,
+    ) -> Result<RpcReply, RpcError> {
+        match self {
+            Self::Service(service) => service.handle(method, params).await,
+            Self::Engine(engine) => engine.handle_request(method, params, caller).await,
+        }
+    }
+}
+
+/// Host-relay wrapper. Protected calls need a live proof and binding-scoped
+/// consent before the dispatch (including stream creation) is entered.
 pub struct RelayRpc {
-    inner: std::sync::Arc<dyn RpcService>,
+    inner: RelayDispatch,
     registry: std::sync::Arc<HarnessRegistry>,
     /// This computer's device id, and the names refusals read from.
     host_device_id: String,
@@ -174,7 +192,7 @@ impl RelayRpc {
         registry: std::sync::Arc<HarnessRegistry>,
     ) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
-            inner,
+            inner: RelayDispatch::Service(inner),
             registry,
             host_device_id: String::new(),
             names: None,
@@ -189,9 +207,23 @@ impl RelayRpc {
         names: DeviceNames,
     ) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
-            inner,
+            inner: RelayDispatch::Service(inner),
             registry,
             host_device_id: host_device_id.into(),
+            names: Some(names),
+        })
+    }
+
+    pub(crate) fn for_engine(
+        inner: std::sync::Arc<EngineRpc>,
+        registry: std::sync::Arc<HarnessRegistry>,
+        names: DeviceNames,
+    ) -> std::sync::Arc<Self> {
+        let host_device_id = inner.doc_host.device_id().to_string();
+        std::sync::Arc::new(Self {
+            inner: RelayDispatch::Engine(inner),
+            registry,
+            host_device_id,
             names: Some(names),
         })
     }
@@ -208,7 +240,9 @@ impl RelayRpc {
     }
 }
 
-fn relay_caller_device(params: &serde_json::Value) -> String {
+// Only a label for the courtesy GetRemoteControl chat2 status bit. It is
+// never consulted by the action verifier or direct-control consent.
+fn relay_probe_label(params: &serde_json::Value) -> String {
     for key in ["relayDeviceId", "fromDevice", "deviceId"] {
         if let Some(id) = params
             .get(key)
@@ -268,6 +302,170 @@ pub fn relay_request_digest(params: &serde_json::Value) -> String {
         .collect()
 }
 
+impl RelayRpc {
+    fn refusal(
+        &self,
+        admit: harness_rpc::RelayAdmit,
+        method: &str,
+        device: Option<&str>,
+    ) -> RpcError {
+        let host_name = self.name_of(&self.host_device_id);
+        RpcError::Failed(
+            harness_rpc::relay_refusal_text(
+                admit,
+                harness_rpc::relay_allow_once_method(method),
+                host_name.as_deref(),
+                device,
+            )
+            .unwrap_or_default(),
+        )
+    }
+
+    fn control_refusal(&self, reason: ControlRefusal) -> RpcError {
+        let name = self.name_of(&self.host_device_id);
+        let host = name.as_deref().unwrap_or(harness_rpc::RELAY_HOST_FALLBACK);
+        if matches!(
+            reason,
+            ControlRefusal::Unpaired | ControlRefusal::Invitation
+        ) {
+            RpcError::Failed(format!(
+                "{reason} On {host}, open Settings → Devices → Pair a device, then try again."
+            ))
+        } else {
+            reason.into()
+        }
+    }
+
+    fn serve_handshake(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let mut controls = self.registry.direct_controls();
+        self.check_policy(method)?;
+        let now = tokio::time::Instant::now();
+        match method {
+            CHALLENGE => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    purpose: Purpose,
+                }
+                let p: Request = parse_params(params)?;
+                let challenge = controls
+                    .challenge(p.purpose, &self.host_device_id, now)
+                    .map_err(|err| self.control_refusal(err))?;
+                RpcReply::value(&challenge)
+            }
+            OFFER => {
+                let proof: Envelope =
+                    parse_params(params).map_err(|_| ControlRefusal::Verification)?;
+                let code = controls
+                    .offer(&proof, &self.host_device_id, now)
+                    .map_err(|err| self.control_refusal(err))?;
+                RpcReply::value(&serde_json::json!({ "code": code }))
+            }
+            _ => Err(RpcError::UnknownMethod(method.into())),
+        }
+    }
+
+    fn check_policy(&self, method: &str) -> Result<(), RpcError> {
+        let verdict = harness_rpc::admit_relay_rpc(self.registry.remote_control(), method);
+        if verdict != harness_rpc::RelayAdmit::Allow {
+            return Err(self.refusal(verdict, method, None));
+        }
+        Ok(())
+    }
+
+    fn admit_signed_call(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<(String, serde_json::Value, VerifiedCaller), RpcError> {
+        // Keep off/revoke/approval changes ordered with the verification and
+        // grant spend. The mutex is released before the inner call is polled.
+        let mut controls = self.registry.direct_controls();
+        self.check_policy(CALL)?;
+        let proof: Envelope = parse_params(params).map_err(|_| ControlRefusal::Verification)?;
+        let method = proof.method.as_str();
+        if !remote_relay_allowed(method) {
+            return Err(not_forwardable(method));
+        }
+        self.check_policy(method)?;
+        if !harness_rpc::relay_first_action_method(method) {
+            return Err(ControlRefusal::Verification.into());
+        }
+        let now = tokio::time::Instant::now();
+        let (caller, bytes) = controls
+            .authenticate(&proof, &self.host_device_id, now)
+            .map_err(|err| self.control_refusal(err))?;
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| ControlRefusal::Verification)?;
+        let object = body.as_object_mut().ok_or(ControlRefusal::Verification)?;
+        object.remove("relayDeviceId");
+        if let Some(target) = body.get("targetDeviceId") {
+            let target = target.as_str().ok_or(ControlRefusal::Verification)?;
+            check_relay_target(method, target, &self.host_device_id)?;
+        }
+        if method == methods::RELAY_COMMAND
+            && body.pointer("/entry/issuedBy").and_then(|v| v.as_str()) != Some(caller.device_id())
+        {
+            return Err(ControlRefusal::Verification.into());
+        }
+        if let RelayDispatch::Engine(engine) = &self.inner
+            && matches!(method, methods::QUEUE_COMMAND | methods::RELAY_COMMAND)
+            && let Some(chat_id) = body.get("chatId").and_then(|v| v.as_str())
+        {
+            engine
+                .doc_host
+                .require_direct_chat_target(chat_id)
+                .map_err(rpc_failed)?;
+        }
+        if !controls.refresh_auth() || !controls.current(&caller) {
+            return Err(ControlRefusal::Verification.into());
+        }
+        self.registry.prune_direct_approvals(&controls);
+        if controls.always_allowed(&caller) {
+            return Ok((proof.method, body, caller));
+        }
+        let allow_once = harness_rpc::relay_allow_once_method(method);
+        let request_digest = allow_once.then(|| relay_request_digest(&body));
+        if request_digest
+            .as_ref()
+            .is_some_and(|digest| controls.take_grant(&caller, method, digest, now))
+        {
+            return Ok((proof.method, body, caller));
+        }
+        let device = caller.device_id();
+        let device_name = self.name_of(device);
+        let label = match &device_name {
+            Some(name) => format!("{name} ({})", device.chars().take(8).collect::<String>()),
+            None => device.to_string(),
+        };
+        self.registry.park_verified_approval(
+            harness_rpc::RemoteApproval {
+                id: crate::new_id(),
+                kind: "rpc".into(),
+                device_id: device.to_string(),
+                chat_id: body
+                    .get("chatId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                command_id: None,
+                method: Some(method.to_string()),
+                summary: format!("{method} from {label}"),
+                allow_once,
+                request_digest,
+            },
+            caller,
+        );
+        Err(self.refusal(
+            harness_rpc::RelayAdmit::NeedsApproval,
+            method,
+            device_name.as_deref(),
+        ))
+    }
+}
+
 #[async_trait]
 impl RpcService for RelayRpc {
     async fn handle(
@@ -275,115 +473,48 @@ impl RpcService for RelayRpc {
         method: &str,
         mut params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        let caller = relay_caller_device(&params);
+        match method {
+            CHALLENGE | OFFER => return self.serve_handshake(method, params),
+            CALL => {
+                let (method, body, caller) = self.admit_signed_call(params)?;
+                return self.inner.handle(&method, body, Some(&caller)).await;
+            }
+            _ => {}
+        }
+        self.check_policy(method)?;
+        if !remote_relay_allowed(method) {
+            return Err(not_forwardable(method));
+        }
+        if harness_rpc::relay_first_action_method(method) {
+            return Err(self.control_refusal(ControlRefusal::Unpaired));
+        }
+        let label = if method == methods::GET_REMOTE_CONTROL {
+            relay_probe_label(&params)
+        } else {
+            String::new()
+        };
         if let Some(obj) = params.as_object_mut() {
             obj.remove("relayDeviceId");
         }
-        let identified = harness_rpc::relay_caller_identified(&caller);
-        let approved = self.registry.is_sandbox_host()
-            || (identified && self.registry.remote_device_approved(&caller));
-        let mut verdict = harness_rpc::admit_relay_caller(
+        let reply = self.inner.handle(method, params, None).await?;
+        if method != methods::GET_REMOTE_CONTROL {
+            return Ok(reply);
+        }
+        // #379: report whether chat2 prompts run for the named device. This
+        // advisory bit is not enrollment, proof or direct-action approval.
+        let status = harness_rpc::relay_remote_control_status(
             self.registry.remote_control(),
-            method,
-            &caller,
-            approved,
+            &label,
+            self.registry.is_sandbox_host() || self.registry.remote_device_approved(&label),
         );
-        let allow_once = harness_rpc::relay_allow_once_method(method);
-        let mut request_digest = None;
-        if verdict == harness_rpc::RelayAdmit::NeedsApproval && allow_once {
-            // Remote control is on, the method is gated and not local-only,
-            // and the caller is identified but unapproved: only here may an
-            // "Allow once" for this exact request stand in for approval.
-            let digest = relay_request_digest(&params);
-            if self.registry.take_relay_once_grant(
-                &caller,
-                method,
-                &digest,
-                std::time::Instant::now(),
-            ) {
-                tracing::info!(method, device = %caller, "relay: remote action admitted by Allow once");
-                verdict = harness_rpc::RelayAdmit::Allow;
-            } else {
-                request_digest = Some(digest);
-            }
-        }
-        if verdict == harness_rpc::RelayAdmit::Allow {
-            let reply = self.inner.handle(method, params).await?;
-            if method != methods::GET_REMOTE_CONTROL {
-                return Ok(reply);
-            }
-            // #379: a phone asks before it lets a prompt go. The inner handler
-            // never sees `relayDeviceId` (stripped above), so the caller's part
-            // of the answer is added here, from the same `approved` admission
-            // uses. A request naming no device, and local IPC, keep the inner
-            // reply as it is.
-            let status = harness_rpc::relay_remote_control_status(
-                self.registry.remote_control(),
-                &caller,
-                approved,
-            );
-            let Some(device_allowed) = status.device_allowed else {
-                return Ok(reply);
-            };
-            let mut value = reply.into_value()?;
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("deviceAllowed".into(), device_allowed.into());
-            }
-            return RpcReply::value(&value);
-        }
-        let caller_class = if !identified {
-            "unidentified"
-        } else if approved {
-            "approved"
-        } else {
-            "unapproved"
+        let Some(device_allowed) = status.device_allowed else {
+            return Ok(reply);
         };
-        let logged_device = if identified { caller.as_str() } else { "-" };
-        tracing::info!(
-            method,
-            reason = harness_rpc::relay_refusal_reason(verdict),
-            caller = caller_class,
-            device = %logged_device,
-            "relay: remote action refused"
-        );
-        let device_name = if identified {
-            self.name_of(&caller)
-        } else {
-            None
-        };
-        if verdict == harness_rpc::RelayAdmit::NeedsApproval {
-            // A name is the peer's own to set, so the owner also sees the id
-            // it asserted (its first 8 characters, as Settings shows ids).
-            let short_id: String = caller.chars().take(8).collect();
-            let label = match &device_name {
-                Some(name) => format!("{name} ({short_id})"),
-                None => caller.clone(),
-            };
-            self.registry
-                .park_remote_approval(harness_rpc::RemoteApproval {
-                    id: crate::new_id(),
-                    kind: "rpc".into(),
-                    device_id: caller.clone(),
-                    chat_id: params
-                        .get("chatId")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
-                    command_id: None,
-                    method: Some(method.to_string()),
-                    summary: format!("{method} from {label}"),
-                    allow_once,
-                    request_digest,
-                });
+        let mut value = reply.into_value()?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("deviceAllowed".into(), device_allowed.into());
         }
-        let host_name = self.name_of(&self.host_device_id);
-        let text = harness_rpc::relay_refusal_text(
-            verdict,
-            allow_once,
-            host_name.as_deref(),
-            device_name.as_deref(),
-        )
-        .unwrap_or_default();
-        Err(RpcError::Failed(text))
+        RpcReply::value(&value)
     }
 }
 
@@ -1161,8 +1292,8 @@ pub struct EngineRpc {
     /// Settings › MCP servers' unconfirmed Add previews, by id (memory only).
     mcp_adds: std::sync::Arc<crate::mcp_servers::PendingAdds>,
     /// Which surface this instance serves: this computer's app (the local
-    /// connection), the device relay, or an agent's scoped token. Only an
-    /// answer to an MCP server proposal reads it (BR-P1).
+    /// connection), the device relay, or an agent's scoped token. Verification
+    /// never changes the arrival or grants host-local privileges.
     arrival: crate::doc_host::Arrival,
 }
 
@@ -2725,12 +2856,60 @@ impl RpcService for AuthRpc {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        // Device-addressed routing: forward calls that target another device over its
-        // relay. The target compares the id to its own, so forwards cannot loop.
+        self.handle_request(method, params, None).await
+    }
+}
+
+impl EngineRpc {
+    async fn handle_request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        verified: Option<&VerifiedCaller>,
+    ) -> Result<RpcReply, RpcError> {
+        if self.arrival == Arrival::Relay
+            && harness_rpc::relay_first_action_method(method)
+            && verified.is_none()
+        {
+            return Err(ControlRefusal::Verification.into());
+        }
+        let pairing_admin = matches!(
+            method,
+            control::BEGIN | control::GET | control::CONFIRM | control::CANCEL | control::REVOKE
+        );
+        if pairing_admin
+            || matches!(
+                method,
+                methods::APPROVE_REMOTE_ACTION
+                    | methods::DENY_REMOTE_ACTION
+                    | methods::SET_REMOTE_CONTROL
+            )
+        {
+            if self.arrival != Arrival::LocalApp
+                || params
+                    .get("targetDeviceId")
+                    .is_some_and(|target| target.as_str() != Some(self.doc_host.device_id()))
+            {
+                return Err(RpcError::Failed(harness_rpc::RELAY_LOCAL_ONLY.into()));
+            }
+            if pairing_admin {
+                let mut controls = self.registry.direct_controls();
+                let reply = controls.admin(method, params, tokio::time::Instant::now());
+                self.registry.prune_direct_approvals(&controls);
+                return reply;
+            }
+        }
+        // Device-addressed routing is only from the local engine, never from a
+        // verified or unsigned relay arrival.
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
         {
+            if self.arrival == Arrival::Relay {
+                return Err(RpcError::Failed(format!(
+                    "remote relay cannot re-forward {method} to {target}"
+                )));
+            }
             let target = target.to_string();
             return self.forward(&target, method, params).await;
         }
@@ -2766,6 +2945,25 @@ impl RpcService for EngineRpc {
                     .sign_out()
                     .await;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            // Start an offer on THIS computer. The other computer still has to
+            // start an invitation and its user must compare and confirm the code.
+            "OfferControlPairingToPeer" => {
+                if self.arrival != crate::doc_host::Arrival::LocalApp {
+                    return Err(RpcError::Failed(harness_rpc::RELAY_LOCAL_ONLY.into()));
+                }
+                let target = params
+                    .get("targetDeviceId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.trim().is_empty() && *id != self.doc_host.device_id())
+                    .ok_or_else(|| {
+                        RpcError::BadParams("Choose another device to pair with.".into())
+                    })?;
+                let links = self.links.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Cannot pair: remote routing unavailable (offline).".into())
+                })?;
+                let code = links.offer_control_pairing(target).await?;
+                RpcReply::value(&serde_json::json!({ "code": code }))
             }
             methods::BROWSE_LINK_STATUS => {
                 let link = crate::browse_link::BrowseLink::shared(self.repos.data_dir());
@@ -2964,11 +3162,6 @@ impl RpcService for EngineRpc {
             }
             methods::GET_REMOTE_CONTROL => RpcReply::value(&remote_control_reply(&self.registry)),
             methods::SET_REMOTE_CONTROL => {
-                if let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
-                    && target != self.doc_host.device_id()
-                {
-                    return Err(RpcError::Failed(harness_rpc::RELAY_LOCAL_ONLY.into()));
-                }
                 let p: SetRemoteControlParams = parse_params(params)?;
                 self.registry.set_remote_control(p.enabled);
                 if p.enabled {
@@ -2994,15 +3187,14 @@ impl RpcService for EngineRpc {
                     always: bool,
                 }
                 let p: P = parse_params(params)?;
-                let pending = self.registry.pending_remote_approvals();
-                let item = pending.into_iter().find(|a| a.id == p.id);
-                if !self.registry.resolve_remote_approval(&p.id, true, p.always) {
-                    return Err(RpcError::Failed("unknown remote approval".into()));
-                }
-                if let Some(chat_id) = item.and_then(|a| a.chat_id) {
-                    if let Ok(handle) = self.doc_host.open_async(&chat_id).await {
-                        self.doc_host.drain_commands(&handle).await;
-                    }
+                let item = self
+                    .registry
+                    .resolve_remote_approval(&p.id, true, p.always)?;
+                if item.command_id.is_some()
+                    && let Some(chat_id) = item.chat_id
+                    && let Ok(handle) = self.doc_host.open_async(&chat_id).await
+                {
+                    self.doc_host.drain_commands(&handle).await;
                 }
                 RpcReply::value(&serde_json::json!({
                     "ok": true,
@@ -3015,9 +3207,7 @@ impl RpcService for EngineRpc {
                     id: String,
                 }
                 let p: P = parse_params(params)?;
-                if !self.registry.resolve_remote_approval(&p.id, false, false) {
-                    return Err(RpcError::Failed("unknown remote approval".into()));
-                }
+                self.registry.resolve_remote_approval(&p.id, false, false)?;
                 RpcReply::value(&serde_json::json!({
                     "ok": true,
                     "items": self.registry.pending_remote_approvals(),
@@ -3300,14 +3490,23 @@ impl RpcService for EngineRpc {
                     }
                     _ => false,
                 };
-                if person_writes {
+                if person_writes && self.arrival == Arrival::LocalApp {
                     self.sessions.mcp_proposals().person_wrote(&p.chat_id);
                 }
                 let host = self.doc_host.clone();
                 let arrival = self.arrival;
+                let verified = verified.cloned();
                 let command_id = rpc_blocking(move || {
-                    host.queue_command_arriving(&p.chat_id, p.command, p.transfers, Some(arrival))
-                        .map_err(rpc_failed)
+                    match &verified {
+                        Some(caller) => host.queue_command_verified(&p.chat_id, p.command, caller),
+                        None => host.queue_command_arriving(
+                            &p.chat_id,
+                            p.command,
+                            p.transfers,
+                            Some(arrival),
+                        ),
+                    }
+                    .map_err(rpc_failed)
                 })
                 .await?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
@@ -3334,6 +3533,11 @@ impl RpcService for EngineRpc {
             }
             methods::RELAY_COMMAND => {
                 let p: RelayCommandParams = parse_params(params)?;
+                if self.arrival == Arrival::Relay
+                    && verified.is_none_or(|caller| caller.device_id() != p.entry.issued_by)
+                {
+                    return Err(ControlRefusal::Verification.into());
+                }
                 let outcome = self
                     .doc_host
                     .ingest_relayed_command(&p.chat_id, p.entry)
@@ -5846,10 +6050,24 @@ fn remote_relay_allowed(method: &str) -> bool {
         || matches!(method, methods::ENGINE_INFO | methods::ENGINE_READY)
 }
 
-/// Host-relay RPC wrapper exposed to remote peers over DeviceRoom. Only
-/// forwardable device-control methods (plus `RelayCommand` and host probes)
-/// may be invoked remotely, and multi-hop re-forwarding to another device is
-/// refused.
+fn not_forwardable(method: &str) -> RpcError {
+    RpcError::Failed(format!(
+        "method {method} is not forwardable over DeviceRelay"
+    ))
+}
+
+fn check_relay_target(method: &str, target: &str, host: &str) -> Result<(), RpcError> {
+    if target != host {
+        return Err(RpcError::Failed(format!(
+            "remote relay cannot re-forward {method} to {target}"
+        )));
+    }
+    Ok(())
+}
+
+/// Host-relay RPC wrapper exposed to remote peers over DeviceRoom. The v1
+/// transports go to `RelayRpc`, which checks the same allowlist and target
+/// again for the inner action. Multi-hop forwarding is refused.
 pub struct RemoteRelayRpc {
     inner: std::sync::Arc<dyn RpcService>,
     local_device_id: String,
@@ -5867,18 +6085,13 @@ impl RemoteRelayRpc {
 #[async_trait]
 impl RpcService for RemoteRelayRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if !remote_relay_allowed(method) {
-            return Err(RpcError::Failed(format!(
-                "method {method} is not forwardable over DeviceRelay"
-            )));
+        if !remote_relay_allowed(method) && !matches!(method, CHALLENGE | OFFER | CALL) {
+            return Err(not_forwardable(method));
         }
         if let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && !target.is_empty()
-            && target != self.local_device_id
         {
-            return Err(RpcError::Failed(format!(
-                "remote relay cannot re-forward {method} to {target}"
-            )));
+            check_relay_target(method, target, &self.local_device_id)?;
         }
         self.inner.handle(method, params).await
     }

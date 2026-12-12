@@ -11,6 +11,11 @@
 
 #![allow(clippy::result_large_err)]
 
+#[path = "support/direct_controls.rs"]
+mod direct_controls;
+
+use direct_controls::{ACCOUNT, HOST, ORG, Peer, assemble_host, resolve, unary, with_stub};
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,50 +50,55 @@ impl RpcService for Inner {
     }
 }
 
+fn stub_host(path: &std::path::Path) -> (EngineCore, Arc<dyn RpcService>) {
+    let core = assemble_host(path, ACCOUNT, ORG, HOST);
+    let relay = with_stub(&core, Arc::new(Inner));
+    (core, relay)
+}
+
 #[tokio::test]
 async fn relay_rpc_refuses_queue_command_until_remote_control_is_on() {
-    let registry = Arc::new(HarnessRegistry::new());
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    let registry = &core.registry;
+    let admin = core.rpc_service();
+    let phone = Peer::new("phone-1", 1);
     assert!(
         !registry.remote_control(),
         "a fresh computer must not be a remotely driven host"
     );
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
-
-    let err = client
-        .call(methods::QUEUE_COMMAND, json!({}))
+    let err = unary(relay.as_ref(), methods::QUEUE_COMMAND, json!({}))
         .await
         .expect_err("QueueCommand over the relay must fail while remote control is off");
     assert!(err.to_string().contains("Remote control is off"), "{err}");
 
-    let probe = client
-        .call(methods::GET_REMOTE_CONTROL, json!({}))
+    let probe = unary(relay.as_ref(), methods::GET_REMOTE_CONTROL, json!({}))
         .await
         .expect("GetRemoteControl is a probe");
     assert_eq!(probe["method"], methods::GET_REMOTE_CONTROL);
 
     registry.set_remote_control(true);
-    let parked = client
-        .call(
-            methods::QUEUE_COMMAND,
-            json!({ "relayDeviceId": "phone-1" }),
-        )
+    phone.pair(admin.as_ref(), relay.as_ref()).await;
+    let parked = phone
+        .call(relay.as_ref(), methods::QUEUE_COMMAND, json!({}))
         .await
-        .expect_err("first remote QueueCommand needs local approval");
+        .expect_err("first verified QueueCommand needs local approval");
     assert!(parked.to_string().contains("needs approval"), "{parked}");
-    assert_eq!(registry.pending_remote_approvals().len(), 1);
-
-    registry.approve_remote_device("phone-1");
-    let queued = client
-        .call(
-            methods::QUEUE_COMMAND,
-            json!({ "relayDeviceId": "phone-1" }),
-        )
+    let pending = registry.pending_remote_approvals();
+    assert_eq!(pending.len(), 1);
+    resolve(admin.as_ref(), &pending[0].id, true, true)
         .await
-        .expect("QueueCommand is served once this caller is approved");
+        .unwrap();
+    let queued = phone
+        .call(relay.as_ref(), methods::QUEUE_COMMAND, json!({}))
+        .await
+        .expect("QueueCommand is served once this binding is approved");
     assert_eq!(queued["method"], methods::QUEUE_COMMAND);
+    core.shutdown().await;
 }
 
-/// Synthetic `ApplyCheckoutGitAction` params as a peer device sends them.
+/// Synthetic `ApplyCheckoutGitAction` input. The legacy caller label is
+/// still tolerated as input, never as consent or proof.
 fn git_commit_params(device: &str, message: &str) -> serde_json::Value {
     json!({
         "relayDeviceId": device,
@@ -96,60 +106,60 @@ fn git_commit_params(device: &str, message: &str) -> serde_json::Value {
         "checkoutId": "checkout-synthetic",
         "expectedChecksum": "checksum-synthetic",
         "action": { "kind": "commit", "message": message },
-        "targetDeviceId": "host-synthetic",
+        "targetDeviceId": HOST,
     })
 }
 
 /// The owner's report: "Allow once" on a parked relayed action granted
-/// nothing, so the retry was refused with the same text. Fails on `main`
-/// (`6f978f72`): the retry is refused again.
+/// nothing, so the retry was refused with the same text.
 #[tokio::test]
 async fn allow_once_admits_the_same_devices_retry_exactly_once() {
-    let registry = Arc::new(HarnessRegistry::new());
-    registry.set_remote_control(true);
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
-    let params = git_commit_params("phone-1", "synthetic commit");
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    core.registry.set_remote_control(true);
+    let phone = Peer::new("phone-1", 1);
+    phone
+        .pair(core.rpc_service().as_ref(), relay.as_ref())
+        .await;
+    let params = git_commit_params(&phone.id, "synthetic commit");
+    let git = methods::APPLY_CHECKOUT_GIT_ACTION;
+    park_and_allow_once(&core, relay.as_ref(), &phone, git, params.clone()).await;
+    assert!(core.registry.pending_remote_approvals().is_empty());
 
-    client
-        .call(methods::APPLY_CHECKOUT_GIT_ACTION, params.clone())
+    let admitted = phone
+        .call(relay.as_ref(), git, params.clone())
         .await
-        .expect_err("an unapproved device's first git action parks");
-    let pending = registry.pending_remote_approvals();
-    assert_eq!(pending.len(), 1, "{pending:?}");
-    assert!(registry.resolve_remote_approval(&pending[0].id, true, false));
-    assert!(registry.pending_remote_approvals().is_empty());
-
-    let admitted = client
-        .call(methods::APPLY_CHECKOUT_GIT_ACTION, params.clone())
-        .await
-        .expect("Allow once admits the same device's retry of the same action");
-    assert_eq!(admitted["method"], methods::APPLY_CHECKOUT_GIT_ACTION);
-
-    client
-        .call(methods::APPLY_CHECKOUT_GIT_ACTION, params)
+        .expect("Allow once admits the same binding's fresh retry of the same action");
+    assert_eq!(admitted["method"], git);
+    phone
+        .call(relay.as_ref(), git, params)
         .await
         .expect_err("Allow once is spent by the first retry");
     assert!(
-        !registry.remote_device_approved("phone-1"),
-        "Allow once must not persist the device"
+        !core.registry.remote_device_approved(&phone.id),
+        "Allow once must not approve chat2"
     );
+    core.shutdown().await;
 }
 
-/// Park `params` from its device and resolve the item with Allow once.
 async fn park_and_allow_once(
-    client: &harness_rpc::RpcClient,
-    registry: &HarnessRegistry,
+    core: &EngineCore,
+    relay: &dyn RpcService,
+    peer: &Peer,
     method: &str,
     params: serde_json::Value,
 ) {
-    client
-        .call(method, params)
+    let err = peer
+        .call(relay, method, params)
         .await
-        .expect_err("an unapproved device's first action parks");
-    let pending = registry.pending_remote_approvals();
+        .expect_err("an unapproved device's first verified action parks");
+    assert!(err.to_string().contains("needs approval"), "{err}");
+    let pending = core.registry.pending_remote_approvals();
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert!(pending[0].allow_once, "{pending:?}");
-    assert!(registry.resolve_remote_approval(&pending[0].id, true, false));
+    resolve(core.rpc_service().as_ref(), &pending[0].id, true, false)
+        .await
+        .unwrap();
 }
 
 fn without_caller(mut params: serde_json::Value) -> serde_json::Value {
@@ -157,42 +167,43 @@ fn without_caller(mut params: serde_json::Value) -> serde_json::Value {
     params
 }
 
-/// Fails on `main` (`6f978f72`): there is no grant to spend at the end.
 #[tokio::test]
 async fn allow_once_admits_no_other_device_method_request_or_local_only_action() {
-    let registry = Arc::new(HarnessRegistry::new());
-    registry.set_remote_control(true);
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    core.registry.set_remote_control(true);
+    let phone = Peer::new("phone-1", 1);
+    let other = Peer::new("phone-2", 2);
+    let admin = core.rpc_service();
+    phone.pair(admin.as_ref(), relay.as_ref()).await;
+    other.pair(admin.as_ref(), relay.as_ref()).await;
     let git = methods::APPLY_CHECKOUT_GIT_ACTION;
-    let params = git_commit_params("phone-1", "synthetic commit");
-    park_and_allow_once(&client, &registry, git, params.clone()).await;
+    let params = git_commit_params(&phone.id, "synthetic commit");
+    park_and_allow_once(&core, relay.as_ref(), &phone, git, params.clone()).await;
 
-    let other_device = client
-        .call(git, git_commit_params("phone-2", "synthetic commit"))
+    let other_device = other
+        .call(relay.as_ref(), git, params.clone())
         .await
-        .expect_err("another device's identical request");
+        .expect_err("another verified device's identical request, claiming the approved label");
     assert!(
         other_device.to_string().contains("needs approval"),
         "{other_device}"
     );
-    let other_method = client
-        .call(
-            methods::DISCARD_WORKING_TREE,
-            json!({
-                "relayDeviceId": "phone-1",
-                "chatId": "chat-synthetic",
-                "checkoutId": "checkout-synthetic",
-                "expectedChecksum": "checksum-synthetic",
-            }),
-        )
-        .await
-        .expect_err("another gated method from the same device");
+    let other_method = phone.call(
+        relay.as_ref(),
+        methods::DISCARD_WORKING_TREE,
+        json!({"chatId": "chat-synthetic", "checkoutId": "checkout-synthetic", "expectedChecksum": "checksum-synthetic"}),
+    ).await.expect_err("another gated method from the same device");
     assert!(
         other_method.to_string().contains("needs approval"),
         "{other_method}"
     );
-    let other_request = client
-        .call(git, git_commit_params("phone-1", "a different message"))
+    let other_request = phone
+        .call(
+            relay.as_ref(),
+            git,
+            git_commit_params(&phone.id, "a different message"),
+        )
         .await
         .expect_err("the same method with different params");
     assert!(
@@ -205,115 +216,123 @@ async fn allow_once_admits_no_other_device_method_request_or_local_only_action()
         methods::APPROVE_REMOTE_ACTION,
         methods::APPLY_UPDATE,
     ] {
-        let err = client
-            .call(method, git_commit_params("phone-1", "synthetic commit"))
+        let err = phone
+            .call(relay.as_ref(), method, params.clone())
             .await
             .expect_err(method);
+        let text = err.to_string();
         assert!(
-            err.to_string().contains("only be done on the computer"),
+            text.contains("only be done on the computer") || text.contains("not forwardable"),
             "{method}: {err}"
         );
     }
-    assert!(!registry.remote_device_approved("phone-1"));
+    assert!(!core.registry.remote_device_approved(&phone.id));
 
     // None of those spent it: the approved request still goes through, once.
-    client
-        .call(git, params.clone())
+    phone
+        .call(relay.as_ref(), git, params.clone())
         .await
         .expect("the approved request is still admitted");
-    client.call(git, params).await.expect_err("and only once");
+    phone
+        .call(relay.as_ref(), git, params)
+        .await
+        .expect_err("and only once");
+    core.shutdown().await;
 }
 
-/// The off/on half also holds on `main` (where no grant ever existed); the
-/// expiry half pins the lifetime against an injected clock through
-/// `take_relay_once_grant`, which `main` does not have.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn allow_once_is_withdrawn_when_remote_control_goes_off_and_expires() {
-    let registry = Arc::new(HarnessRegistry::new());
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    let registry = &core.registry;
     registry.set_remote_control(true);
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
+    let phone = Peer::new("phone-1", 1);
+    let admin = core.rpc_service();
+    phone.pair(admin.as_ref(), relay.as_ref()).await;
     let git = methods::APPLY_CHECKOUT_GIT_ACTION;
-    let params = git_commit_params("phone-1", "synthetic commit");
+    let params = git_commit_params(&phone.id, "synthetic commit");
 
-    park_and_allow_once(&client, &registry, git, params.clone()).await;
+    park_and_allow_once(&core, relay.as_ref(), &phone, git, params.clone()).await;
+    let proof = phone.action(relay.as_ref(), git, &params).await;
     registry.set_remote_control(false);
-    let off = client
-        .call(git, params.clone())
+    let off = direct_controls::submit(relay.as_ref(), &proof)
         .await
-        .expect_err("nothing is admitted while remote control is off");
+        .err()
+        .expect("off denies even a signed retry");
     assert!(off.to_string().contains("Remote control is off"), "{off}");
     registry.set_remote_control(true);
-    let again = client
-        .call(git, params.clone())
-        .await
-        .expect_err("turning remote control back on does not revive the grant");
-    assert!(again.to_string().contains("needs approval"), "{again}");
+    park_and_allow_once(&core, relay.as_ref(), &phone, git, params.clone()).await;
 
-    // Lifetime: the grant is gone once RELAY_ALLOW_ONCE_TTL has passed.
-    let pending = registry.pending_remote_approvals();
-    assert_eq!(pending.len(), 1, "{pending:?}");
-    assert!(registry.resolve_remote_approval(&pending[0].id, true, false));
-    let digest = harness_engine::relay_request_digest(&without_caller(params.clone()));
-    let later = std::time::Instant::now() + harness_rpc::RELAY_ALLOW_ONCE_TTL;
-    assert!(
-        !registry.take_relay_once_grant("phone-1", git, &digest, later),
-        "an expired grant admits nothing"
-    );
-    let expired = client
-        .call(git, params.clone())
+    // The fresh retry still fails once the older grant reaches its lifetime.
+    tokio::time::advance(harness_rpc::RELAY_ALLOW_ONCE_TTL).await;
+    park_and_allow_once(&core, relay.as_ref(), &phone, git, params.clone()).await;
+    tokio::time::advance(harness_rpc::RELAY_ALLOW_ONCE_TTL / 2).await;
+    phone
+        .call(relay.as_ref(), git, params)
         .await
-        .expect_err("the expired grant was dropped");
-    assert!(expired.to_string().contains("needs approval"), "{expired}");
-
-    // Before it expires, the injected clock sees the same grant as usable.
-    let pending = registry.pending_remote_approvals();
-    assert!(registry.resolve_remote_approval(&pending[0].id, true, false));
-    let soon = std::time::Instant::now() + harness_rpc::RELAY_ALLOW_ONCE_TTL / 2;
-    assert!(registry.take_relay_once_grant("phone-1", git, &digest, soon));
+        .expect("a grant within its lifetime remains usable");
+    core.shutdown().await;
 }
 
-/// Regression guard: passes on `main` too. Always allow persists the device
-/// and Deny grants nothing.
 #[tokio::test]
 async fn always_allow_still_persists_and_deny_still_denies() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let registry = Arc::new(HarnessRegistry::new());
-    registry.load_prefs(dir.path());
-    registry.set_remote_control(true);
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    core.registry.set_remote_control(true);
     let git = methods::APPLY_CHECKOUT_GIT_ACTION;
+    let denied = Peer::new("phone-2", 2);
+    let phone = Peer::new("phone-1", 1);
+    let admin = core.rpc_service();
+    denied.pair(admin.as_ref(), relay.as_ref()).await;
+    phone.pair(admin.as_ref(), relay.as_ref()).await;
 
-    let denied = git_commit_params("phone-2", "synthetic commit");
-    client.call(git, denied.clone()).await.expect_err("parks");
-    let pending = registry.pending_remote_approvals();
-    assert!(!registry.resolve_remote_approval(&pending[0].id, false, false));
-    client
-        .call(git, denied)
+    let rejected = git_commit_params(&denied.id, "synthetic commit");
+    denied
+        .call(relay.as_ref(), git, rejected.clone())
+        .await
+        .expect_err("parks");
+    let pending = core.registry.pending_remote_approvals();
+    resolve(admin.as_ref(), &pending[0].id, false, false)
+        .await
+        .unwrap();
+    denied
+        .call(relay.as_ref(), git, rejected.clone())
         .await
         .expect_err("Deny admits nothing");
 
-    let params = git_commit_params("phone-1", "synthetic commit");
-    client.call(git, params.clone()).await.expect_err("parks");
-    let pending = registry.pending_remote_approvals();
+    let params = git_commit_params(&phone.id, "synthetic commit");
+    phone
+        .call(relay.as_ref(), git, params.clone())
+        .await
+        .expect_err("parks");
+    let pending = core.registry.pending_remote_approvals();
     let item = pending
         .iter()
-        .find(|p| p.device_id == "phone-1")
+        .find(|p| p.device_id == phone.id)
         .expect("phone-1 parked");
-    assert!(registry.resolve_remote_approval(&item.id, true, true));
+    resolve(admin.as_ref(), &item.id, true, true).await.unwrap();
     for message in ["synthetic commit", "another synthetic commit"] {
-        client
-            .call(git, git_commit_params("phone-1", message))
+        phone
+            .call(relay.as_ref(), git, git_commit_params(&phone.id, message))
             .await
-            .expect("Always allow admits the device's requests");
+            .expect("Always allow admits the binding's signed requests");
     }
-    let reloaded = HarnessRegistry::new();
-    reloaded.load_prefs(dir.path());
-    assert!(reloaded.remote_device_approved("phone-1"));
-    assert!(!reloaded.remote_device_approved("phone-2"));
+    core.shutdown().await;
+    drop(core);
+    let (reloaded, relay) = stub_host(dir.path());
+    phone
+        .call(relay.as_ref(), git, params)
+        .await
+        .expect("verified consent persisted");
+    denied
+        .call(relay.as_ref(), git, rejected)
+        .await
+        .expect_err("Deny did not persist consent");
+    assert!(!reloaded.registry.remote_device_approved(&phone.id));
+    assert!(!reloaded.registry.remote_device_approved(&denied.id));
+    reloaded.shutdown().await;
 }
 
-/// Fails on `main` (`6f978f72`): the request was parked under "unknown",
-/// a row no button could ever approve.
 #[tokio::test]
 async fn a_request_naming_no_device_is_refused_and_parks_nothing() {
     let registry = Arc::new(HarnessRegistry::new());
@@ -327,90 +346,86 @@ async fn a_request_naming_no_device_is_refused_and_parks_nothing() {
             .call(methods::APPLY_CHECKOUT_GIT_ACTION, params)
             .await
             .expect_err("an unidentified caller is refused");
-        assert!(
-            err.to_string()
-                .contains("couldn't tell which device sent it"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("pairing required"), "{err}");
     }
     assert!(registry.pending_remote_approvals().is_empty());
 }
 
-/// Fails on `main` (`6f978f72`): one text served every case and named
-/// neither computer.
 #[tokio::test]
 async fn each_refusal_names_its_case_the_host_and_the_device() {
-    let registry = Arc::new(HarnessRegistry::new());
-    let names: harness_engine::DeviceNames = Arc::new(|id: &str| match id {
-        "host-synthetic" => Some("Studio Mac".to_string()),
-        "phone-1" => Some("Pocket".to_string()),
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble_host(dir.path(), ACCOUNT, ORG, HOST);
+    let registry = &core.registry;
+    let names: harness_engine::DeviceNames = Arc::new(|id| match id {
+        HOST => Some("Studio Mac".into()),
+        "phone-1" => Some("Pocket".into()),
         _ => None,
     });
-    let client = harness_rpc::memory_client(RelayRpc::wrap_named(
-        Arc::new(Inner),
-        registry.clone(),
-        "host-synthetic",
-        names,
-    ));
+    let relay = RelayRpc::wrap_named(Arc::new(Inner), registry.clone(), HOST, names);
     let git = methods::APPLY_CHECKOUT_GIT_ACTION;
     let err = |e: RpcError| match e {
         RpcError::Failed(text) => text,
         other => panic!("unexpected {other:?}"),
     };
-
-    let off = err(client
-        .call(git, git_commit_params("phone-1", "m"))
-        .await
-        .unwrap_err());
+    let off = err(
+        unary(relay.as_ref(), git, git_commit_params("phone-1", "m"))
+            .await
+            .unwrap_err(),
+    );
     assert_eq!(
         off,
-        "Remote control is off on Studio Mac. On Studio Mac, turn on Settings → Devices → \
-         Allow remote control, then try again."
+        "Remote control is off on Studio Mac. On Studio Mac, turn on Settings → Devices → Allow remote control, then try again."
     );
     registry.set_remote_control(true);
-    let needs = err(client
-        .call(git, git_commit_params("phone-1", "m"))
+    let phone = Peer::new("phone-1", 1);
+    let other = Peer::new("phone-9", 9);
+    let admin = core.rpc_service();
+    phone.pair(admin.as_ref(), relay.as_ref()).await;
+    other.pair(admin.as_ref(), relay.as_ref()).await;
+    let needs = err(phone
+        .call(relay.as_ref(), git, git_commit_params(&phone.id, "m"))
         .await
         .unwrap_err());
     assert_eq!(
         needs,
-        "This action from Pocket needs approval on Studio Mac. On Studio Mac, open \
-         Settings → Devices and choose Allow once or Always allow, then try again."
+        "This action from Pocket needs approval on Studio Mac. On Studio Mac, open Settings → Devices and choose Allow once or Always allow, then try again."
     );
-    let terminal = err(client
+    let terminal = err(phone
         .call(
+            relay.as_ref(),
             methods::WRITE_TERMINAL,
-            json!({ "relayDeviceId": "phone-1", "terminalId": "t1", "data": "ls\n" }),
+            json!({ "terminalId": "t1", "data": "synthetic" }),
         )
         .await
         .unwrap_err());
     assert_eq!(
         terminal,
-        "This action from Pocket needs approval on Studio Mac. On Studio Mac, open \
-         Settings → Devices and choose Always allow, then try again."
+        "This action from Pocket needs approval on Studio Mac. On Studio Mac, open Settings → Devices and choose Always allow, then try again."
     );
-    let unnamed = err(client
-        .call(git, git_commit_params("phone-9", "m"))
+    let unnamed = err(other
+        .call(relay.as_ref(), git, git_commit_params(&other.id, "m"))
         .await
         .unwrap_err());
     assert!(
         unnamed.starts_with("This action from this device needs approval on Studio Mac."),
         "{unnamed}"
     );
-    let unidentified = err(client
-        .call(git, without_caller(git_commit_params("x", "m")))
-        .await
-        .unwrap_err());
+    let unidentified = err(unary(
+        relay.as_ref(),
+        git,
+        without_caller(git_commit_params("x", "m")),
+    )
+    .await
+    .unwrap_err());
     assert_eq!(
         unidentified,
-        "This action wasn't run: Studio Mac couldn't tell which device sent it, so it \
-         can't be approved. Update CodeGraff on this device, then try again."
+        "Direct control pairing required. On Studio Mac, open Settings → Devices → Pair a device, then try again."
     );
 
     let pending = registry.pending_remote_approvals();
     let git_row = pending
         .iter()
-        .find(|p| p.device_id == "phone-1" && p.method.as_deref() == Some(git))
+        .find(|p| p.device_id == phone.id && p.method.as_deref() == Some(git))
         .expect("git row");
     assert_eq!(
         git_row.summary,
@@ -425,6 +440,7 @@ async fn each_refusal_names_its_case_the_host_and_the_device() {
         !terminal_row.allow_once,
         "Allow once can't cover a terminal"
     );
+    core.shutdown().await;
 }
 
 #[tokio::test]
@@ -830,20 +846,52 @@ async fn sandbox_runtime_admits_remote_commands_and_relay_actions_while_blocking
             .is_empty()
     );
 
-    let stub_relay = harness_rpc::memory_client(RelayRpc::wrap(
-        Arc::new(Inner),
-        runtime.core().registry.clone(),
-    ));
-    for method in [
+    let core = runtime.core();
+    let stub_relay = with_stub(core, Arc::new(Inner));
+    let peer = Peer {
+        account: core.auth().user_id().unwrap(),
+        ..Peer::new("mac-client", 3)
+    };
+    let direct = [
         methods::QUEUE_COMMAND,
         methods::RELAY_COMMAND,
         methods::OPEN_TERMINAL,
         methods::UPLOAD_COMMIT,
-    ] {
-        let reply = stub_relay
-            .call(method, json!({ "relayDeviceId": "mac-client" }))
+    ];
+    for method in direct {
+        let error = unary(
+            stub_relay.as_ref(),
+            method,
+            json!({ "relayDeviceId": peer.id }),
+        )
+        .await
+        .expect_err("sandbox policy must not trust label-only direct actions");
+        assert!(
+            error.to_string().contains("pairing required"),
+            "{method}: {error}"
+        );
+    }
+    assert!(core.registry.pending_remote_approvals().is_empty());
+    let admin = core.rpc_service();
+    peer.pair(admin.as_ref(), stub_relay.as_ref()).await;
+    let error = peer
+        .call(stub_relay.as_ref(), methods::QUEUE_COMMAND, json!({}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("needs approval"), "{error}");
+    let item = core.registry.pending_remote_approvals().pop().unwrap();
+    resolve(admin.as_ref(), &item.id, true, true).await.unwrap();
+    for method in direct {
+        let reply = peer
+            .call(
+                stub_relay.as_ref(),
+                method,
+                json!({ "entry": { "issuedBy": peer.id } }),
+            )
             .await
-            .unwrap_or_else(|err| panic!("sandbox relay must admit {method}: {err}"));
+            .unwrap_or_else(|err| {
+                panic!("sandbox relay must admit verified, approved {method}: {err}")
+            });
         assert_eq!(reply["method"], method);
     }
 
@@ -858,10 +906,11 @@ async fn sandbox_runtime_admits_remote_commands_and_relay_actions_while_blocking
         methods::DENY_REMOTE_ACTION,
         methods::SWEEP_WORKTREE_CACHES,
     ] {
-        let err = stub_relay
-            .call(method, json!({ "relayDeviceId": "mac-client" }))
+        let err = RelayRpc::wrap(Arc::new(Inner), core.registry.clone())
+            .handle(method, json!({ "relayDeviceId": "mac-client" }))
             .await
-            .expect_err(method);
+            .err()
+            .expect(method);
         assert!(
             err.to_string().contains("only be done on the computer"),
             "{method}: {err}"
@@ -986,32 +1035,31 @@ async fn relay_upload_commit_with_device_id_is_admitted_for_approved_caller() {
     let (relay_url, relay_task) = start_fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
 
-    let dir_b = dirs.path().join("b");
-    std::fs::create_dir_all(&dir_b).expect("dir b");
-    std::fs::write(dir_b.join("device-id"), "device-b").expect("device b id");
-    let core_b = EngineCore::assemble(
-        &dir_b,
-        Arc::new(HarnessRegistry::new()),
-        HarnessId::Mock,
-        None,
-    )
-    .expect("core b");
+    let core_b = assemble_host(&dirs.path().join("b"), ACCOUNT, ORG, "device-b");
     core_b.registry.set_remote_control(true);
-    core_b.registry.approve_remote_device("device-a");
+    let peer = Peer::new("device-a", 3);
+    let relay = core_b.relay_rpc_service();
+    let admin = core_b.rpc_service();
+    peer.pair(admin.as_ref(), relay.as_ref()).await;
+    let err = peer
+        .call(
+            relay.as_ref(),
+            methods::UPLOAD_COMMIT,
+            json!({ "uploadId": "not-yet-staged", "fileName": "test.png" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("needs approval"), "{err}");
+    let pending = core_b.registry.pending_remote_approvals().pop().unwrap();
+    resolve(admin.as_ref(), &pending.id, true, true)
+        .await
+        .unwrap();
     let _host = core_b.start_host_relay(&relay_url);
 
-    let dir_a = dirs.path().join("a");
-    std::fs::create_dir_all(&dir_a).expect("dir a");
-    std::fs::write(dir_a.join("device-id"), "device-a").expect("device a id");
-    let core_a = EngineCore::assemble(
-        &dir_a,
-        Arc::new(HarnessRegistry::new()),
-        HarnessId::Mock,
-        None,
-    )
-    .expect("core a");
+    let core_a = assemble_host(&dirs.path().join("a"), ACCOUNT, ORG, &peer.id);
     let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken(ACCOUNT.into())));
+    link_config.direct_control = Some(Arc::new(peer));
     link_config.probe_timeout = Duration::from_secs(5);
     core_a.set_links(LinkCache::new(link_config));
 
@@ -1338,9 +1386,9 @@ async fn asking_about_any_device_id_reveals_one_bit_and_changes_nothing() {
     core.shutdown().await;
 }
 
-// #418, #421, #422: the iPhone's gated calls to a computer. The engine reads
-// the caller only from params; the phone named nobody, so each call below was
-// refused as unidentified. See docs/test-plans/ios-relay-caller-id.md.
+// #418, #421, #422: keep the iPhone's actual action parameter shapes in
+// the coverage. Legacy stamps may accompany them but only a proof can
+// identify the caller. See docs/test-plans/verified-direct-controls.md.
 
 /// Records the params each call reaches the method's handler with.
 #[derive(Default)]
@@ -1367,6 +1415,10 @@ fn phone_gated_calls() -> Vec<(&'static str, serde_json::Value)> {
         (
             methods::OPEN_TERMINAL,
             json!({ "chatId": "chat-synthetic", "cols": 80, "rows": 24, "cwd": "/synthetic/repo" }),
+        ),
+        (
+            methods::SUBSCRIBE_TERMINAL,
+            json!({ "terminalId": "term-synthetic", "afterSeq": 0 }),
         ),
         (
             methods::WRITE_TERMINAL,
@@ -1406,10 +1458,8 @@ fn with_caller(mut params: serde_json::Value, caller: serde_json::Value) -> serd
     params
 }
 
-/// RC-ID-10, guard (passes on the base): the host keeps refusing a gated
-/// call that names no usable device, so nothing here may be relaxed. Each
-/// method, with no caller, an empty one and the placeholder, is refused as
-/// unidentified, parks nothing and never reaches its handler.
+/// RC-ID-10: missing, empty and placeholder labels still park nothing
+/// and reach no handler. The remedy is now to pair the device.
 #[tokio::test]
 async fn phone_gated_calls_naming_no_usable_device_are_refused_and_park_nothing() {
     let registry = Arc::new(HarnessRegistry::new());
@@ -1427,8 +1477,7 @@ async fn phone_gated_calls_naming_no_usable_device_are_refused_and_park_nothing(
                 .await
                 .expect_err("a gated call naming no device is refused");
             assert!(
-                err.to_string()
-                    .contains("couldn't tell which device sent it"),
+                err.to_string().contains("pairing required"),
                 "{method} {params}: {err}"
             );
         }
@@ -1437,19 +1486,23 @@ async fn phone_gated_calls_naming_no_usable_device_are_refused_and_park_nothing(
     assert!(inner.seen.lock().unwrap().is_empty());
 }
 
-/// RC-ID-11, guard (passes on the base): the same calls naming the phone
-/// reach the normal verdict. Unapproved, each parks one approval row under
-/// the phone; Always allow then runs each, and the handler gets the phone's
-/// params without `relayDeviceId`.
+/// RC-ID-11: a verified phone still reaches ordinary consent, with no
+/// side effect before approval. The original method inputs reach the
+/// handler unchanged (the legacy display stamp is stripped).
 #[tokio::test]
-async fn phone_gated_calls_naming_the_phone_reach_approval_and_then_run() {
-    let registry = Arc::new(HarnessRegistry::new());
+async fn verified_phone_gated_calls_reach_approval_and_then_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble_host(dir.path(), ACCOUNT, ORG, HOST);
+    let registry = &core.registry;
     registry.set_remote_control(true);
     let inner = Arc::new(RecordingInner::default());
-    let client = harness_rpc::memory_client(RelayRpc::wrap(inner.clone(), registry.clone()));
+    let relay = with_stub(&core, inner.clone());
+    let admin = core.rpc_service();
+    let phone = Peer::new("phone-synthetic", 7);
+    phone.pair(admin.as_ref(), relay.as_ref()).await;
     for (method, params) in phone_gated_calls() {
-        let err = client
-            .call(method, with_caller(params, json!("phone-synthetic")))
+        let err = phone
+            .call(relay.as_ref(), method, with_caller(params, json!(phone.id)))
             .await
             .expect_err("an unapproved phone's first action parks");
         assert!(
@@ -1472,12 +1525,15 @@ async fn phone_gated_calls_naming_the_phone_reach_approval_and_then_run() {
     );
     assert!(inner.seen.lock().unwrap().is_empty(), "nothing ran yet");
 
-    registry.approve_remote_device("phone-synthetic");
+    resolve(admin.as_ref(), &pending[0].id, true, true)
+        .await
+        .unwrap();
     for (method, params) in phone_gated_calls() {
-        let reply = client
+        let reply = phone
             .call(
+                relay.as_ref(),
                 method,
-                with_caller(params.clone(), json!("phone-synthetic")),
+                with_caller(params.clone(), json!(phone.id)),
             )
             .await
             .unwrap_or_else(|e| panic!("{method} runs for an approved phone: {e}"));
@@ -1485,54 +1541,71 @@ async fn phone_gated_calls_naming_the_phone_reach_approval_and_then_run() {
         let seen = inner.seen.lock().unwrap().last().cloned().expect("ran");
         assert_eq!(seen, (method.to_string(), params), "{method}");
     }
+    core.shutdown().await;
 }
 
-/// RC-ID-12, guard (passes on the base): the stamped caller outranks a
-/// `deviceId` the payload carries (the phone's `Mutate createChat` names the
-/// host there), so the row names the phone, never the host.
+/// RC-ID-12: neither payload `deviceId` nor `relayDeviceId` establishes
+/// identity; the verified binding is shown on the approval row.
 #[tokio::test]
-async fn a_relay_device_id_outranks_a_payload_device_id() {
-    let registry = Arc::new(HarnessRegistry::new());
-    registry.set_remote_control(true);
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
-    client
+async fn the_proof_outranks_either_caller_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    core.registry.set_remote_control(true);
+    let phone = Peer::new("phone-synthetic", 7);
+    phone
+        .pair(core.rpc_service().as_ref(), relay.as_ref())
+        .await;
+    let err = phone
         .call(
+            relay.as_ref(),
             methods::SWITCH_REF,
             json!({
                 "repoPath": "/synthetic/repo",
                 "refName": "main",
-                "deviceId": "mac-synthetic",
-                "relayDeviceId": "phone-synthetic",
+                "deviceId": HOST,
+                "relayDeviceId": "another-phone",
             }),
         )
         .await
         .expect_err("parks");
-    let pending = registry.pending_remote_approvals();
+    assert!(err.to_string().contains("needs approval"), "{err}");
+    let pending = core.registry.pending_remote_approvals();
     assert_eq!(pending.len(), 1, "{pending:?}");
-    assert_eq!(pending[0].device_id, "phone-synthetic");
+    assert_eq!(pending[0].device_id, phone.id);
+    core.shutdown().await;
 }
 
-/// RC-ID-13: the phone's calls, stamped by the shared rule
-/// (`harness_rpc::stamp_relay_caller`, which `DeviceRelayClient` mirrors),
-/// reach approval as the phone, also when the payload names the host as
-/// `deviceId`. Fails on the base: the stub stamps nothing, so the first call
-/// is refused as unidentified.
+/// RC-ID-13: the legacy shared stamp no longer authorizes an action, but
+/// an independently verified call with that stamp still works and names
+/// the actual phone even if the payload names the host as `deviceId`.
 #[tokio::test]
-async fn phone_calls_stamped_by_the_shared_rule_reach_approval_as_the_phone() {
-    let registry = Arc::new(HarnessRegistry::new());
+async fn phone_calls_stamped_by_the_shared_rule_still_need_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, relay) = stub_host(dir.path());
+    let registry = &core.registry;
     registry.set_remote_control(true);
-    let client = harness_rpc::memory_client(RelayRpc::wrap(Arc::new(Inner), registry.clone()));
+    let phone = Peer::new("phone-synthetic", 7);
+    phone
+        .pair(core.rpc_service().as_ref(), relay.as_ref())
+        .await;
     let mut calls = phone_gated_calls();
     calls.push((
         methods::DISCARD_WORKING_TREE,
         json!({ "chatId": "chat-synthetic", "deviceId": "mac-synthetic" }),
     ));
     for (method, params) in calls.iter().cloned() {
-        let params = harness_rpc::stamp_relay_caller(params, "phone-synthetic");
-        let err = client
-            .call(method, params)
+        let params = harness_rpc::stamp_relay_caller(params, &phone.id);
+        let unsigned = unary(relay.as_ref(), method, params.clone())
             .await
-            .expect_err("an unapproved phone's first action parks");
+            .unwrap_err();
+        assert!(
+            unsigned.to_string().contains("pairing required"),
+            "{method}: {unsigned}"
+        );
+        let err = phone
+            .call(relay.as_ref(), method, params)
+            .await
+            .expect_err("an unapproved verified phone's first action parks");
         assert!(
             err.to_string().contains("needs approval"),
             "{method}: {err}"
@@ -1544,6 +1617,7 @@ async fn phone_calls_stamped_by_the_shared_rule_reach_approval_as_the_phone() {
         pending.iter().all(|p| p.device_id == "phone-synthetic"),
         "{pending:?}"
     );
+    core.shutdown().await;
 }
 
 /// RC-ID-21: a caller id of only whitespace names no device anyone could
@@ -1563,8 +1637,7 @@ async fn phone_gated_calls_naming_a_blank_device_are_refused_and_park_nothing() 
                 .await
                 .expect_err("a gated call naming a blank device is refused");
             assert!(
-                err.to_string()
-                    .contains("couldn't tell which device sent it"),
+                err.to_string().contains("pairing required"),
                 "{method} {params}: {err}"
             );
         }

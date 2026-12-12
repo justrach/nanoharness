@@ -50,9 +50,15 @@ final class WorkspaceStore {
     /// restarts on every rejoin.
     @ObservationIgnored private var registryJoinedAt: Int64?
     private let config: AppConfig
+    typealias RelayFactory = (String, AppConfig, @escaping @MainActor @Sendable () -> PeerLiveness) -> DeviceRelayClient
+    @ObservationIgnored private let makeRelay: RelayFactory
 
-    init(config: AppConfig, doc: RegistryDoc? = nil) {
+    init(config: AppConfig, doc: RegistryDoc? = nil,
+         makeRelay: @escaping RelayFactory = { host, config, liveness in
+             DeviceRelayClient(deviceId: host, config: config, liveness: liveness)
+         }) {
         self.config = config
+        self.makeRelay = makeRelay
         self.doc = doc ?? RegistryDoc(deviceId: config.deviceId)
         project()
     }
@@ -555,10 +561,9 @@ final class WorkspaceStore {
 
     func relay(for deviceId: String) -> DeviceRelayClient {
         if let existing = relayClients[deviceId] { return existing }
-        let client = DeviceRelayClient(deviceId: deviceId, config: config,
-                                       liveness: { [weak self] in
-                                           self?.peerLiveness(deviceId) ?? .unknown
-                                       })
+        let client = makeRelay(deviceId, config) { [weak self] in
+            self?.peerLiveness(deviceId) ?? .unknown
+        }
         relayClients[deviceId] = client
         return client
     }

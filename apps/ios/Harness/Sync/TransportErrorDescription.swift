@@ -22,8 +22,8 @@ func describeTransportError(_ error: Error) -> String {
 /// code; nothing here echoes userInfo.
 func describeUserFacingError(_ error: Error) -> String {
     if let relay = error as? RelayError {
-        if case .rpc(let message) = relay {
-            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .rpc = relay {
+            let trimmed = relay.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "The device refused the request" : trimmed
         }
         return relay.errorDescription ?? describeTransportError(error)
@@ -41,6 +41,7 @@ func describeUserFacingError(_ error: Error) -> String {
         return "\(reason) (\(describeTransportError(error)))"
     }
     if error is CancellationError { return "The request was cancelled" }
+    if let direct = error as? DirectControlError, let message = direct.errorDescription { return message }
     if error is DecodingError { return "The device sent a reply this app can't read" }
     return describeTransportError(error)
 }
