@@ -1051,6 +1051,127 @@ test "editor mode preserves dirty file text when switching away and back" {
 
 const source_ui = @import("nanoui").ui;
 
+test "editor tools Vim normal visual and insert work without changing the composer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const e = try openZigSource(&h, "one\ntwo");
+    try h.t.clickText("Vim");
+    h.t.settle(0.1);
+    try testing.expect(h.t.hasText("NORMAL"));
+    h.t.typeText("/");
+    h.t.typeText("two");
+    try testing.expect(h.t.hasText("NORMAL"));
+    h.press(.{ .key = source_ui.Shortcut.escape });
+    h.t.typeText("ggj0v");
+    try testing.expect(h.t.hasText("VISUAL"));
+    h.press(.{ .key = source_ui.Shortcut.escape });
+    h.t.typeText("0i");
+    h.t.typeText("new ");
+    try testing.expectEqualStrings("one\nnew two", e.buffer.text());
+    try testing.expect(h.t.hasText("INSERT"));
+    h.press(.{ .key = source_ui.Shortcut.escape });
+    try testing.expect(h.t.hasText("NORMAL"));
+}
+
+test "editor tools Vim replace edits whole UTF-8 characters and supports undo beyond 1 KiB" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const tail = "\n" ++ @as([1200]u8, @splat('a'));
+    const e = try openZigSource(&h, "猫猫" ++ tail);
+    try h.t.clickText("Vim");
+    h.t.settle(0.1);
+    h.t.typeText("gg2rx");
+    try testing.expectEqualStrings("xx" ++ tail, e.buffer.text());
+    h.t.typeText("u");
+    try testing.expectEqualStrings("猫猫" ++ tail, e.buffer.text());
+    h.t.typeText("99999h");
+    try testing.expectEqualStrings("猫猫" ++ tail, e.buffer.text());
+}
+
+test "editor tools find replace and line jump edit only the open buffer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const e = try openZigSource(&h, "foo\nfoo");
+    h.press(.{ .key = 'f', .cmd = true });
+    h.t.typeText("foo");
+    try h.t.clickText("Replace");
+    h.t.settle(0.1);
+    h.t.typeText("bar");
+    try h.t.clickText("Replace all");
+    try testing.expectEqualStrings("bar\nbar", e.buffer.text());
+    try testing.expect(e.dirty());
+    h.press(.{ .key = source_ui.Shortcut.escape });
+    h.press(.{ .key = 'g', .ctrl = true });
+    h.t.typeText("2");
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(0.1);
+    try testing.expectEqualStrings("bar\nbar", e.buffer.text());
+    try testing.expectEqual(@as(usize, 4), h.t.ctx.focused_text.?.caret);
+    try testing.expectEqual(@as(usize, 0), try count(&h, "WriteWorkspaceFile"));
+}
+
+test "editor tools live clangd reports an error and clears after edits" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const e = try openSource(&h, "test.c", "int f(void) { return missing; }\n");
+    try h.t.clickText("Live checks");
+    h.t.settle(1.2);
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expect(h.t.containsText("missing"));
+    try testing.expect(h.t.hasText("1 issue"));
+    try testing.expect(std.mem.find(u8, e.analysis.message(), "missing") != null);
+    edit(e, "int f(void) { return 1; }\n");
+    h.t.advance(0.3);
+    try testing.expect(h.a.definition_job == null);
+    h.t.advance(0.5);
+    try testing.expect(h.a.definition_job != null);
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expect(!h.t.hasText("1 issue"));
+    try testing.expect(e.definition_note == null);
+    try testing.expect(e.dirty());
+}
+
+test "editor tools Vim K and gd inspect then jump without inserting commands" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const before = "int answer(void) { return 42; }\nint main(void) { return ";
+    const e = try openSource(&h, "route.c", before ++ "answer(); }\n");
+    e.buffer.want_caret = before.len;
+    try h.t.clickText("Vim");
+    h.t.settle(0.1);
+    h.t.textOps(&.{.{ .insert = "K" }});
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expect(h.t.hasText("Dismiss"));
+    try testing.expect(std.mem.find(u8, e.analysis.hover(), "answer") != null);
+    h.t.typeText("g");
+    h.t.typeText("d");
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expectEqual(@as(usize, 4), h.t.ctx.focused_text.?.caret);
+    try testing.expect(!e.dirty());
+}
+
 test "editor LSP F12 jumps within an unsaved buffer without saving" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;

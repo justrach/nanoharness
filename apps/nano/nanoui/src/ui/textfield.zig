@@ -20,6 +20,7 @@ const EditState = ctx_mod.EditState;
 /// as long as they grow: `deinit` frees them.
 pub const TextBuffer = struct {
     buf: std.ArrayList(u8) = .empty,
+    document_undo: ?@import("undo.zig").Overflow = null,
     /// Where the caret goes in the next frame, after the app set the text.
     want_caret: ?usize = null,
     /// The selection (anchor, caret) the next frame applies, as `want_caret`.
@@ -35,6 +36,7 @@ pub const TextBuffer = struct {
 
     pub fn deinit(b: *TextBuffer) void {
         b.endPreedit();
+        if (b.document_undo) |*history| history.deinit();
         b.buf.deinit(gpa);
         b.* = .{};
     }
@@ -423,6 +425,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         .scroll_x = sideways,
     }, null);
     defer c.end();
+    const first_draw = buffer.last_id == 0;
     rehome(c, buffer, c.node(i).id);
     var it = c.interact(i, .{ .focusable = true, .text = true });
     c.addA11y(i, .text_field, opts.placeholder, buffer.text(), it.focused, true);
@@ -447,6 +450,10 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     var result: Result = .{ .focused = it.focused, .composing = buffer.preedit != null };
     const requested = buffer.want_caret != null or buffer.want_selection != null;
     const e = editState(c, it.id, buffer) orelse return result;
+    // The field id can outlive the document and even be reused at the
+    // same address. Never consult snapshots from a previous owner.
+    const storage = if (buffer.document_undo) |*history| history else null;
+    if (e.undo.overflow != storage or (first_draw and storage != null)) e.undo = .{ .overflow = storage };
     const view_w: f32 = if (it.rect) |r| @max(1, r.w - 2 * pad_x) else 1e6;
     const wrap_w: ?f32 = if (sideways) null else view_w;
     const old_x = if (sideways) c.scroll_x.get(it.id) else null;

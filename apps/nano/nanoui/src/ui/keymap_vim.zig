@@ -49,6 +49,12 @@ pub fn handle(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r
             tf.apply(b, e, .{ .insert = typed.items[i..] }, opts, c.clipboard, r);
             break;
         }
+        // Commands and character arguments are ASCII. Never write a lone
+        // byte of a multi-byte input method event into the document.
+        if (ch >= 0x80) {
+            reset(k);
+            continue;
+        }
         command(c, b, e, opts, r, ch);
         if (k.vim_normal and !k.vim_visual) clampCaret(b.text(), e);
     }
@@ -90,7 +96,7 @@ fn reset(k: *KeyState) void {
 }
 
 fn count(k: *const KeyState) usize {
-    return @as(usize, @max(1, k.vim_count)) * @max(1, k.vim_op_count);
+    return @min(9999, @as(usize, @max(1, k.vim_count)) * @max(1, k.vim_op_count));
 }
 
 fn nextChar(s: []const u8, i: usize) usize {
@@ -117,6 +123,7 @@ fn lastOnLine(s: []const u8, i: usize) usize {
 /// In normal mode the caret is on a character, never past its line's last.
 fn clampCaret(s: []const u8, e: *EditState) void {
     e.caret = @min(e.caret, lastOnLine(s, e.caret));
+    while (e.caret > 0 and e.caret < s.len and s[e.caret] & 0xc0 == 0x80) e.caret -= 1;
     e.anchor = e.caret;
 }
 
@@ -150,8 +157,12 @@ fn motion(s: []const u8, e: *const EditState, ch: u8, n: usize) ?Motion {
     const at = e.caret;
     var to = at;
     switch (ch) {
-        'h' => for (0..n) |_| {
-            if (to > km.lineStart(s, at)) to = prevChar(s, to);
+        'h' => {
+            const limit = km.lineStart(s, at);
+            for (0..n) |_| {
+                if (to <= limit) break;
+                to = prevChar(s, to);
+            }
         },
         'l' => {
             const limit = if (k.vim_op != 0) km.lineEnd(s, at) else lastOnLine(s, at);
@@ -161,11 +172,11 @@ fn motion(s: []const u8, e: *const EditState, ch: u8, n: usize) ?Motion {
             // cw is ce on a word, as Vim has it.
             if (k.vim_op == 'c' and at < s.len and !km.blank(s[at])) return motion(s, e, if (ch == 'w') 'e' else 'E', n);
             for (0..n) |_| to = km.nextStart(s, to, ch == 'W');
-            if (k.vim_op == 0) to = @min(to, s.len -| 1);
+            if (k.vim_op == 0) to = @min(to, prevChar(s, s.len));
         },
         'e', 'E' => {
             for (0..n) |_| to = km.endOf(s, to, ch == 'E');
-            return .{ .to = to, .inclusive = true };
+            return .{ .to = prevChar(s, nextChar(s, to)), .inclusive = true };
         },
         'b', 'B' => for (0..n) |_| {
             to = km.prevStart(s, to, ch == 'B');
@@ -173,7 +184,7 @@ fn motion(s: []const u8, e: *const EditState, ch: u8, n: usize) ?Motion {
         '0' => to = km.lineStart(s, at),
         '^' => to = km.firstNonBlank(s, at),
         '$' => return .{ .to = lastOnLine(s, at), .inclusive = km.lineEnd(s, at) > km.lineStart(s, at) },
-        'G' => return .{ .to = s.len -| 1, .inclusive = s.len > 0 },
+        'G' => return .{ .to = prevChar(s, s.len), .inclusive = s.len > 0 },
         ';', ',' => {
             if (k.vim_find[0] == 0) return null;
             var kind = k.vim_find[0];
@@ -203,7 +214,7 @@ fn find(s: []const u8, at: usize, kind: u8, target: u8, n: usize, repeat: bool) 
             j += 1;
             if (s[j] == target) {
                 left -= 1;
-                if (left == 0) return .{ .to = if (kind == 't') j - 1 else j, .inclusive = true };
+                if (left == 0) return .{ .to = if (kind == 't') prevChar(s, j) else j, .inclusive = true };
             }
         }
     } else {
@@ -284,7 +295,7 @@ fn command(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *
         return prefixed(c, b, e, r, p, ch);
     }
     if ((ch >= '1' and ch <= '9') or (ch == '0' and k.vim_count > 0)) {
-        k.vim_count = @min(9999, k.vim_count * 10 + (ch - '0'));
+        k.vim_count = @min(9999, k.vim_count *| 10 +| (ch - '0'));
         return;
     }
     const n = count(k);
@@ -430,19 +441,30 @@ fn prefixed(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *tf.Result, p: u8,
         },
         'g' => if (ch == 'g') moved(c, b, e, r, .{ .to = 0 }) else reset(k),
         'r' => {
-            if (k.vim_visual) {
-                const sel = selection(s, e);
-                @memset(b.buf.items[sel[0]..sel[1]], ch);
+            defer reset(k);
+            const visual_mode = k.vim_visual;
+            const sel = selection(s, e);
+            const from = if (visual_mode) sel[0] else e.caret;
+            var end = from;
+            if (visual_mode) {
+                end = sel[1];
                 k.vim_visual = false;
-                e.caret = sel[0];
-            } else {
-                // `n` characters, if the line has them.
-                const le = km.lineEnd(s, e.caret);
-                if (e.caret + n <= le) @memset(b.buf.items[e.caret .. e.caret + n], ch);
-                e.caret = @min(e.caret + n -| 1, le -| 1);
+            } else for (0..n) |_| {
+                if (end >= s.len or s[end] == '\n') return;
+                end = nextChar(s, end);
             }
-            r.changed = true;
-            reset(k);
+            // An ASCII replacement never grows the range. Compact in place
+            // and retain line breaks in a multi-line visual selection.
+            var write = from;
+            var read = from;
+            while (read < end) : (write += 1) {
+                const byte = s[read];
+                read = nextChar(s, read);
+                b.buf.items[write] = if (byte == '\n') byte else ch;
+            }
+            if (write < end) b.remove(write, end);
+            e.caret = if (visual_mode) from else write - 1;
+            r.changed = write > from;
         },
         'i', 'a' => {
             const range = km.object(s, e.caret, p == 'i', ch) orelse return reset(k);
@@ -504,7 +526,7 @@ fn visual(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *t
             @memcpy(keep[0..n_], k.ring[0][0..n_]);
             km.kill(b, e, sel[0], sel[1], r, false);
             const ins = b.insert(sel[0], keep[0..n_]);
-            e.caret = sel[0] + ins -| 1;
+            e.caret = if (ins == 0) sel[0] else prevChar(b.text(), sel[0] + ins);
         },
         '~', 'u', 'U' => {
             for (b.buf.items[sel[0]..sel[1]]) |*x| x.* = switch (ch) {

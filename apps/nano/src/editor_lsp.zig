@@ -1,18 +1,53 @@
-//! On-demand definition lookup in one unsaved buffer. Both offsets are UTF-8 bytes.
+//! One-shot clangd queries in one unsaved buffer. All public offsets are UTF-8 bytes.
 const std = @import("std");
 const testing = std.testing;
 
+pub const Analysis = struct {
+    count: usize = 0,
+    first: ?usize = null,
+    diagnostic: [512]u8 = undefined,
+    diagnostic_len: usize = 0,
+    detail: [2048]u8 = undefined,
+    detail_len: usize = 0,
+
+    pub fn message(self: *const Analysis) []const u8 {
+        return self.diagnostic[0..self.diagnostic_len];
+    }
+
+    pub fn hover(self: *const Analysis) []const u8 {
+        return self.detail[0..self.detail_len];
+    }
+};
+
+fn copyText(dest: []u8, src: []const u8) usize {
+    var n = @min(dest.len, src.len);
+    while (n > 0 and n < src.len and src[n] & 0xc0 == 0x80) n -= 1;
+    @memcpy(dest[0..n], src[0..n]);
+    return n;
+}
+
+/// A null caret requests diagnostics only. Returned text is owned by the value.
+pub fn analyze(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: ?usize) !Analysis {
+    var analysis: Analysis = .{};
+    _ = try query(io, gpa, path, text, caret, &analysis);
+    return analysis;
+}
+
 pub fn definition(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: usize) !?usize {
+    return query(io, gpa, path, text, caret, null);
+}
+
+fn query(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: ?usize, analysis: ?*Analysis) !?usize {
     if (comptime @import("builtin").os.tag != .macos) return error.UnsupportedPlatform;
     if (text.len > 1024 * 1024) return error.DocumentTooLarge;
     const uri = try virtualUri(path);
-    const pos = try position(text, caret);
+    const pos = if (caret) |byte| try position(text, byte) else null;
     const Race = std.Io.Select(union(enum) { result: anyerror!?usize, timeout: std.Io.Cancelable!void });
     var events: [2]Race.Union = undefined;
     var race = Race.init(io, &events);
     defer race.cancelDiscard();
     try race.concurrent(.timeout, std.Io.sleep, .{ io, .fromSeconds(5), .awake });
-    try race.concurrent(.result, lookup, .{ io, gpa, uri, text, pos });
+    try race.concurrent(.result, lookup, .{ io, gpa, uri, text, pos, analysis });
     return switch (try race.await()) {
         .result => |result| result,
         .timeout => error.Timeout,
@@ -29,7 +64,7 @@ pub fn supported(path: []const u8) bool {
 
 // One server per explicit invocation. No project configuration, index, or
 // inherited shell environment. Never pass a checkout path to the child.
-fn lookup(io: std.Io, gpa: std.mem.Allocator, uri: []const u8, text: []const u8, pos: Position) anyerror!?usize {
+fn lookup(io: std.Io, gpa: std.mem.Allocator, uri: []const u8, text: []const u8, pos: ?Position, analysis: ?*Analysis) anyerror!?usize {
     const process = @import("worker_process.zig");
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -48,20 +83,36 @@ fn lookup(io: std.Io, gpa: std.mem.Allocator, uri: []const u8, text: []const u8,
     const input = child.stdin.?;
     var buf: [4096]u8 = undefined;
     var output = child.stdout.?.readerStreaming(io, &buf);
-    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 1, .method = "initialize", .params = .{ .processId = null, .rootUri = null, .capabilities = .{} } });
-    _ = try response(a, &output.interface, 1);
+    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 1, .method = "initialize", .params = .{ .processId = null, .rootUri = null, .capabilities = .{ .textDocument = .{ .hover = .{ .contentFormat = .{"plaintext"} } } } } });
+    _ = try response(a, &output.interface, 1, null);
     try send(a, io, input, .{ .jsonrpc = "2.0", .method = "initialized", .params = .{} });
     const language: []const u8 = if (std.mem.endsWith(u8, uri, ".c")) "c" else "cpp";
     try send(a, io, input, .{ .jsonrpc = "2.0", .method = "textDocument/didOpen", .params = .{
         .textDocument = .{ .uri = uri, .languageId = language, .version = 1, .text = text },
     } });
-    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 2, .method = "textDocument/definition", .params = .{
-        .textDocument = .{ .uri = uri },
-        .position = pos,
-    } });
-    const target = try resultOffset(text, uri, try response(a, &output.interface, 2));
+    // With --sync, didOpen publishes before the next response, even if the
+    // next request is shutdown. A publication replaces the whole previous set.
+    var diagnostics = Diagnostics{ .uri = uri };
+    const sink = if (analysis != null) &diagnostics else null;
+    var target: ?usize = null;
+    if (pos) |at| {
+        const method: []const u8 = if (analysis != null) "textDocument/hover" else "textDocument/definition";
+        try send(a, io, input, .{ .jsonrpc = "2.0", .id = 2, .method = method, .params = .{
+            .textDocument = .{ .uri = uri },
+            .position = at,
+        } });
+        const result = try response(a, &output.interface, 2, sink);
+        if (analysis) |out| {
+            if (result == .object) {
+                const contents = result.object.get("contents") orelse return error.BadFrame;
+                const value = if (contents == .object) contents.object.get("value") orelse return error.BadFrame else contents;
+                if (value == .string) out.detail_len = copyText(&out.detail, value.string);
+            }
+        } else target = try resultOffset(text, uri, result);
+    }
     try send(a, io, input, .{ .jsonrpc = "2.0", .id = 3, .method = "shutdown", .params = null });
-    _ = try response(a, &output.interface, 3);
+    _ = try response(a, &output.interface, 3, sink);
+    if (analysis) |out| try diagnostics.collect(text, out);
     try send(a, io, input, .{ .jsonrpc = "2.0", .method = "exit" });
     input.close(io);
     child.stdin = null;
@@ -76,7 +127,36 @@ fn send(a: std.mem.Allocator, io: std.Io, input: std.Io.File, message: anytype) 
     try input.writeStreamingAll(io, json);
 }
 
-fn response(a: std.mem.Allocator, reader: *std.Io.Reader, id: i64) !std.json.Value {
+const Diagnostics = struct {
+    uri: []const u8,
+    items: []const std.json.Value = &.{},
+
+    fn notify(self: *Diagnostics, msg: std.json.Value) !void {
+        const method = msg.object.get("method") orelse return;
+        if (method != .string or !std.mem.eql(u8, method.string, "textDocument/publishDiagnostics")) return;
+        const params = msg.object.get("params") orelse return error.BadFrame;
+        if (params != .object) return error.BadFrame;
+        const uri = params.object.get("uri") orelse return;
+        if (uri != .string or !std.mem.eql(u8, self.uri, uri.string)) return;
+        const list = params.object.get("diagnostics") orelse return error.BadFrame;
+        if (list != .array) return error.BadFrame;
+        self.items = list.array.items;
+    }
+
+    fn collect(self: Diagnostics, text: []const u8, out: *Analysis) !void {
+        out.count = self.items.len;
+        if (self.items.len == 0) return;
+        const item = self.items[0];
+        if (item != .object) return error.BadFrame;
+        const message = item.object.get("message") orelse return error.BadFrame;
+        const span = item.object.get("range") orelse return error.BadFrame;
+        if (message != .string or span != .object) return error.BadFrame;
+        out.diagnostic_len = copyText(&out.diagnostic, message.string);
+        out.first = locationByte(text, span.object.get("start") orelse return error.BadFrame);
+    }
+};
+
+fn response(a: std.mem.Allocator, reader: *std.Io.Reader, id: i64, diagnostics: ?*Diagnostics) !std.json.Value {
     var remaining: usize = 1024 * 1024;
     // Diagnostics may arrive between a request and its response.
     for (0..32) |_| {
@@ -97,7 +177,10 @@ fn response(a: std.mem.Allocator, reader: *std.Io.Reader, id: i64) !std.json.Val
         try reader.readSliceAll(body);
         const msg = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
         if (msg != .object) return error.BadFrame;
-        const got = msg.object.get("id") orelse continue;
+        const got = msg.object.get("id") orelse {
+            if (diagnostics) |sink| try sink.notify(msg);
+            continue;
+        };
         if (got != .integer or got.integer != id) return error.BadFrame;
         return msg.object.get("result") orelse error.ServerRejected;
     }
@@ -226,4 +309,35 @@ test "editor LSP system clangd finds an unsaved C definition" {
     const before_call = prefix ++ "f(void) { return 7; }\nint main(void) { /*😀*/ return ";
     const text = before_call ++ "f(); }\n";
     try testing.expectEqual(@as(?usize, prefix.len), try definition(testing.io, testing.allocator, "synthetic/unsaved.c", text, before_call.len));
+}
+
+test "editor LSP system clangd reports and clears unsaved C diagnostics" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    const path = "synthetic/unsaved.c";
+    const prefix = "int main(void) {\n  /*😀*/ return ";
+    const broken = try analyze(testing.io, testing.allocator, path, prefix ++ "missing_total;\n}\n", null);
+    try testing.expectEqual(1, broken.count);
+    try testing.expectEqual(@as(?usize, prefix.len), broken.first);
+    try testing.expect(std.mem.indexOf(u8, broken.message(), "missing_total") != null);
+    try testing.expectEqualStrings("", broken.hover());
+
+    const fixed = try analyze(testing.io, testing.allocator, path, prefix ++ "0;\n}\n", null);
+    try testing.expectEqual(0, fixed.count);
+    try testing.expectEqual(null, fixed.first);
+    try testing.expectEqualStrings("", fixed.message());
+    try testing.expectEqualStrings("", fixed.hover());
+}
+
+test "editor LSP system clangd returns hover alongside diagnostics" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    const call = "long rate(void) { return 7; }\nint main(void) { /*😀😀😀*/ return ";
+    const problem = call ++ "rate(); }\nint other(void) { return ";
+    const result = try analyze(testing.io, testing.allocator, "synthetic/unsaved.c", problem ++ "missing_value; }\n", call.len + 1);
+    try testing.expect(std.mem.indexOf(u8, result.hover(), "rate") != null);
+    try testing.expect(std.mem.indexOf(u8, result.hover(), "long") != null);
+    try testing.expectEqual(1, result.count);
+    try testing.expectEqual(@as(?usize, problem.len), result.first);
+    try testing.expect(std.mem.indexOf(u8, result.message(), "missing_value") != null);
 }

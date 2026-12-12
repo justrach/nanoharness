@@ -397,8 +397,13 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         e.focused = false;
         if (e.editable and !e.preview) {
             const show_status = a.settings.uiMode() == .editor;
-            var source: SourceRows = .{ .editor = e, .palette = k.syntax };
+            const tools = @import("editor_tools.zig");
+            if (show_status) tools.bar(c, e, k);
+            var source: SourceRows = .{ .editor = e, .palette = k.syntax, .accent = k.accent };
             const gutter: f32 = if (show_status) source.width(c) else 0;
+            // Inserting the search row must not change the field identity
+            // while focus belongs to the query rather than the source.
+            ui.key(c, "workspace-file-body");
             const body = ui.div(c).column().wFull().grow().h(0).p(12).pl(12 + gutter).scrollY();
             ui.key(c, c.print("workspace-file-editor-{d}", .{e.id}));
             e.field = c.peekId(null);
@@ -416,13 +421,15 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 c.selection.clear();
                 c.changed = true;
             }
+            if (show_status and e.vim and c.focus == e.field and !e.composing and a.panels.file_close.intent == null) tools.commands(c, e);
             if (c.focus == e.field and e.canDefine() and !e.composing and a.panels.file_close.intent == null and
                 (c.shortcut(.{ .key = ui.Shortcut.f(12) }) or c.input.key == .f12))
             {
                 c.input.key = null;
                 e.define(e.caret_position.byte);
             }
-            const body_height = a.view.chrome.height - 100 - (if (show_status) file_status_h else 0);
+            const bar_height: f32 = if (show_status and e.search.mode != .closed) 36 else 0;
+            const body_height = a.view.chrome.height - 100 - bar_height - (if (show_status) file_status_h else 0);
             const lines: u16 = @intFromFloat(std.math.clamp(body_height / 19, 4, 200));
             const result = ui.textField(c, &e.buffer, .{
                 .placeholder = "Edit file…",
@@ -434,11 +441,16 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 .multiline = true,
                 .word_wrap = a.settings.get(.files_word_wrap),
                 .reversible_preedit = true,
+                .keys = if (show_status and e.vim) .vim else .system,
+                .range_wash_context = &source,
+                .range_wash_provider = if (show_status and e.search.match != null and e.search.mode != .closed) SourceRows.matchWash else null,
                 .decoration = if (show_status) .{ .context = &source, .row = SourceRows.decorate } else null,
                 .max_lines = lines,
             });
             e.focused = result.focused;
-            if (e.definition_note != null and (!show_status or !e.focused or e.caret_position.byte != result.caret)) e.cancelDefinition();
+            const checking = if (a.definition_job) |job| job.editor == e and job.kind == .diagnostics else false;
+            if (!checking and (e.definition_note != null or e.hover_at != null) and
+                (!show_status or !e.focused or e.caret_position.byte != result.caret)) e.cancelDefinition();
             const inserted_break = result.submitted and !result.composing and e.buffer.insert(result.caret, "\n") == 1;
             if (inserted_break) e.buffer.want_caret = result.caret + 1;
             if (result.changed or inserted_break) {
@@ -457,7 +469,11 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
             }
             if (show_status) source.draw(c, k, gutter, @min(result.lines, lines), e.caretPosition(result.caret).line);
             body.end();
-            if (show_status) fileStatus(c, k, e, result.caret + @as(usize, @intFromBool(inserted_break)));
+            if (show_status) {
+                e.liveTick(c);
+                tools.feedback(c, e, k);
+                fileStatus(c, k, e, result.caret + @as(usize, @intFromBool(inserted_break)));
+            }
             return;
         }
         return previewFile(c, a, k, path, e.buffer.text(), e.target.chatId, if (e.checkout.len > 0) e.checkout else null);
@@ -473,10 +489,22 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
 const SourceRows = struct {
     editor: *file_editor.Editor,
     palette: highlight.Palette,
+    accent: ui.Color,
     labels: std.ArrayList(struct { number: usize, y: f32 }) = .empty,
     begun: bool = false,
 
     const style: ui.TextStyle = .{ .size = 11, .line_height = 19, .mono = true };
+
+    fn matchWash(ctx: ?*anyopaque, arena: std.mem.Allocator, text: []const u8, changed: bool, _: bool) []const ui.TextFieldRangeWash {
+        const self: *SourceRows = @ptrCast(@alignCast(ctx.?));
+        const search = &self.editor.search;
+        const at = search.match orelse return &.{};
+        const query = search.query.text();
+        if (changed or search.mode == .line or at >= text.len or !std.mem.startsWith(u8, text[at..], query)) return &.{};
+        const wash = arena.alloc(ui.TextFieldRangeWash, 1) catch return &.{};
+        wash[0] = .{ .start = at, .end = at + query.len, .color = self.accent.alpha(0.28) };
+        return wash;
+    }
 
     fn width(self: *SourceRows, c: *ui.Context) f32 {
         const count = 1 + std.mem.count(u8, self.editor.buffer.text(), "\n");
@@ -512,10 +540,11 @@ const SourceRows = struct {
 fn fileStatus(c: *ui.Context, k: theme.Colors, e: *file_editor.Editor, caret: usize) void {
     const position = e.caretPosition(caret);
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
-    const row = ui.div(c).row().wFull().h(file_status_h - 1).px(12).gap(12).itemsCenter().clip();
+    const row = ui.div(c).row().wFull().h(file_status_h - 1).px(12).gap(6).itemsCenter().clip();
     defer row.end();
     const style: ui.TextStyle = .{ .size = 11, .color = k.muted, .tabular = true };
     ui.text(c, c.print("Ln {d}, Col {d}", .{ position.line, position.column }), style);
+    @import("editor_tools.zig").status(c, e, k);
     ui.spacer(c);
     if (e.canDefine()) ui.text(c, e.definition_note orelse "F12 Definition", style);
     // Show the on-disk format used on save; the editor buffer is LF UTF-8.

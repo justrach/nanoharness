@@ -6,21 +6,33 @@
 const std = @import("std");
 
 pub const depth = 12;
-// ponytail: snapshots hold 1 KiB; longer text keeps no history (heap snaps if it matters).
 const capacity = 1024;
+
+/// Only document buffers opt into overflow storage. The buffer owns the
+/// allocations, not the context's longer-lived table of field identities.
+pub const Overflow = struct {
+    slots: [depth]std.ArrayList(u8) = @splat(.empty),
+
+    pub fn deinit(o: *Overflow) void {
+        for (&o.slots) |*slot| slot.deinit(std.heap.c_allocator);
+        o.* = .{};
+    }
+};
 
 const Snap = struct {
     buf: [capacity]u8 = undefined,
-    len: u16 = 0,
-    caret: u16 = 0,
+    len: usize = 0,
+    caret: usize = 0,
+    extra: ?[]const u8 = null,
 
     pub fn text(s: *const Snap) []const u8 {
-        return s.buf[0..s.len];
+        return s.extra orelse s.buf[0..s.len];
     }
 };
 
 pub const History = struct {
     snaps: [depth]Snap = undefined,
+    overflow: ?*Overflow = null,
     /// The ring's oldest state, how many there are, and which is current
     /// (counted from the oldest).
     first: usize = 0,
@@ -35,18 +47,32 @@ pub const History = struct {
         return &h.snaps[(h.first + i) % depth];
     }
 
-    fn store(s: *Snap, text: []const u8, caret: usize) void {
-        const n = @min(text.len, capacity);
-        @memcpy(s.buf[0..n], text[0..n]);
-        s.len = @intCast(n);
-        s.caret = @intCast(@min(caret, n));
+    fn store(h: *History, i: usize, text: []const u8, caret: usize) void {
+        const s = h.slot(i);
+        s.extra = null;
+        if (text.len > capacity) {
+            const data = &h.overflow.?.slots[(h.first + i) % depth];
+            data.resize(std.heap.c_allocator, text.len) catch {
+                h.count = 0;
+                h.at = 0;
+                return;
+            };
+            @memcpy(data.items, text);
+            s.extra = data.items;
+        } else @memcpy(s.buf[0..text.len], text);
+        s.len = text.len;
+        s.caret = @min(caret, text.len);
+    }
+
+    fn fits(h: *const History, len: usize) bool {
+        return len <= capacity or (h.overflow != null and len <= 1024 * 1024);
     }
 
     /// A new state after the current one; what was undone is dropped, and
     /// the oldest when full.
     fn push(h: *History, text: []const u8, caret: usize) void {
         // Too long to keep: no undo, rather than undo to a cut copy.
-        if (text.len > capacity) {
+        if (!h.fits(text.len)) {
             h.count = 0;
             h.at = 0;
             return;
@@ -56,9 +82,9 @@ pub const History = struct {
             h.first = (h.first + 1) % depth;
             h.count -= 1;
         }
-        store(h.slot(h.count), text, caret);
         h.at = h.count;
         h.count += 1;
+        h.store(h.at, text, caret);
     }
 
     /// Before an event: the text as it is now is a state (the first, or one
@@ -79,7 +105,7 @@ pub const History = struct {
             return;
         }
         if (h.count == 0 or std.mem.eql(u8, h.slot(h.at).text(), text)) return;
-        if (typing and h.group and h.at > 0 and text.len <= capacity) store(h.slot(h.at), text, caret) else h.push(text, caret);
+        if (typing and h.group and h.at > 0 and h.fits(text.len)) h.store(h.at, text, caret) else h.push(text, caret);
         h.group = typing;
     }
 

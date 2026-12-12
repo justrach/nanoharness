@@ -44,7 +44,7 @@ pub const Editor = struct {
     path: []u8,
     id: u64,
     origin: @import("tab_history.zig").Identity,
-    buffer: ui.TextBuffer = .{},
+    buffer: ui.TextBuffer = .{ .document_undo = .{} },
     baseline: []u8 = &.{},
     checkout: []u8 = &.{},
     hash: []u8 = &.{},
@@ -69,6 +69,12 @@ pub const Editor = struct {
     caret_position: CaretPosition = .{},
     syntax: @import("editor_syntax.zig").Cache = .{},
     definition_note: ?[]const u8 = null,
+    vim: bool = false,
+    search: @import("editor_tools.zig").Search = .{},
+    live: bool = false,
+    check_at: ?f64 = null,
+    analysis: @import("editor_lsp.zig").Analysis = .{},
+    hover_at: ?usize = null,
     /// What the pane shows (`file_preview.route`): the editor only for text.
     surface: preview.Route = .text,
     /// The file's size as the last read gave it.
@@ -110,6 +116,7 @@ pub const Editor = struct {
             if (e.save_id) |id| a.engine.cancel(id);
         }
         e.resetPicture();
+        e.search.deinit();
         if (e.pending) |pending| a.gpa.free(pending.text);
         e.syntax.deinit(a.gpa);
         @import("text_buffer.zig").deinit(&e.buffer);
@@ -147,6 +154,9 @@ pub const Editor = struct {
     }
     pub fn invalidateCaretPosition(e: *Editor) void {
         e.cancelDefinition();
+        e.analysis = .{};
+        e.check_at = if (e.live) e.app.now + 0.65 else null;
+        e.search.match = null;
         e.caret_position = .{};
     }
     pub fn canDefine(e: *Editor) bool {
@@ -160,14 +170,29 @@ pub const Editor = struct {
             job.editor = null;
         };
         e.definition_note = null;
+        e.hover_at = null;
+    }
+    pub fn liveTick(e: *Editor, c: *ui.Context) void {
+        if (!e.live or !e.canDefine() or e.composing or e.app.panels.file_close.intent != null) return;
+        const at = e.check_at orelse return;
+        if (at > c.time) return c.frameIn(@floatCast(at - c.time));
+        if (e.app.definition_job != null) return c.frameIn(0.1);
+        e.check_at = null;
+        DefinitionJob.start(e, e.caret_position.byte, .diagnostics) catch {
+            e.definition_note = "Cannot check · retry live checks";
+        };
     }
     pub fn define(e: *Editor, caret: usize) void {
+        e.lookup(caret, .definition);
+    }
+    pub fn lookup(e: *Editor, caret: usize, kind: DefinitionJob.Kind) void {
         if (!e.canDefine() or e.composing) return;
         if (e.app.definition_job) |job| {
-            if (job.editor != e) e.definition_note = "Lookup busy · retry F12";
+            if (job.editor != e or job.kind != kind) e.definition_note = "Busy · try again";
             return;
         }
-        DefinitionJob.start(e, caret) catch {
+        e.hover_at = null;
+        DefinitionJob.start(e, caret, kind) catch {
             e.definition_note = "Could not start lookup · retry F12";
         };
     }
@@ -716,16 +741,19 @@ fn continueExit(a: *App) void {
 // One lookup per app. The worker owns its snapshot and never touches Editor;
 // closing, editing or leaving the field detaches the main-thread recipient.
 pub const DefinitionJob = struct {
+    pub const Kind = enum { definition, diagnostics, hover };
     const workers = @import("app_workers.zig");
     app: *App,
     editor: ?*Editor,
     caret: usize,
     text: []u8,
     path: []u8,
+    kind: Kind,
+    analysis: anyerror!@import("editor_lsp.zig").Analysis = .{},
     result: anyerror!?usize = null,
     message: workers.Message = .{ .finish = finish },
 
-    fn start(e: *Editor, caret: usize) !void {
+    fn start(e: *Editor, caret: usize, kind: Kind) !void {
         const a = e.app;
         const job = try a.gpa.create(DefinitionJob);
         errdefer a.gpa.destroy(job);
@@ -733,13 +761,22 @@ pub const DefinitionJob = struct {
         errdefer a.gpa.free(path);
         const text = try a.gpa.dupe(u8, e.buffer.text());
         errdefer a.gpa.free(text);
-        job.* = .{ .app = a, .editor = e, .caret = caret, .path = path, .text = text };
+        job.* = .{ .app = a, .editor = e, .caret = caret, .path = path, .text = text, .kind = kind };
         try a.workers.start(a.io, work, .{ job, &a.workers, a.io });
         a.definition_job = job;
-        e.definition_note = "Finding definition…";
+        e.definition_note = switch (kind) {
+            .definition => "Finding definition…",
+            .hover => "Reading symbol…",
+            .diagnostics => "Checking…",
+        };
     }
     fn work(job: *DefinitionJob, owner: *workers.Workers, io: std.Io) void {
-        job.result = @import("editor_lsp.zig").definition(io, std.heap.page_allocator, job.path, job.text, job.caret);
+        const lsp = @import("editor_lsp.zig");
+        if (job.kind == .definition) {
+            job.result = lsp.definition(io, std.heap.page_allocator, job.path, job.text, job.caret);
+        } else {
+            job.analysis = lsp.analyze(io, std.heap.page_allocator, job.path, job.text, if (job.kind == .hover) job.caret else null);
+        }
         owner.post(&job.message);
     }
     fn finish(message: *workers.Message, apply: bool) void {
@@ -753,9 +790,22 @@ pub const DefinitionJob = struct {
         const e = job.editor orelse return;
         defer a.redraw();
         e.definition_note = null;
+        if (e.composing or !std.mem.eql(u8, e.buffer.text(), job.text)) return;
+        if (job.kind == .diagnostics and e.live) e.check_at = a.now;
         const tab = a.panels.activeTab() orelse return;
-        if (tab.editor != e or !a.panels.host_open or a.panels.file_close.intent != null or !e.canDefine() or
-            !e.focused or e.composing or e.caret_position.byte != job.caret or !std.mem.eql(u8, e.buffer.text(), job.text)) return;
+        if (tab.editor != e or !a.panels.host_open or a.panels.file_close.intent != null or !e.canDefine()) return;
+        if (job.kind != .diagnostics and (!e.focused or e.caret_position.byte != job.caret)) return;
+        if (job.kind != .definition) {
+            e.check_at = null;
+            e.analysis = job.analysis catch |err| {
+                e.definition_note = if (err == error.Timeout) "clangd timed out" else "Check clangd in Xcode tools";
+                return;
+            };
+            if (job.kind == .hover) {
+                if (e.analysis.hover().len == 0) e.definition_note = "No symbol information" else e.hover_at = job.caret;
+            }
+            return;
+        }
         const dest = job.result catch |err| {
             e.definition_note = switch (err) {
                 error.Timeout => "Lookup timed out · retry F12",
@@ -790,6 +840,7 @@ pub fn keys(c: *ui.Context, a: *App) bool {
         return true;
     }
     if (a.panels.activeTab()) |tab| if (tab.editor) |e| {
+        if (@import("editor_tools.zig").shortcuts(c, e)) return true;
         if (e.field != 0 and c.focus == e.field and c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true })) return true;
     };
     return false;
