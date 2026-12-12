@@ -562,10 +562,12 @@ impl FlintManager {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             guard.state = NativeFlintState::Starting;
             guard.last_error = None;
+            if guard.server.is_some() {
+                self.registry.set_graff_native_flint(None);
+            }
             guard.server.take()
         };
         if let Some(prev) = previous {
-            self.registry.set_graff_native_flint(None);
             prev.stop();
         }
 
@@ -593,12 +595,14 @@ impl FlintManager {
                         cancel,
                         backend,
                     });
+                    // Publish before status can observe Running. A stop must
+                    // never clear a newer server's credentials after unlocking.
+                    self.registry.set_graff_native_flint(Some(NativeFlintEnv {
+                        url,
+                        api_key,
+                        context,
+                    }));
                 }
-                self.registry.set_graff_native_flint(Some(NativeFlintEnv {
-                    url,
-                    api_key,
-                    context,
-                }));
                 Ok(self.status())
             }
             Err(err) => {
@@ -617,9 +621,9 @@ impl FlintManager {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             guard.state = NativeFlintState::Stopped;
             guard.last_error = None;
+            self.registry.set_graff_native_flint(None);
             guard.server.take()
         };
-        self.registry.set_graff_native_flint(None);
         if let Some(prev) = previous {
             prev.stop();
         }
@@ -1363,6 +1367,67 @@ mod tests {
         assert!(text.contains("\"content\":\"ok\""));
 
         cancel.cancel();
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn qwen4_cannot_report_running_before_graff_has_its_token() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        synthetic_flint_checkpoint(dir);
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"model_type":"qwen4_moe","eos_token_id":248046,"text_config":{"model_type":"qwen4_moe_text","vocab_size":248320,"max_position_embeddings":1048576}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tokenizer.json"),
+            r#"{"version":"1.0","model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
+        )
+        .unwrap();
+        // The worker is lazy: only the tokenizer and loopback listener start.
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/false", dir.join("bin/nano")).unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let mgr = Arc::new(FlintManager::with_hardware(
+            dir.to_owned(),
+            registry.clone(),
+            FlintHardware {
+                macos_arm64: true,
+                total_ram_bytes: 48 * GIB,
+            },
+        ));
+        let slot = registry.graff_native_flint_slot();
+        let reader = slot.read().unwrap();
+        let starting = mgr.clone();
+        let task = tokio::spawn(async move {
+            starting
+                .start(StartNativeFlintParams {
+                    checkpoint_dir: Some(starting.data_dir.display().to_string()),
+                    context: Some(65_536),
+                    model_kind: Some(NativeModelKind::Qwen4),
+                })
+                .await
+        });
+        // Hold a spawn's read lock until the publisher queues behind it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.try_read().is_ok() && !task.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "publisher did not queue"
+            );
+            std::thread::yield_now();
+        }
+        let premature = mgr.inner.try_lock().is_ok_and(|g| g.server.is_some());
+        drop(reader);
+        let status = task.await.unwrap().unwrap();
+        assert!(!premature, "Running was visible before Graff had a token");
+        let env = slot.read().unwrap().clone().unwrap();
+        assert_eq!(status.endpoint_url.as_deref(), Some(env.url.as_str()));
+        assert!(!env.api_key.is_empty());
+        assert_eq!(env.context, 65_536);
+        mgr.stop();
+        assert!(slot.read().unwrap().is_none());
     }
 
     #[tokio::test]

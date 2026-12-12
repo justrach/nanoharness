@@ -1018,6 +1018,13 @@ impl HarnessRegistry {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn graff_native_flint_slot(
+        &self,
+    ) -> &std::sync::RwLock<Option<harness_adapters::NativeFlintEnv>> {
+        &self.graff_native_flint
+    }
+
     pub fn set_graff_native_flint(&self, env: Option<harness_adapters::NativeFlintEnv>) {
         *self
             .graff_native_flint
