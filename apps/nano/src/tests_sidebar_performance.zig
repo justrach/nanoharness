@@ -472,12 +472,16 @@ test "fullscreen Cmd+B frame work stays near windowed on the same content" {
     }
 }
 
+// At 1728 px both halves can stay capped at 656 px throughout a slide.
+// Force the open sidebar to constrain the column even with only two panes.
+const reflow_width = 1440;
+
 test "fullscreen Cmd+B breaks split-pane text into lines once a slide" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     for (2..4) |panes| {
         var h: Shell = undefined;
-        try h.init(arena.allocator(), .{ .full_screen = true, .panes = panes, .turns = 8 });
+        try h.init(arena.allocator(), .{ .full_screen = true, .panes = panes, .width = reflow_width, .turns = 8 });
         defer h.deinit();
         const box = transcriptBox(h.a.selected.?);
         for (0..2) |_| {
@@ -514,7 +518,7 @@ test "Cmd+B Expressive overshoot still breaks split-pane text into lines once a 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var h: Shell = undefined;
-    try h.init(arena.allocator(), .{ .full_screen = true, .panes = 2, .turns = 8 });
+    try h.init(arena.allocator(), .{ .full_screen = true, .panes = 2, .width = reflow_width, .turns = 8 });
     defer h.deinit();
     h.a.settings.setMotionScheme(.expressive);
     h.t.settle(0.5);

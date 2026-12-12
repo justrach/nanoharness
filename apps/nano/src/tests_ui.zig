@@ -900,6 +900,7 @@ test "Settings › Appearance: Light switches the window, an accent recolours it
     @import("view_settings.zig").open(&h.a);
     h.a.settings.section = .appearance;
     h.t.settle(1);
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Light");
     try h.t.clickText("Light");
     h.t.settle(1);
     try testing.expectEqual(@as(?bool, false), h.a.dark);
@@ -2802,7 +2803,8 @@ test "the context ring sits at the footer's right; resting on it opens the card 
     h.t.advance(0.4);
     try testing.expect(!h.t.hasText("saved by graff"));
     // GPUI's footer hit area reaches 4 points past the pill's right edge.
-    h.t.moveTo(1068, 760);
+    const ring = h.a.view.context.anchor orelse return error.NoRing;
+    h.t.moveTo(ring.x + ring.w + 3, ring.y + ring.h / 2);
     h.t.advance(0.7);
     try testing.expect(h.t.hasText("Context"));
 }
@@ -2897,8 +2899,18 @@ test "bottom-docked checkout and ref popovers open upward above the composer foo
     try testing.expect(branch_row.y < ref_anchor.y);
     try h.t.clickText("feature/popover-upward");
     h.t.settle(1);
-    try testing.expectEqualStrings("From feature/popover-upward", if (h.t.findText("From feature/popover-upward")) |_| "From feature/popover-upward" else "");
     try testing.expectEqualStrings("feature/popover-upward", h.a.new_ref.?);
+    // A long ref can be ellipsized in the default column. Hovering the
+    // resized chip must still reveal its complete label.
+    const selected = h.a.view.ref_anchor orelse return error.MissingRefAnchor;
+    h.t.moveTo(selected.x + selected.w / 2, selected.y + selected.h / 2);
+    h.t.advance(0.8);
+    try testing.expectEqualStrings("From feature/popover-upward", h.t.tooltipText() orelse return error.MissingRefTooltip);
+    // With room to spare the label is visible without hovering.
+    h.t.moveTo(20, 400);
+    h.a.settings.setNumber("transcriptWidth", 1008);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("From feature/popover-upward"));
 
     // Populate 400 synthetic branches and confirm refMenu virtualizes rows in view
     // instead of capping at 8 or building all 400 rows at once.

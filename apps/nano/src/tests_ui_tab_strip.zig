@@ -863,11 +863,12 @@ test "queued chip: a narrow row keeps its title and steps the chip down, a wide 
     // ellipsis; the chip gives up its words first.
     h.a.settings.setNumber("sidebarWidth", @import("settings.zig").sidebar_min);
     h.t.settle(2);
-    const narrow = sessionRowTexts(&h, "Tidy the") orelse return error.MissingSessionRow;
+    const narrow = sessionRowTexts(&h, "Tidy") orelse return error.MissingSessionRow;
     try testing.expect(narrow.title_box.w >= 80);
     // Cut where its box ends, not clipped mid-glyph past the ellipsis.
     try testing.expect(narrow.title_rect.x + narrow.title_rect.w <= narrow.title_box.x + narrow.title_box.w + 0.5);
-    try testing.expect(std.mem.endsWith(u8, narrow.title, "…"));
+    // The head may be just one word; navigation titles preserve a short tail.
+    try testing.expect(std.mem.endsWith(u8, narrow.title, "… notes"));
     for (narrow.after[0..narrow.after_len]) |s| try testing.expect(!std.mem.eql(u8, s, "2 queued"));
     // Its words stay on the row's tooltip.
     h.t.moveTo(1, 700);
@@ -875,13 +876,13 @@ test "queued chip: a narrow row keeps its title and steps the chip down, a wide 
     h.t.moveTo(narrow.title_box.x + narrow.title_box.w / 2, narrow.title_box.y + narrow.title_box.h / 2);
     h.t.advance(0.8);
     const tip = h.t.tooltipText() orelse return error.MissingRowTooltip;
-    try testing.expect(std.mem.indexOf(u8, tip, "2 queued") != null);
+    try testing.expectEqualStrings("Tidy the synthetic field notes · 2 queued", tip);
     h.t.moveTo(1, 700);
     h.t.advance(0.1);
     // The widest sidebar: the whole title and the whole chip.
     h.a.settings.setNumber("sidebarWidth", @import("settings.zig").sidebar_max);
     h.t.settle(2);
-    const wide = sessionRowTexts(&h, "Tidy the") orelse return error.MissingSessionRow;
+    const wide = sessionRowTexts(&h, "Tidy") orelse return error.MissingSessionRow;
     try testing.expectEqualStrings("Tidy the synthetic field notes", wide.title);
     const chip = for (wide.after[0..wide.after_len]) |s| {
         if (std.mem.eql(u8, s, "2 queued")) break true;

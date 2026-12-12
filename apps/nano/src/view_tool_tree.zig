@@ -60,7 +60,7 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
         const height: f32 = if (failure != null) card.hit_target else 26;
         const line = ui.div(c).row().wFull().h(height).itemsCenter().clip();
         defer line.end();
-        const label = tools.label(c.alloc().alloc(u8, 320) catch return, parts);
+        const label = tools.desktopLabel(c.alloc().alloc(u8, 320) catch return, parts);
         const width = if (c.rects.get(c.node(line.index).id)) |r| r.w else @import("view_composer.zig").dockedWidth(transcript_view.paneWidth(c, a), transcript_view.column_w);
         const action_st = kit.style(c, 12, 18, .{ .color = k.muted, .weight = .medium });
         const action = "Show failure";

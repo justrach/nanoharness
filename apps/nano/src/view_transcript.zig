@@ -1488,12 +1488,12 @@ fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part) []const u8 {
         has_tools = true;
         break;
     };
-    if (!has_tools) return tools.label(lb, work);
+    if (!has_tools) return tools.desktopLabel(lb, work);
     var filtered = std.ArrayList(tr.Part).empty;
     for (work) |p| if (p.kind == .tool) {
-        filtered.append(c.alloc(), p) catch return tools.label(lb, work);
+        filtered.append(c.alloc(), p) catch return tools.desktopLabel(lb, work);
     };
-    return tools.label(lb, filtered.items);
+    return tools.desktopLabel(lb, filtered.items);
 }
 
 fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At) void {

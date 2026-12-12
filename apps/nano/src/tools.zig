@@ -61,6 +61,16 @@ fn foldable(p: tr.Part) bool {
 /// The group's header (`tool_group_label`): its segments joined with " · ",
 /// only the first letter capitalized.
 pub fn label(buf: []u8, parts: []const tr.Part) []const u8 {
+    return groupLabel(buf, parts, false);
+}
+
+/// Prioritize errors in desktop disclosures without changing the shared
+/// toolGroupSummary order used by other clients.
+pub fn desktopLabel(buf: []u8, parts: []const tr.Part) []const u8 {
+    return groupLabel(buf, parts, true);
+}
+
+fn groupLabel(buf: []u8, parts: []const tr.Part, failures_first: bool) []const u8 {
     var thoughts: usize = 0;
     var commands: usize = 0;
     var reads: usize = 0;
@@ -119,7 +129,13 @@ pub fn label(buf: []u8, parts: []const tr.Part) []const u8 {
     if (calls > 0) S.seg(&w, &first, "called {d} tool{s}", .{ calls, S.s(calls) });
     if (first and tools > 0) S.seg(&w, &first, "{d} tool{s}", .{ tools, S.s(tools) });
     // Blocked calls and searches that found nothing aren't failures (#380).
-    outcome.writeSegments(&w, outcome.count(parts), &first);
+    const n = outcome.count(parts);
+    if (failures_first) {
+        outcome.writeSegments(&w, n, &first);
+    } else {
+        outcome.writeSegments(&w, .{ .blocked = n.blocked, .no_match = n.no_match }, &first);
+        outcome.writeSegments(&w, .{ .failed = n.failed }, &first);
+    }
     const out = w.buffered();
     if (out.len > 0) out[0] = std.ascii.toUpper(out[0]);
     return out;

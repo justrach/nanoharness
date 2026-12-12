@@ -1719,6 +1719,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
     const meta: f32 = if (o.pr != null) 16 else if (o.branch != null) 14 else 0;
     const h: f32 = if (meta == 0) 45 else 47 + meta;
     var r = ui.div(c).column().wFull().h(h).px(8).py(6).gap(2).rounded(10).clip();
+    if (o.follow_compact) c.addA11y(r.index, .button, chatLabel(ch), o.folder, o.lit, true);
     r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);
@@ -1774,6 +1775,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
 fn compactSearchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: SearchRow) SearchHit {
     const l = Look.of(a);
     var r = ui.div(c).row().wFull().h(rowHeight(a, ch)).px(8).pt(6).pb(5).gap(4).itemsCenter().rounded(8).clip();
+    c.addA11y(r.index, .button, chatLabel(ch), o.folder, o.lit, true);
     r = if (o.lit) r.bg(k.selected) else if (o.hover_fill) r.hover(k.hover) else r;
     defer r.end();
     const hovered = r.hovered() and !@import("view_drag.zig").dragging(a);

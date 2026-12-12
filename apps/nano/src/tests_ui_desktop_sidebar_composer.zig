@@ -127,6 +127,13 @@ test "retention 194 open workspace rows use each chat harness mark" {
     h.a.openChat("codex", null);
     h.a.addChatTab(false);
     h.a.openChat("unknown", null);
+    // Idle rows reserve the status slot without drawing a dot. Give one
+    // conversation a pending question while its workspace retains its mark.
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"claude","status":"awaitingInput"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
     h.t.settle(1);
     h.snap("retention-194-mixed-harness");
     inline for (.{ .{ "Claude pane", "claude-mark" }, .{ "Codex pane", "openai-mark" }, .{ "Future pane", "graff-mark" } }) |pair| {
@@ -144,11 +151,14 @@ test "retention 194 open workspace rows use each chat harness mark" {
         };
         try testing.expect(found);
     }
-    // CodeGraff identity does not replace the ordinary list's independent dot.
-    var status_dot = false;
-    for (h.t.ctx.nodes.items) |node| {
-        if (node.rect.w == 6 and node.rect.h == 6 and node.rect.x < 30 and node.rect.y > 220 and node.style.background != null) status_dot = true;
-    }
+    // The ordinary list still shows the pending question beside Claude.
+    const row = for (h.t.ctx.a11y_items.items) |item| {
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (r.x < sidebar.widthOf(&h.a) and r.y > 220 and std.mem.eql(u8, item.label, "Claude pane")) break r;
+    } else return error.MissingClaudeSession;
+    const status_dot = for (h.t.ctx.nodes.items) |node| {
+        if (node.rect.w == 6 and node.rect.h == 6 and node.rect.x < 30 and node.rect.y >= row.y and node.rect.y + 6 <= row.y + row.h and node.style.background != null) break true;
+    } else false;
     try testing.expect(status_dot);
 }
 
@@ -1024,10 +1034,10 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     // Smooth 0.18s disclosure collapse & expand on "Activity".
     const hasCasualInSidebar = struct {
         fn check(t: *ui.Tester) bool {
-            for (t.ctx.nodes.items) |n| switch (n.content) {
-                .text => |tx| if (n.rect.x < 256 and std.mem.startsWith(u8, tx.str, "Casual Greeting")) return true,
-                else => {},
-            };
+            // The visible title can keep its last word instead of its middle.
+            for (t.ctx.a11y_items.items) |item| {
+                if (t.ctx.node(item.node_index).rect.x < 256 and std.mem.eql(u8, item.label, "Casual Greeting Session")) return true;
+            }
             return false;
         }
     }.check;
