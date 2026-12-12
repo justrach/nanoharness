@@ -801,6 +801,7 @@ test "Settings › Appearance: Light switches the window, an accent recolours it
     @import("view_settings.zig").open(&h.a);
     h.a.settings.section = .appearance;
     h.t.settle(1);
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Light");
     try h.t.clickText("Light");
     h.t.settle(1);
     try testing.expectEqual(@as(?bool, false), h.a.dark);

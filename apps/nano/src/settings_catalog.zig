@@ -24,7 +24,7 @@ pub fn description(section: Section) []const u8 {
 fn keywords(section: Section) []const u8 {
     return switch (section) {
         .account => "profile member card join date sign in out cloud sync avatar",
-        .appearance => "font typeface typography text size zoom conversation width reading colors dark light compact animation reduce motion before after design preview comparison visual diff switch theme default system auto editor preset zen developer",
+        .appearance => "font typeface typography text size zoom conversation width reading colors dark light compact animation reduce motion before after design preview comparison visual diff switch theme default system auto code editor vim lsp preset zen developer",
         .notifications => "privacy telemetry metrics responsiveness scroll statistics consent sound volume banner",
         .shortcuts => "keys hotkey enter return slash commands suggestions stop escape",
         .files => "hidden ignored directory starting folder editor save wrap",
@@ -66,6 +66,8 @@ test "settings discovery searches task words across section metadata" {
     try t.expect(matches(.appearance, "font motion"));
     try t.expect(matches(.appearance, "before after design"));
     try t.expect(matches(.appearance, "editor workspace preset"));
+    try t.expect(matches(.appearance, "Vim editor"));
+    try t.expect(matches(.appearance, "code editor"));
     try t.expect(!matches(.appearance, "menu aim"));
     // Typography, the first section of Appearance.
     try t.expect(matches(.appearance, "font"));

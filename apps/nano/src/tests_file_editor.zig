@@ -892,12 +892,8 @@ fn openWorkspaceModePicker(h: *Harness) !void {
     try h.t.clickText("Appearance");
     h.t.settle(0.2);
     try testing.expect(h.t.hasText("Mode preset"));
-    // The theme gallery is above this card. clickText uses actual coordinates
-    // and does not scroll an offscreen option into view.
-    const preset = h.t.findText("Mode preset").?;
-    h.t.scroll(780, 500, 250 - preset.y);
-    h.t.settle(0.3);
-    const visible = h.t.findText("Mode preset").?;
+    // The picker must be reachable without scrolling through the theme gallery.
+    const visible = h.t.findText("Editor") orelse return error.MissingEditorModeChoice;
     try testing.expect(visible.y > 40 and visible.y + visible.h < h.t.size.h);
 }
 

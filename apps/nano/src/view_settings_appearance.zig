@@ -81,6 +81,8 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.subtitle(c, k, "Choose how CodeGraff looks. These settings stay on this device.", true);
     caption(c, k, "Typography");
     typographyCard(c, a, k);
+    caption(c, k, "Workspace mode");
+    workspaceModeCard(c, a, k);
     caption(c, k, "Appearance");
     options(c, a, k);
     caption(c, k, "Theme");
@@ -89,8 +91,8 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     customThemeCard(c, a, k);
     caption(c, k, "Window and background");
     windowCard(c, a, k);
-    caption(c, k, "Workspace mode");
-    workspaceModeCard(c, a, k);
+    caption(c, k, "Workspace controls");
+    workspacePartsCard(c, a, k);
     caption(c, k, "Conversation");
     {
         const cd = card(c, k);
@@ -181,7 +183,12 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer controls.end();
         workspaceModeControls(c, a, k, &opts, ui_mode, customized, @max(set.inner_w - 42 - reset_w, 80));
     }
+}
 
+fn workspacePartsCard(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const profile = a.settings.hierarchyProfile();
+    const cd = card(c, k);
+    defer cd.end();
     const items = [_]struct { part: motion.MovingPart, icon: icons.Name, title: []const u8, desc: []const u8 }{
         .{ .part = .open_workspaces_tree, .icon = .@"split-columns", .title = "Open workspaces tree", .desc = "Show open workspace sessions and nested split panes above the session list." },
         .{ .part = .git_checkout_chrome, .icon = .@"git-branch", .title = "Git & branch controls", .desc = "Show local/worktree checkout pickers, branch selectors, and pull request footer chips." },
@@ -964,6 +971,7 @@ const AppearanceFixture = struct {
         typographyCard(c, a, k);
         windowCard(c, a, k);
         workspaceModeCard(c, a, k);
+        workspacePartsCard(c, a, k);
         motionCard(c, a, k);
     }
 };

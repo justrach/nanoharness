@@ -126,7 +126,7 @@ pub const Entry = union(enum) {
             .tab_overview => "Tab overview grid all open sessions workspaces",
             .toggle_side_panel => "Toggle right side panel diff changes browser",
             .toggle_files => "Toggle files explorer panel",
-            .ui_mode => |m| if (m == .editor) "Switch to Editor mode workspace preset files explorer text editing" else e.label(),
+            .ui_mode => |m| if (m == .editor) "Switch to Editor mode workspace preset files explorer text editing code vim lsp" else e.label(),
             .toggle_terminal => "Toggle terminal actions dock",
             .chat_history => "Chat history recent sessions",
             .open_model_picker => "Switch model agent reasoning",
