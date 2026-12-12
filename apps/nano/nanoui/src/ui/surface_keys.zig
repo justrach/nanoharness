@@ -74,7 +74,7 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
     if (ign.len > 0) {
         const cp = std.unicode.utf8Decode(ign[0..@min(ign.len, cf.seqLen(ign[0]))]) catch 0;
         const key = shortcutKey(event, code, cp, in.shift);
-        const special = key == 0xF700 or key == 0xF701 or key == '\t' or key == 0x1b;
+        const special = key == 0xF700 or key == 0xF701 or key == '\t' or key == 0x1b or key == input.Shortcut.f(12);
         const no_field = s.ctx.focused_text == null;
         // Option too: a text field with Emacs's keys takes ⌥B, ⌥F, ⌥D.
         if (in.cmd or (!composing and (in.ctrl or in.alt or special or no_field))) {

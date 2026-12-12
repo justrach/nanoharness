@@ -416,6 +416,12 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 c.selection.clear();
                 c.changed = true;
             }
+            if (c.focus == e.field and e.canDefine() and !e.composing and a.panels.file_close.intent == null and
+                (c.shortcut(.{ .key = ui.Shortcut.f(12) }) or c.input.key == .f12))
+            {
+                c.input.key = null;
+                e.define(e.caret_position.byte);
+            }
             const body_height = a.view.chrome.height - 100 - (if (show_status) file_status_h else 0);
             const lines: u16 = @intFromFloat(std.math.clamp(body_height / 19, 4, 200));
             const result = ui.textField(c, &e.buffer, .{
@@ -432,6 +438,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
                 .max_lines = lines,
             });
             e.focused = result.focused;
+            if (e.definition_note != null and (!show_status or !e.focused or e.caret_position.byte != result.caret)) e.cancelDefinition();
             const inserted_break = result.submitted and !result.composing and e.buffer.insert(result.caret, "\n") == 1;
             if (inserted_break) e.buffer.want_caret = result.caret + 1;
             if (result.changed or inserted_break) {
@@ -510,6 +517,7 @@ fn fileStatus(c: *ui.Context, k: theme.Colors, e: *file_editor.Editor, caret: us
     const style: ui.TextStyle = .{ .size = 11, .color = k.muted, .tabular = true };
     ui.text(c, c.print("Ln {d}, Col {d}", .{ position.line, position.column }), style);
     ui.spacer(c);
+    if (e.canDefine()) ui.text(c, e.definition_note orelse "F12 Definition", style);
     // Show the on-disk format used on save; the editor buffer is LF UTF-8.
     ui.text(c, if (std.mem.eql(u8, e.ending, "crlf")) "CRLF" else "LF", style);
     ui.text(c, if (std.mem.eql(u8, e.encoding, "utf8Bom")) "UTF-8 BOM" else "UTF-8", style);

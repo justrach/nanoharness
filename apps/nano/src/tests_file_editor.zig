@@ -1051,8 +1051,71 @@ test "editor mode preserves dirty file text when switching away and back" {
 
 const source_ui = @import("nanoui").ui;
 
+test "editor LSP F12 jumps within an unsaved buffer without saving" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const e = try openSource(&h, "sample.c", "int main(void) {}\n");
+    const prefix = "static int ";
+    const before = prefix ++ "answer(void) { return 42; }\nint main(void) { return ";
+    const text = before ++ "answer(); }\n";
+    edit(e, text);
+    e.buffer.want_caret = before.len;
+    h.t.settle(0.1);
+    try testing.expect(h.t.hasText("F12 Definition"));
+    h.t.key(.f12);
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expectEqual(@as(usize, prefix.len), h.t.ctx.focused_text.?.caret);
+    try testing.expectEqualStrings(text, e.buffer.text());
+    try testing.expect(e.dirty());
+    try testing.expectEqual(@as(usize, 0), try count(&h, "WriteWorkspaceFile"));
+}
+
+test "editor LSP ignores a stale C++ jump after the caret moves" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.editor);
+    const before = "int answer() { return 42; }\nint main() { return ";
+    const e = try openSource(&h, "sample.cpp", before ++ "answer(); }\n");
+    e.buffer.want_caret = before.len;
+    h.t.settle(0.1);
+    try testing.expect(h.a.definition_job == null);
+    try testing.expect(h.t.shortcut(.{ .key = source_ui.Shortcut.f(12) }));
+    try testing.expect(h.a.definition_job != null);
+    h.t.textOps(&.{.{ .command = .move_right }});
+    try h.a.workers.group.await(testing.io);
+    h.a.workers.drain();
+    h.t.settle(0.1);
+    try testing.expectEqual(@as(usize, before.len + 1), h.t.ctx.focused_text.?.caret);
+    try testing.expect(!e.dirty());
+}
+
+test "editor LSP is unavailable outside Editor mode or on a remote checkout" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    _ = try openSource(&h, "sample.cpp", "int i;");
+    try testing.expect(!h.t.hasText("F12 Definition"));
+    h.a.openChat("b", null);
+    h.a.settings.applyUiMode(.editor);
+    _ = try openSource(&h, "remote.cpp", "int i;");
+    try testing.expect(!h.t.hasText("F12 Definition"));
+}
+
 fn openZigSource(h: *Harness, text: []const u8) !*Editor {
-    const path = "survey.zig";
+    return openSource(h, "survey.zig", text);
+}
+
+fn openSource(h: *Harness, path: []const u8, text: []const u8) !*Editor {
     const reply = try std.json.Stringify.valueAlloc(testing.allocator, .{ .ReadWorkspaceFile = .{
         .checkoutId = "checkout-original",
         .path = path,

@@ -12,6 +12,8 @@ Harness-local changes restore scroll viewport alpha fades (#427): `Style.scroll_
 
 The scrolling-mask local edits are limited to the two build manifests; `src/ui/{types,gpu,paint,metal,opengl,d3d11,raster,ui}.zig`; the three `shader.{metal,glsl,hlsl}` files; and the new `scroll_fade.zig` / `tests_scroll_fade.zig`. `test-scroll-fade` runs native or portable pixel/rule tests; `check-scroll-fade` compiles the platform GPU entry points without running a cross-target executable. Examples and unrelated tools are not required by either gate. `.gitignore` excludes only generated local build/dependency directories.
 
+In `src/ui/surface_keys.zig`, offer F12 to the view before AppKit text interpretation when not composing. Unclaimed keys still follow normal text input.
+
 Harness-local pointer-selection changes also update `src/ui/selection.zig`
 and add `text_selection.zig`, generated `text_selection_data.zig`, and the
 unmodified Unicode 17.0.0 `grapheme_break_test.txt`. Double-click hit testing

@@ -533,6 +533,7 @@ pub const App = struct {
     io: std.Io,
     engine: engine_mod.Engine,
     workers: @import("app_workers.zig").Workers = .{},
+    definition_job: ?*@import("app_file_editor.zig").DefinitionJob = null,
     window: ?*nanoui.Window = null,
     performance: @import("performance.zig").State = .{},
     spaces: workspace.Spaces,

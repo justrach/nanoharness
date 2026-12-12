@@ -68,6 +68,7 @@ pub const Editor = struct {
     source_first_on_read: bool = false,
     caret_position: CaretPosition = .{},
     syntax: @import("editor_syntax.zig").Cache = .{},
+    definition_note: ?[]const u8 = null,
     /// What the pane shows (`file_preview.route`): the editor only for text.
     surface: preview.Route = .text,
     /// The file's size as the last read gave it.
@@ -103,6 +104,7 @@ pub const Editor = struct {
     }
     pub fn destroy(e: *Editor) void {
         const a = e.app;
+        e.cancelDefinition();
         if (!a.engine.stopping.load(.acquire)) {
             if (e.read_id) |id| a.engine.cancel(id);
             if (e.save_id) |id| a.engine.cancel(id);
@@ -144,7 +146,30 @@ pub const Editor = struct {
         e.app.redraw();
     }
     pub fn invalidateCaretPosition(e: *Editor) void {
+        e.cancelDefinition();
         e.caret_position = .{};
+    }
+    pub fn canDefine(e: *Editor) bool {
+        const me = e.app.device_id orelse return false;
+        const host = e.target.targetDeviceId orelse return false;
+        return e.app.settings.uiMode() == .editor and e.editable and !e.preview and !e.loading and
+            me.len != 0 and std.mem.eql(u8, me, host) and @import("editor_lsp.zig").supported(e.path);
+    }
+    pub fn cancelDefinition(e: *Editor) void {
+        if (e.app.definition_job) |job| if (job.editor == e) {
+            job.editor = null;
+        };
+        e.definition_note = null;
+    }
+    pub fn define(e: *Editor, caret: usize) void {
+        if (!e.canDefine() or e.composing) return;
+        if (e.app.definition_job) |job| {
+            if (job.editor != e) e.definition_note = "Lookup busy · retry F12";
+            return;
+        }
+        DefinitionJob.start(e, caret) catch {
+            e.definition_note = "Could not start lookup · retry F12";
+        };
     }
     pub fn caretPosition(e: *Editor, caret: usize) CaretPosition {
         e.caret_position = e.caret_position.move(e.buffer.text(), caret);
@@ -688,6 +713,61 @@ fn continueExit(a: *App) void {
         if (state.target) |e| e.read();
     } else if (state.completion) |completion| completion.func(completion.ctx);
 }
+// One lookup per app. The worker owns its snapshot and never touches Editor;
+// closing, editing or leaving the field detaches the main-thread recipient.
+pub const DefinitionJob = struct {
+    const workers = @import("app_workers.zig");
+    app: *App,
+    editor: ?*Editor,
+    caret: usize,
+    text: []u8,
+    path: []u8,
+    result: anyerror!?usize = null,
+    message: workers.Message = .{ .finish = finish },
+
+    fn start(e: *Editor, caret: usize) !void {
+        const a = e.app;
+        const job = try a.gpa.create(DefinitionJob);
+        errdefer a.gpa.destroy(job);
+        const path = try a.gpa.dupe(u8, e.path);
+        errdefer a.gpa.free(path);
+        const text = try a.gpa.dupe(u8, e.buffer.text());
+        errdefer a.gpa.free(text);
+        job.* = .{ .app = a, .editor = e, .caret = caret, .path = path, .text = text };
+        try a.workers.start(a.io, work, .{ job, &a.workers, a.io });
+        a.definition_job = job;
+        e.definition_note = "Finding definition…";
+    }
+    fn work(job: *DefinitionJob, owner: *workers.Workers, io: std.Io) void {
+        job.result = @import("editor_lsp.zig").definition(io, std.heap.page_allocator, job.path, job.text, job.caret);
+        owner.post(&job.message);
+    }
+    fn finish(message: *workers.Message, apply: bool) void {
+        const job: *DefinitionJob = @fieldParentPtr("message", message);
+        const a = job.app;
+        a.definition_job = null;
+        defer a.gpa.destroy(job);
+        defer a.gpa.free(job.text);
+        defer a.gpa.free(job.path);
+        if (!apply) return;
+        const e = job.editor orelse return;
+        defer a.redraw();
+        e.definition_note = null;
+        const tab = a.panels.activeTab() orelse return;
+        if (tab.editor != e or !a.panels.host_open or a.panels.file_close.intent != null or !e.canDefine() or
+            !e.focused or e.composing or e.caret_position.byte != job.caret or !std.mem.eql(u8, e.buffer.text(), job.text)) return;
+        const dest = job.result catch |err| {
+            e.definition_note = switch (err) {
+                error.Timeout => "Lookup timed out · retry F12",
+                error.FileNotFound, error.ServerExited => "Check clangd in Xcode tools",
+                else => "Lookup failed · retry F12",
+            };
+            return;
+        };
+        if (dest) |at| e.buffer.want_caret = at else e.definition_note = "No definition in this file";
+    }
+};
+
 pub fn saveFocused(a: *App) bool {
     if (!a.panels.host_open or a.view.settings_open or a.view.write_open) return false;
     const tab = a.panels.activeTab() orelse return false;

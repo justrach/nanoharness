@@ -1,0 +1,229 @@
+//! On-demand definition lookup in one unsaved buffer. Both offsets are UTF-8 bytes.
+const std = @import("std");
+const testing = std.testing;
+
+pub fn definition(io: std.Io, gpa: std.mem.Allocator, path: []const u8, text: []const u8, caret: usize) !?usize {
+    if (comptime @import("builtin").os.tag != .macos) return error.UnsupportedPlatform;
+    if (text.len > 1024 * 1024) return error.DocumentTooLarge;
+    const uri = try virtualUri(path);
+    const pos = try position(text, caret);
+    const Race = std.Io.Select(union(enum) { result: anyerror!?usize, timeout: std.Io.Cancelable!void });
+    var events: [2]Race.Union = undefined;
+    var race = Race.init(io, &events);
+    defer race.cancelDiscard();
+    try race.concurrent(.timeout, std.Io.sleep, .{ io, .fromSeconds(5), .awake });
+    try race.concurrent(.result, lookup, .{ io, gpa, uri, text, pos });
+    return switch (try race.await()) {
+        .result => |result| result,
+        .timeout => error.Timeout,
+    };
+}
+
+const Position = struct { line: usize, character: usize };
+
+pub fn supported(path: []const u8) bool {
+    if (@import("builtin").os.tag != .macos) return false;
+    _ = virtualUri(path) catch return false;
+    return true;
+}
+
+// One server per explicit invocation. No project configuration, index, or
+// inherited shell environment. Never pass a checkout path to the child.
+fn lookup(io: std.Io, gpa: std.mem.Allocator, uri: []const u8, text: []const u8, pos: Position) anyerror!?usize {
+    const process = @import("worker_process.zig");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env = std.process.Environ.Map.init(a);
+    try env.put("PATH", "/usr/bin:/bin");
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ "/usr/bin/clangd", "--enable-config=0", "--background-index=0", "--pch-storage=memory", "--sync", "--log=error" },
+        .environ_map = &env,
+        .cwd = .{ .path = "/" },
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer process.kill(io, &child);
+    const input = child.stdin.?;
+    var buf: [4096]u8 = undefined;
+    var output = child.stdout.?.readerStreaming(io, &buf);
+    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 1, .method = "initialize", .params = .{ .processId = null, .rootUri = null, .capabilities = .{} } });
+    _ = try response(a, &output.interface, 1);
+    try send(a, io, input, .{ .jsonrpc = "2.0", .method = "initialized", .params = .{} });
+    const language: []const u8 = if (std.mem.endsWith(u8, uri, ".c")) "c" else "cpp";
+    try send(a, io, input, .{ .jsonrpc = "2.0", .method = "textDocument/didOpen", .params = .{
+        .textDocument = .{ .uri = uri, .languageId = language, .version = 1, .text = text },
+    } });
+    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 2, .method = "textDocument/definition", .params = .{
+        .textDocument = .{ .uri = uri },
+        .position = pos,
+    } });
+    const target = try resultOffset(text, uri, try response(a, &output.interface, 2));
+    try send(a, io, input, .{ .jsonrpc = "2.0", .id = 3, .method = "shutdown", .params = null });
+    _ = try response(a, &output.interface, 3);
+    try send(a, io, input, .{ .jsonrpc = "2.0", .method = "exit" });
+    input.close(io);
+    child.stdin = null;
+    if (!(try process.wait(io, &child)).success()) return error.ServerExited;
+    return target;
+}
+
+fn send(a: std.mem.Allocator, io: std.Io, input: std.Io.File, message: anytype) !void {
+    const json = try std.json.Stringify.valueAlloc(a, message, .{});
+    var header: [64]u8 = undefined;
+    try input.writeStreamingAll(io, try std.fmt.bufPrint(&header, "Content-Length: {d}\r\n\r\n", .{json.len}));
+    try input.writeStreamingAll(io, json);
+}
+
+fn response(a: std.mem.Allocator, reader: *std.Io.Reader, id: i64) !std.json.Value {
+    var remaining: usize = 1024 * 1024;
+    // Diagnostics may arrive between a request and its response.
+    for (0..32) |_| {
+        var length: ?usize = null;
+        for (0..16) |_| {
+            const line = try reader.takeDelimiter('\n') orelse return error.ServerExited;
+            if (std.mem.eql(u8, line, "\r")) break;
+            const key = "Content-Length:";
+            if (std.ascii.startsWithIgnoreCase(line, key)) {
+                if (length != null) return error.BadFrame;
+                length = try std.fmt.parseInt(usize, std.mem.trim(u8, line[key.len..], " \t\r"), 10);
+            }
+        } else return error.BadFrame;
+        const n = length orelse return error.BadFrame;
+        if (n == 0 or n > remaining) return error.BadFrame;
+        remaining -= n;
+        const body = try a.alloc(u8, n);
+        try reader.readSliceAll(body);
+        const msg = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+        if (msg != .object) return error.BadFrame;
+        const got = msg.object.get("id") orelse continue;
+        if (got != .integer or got.integer != id) return error.BadFrame;
+        return msg.object.get("result") orelse error.ServerRejected;
+    }
+    return error.BadFrame;
+}
+
+fn position(text: []const u8, caret: usize) !Position {
+    if (caret > text.len) return error.InvalidPosition;
+    const prefix = text[0..caret];
+    const start = if (std.mem.lastIndexOfScalar(u8, prefix, '\n')) |i| i + 1 else 0;
+    if (!std.unicode.utf8ValidateSlice(prefix[start..])) return error.InvalidPosition;
+    const col = std.unicode.calcUtf16LeLen(prefix[start..]) catch return error.InvalidPosition;
+    return .{ .line = std.mem.count(u8, prefix, "\n"), .character = col };
+}
+
+fn offset(text: []const u8, pos: Position) !usize {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    for (0..pos.line) |_| _ = lines.next() orelse return error.InvalidPosition;
+    const start = text.len - lines.rest().len;
+    const line = lines.next() orelse return error.InvalidPosition;
+    const view = std.unicode.Utf8View.init(line) catch return error.InvalidPosition;
+    var it = view.iterator();
+    var col: usize = 0;
+    while (col < pos.character) {
+        const cp = it.nextCodepoint() orelse return error.InvalidPosition;
+        col += if (cp > 0xffff) @as(usize, 2) else 1;
+    }
+    if (col != pos.character) return error.InvalidPosition;
+    return start + it.i;
+}
+
+fn virtualUri(path: []const u8) ![]const u8 {
+    const ext = std.fs.path.extension(path);
+    if (std.mem.eql(u8, ext, ".c")) return "file:///codegraff-buffer.c";
+    for ([_][]const u8{ ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h" }) |suffix| {
+        if (std.mem.eql(u8, ext, suffix)) return "file:///codegraff-buffer.cpp";
+    }
+    return error.UnsupportedLanguage;
+}
+
+fn resultOffset(text: []const u8, uri: []const u8, result: std.json.Value) !?usize {
+    const locations = if (result == .array) result.array.items else &[_]std.json.Value{result};
+    // Only convert the first matching range: each conversion may walk the file.
+    for (locations) |item| {
+        if (item != .object) continue;
+        const target = item.object.get("uri") orelse continue;
+        if (target != .string or !std.mem.eql(u8, uri, target.string)) continue;
+        const span = item.object.get("range") orelse return null;
+        if (span != .object) return null;
+        const start = locationByte(text, span.object.get("start") orelse return null) orelse return null;
+        const end = locationByte(text, span.object.get("end") orelse return null) orelse return null;
+        return if (end >= start) start else null;
+    }
+    return null;
+}
+
+fn locationByte(text: []const u8, value: std.json.Value) ?usize {
+    if (value != .object) return null;
+    const line = value.object.get("line") orelse return null;
+    const col = value.object.get("character") orelse return null;
+    if (line != .integer or col != .integer or line.integer < 0 or col.integer < 0) return null;
+    return offset(text, .{ .line = @intCast(line.integer), .character = @intCast(col.integer) }) catch null;
+}
+
+test "editor LSP converts byte offsets and zero-based UTF-16 positions" {
+    const text = "a\né😀x\n";
+    for ([_]struct { byte: usize, line: usize, col: usize }{
+        .{ .byte = 0, .line = 0, .col = 0 },
+        .{ .byte = 1, .line = 0, .col = 1 },
+        .{ .byte = 4, .line = 1, .col = 1 },
+        .{ .byte = 8, .line = 1, .col = 3 },
+        .{ .byte = text.len, .line = 2, .col = 0 },
+    }) |case| {
+        const pos = Position{ .line = case.line, .character = case.col };
+        try testing.expectEqual(pos, try position(text, case.byte));
+        try testing.expectEqual(case.byte, try offset(text, pos));
+    }
+}
+
+test "editor LSP rejects invalid caret and target positions" {
+    try testing.expectError(error.InvalidPosition, position("é", 1));
+    try testing.expectError(error.InvalidPosition, position("é", 3));
+    try testing.expectError(error.InvalidPosition, offset("😀", .{ .line = 0, .character = 1 }));
+    try testing.expectError(error.InvalidPosition, offset("x", .{ .line = 1, .character = 0 }));
+}
+
+test "editor LSP virtual documents depend only on source language" {
+    const c = try virtualUri("private/secret.c");
+    try testing.expectEqualStrings(c, try virtualUri("other.c"));
+    try testing.expect(std.mem.endsWith(u8, c, ".c"));
+    const cpp = try virtualUri("src/sample.cpp");
+    try testing.expectEqualStrings(cpp, try virtualUri("other.cpp"));
+    try testing.expect(!std.mem.eql(u8, c, cpp));
+    try testing.expectError(error.UnsupportedLanguage, virtualUri("src/sample.c.txt"));
+}
+
+fn expectResult(expected: ?usize, json: []const u8) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    try testing.expectEqual(expected, try resultOffset("😀foo", "file:///buffer.c", parsed.value));
+}
+
+const range =
+    \\"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":5}}
+;
+
+test "editor LSP reads the start of a local definition" {
+    const local = "{\"uri\":\"file:///buffer.c\"," ++ range ++ "}";
+    try expectResult(4, local);
+    try expectResult(4, "[" ++ local ++ "]");
+}
+
+test "editor LSP ignores foreign and unusable results" {
+    try expectResult(null, "[{\"uri\":\"file:///elsewhere/buffer.c\"," ++ range ++ "}]");
+    try expectResult(null, "{\"uri\":\"file:///buffer.c\",\"range\":{}}");
+    try expectResult(null, "{\"uri\":\"file:///buffer.c\",\"range\":{\"start\":{\"line\":0,\"character\":2}}}");
+    try expectResult(null, "{\"uri\":\"file:///buffer.c\",\"range\":{\"start\":{\"line\":0,\"character\":2},\"end\":{\"line\":0,\"character\":0}}}");
+    try expectResult(null, "[]");
+    try expectResult(null, "null");
+}
+
+test "editor LSP system clangd finds an unsaved C definition" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    std.Io.Dir.accessAbsolute(testing.io, "/usr/bin/clangd", .{ .execute = true }) catch return error.SkipZigTest;
+    const prefix = "/*😀*/ static int ";
+    const before_call = prefix ++ "f(void) { return 7; }\nint main(void) { /*😀*/ return ";
+    const text = before_call ++ "f(); }\n";
+    try testing.expectEqual(@as(?usize, prefix.len), try definition(testing.io, testing.allocator, "synthetic/unsaved.c", text, before_call.len));
+}
