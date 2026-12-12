@@ -624,6 +624,9 @@ fn harness_mcp_servers(harness: HarnessId, origin: Option<&crate::RunOrigin>) ->
     if let Some(token) = origin.ipc_token.as_deref() {
         env.push(json!({ "name": "HARNESS_IPC_TOKEN", "value": token }));
     }
+    if let Some(token) = origin.agent_terminal_token.as_deref() {
+        env.push(json!({ "name": "HARNESS_AGENT_TERMINAL_TOKEN", "value": token }));
+    }
     json!([{
         "name": "harness",
         "command": program.to_string_lossy(),
@@ -6683,6 +6686,7 @@ mod tests {
             submission_id: None,
             build_wait_dir: None,
             ipc_token: Some("mcp-secret-tok".into()),
+            agent_terminal_token: Some("terminal-secret-tok".into()),
         };
         let mcp = harness_mcp_servers(HarnessId::Graff, Some(&origin));
         if let Some(arr) = mcp.as_array()
@@ -6692,7 +6696,12 @@ mod tests {
             assert!(env.iter().any(|item| {
                 item["name"] == "HARNESS_IPC_TOKEN" && item["value"] == "mcp-secret-tok"
             }));
+            assert!(env.iter().any(|item| {
+                item["name"] == "HARNESS_AGENT_TERMINAL_TOKEN"
+                    && item["value"] == "terminal-secret-tok"
+            }));
         }
+        assert!(!format!("{origin:?}").contains("secret-tok"));
         // The run's token never reaches a log line.
         let logged = format!("{:?}", servers[0]);
         assert!(

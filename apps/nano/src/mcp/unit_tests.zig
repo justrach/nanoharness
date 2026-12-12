@@ -499,6 +499,34 @@ test "mcp protocol: initialize, ping, list, and protocol errors match the Rust s
     try testing.expect((try mcp.route(a, "  ")) == .none);
 }
 
+pub fn verifyTerminalHandoffTool() !void {
+    const f = try WorldFixture.create(.{ .chat_id = "synthetic-chat" });
+    defer f.destroy();
+    const a = f.arena.allocator();
+    const name = "request_terminal_handoff";
+    const args = "{\"argv\":[\"/usr/bin/true\"],\"chatId\":\"unrelated\"}";
+    const unscoped = try f.t.list(a);
+    for (unscoped.array.items) |entry| try testing.expect(!std.mem.eql(u8, u.str(entry, "name").?, name));
+    try expectErr(try f.call(name, args), "In-app terminal handoff is not available for this runtime. CodeGraff cannot attach to an external terminal.");
+
+    var recorder: Recorder = .{ .inner = f.world.engine(), .a = a };
+    f.t.engine = recorder.engine();
+    f.t.origin.agent_terminal_token = "synthetic-capability";
+    const scoped = try f.t.list(a);
+    try testing.expectEqualStrings(name, u.str(scoped.array.items[scoped.array.items.len - 1], "name").?);
+    _ = try f.call(name, args);
+    const params = recorder.last("ProposeAgentTerminalHandoff") orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("synthetic-chat", u.str(params, "chatId").?);
+    try testing.expectEqualStrings("synthetic-capability", u.str(params, "capability").?);
+    try testing.expectEqualStrings("unrelated", u.str(u.get(params, "command").?, "chatId").?);
+    try testing.expectEqual(@as(usize, 1), recorder.log.items.len);
+
+    f.t.origin.profile = .propose;
+    const proposed = try f.t.list(a);
+    for (proposed.array.items) |entry| try testing.expect(!std.mem.eql(u8, u.str(entry, "name").?, name));
+    try expectErrStarts(try f.call(name, args), "request_terminal_handoff isn't offered to this agent.");
+}
+
 test "mcp protocol: config reads the port and origin from the environment" {
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
