@@ -68,8 +68,8 @@ impl DocHost {
             }
         };
         let facts = self.graff_tree_facts(repos, chat_id, &root).await;
-        let name = match plan_tree(&wanted, ours, &facts) {
-            TreePlan::Use(name) => name,
+        let (name, reattached) = match plan_tree(&wanted, ours, &facts) {
+            TreePlan::Use(name) => (name, false),
             TreePlan::Reattach(name) => {
                 let tree = GraffWorktree::path_in(&root, &name);
                 let branch = format!("worktree-{name}");
@@ -86,7 +86,7 @@ impl DocHost {
                     })?;
                 tracing::info!(chat = %chat_id, %tree, %branch,
                     "restored a missing graff worktree folder from its branch");
-                name
+                (name, true)
             }
             TreePlan::Moved { name, at } => {
                 let tree = GraffWorktree::path_in(&root, &name);
@@ -104,6 +104,22 @@ impl DocHost {
         if let Some(spec) = request.worktree.as_mut() {
             spec.agent_name = Some(name);
             spec.repo_path = root;
+        } else if !reattached {
+            let base = repos
+                .branches(Path::new(&root))
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                    EngineError::Other("No committed base for a new worktree.".into())
+                })?;
+            request.cwd = root.clone();
+            request.worktree = Some(harness_proto::WorktreeSpec {
+                repo_path: root,
+                base,
+                space_id: None,
+                agent_name: Some(name),
+            });
         }
         Ok(())
     }
