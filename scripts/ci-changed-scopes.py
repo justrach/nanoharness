@@ -4,7 +4,7 @@
 Recognises pure version bumps in root Cargo.toml ([workspace.package].version /
 [package].version) and Cargo.lock (version bumps of workspace crates with no
 external `source`) so non-Rust PRs and Nano-only `release/v*` PRs skip heavy
-Rust and Android NDK suites while still running Zig `apps/nano` UI tests.
+Rust suites while still running Zig `apps/nano` tests.
 Fails open (returns `true` for all scopes) whenever git metadata is missing or
 cannot be parsed safely.
 """
@@ -21,17 +21,11 @@ import sys
 import tomllib
 
 SCOPE_KEYS = (
-    "rust_core",
-    "nano_ui",
-    "ui_session_sync",
-    "ui_macos_rust",
-    "ui_macos_job",
+    "rust_workspace",
     "win_ui",
     "win_app",
     "win_engine",
     "preview_rust",
-    "preview_edge",
-    "android",
     "lean_proofs",
     "engine_size",
 )
@@ -147,16 +141,16 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
         return any(p in names for p in paths)
 
     rust_core = cargo_meaningful or any_prefix(
-        ("crates/", "apps/harness/", "protocol/", ".cargo/")
+        ("crates/", "protocol/", ".cargo/")
     ) or any_exact({"rust-toolchain.toml"})
 
     nano_paths = any_prefix(("apps/nano/", "apps/parity/", "protocol/desktop/"))
     scope_scripts = {"scripts/ci-changed-scopes.py", "scripts/test-ci-changed-scopes.py"}
-
-    nano_ui = nano_paths or any_exact({".github/workflows/ui-tests.yml", *scope_scripts})
-    ui_session_sync = rust_core or any_exact({"scripts/heavy-build.sh", "scripts/test-heavy-build.py"})
-    ui_macos_rust = rust_core or any_exact({"dist/macos/Info.plist"})
-    ui_macos_job = ui_macos_rust or nano_paths
+    # Rust tests read shared parity vectors. Keep preview networking covered
+    # on Nano preview PRs now that its standalone Rust job is main-only.
+    rust_workspace = rust_core or any_prefix(("apps/parity/", "apps/nano/src/preview/")) or any_exact(
+        {".github/workflows/rust.yml", "scripts/heavy-build.sh", *scope_scripts}
+    )
 
     windows_ci = any_exact({".github/workflows/windows.yml", *scope_scripts})
     win_ui = nano_paths or windows_ci
@@ -174,23 +168,6 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
 
     preview_rust = cargo_meaningful or any_prefix(
         ("apps/nano/src/preview/", "crates/engine/", "crates/proto/", "protocol/")
-    )
-    preview_edge = any_prefix(("edge/", "protocol/"))
-
-    android = (
-        cargo_meaningful
-        or any_exact({"rust-toolchain.toml", "apps/ios/Harness/Theme/themes.json"})
-        or any_prefix(
-            (
-                "apps/android/",
-                "apps/parity/",
-                "crates/mobile/",
-                "crates/doc/",
-                "crates/sync/",
-                "crates/proto/",
-                ".github/actions/android-native/",
-            )
-        )
     )
 
     # lean-proofs.yml: the Lean kernels and witness vectors, and the Zig steps
@@ -230,17 +207,11 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
     )
 
     return {
-        "rust_core": rust_core,
-        "nano_ui": nano_ui,
-        "ui_session_sync": ui_session_sync,
-        "ui_macos_rust": ui_macos_rust,
-        "ui_macos_job": ui_macos_job,
+        "rust_workspace": rust_workspace,
         "win_ui": win_ui,
         "win_app": win_app,
         "win_engine": win_engine,
         "preview_rust": preview_rust,
-        "preview_edge": preview_edge,
-        "android": android,
         "lean_proofs": lean_proofs,
         "engine_size": engine_size,
     }

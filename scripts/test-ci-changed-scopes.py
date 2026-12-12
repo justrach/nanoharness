@@ -19,7 +19,6 @@ class CiChangedScopesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.repo_root = Path(__file__).resolve().parent.parent
         self.ws_crates = mod.discover_workspace_crate_names(self.repo_root)
-        self.assertEqual(len(self.ws_crates), 6)
         self.assertIn("harness-proto", self.ws_crates)
         self.assertIn("harness-engine", self.ws_crates)
 
@@ -50,13 +49,29 @@ class CiChangedScopesTests(unittest.TestCase):
         self.assertTrue(mod.is_version_only_cargo_lock(base, ws_bump, self.ws_crates))
         self.assertFalse(mod.is_version_only_cargo_lock(base, ext_bump, self.ws_crates))
 
-    def test_pure_nano_pr_skips_all_rust_and_android(self) -> None:
+    def test_no_retired_ci_jobs_or_paths(self) -> None:
+        retired = {"rust_core", "nano_ui", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "android", "preview_edge"}
+        self.assertFalse(retired.intersection(mod.all_true_scopes()))
+        for path in (
+            "apps/harness/src/main.rs",
+            "apps/android/app/src/main/AndroidManifest.xml",
+            ".github/actions/android-native/action.yml",
+            ".github/workflows/ui-tests.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(any(mod.classify_scopes([path], False).values()))
+
+    def test_windows_rust_setup_does_not_require_the_legacy_shader_compiler(self) -> None:
+        action = (self.repo_root / ".github/actions/windows-rust/action.yml").read_text(encoding="utf-8")
+        for stale in ("fxc.exe", "GPUI_FXC_PATH"):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, action)
+
+    def test_pure_nano_pr_skips_rust_and_runs_windows_ui_and_app(self) -> None:
         s = mod.classify_scopes(["apps/nano/src/member_card.zig", "apps/nano/assets/cards/daruma-zen/near.png"], False)
-        self.assertTrue(s["nano_ui"])
         self.assertTrue(s["win_ui"])
         self.assertTrue(s["win_app"])
-        self.assertTrue(s["ui_macos_job"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_engine", "preview_rust", "preview_edge", "android"):
+        for k in ("rust_workspace", "win_engine", "preview_rust", "engine_size"):
             self.assertFalse(s[k], f"expected {k}=False")
 
     def test_nano_release_pr_version_bump_skips_rust(self) -> None:
@@ -64,31 +79,42 @@ class CiChangedScopesTests(unittest.TestCase):
             ["Cargo.toml", "Cargo.lock", "docs/releases/v0.2.204.md", "apps/nano/src/member_card.zig"],
             cargo_meaningful=False,
         )
-        self.assertTrue(s["nano_ui"])
         self.assertTrue(s["win_ui"])
         self.assertTrue(s["win_app"])
-        self.assertTrue(s["ui_macos_job"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_engine", "preview_rust", "preview_edge", "android"):
+        for k in ("rust_workspace", "win_engine", "preview_rust", "engine_size"):
             self.assertFalse(s[k], f"expected {k}=False")
 
-    def test_meaningful_cargo_change_enables_all_rust_and_android(self) -> None:
+    def test_meaningful_cargo_change_enables_rust_tests(self) -> None:
         s = mod.classify_scopes(["Cargo.toml", "Cargo.lock"], cargo_meaningful=True)
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "win_app", "win_engine", "preview_rust", "android"):
+        for k in ("rust_workspace", "win_app", "win_engine", "preview_rust", "engine_size"):
             self.assertTrue(s[k], f"expected {k}=True")
-        self.assertFalse(s["nano_ui"])
         self.assertFalse(s["win_ui"])
 
-    def test_crates_engine_enables_engine_and_preview_not_android(self) -> None:
-        s = mod.classify_scopes(["crates/engine/src/lib.rs"], False)
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "ui_macos_job", "win_app", "win_engine", "preview_rust"):
-            self.assertTrue(s[k], f"expected {k}=True")
-        for k in ("nano_ui", "win_ui", "preview_edge", "android"):
-            self.assertFalse(s[k], f"expected {k}=False")
+    def test_preview_rust_runs_for_engine_proto_and_preview_inputs(self) -> None:
+        for path in ("crates/engine/src/lib.rs", "crates/proto/src/lib.rs", "apps/nano/src/preview/proxy.zig"):
+            with self.subTest(path=path):
+                s = mod.classify_scopes([path], False)
+                self.assertTrue(s["preview_rust"])
+                self.assertTrue(s["rust_workspace"])
+                self.assertEqual(s["win_ui"], path.startswith("apps/nano/"))
 
-    def test_crates_proto_enables_preview_and_android(self) -> None:
-        s = mod.classify_scopes(["crates/proto/src/lib.rs"], False)
-        for k in ("rust_core", "preview_rust", "android"):
-            self.assertTrue(s[k], f"expected {k}=True")
+    def test_workspace_covers_crates_rust_config_vectors_and_ci(self) -> None:
+        for path in (
+            "crates/rpc/src/lib.rs",
+            "protocol/chat2-vectors.json",
+            "apps/parity/vectors/run-errors.json",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            ".github/workflows/rust.yml",
+            "scripts/heavy-build.sh",
+            "scripts/ci-changed-scopes.py",
+            "scripts/test-ci-changed-scopes.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(mod.classify_scopes([path], False)["rust_workspace"])
+        for path in ("README.md", "edge/src/index.ts", "apps/ios/Harness/App.swift"):
+            with self.subTest(path=path):
+                self.assertFalse(mod.classify_scopes([path], False)["rust_workspace"])
 
     def test_windows_workflow_alone_runs_its_test_groups(self) -> None:
         for path in (".github/workflows/windows.yml", "./.github/workflows/windows.yml"):
@@ -96,20 +122,8 @@ class CiChangedScopesTests(unittest.TestCase):
                 scopes = mod.classify_scopes([path], False)
                 for key in ("win_ui", "win_app", "win_engine"):
                     self.assertTrue(scopes[key], f"expected {key}=True")
-                for key in ("rust_core", "preview_rust", "android"):
+                for key in ("rust_workspace", "preview_rust"):
                     self.assertFalse(scopes[key], f"expected {key}=False")
-
-    def test_workflow_only_pr_runs_windows_but_skips_unrelated_rust_and_android(self) -> None:
-        s = mod.classify_scopes(
-            [".github/workflows/windows.yml", ".github/workflows/ui-tests.yml", "scripts/ci-changed-scopes.py"],
-            False,
-        )
-        self.assertTrue(s["nano_ui"])
-        self.assertTrue(s["win_ui"])
-        self.assertTrue(s["win_app"])
-        self.assertTrue(s["win_engine"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "preview_rust", "preview_edge", "android"):
-            self.assertFalse(s[k], f"expected {k}=False")
 
     def test_workflow_dispatch_and_missing_base_fail_open(self) -> None:
         for key, val in mod.detect_from_git(self.repo_root, "workflow_dispatch", "HEAD~1", "HEAD").items():
@@ -233,10 +247,8 @@ class CiChangedScopesTests(unittest.TestCase):
         if probe.returncode != 0:
             self.skipTest("v0.2.203 commit not in shallow checkout")
         s = mod.detect_from_git(self.repo_root, "pull_request", "66808c553^", "66808c553")
-        self.assertTrue(s["nano_ui"])
         self.assertTrue(s["win_ui"])
-        self.assertTrue(s["ui_macos_job"])
-        for k in ("rust_core", "ui_session_sync", "ui_macos_rust", "win_app", "win_engine", "preview_rust", "android"):
+        for k in ("rust_workspace", "win_app", "win_engine", "preview_rust", "engine_size"):
             self.assertFalse(s[k], f"expected v0.2.203 release to skip {k}")
 
 

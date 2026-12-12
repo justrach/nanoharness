@@ -17,7 +17,7 @@ use tokio::{
 };
 
 const FIXTURE: &str = r#"#!/usr/bin/env python3
-import http.server, os, socket, subprocess, sys, time
+import http.server, os, socket, socketserver, subprocess, sys, time
 
 if sys.argv[1:2] == ['models']:
     # Cursor's initial catalog probe must finish before it starts the run.
@@ -50,7 +50,11 @@ if sys.argv[1:2] == ['serve']:
         def do_POST(self):
             setup_started()
             time.sleep(12)
-    server = http.server.HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Server)
+    class LoopbackServer(http.server.HTTPServer):
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+    server = LoopbackServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Server)
     server.timeout = 0.2
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:

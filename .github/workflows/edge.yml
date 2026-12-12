@@ -1,0 +1,38 @@
+name: Edge tests
+
+on:
+  pull_request:
+    paths: &edge_paths
+      - 'edge/**'
+      - 'protocol/**'
+      - '.github/workflows/edge.yml'
+  push:
+    branches: [main]
+    paths: *edge_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  edge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: edge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: edge/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

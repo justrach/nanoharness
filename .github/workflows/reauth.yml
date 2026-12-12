@@ -7,7 +7,7 @@ on:
       - 'apps/parity/**'
       - '.github/workflows/reauth.yml'
   push:
-    branches: [main, fix/chatgpt-phone-reauth]
+    branches: [main]
     paths:
       - 'apps/ios/**'
       - 'apps/parity/**'
@@ -96,12 +96,40 @@ jobs:
             -only-testing:HarnessTests/PerfFramesTests \
             -only-testing:HarnessTests/LivePerfTests \
             ENABLE_TESTABILITY=YES SWIFTC_DISABLE_SANDBOX=YES CODE_SIGNING_ALLOWED=NO test
-      # The layout probes and scroll matrix are intentionally DEBUG-only.
-      # Keep this separate from the Release diagnostics/privacy regressions.
-      - name: Run transcript scroll matrix
+      # Reuse the Debug build for PR unit coverage. The layout and scroll
+      # probes still run here; the Release command above guards diagnostics
+      # and privacy in the shipping configuration.
+      - name: Run Debug unit tests
         working-directory: apps/ios
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           ../../scripts/ios-sim-ready.sh "$IOS_SIMULATOR_ID"
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            # Keep HarnessUITests out; parity.yml and the Release step above
+            # already cover these classes on the same PRs.
+            selection=(
+              -skip-testing:HarnessUITests
+              -skip-testing:HarnessTests/Chat2VectorTests
+              -skip-testing:HarnessTests/ParityTests
+              -skip-testing:HarnessTests/AgentReauthenticationTests
+              -skip-testing:HarnessTests/GeneratedImageTests
+              -skip-testing:HarnessTests/VisualRuntimeTests
+              -skip-testing:HarnessTests/BrandMarkTests
+              -skip-testing:HarnessTests/PerfMonitorTests
+              -skip-testing:HarnessTests/PerfResourcesTests
+              -skip-testing:HarnessTests/PerfOTLPTests
+              -skip-testing:HarnessTests/PerfFramesTests
+              -skip-testing:HarnessTests/LivePerfTests
+            )
+          else
+            # Preserve the targeted main-push and source_ref baseline runs.
+            selection=(
+              -only-testing:HarnessTests/TestWindowSceneTests
+              -only-testing:HarnessTests/TranscriptScrollMatrixTests
+              -only-testing:HarnessTests/TextSelectionTests
+            )
+          fi
           ../../scripts/heavy-build.sh xcodebuild -project Harness.xcodeproj -scheme Harness \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
@@ -109,9 +137,7 @@ jobs:
             -IDEPackageSupportDisableManifestSandbox=YES \
             -IDEPackageSupportDisablePluginExecutionSandbox=YES \
             -resultBundlePath "$RUNNER_TEMP/scroll-matrix-tests.xcresult" \
-            -only-testing:HarnessTests/TestWindowSceneTests \
-            -only-testing:HarnessTests/TranscriptScrollMatrixTests \
-            -only-testing:HarnessTests/TextSelectionTests \
+            "${selection[@]}" \
             SWIFTC_DISABLE_SANDBOX=YES CODE_SIGNING_ALLOWED=NO test
       - name: Upload test results
         if: always()

@@ -1,0 +1,76 @@
+name: Rust workspace
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/**'
+      - 'protocol/**'
+      - 'apps/parity/**'
+      - 'apps/nano/src/preview/**'
+      - 'scripts/heavy-build.sh'
+      - 'scripts/ci-changed-scopes.py'
+      - 'scripts/test-ci-changed-scopes.py'
+      - '.github/workflows/rust.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-workspace-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust_workspace: ${{ steps.scope.outputs.rust_workspace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-changed-scopes.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  workspace:
+    needs: changes
+    if: needs.changes.outputs.rust_workspace == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      # Keep the subprocess and loopback tests from swamping small runners.
+      RUST_TEST_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The adapter suite runs the checked-in JavaScript shims against stubs.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - name: Build native visual validator
+        working-directory: apps/nano
+        run: ../../scripts/heavy-build.sh zig build -Doptimize=ReleaseSafe cli
+      - env:
+          HARNESS_ZIG_CLI: ${{ github.workspace }}/apps/nano/zig-out/bin/harness
+        run: ./scripts/heavy-build.sh cargo test --workspace --locked --no-fail-fast

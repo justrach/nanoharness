@@ -1,8 +1,7 @@
 name: parity
 
-# The Swift half of the iOS/Android parity guard. The Kotlin half runs in the android workflow. The full iOS unit
-# suite is switched off in ui-tests.yml, so this runs only the parity tests: they read apps/parity and the SwiftUI
-# sources, and fail when either app moves away from the shared rules and copy.
+# The iOS tests for shared app rules and chat2 protocol vectors. The Debug
+# step in reauth.yml runs the remaining non-UI tests on iOS pull requests.
 
 on:
   pull_request:
