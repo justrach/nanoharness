@@ -48,6 +48,8 @@ struct ComposerShell<Chips: View>: View {
     var onSend: () -> Void
     var onStop: () -> Void = {}
     var onAdvanceQueue: () -> Void = {}
+    /// Only a live session has a transcript to jump in.
+    var transcriptScroll: ScrollState? = nil
     /// When a question panel last gave way to this composer: a Stop tap
     /// within `StopGuard.graceMs` of it is ignored.
     var questionClosedAtMs: Int64?
@@ -91,6 +93,13 @@ struct ComposerShell<Chips: View>: View {
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var compact: Bool { verticalSizeClass == .compact }
+    private var editorMinWidth: CGFloat? {
+        if singleLine { return 0 }
+        guard compact else { return nil }
+        // In landscape the editor and toolbar share a line. In a narrow split,
+        // let the editor give up the jump's 44 pt plus spacing, not a button's hit target.
+        return transcriptScroll?.showJump == true ? 140 - Theme.hitTarget - 8 : 140
+    }
     @State private var focused = false
     @State private var fallbackEditor = ComposerEditorController()
     private var editor: ComposerEditorController { externalEditor ?? fallbackEditor }
@@ -196,27 +205,24 @@ struct ComposerShell<Chips: View>: View {
                     .padding(.leading, expanded && !singleLine ? 4 : (singleLine && expanded ? 0 : 13))
                     .padding(.trailing, expanded && !singleLine ? 4 : 0)
                     .padding(.vertical, expanded && !singleLine ? 4 : 5)
-                    .frame(minWidth: singleLine ? 0 : (compact ? 140 : nil),
+                    .frame(minWidth: editorMinWidth,
                            maxWidth: singleLine ? .infinity : nil,
                            minHeight: expanded && !compact && !singleLine ? 64 : nil, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .topTrailing) {
                         if showsExpand { expandButton }
                     }
-                if singleLine {
-                    if expanded, let token {
-                        token
-                    }
-                    if showsVoiceButton { voiceButton }
-                    actionButton
-                } else if expanded {
-                    HStack(spacing: 8) {
+                if singleLine, expanded, let token {
+                    token
+                }
+                HStack(spacing: singleLine ? 12 : (expanded ? 8 : 6)) {
+                    if expanded, !singleLine {
                         if let attachMenuView {
                             attachMenuView
                         } else if onAttach != nil {
                             attachButton
                         }
-                        // Chips scroll; the send button stays pinned.
+                        // Chips scroll; the actions stay pinned.
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 chips
@@ -232,16 +238,14 @@ struct ComposerShell<Chips: View>: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        if showsVoiceButton { voiceButton }
-                        actionButton
                     }
-                    .padding(.top, compact ? 0 : 8)
-                } else {
-                    HStack(spacing: 6) {
-                        if showsVoiceButton { voiceButton }
-                        actionButton
+                    if let transcriptScroll, transcriptScroll.showJump {
+                        ComposerJumpButton(scroll: transcriptScroll)
                     }
+                    if showsVoiceButton { voiceButton }
+                    actionButton
                 }
+                .padding(.top, expanded && !singleLine && !compact ? 8 : 0)
             }
         }
         .padding(.horizontal, expanded && !singleLine ? 12 : 5)
@@ -426,6 +430,31 @@ struct ComposerShell<Chips: View>: View {
     }
 }
 
+/// The same transcript action in the composer toolbar or its question-panel replacement.
+struct ComposerJumpButton: View {
+    let scroll: ScrollState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            scroll.arm()
+            scroll.jumpToLatest?(!reduceMotion)
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .frame(width: 32, height: 32)
+                .background(ink(0.07), in: Circle())
+                .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("Jump to latest")
+        .accessibilityIdentifier("jump-to-latest")
+    }
+}
+
 /// The live-chat composer: input, the photo attach button, the model + trait
 /// picker chips (harness stays locked mid-chat; picks merge into the chat's
 /// config row for the next dispatch), and the morphing action button.
@@ -438,6 +467,7 @@ struct ComposerView: View {
     @AppStorage(DuoChat.foldableKey) private var duoChat = false
     @AppStorage(HomeUiMode.storageKey) private var uiModeRaw = HomeUiMode.zen.rawValue
     @AppStorage(HomeMovingPart.overridesStorageKey) private var uiPartOverridesRaw = ""
+    let transcriptScroll: ScrollState
     let questionClosedAtMs: Int64?
     let onOpenPullRequest: ((ChangeRequestSummary) -> Void)?
 
@@ -499,11 +529,12 @@ struct ComposerView: View {
     @State private var attachmentLease: QueueEditLease?
 
     init(store: SessionStore, chat: Chat, runLive: Bool, attachmentDraft: AttachmentDraft,
-         questionClosedAtMs: Int64? = nil,
+         transcriptScroll: ScrollState, questionClosedAtMs: Int64? = nil,
          onOpenPullRequest: ((ChangeRequestSummary) -> Void)? = nil) {
         self.store = store
         self.chat = chat
         self.runLive = runLive
+        self.transcriptScroll = transcriptScroll
         self.questionClosedAtMs = questionClosedAtMs
         self.onOpenPullRequest = onOpenPullRequest
         self.attachmentDraft = attachmentDraft
@@ -786,6 +817,7 @@ struct ComposerView: View {
                 onSend: send,
                 onStop: { store.sendInterrupt() },
                 onAdvanceQueue: advanceQueue,
+                transcriptScroll: transcriptScroll,
                 questionClosedAtMs: questionClosedAtMs,
                 // While a queued row is retyped, these are images to add to it.
                 attachments: attachments,

@@ -84,28 +84,6 @@ struct TranscriptView: View {
             .padding(.trailing, -rowInsets.bleedTrailing)
             .modifier(TranscriptViewportProbe(chatId: chatId))
             .background(Theme.sessionPage(lifted: liftedPlane))
-            .overlay(alignment: .bottom) {
-                if scroll.showJump {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        scroll.arm()
-                        scroll.jumpToLatest?(!reduceMotion)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Theme.text)
-                            .frame(width: 40, height: 40)
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
-                    .accessibilityLabel("Jump to latest")
-                    .accessibilityIdentifier("jump-to-latest")
-                    .padding(12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                }
-            }
-            .motionAnimation(Motion.fadeQuick, value: scroll.showJump)
             .sheet(item: $reauthRequest) { request in
                 AgentReauthenticationSheet(
                     provider: request.provider, hostName: request.hostName, relay: request.relay,

@@ -201,6 +201,54 @@ final class MobilePolishTests: XCTestCase {
         }
     }
 
+    func testJumpToLatestWithKeyboardUpPreservesTheDraftAndFocus() {
+        launch(["-route", "chat:chat-tabs", "-huge"])
+        waitUntilHittable(tail, timeout: 8)
+        let transcript = app.otherElements["transcript"]
+        scrollIntoHistory(transcript)
+        let jump = app.buttons["jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        composer.tap()
+        waitUntilHittable(app.keyboards.firstMatch)
+        let draft = "A synthetic draft\nwith a second line\nand a third"
+        composer.typeText(draft)
+        waitUntilHittable(jump)
+        XCTAssertFalse(tail.isHittable, "The test must not already be at the end")
+        capture("jump-with-keyboard-before-tap")
+
+        jump.tap()
+        waitUntilHittable(tail)
+        XCTAssertLessThanOrEqual(tail.frame.maxY, transcript.frame.maxY + 1)
+        XCTAssertTrue(app.keyboards.firstMatch.isHittable)
+        XCTAssertEqual(composer.value as? String, draft)
+        composer.typeText("!")
+        XCTAssertEqual(composer.value as? String, draft + "!")
+        capture("jump-with-keyboard-after-tap")
+    }
+
+    func testJumpToLatestDoesNotCoverTranscript() {
+        launch(["-route", "chat:chat-tabs", "-huge"])
+        waitUntilHittable(tail, timeout: 8)
+        let transcript = app.otherElements["transcript"]
+        scrollIntoHistory(transcript)
+        let jump = app.buttons["jump-to-latest"]
+        waitUntilHittable(jump)
+        capture("jump-placement")
+        XCTAssertGreaterThanOrEqual(jump.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(jump.frame.minY, transcript.frame.maxY - 1,
+                                    "Jump belongs in composer chrome, outside the transcript")
+        jump.tap()
+        waitUntilHittable(tail)
+    }
+
+    private func scrollIntoHistory(_ transcript: XCUIElement) {
+        for _ in 0..<2 {
+            let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.3))
+            let end = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.8))
+            start.press(forDuration: 0.03, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        }
+    }
+
     func testHugeTranscriptKeyboardFoldsAndWarmReopen() {
         launch(["-route", "chat:chat-tabs", "-huge"])
         XCTAssertTrue(tail.waitForExistence(timeout: 8))
