@@ -482,8 +482,8 @@ struct ComposerView: View {
     @State private var catalogSource: String?
     /// A successful reply listed this chat's catalog (not just the cache).
     @State private var catalogConfirmed = false
-    /// Key of the live host catalog that confirmed mid-turn steering.
-    @State private var queueSteeringConfirmedFor: String?
+    /// A Retry release is on its way to the host.
+    @State private var retryingRelease = false
     @State private var queueEdit: QueueComposerEdit?
     private var editingQueuedId: String? { queueEdit?.lease.rowId }
     private var queueEditLease: QueueEditLease? { queueEdit?.lease }
@@ -674,6 +674,18 @@ struct ComposerView: View {
                 ComposerErrorNotice(message: error)
                     .padding(.horizontal, 24)
             }
+            leaseReleaseNotice
+            // A chosen Steer that will wait says so, and why, before it is sent.
+            if editingQueuedId == nil, draftHasContent, let notice = currentDelivery.notice {
+                Text(notice)
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("composer-steer-notice")
+                    .transition(.opacity)
+            }
             if attachmentDraft.loading {
                 Text("Importing images…")
                     .font(Theme.sans(11))
@@ -723,7 +735,8 @@ struct ComposerView: View {
                            supportsActions: supportsQueueActions,
                            supportsSteering: supportsQueuedSteering && !queueEditBusy && attachmentEdit == nil,
                            onAction: performQueueAction,
-                           onAttachments: { item in Task { await beginAttachmentEdit(item) } })
+                           onAttachments: { item in Task { await beginAttachmentEdit(item) } },
+                           heldLeaseRowId: leaseRelease.lease?.rowId)
             }
             if editingQueuedId != nil {
                 Button(queueEdit?.terminal == true ? "Copy edit and stop editing" : "Stop editing") {
@@ -760,8 +773,7 @@ struct ComposerView: View {
                 placeholder: editingQueuedId != nil ? "Edit queued message"
                     : (gateBlocksSend ? RemoteControlGate.placeholder : "Message"),
                 sendEnabled: !gateBlocksSend,
-                sendLabel: editingQueuedId != nil ? "Save queued message"
-                    : (runLive ? "Queue message" : "Send message"),
+                sendLabel: editingQueuedId != nil ? "Save queued message" : currentDelivery.accessibilityLabel,
                 sendHint: gateBlocksSend
                     ? RemoteControlGate.sendHint(host: RemoteControlGate.hostLabel(model.remoteControlHostName(gateHost)))
                     : nil,
@@ -822,7 +834,9 @@ struct ComposerView: View {
                     onTapModel: { showModelPicker = true },
                     onTapReasoning: { showTraitPicker = true }
                 )
-                ComposerSteerChip(steersNow: effectiveSteersNow) {
+                // The chip says what a follow-up does now: Steer only when it
+                // would steer (#432); a chosen Steer that can't says Queue.
+                ComposerSteerChip(steersNow: currentDelivery.chipLabel == "Steer") {
                     steerOverride = !effectiveSteersNow
                 }
                 ForEach(currentModel.options) { option in
@@ -869,8 +883,7 @@ struct ComposerView: View {
             WriteSheet(
                 text: $text,
                 attachmentDraft: attachmentDraft,
-                sendLabel: editingQueuedId != nil ? "Save queued message"
-                    : (runLive ? "Queue message" : "Send message"),
+                sendLabel: editingQueuedId != nil ? "Save queued message" : currentDelivery.accessibilityLabel,
                 busy: uploading || queueEditBusy || attachmentDraft.loading,
                 sendBlocked: gateBlocksSend,
                 sendHint: gateBlocksSend
@@ -931,13 +944,20 @@ struct ComposerView: View {
             if catalog.isLive { catalogConfirmed = true }
             catalogsLoading = false
         }
-        .task(id: queueSteeringTarget) {
-            queueSteeringConfirmedFor = nil
-            guard let target = queueSteeringTarget, !isQueueSteeringDemo else { return }
-            let catalog = await model.listHarnesses(deviceId: queueHostDeviceId)
-            guard !Task.isCancelled, queueSteeringTarget == target, catalog.isLive,
-                  catalog.items.first(where: { $0.id == harness })?.midTurnSteering == true else { return }
-            queueSteeringConfirmedFor = target
+        // Whether the agent steers, asked when a turn starts (and when the
+        // host or agent changes during one), never per keystroke: the composer
+        // needs the answer before anything is queued (#432).
+        .task(id: steeringCheckKey) {
+            guard let key = steeringCheckKey, !isQueueSteeringDemo else { return }
+            let host = queueHostDeviceId, agent = harness
+            let catalog = await model.listHarnesses(deviceId: host)
+            guard !Task.isCancelled, catalog.isLive else { return }
+            ComposerQueueMemory.shared.agentSteers[key] =
+                catalog.items.first(where: { $0.id == agent })?.midTurnSteering == true
+        }
+        // A kept lease follows the host's projection of its row (#438).
+        .onChange(of: store.queue) { _, rows in
+            leaseRelease.reconcile(with: rows, ownDeviceId: store.deviceId)
         }
         .task(id: queueEdit?.terminal == true ? nil : queueEditLease?.leaseId) {
             guard let lease = queueEditLease, queueEdit?.terminal != true, model.demo == nil else { return }
@@ -1222,9 +1242,34 @@ struct ComposerView: View {
     @MainActor
     private func beginAttachmentEdit(_ item: QueuedMessage) async {
         guard editingQueuedId == nil, attachmentEdit == nil, !queueEditBusy else { return }
+        leaseRelease.clearNotice()
         if model.demo != nil {
+            if isReleaseFailsDemo {
+                // A stand-in host: the row is gated for this phone while the
+                // editor holds its lease, and the release on close goes unanswered.
+                let lease = leaseRelease.lease(toReopen: item.id) ?? QueueEditLease(
+                    rowId: item.id, leaseId: "demo-\(UUID().uuidString.lowercased())", text: item.text,
+                    baseTextHash: "", expiresAtMs: .max, attachments: item.attachments)
+                leaseRelease.take(lease)
+                attachmentLease = lease
+                store.demoSetQueuedEditGate(id: item.id, held: true)
+            }
             // No host in demo mode; the editor writes the local row.
             attachmentEdit = QueuedAttachmentEdit(lease: nil, draft: QueuedAttachmentDraft(row: item))
+            return
+        }
+        // A release this phone couldn't confirm: the host still holds the row
+        // for that lease and would refuse a new one as locked, so reopen on it.
+        if let held = leaseRelease.lease(toReopen: item.id) {
+            leaseRelease.take(held)
+            var row = item
+            row.attachments = held.attachments ?? item.attachments
+            attachmentLease = held
+            attachmentEdit = QueuedAttachmentEdit(
+                lease: held, draft: QueuedAttachmentDraft(row: row, leasedText: held.text))
+            uploadError = nil
+            // Its renewals stopped when the editor closed.
+            Task { _ = await store.renewQueuedEdit(held) }
             return
         }
         guard model.hostSupportsQueueEditLease(chat) else {
@@ -1275,6 +1320,11 @@ struct ComposerView: View {
             guard let paths = draft.committedPaths(uploaded: uploaded),
                   store.applyQueuedAttachmentsLocally(id: draft.rowId, text: text, attachments: paths)
             else { return "That queued message is no longer available." }
+            if attachmentLease != nil {
+                // `-demo-queue-release-fails`: a save is a confirmed finish.
+                store.demoSetQueuedEditGate(id: draft.rowId, held: false)
+                attachmentLease = nil
+            }
             attachmentEdit = nil
             return nil
         }
@@ -1309,12 +1359,102 @@ struct ComposerView: View {
         }
     }
 
-    /// The editor closed without saving: let the row go as it was.
+    /// The editor closed without saving: let the row go as it was, and keep
+    /// the lease if the host didn't confirm it (#438).
     private func releaseAttachmentLease() {
         attachmentEdit = nil
         guard let lease = attachmentLease else { return }
         attachmentLease = nil
-        Task { _ = await store.finishQueuedEdit(lease, action: "cancel") }
+        if model.demo != nil {
+            // `-demo-queue-release-fails`: the stand-in host never answers a close.
+            if isReleaseFailsDemo { Self.recordRelease(.unavailable, of: lease, chatId: chat.id, store: store) }
+            return
+        }
+        let store = store, chatId = chat.id
+        // The view may be gone by the answer (closing the chat closes the
+        // editor), so the answer goes to the chat's memory, not this view.
+        Task { @MainActor in
+            let result = await store.finishQueuedEdit(lease, action: "cancel")
+            Self.recordRelease(result, of: lease, chatId: chatId, store: store)
+        }
+    }
+
+    /// Ask the host again to let go of the row the closed editor held.
+    private func retryLeaseRelease() {
+        guard let lease = leaseRelease.lease, !retryingRelease else { return }
+        retryingRelease = true
+        let store = store, chatId = chat.id, demo = model.demo != nil
+        Task { @MainActor in
+            let result: QueueEditFinishResult
+            if demo {
+                // `-demo-queue-release-fails`: Retry is answered, and the gate lifts.
+                store.demoSetQueuedEditGate(id: lease.rowId, held: false)
+                result = .finished
+            } else {
+                result = await store.finishQueuedEdit(lease, action: "cancel")
+            }
+            Self.recordRelease(result, of: lease, chatId: chatId, store: store)
+            retryingRelease = false
+        }
+    }
+
+    @MainActor
+    private static func recordRelease(_ result: QueueEditFinishResult, of lease: QueueEditLease,
+                                      chatId: String, store: SessionStore) {
+        var state = ComposerQueueMemory.shared.leaseReleases[chatId] ?? QueueLeaseReleaseState()
+        state.record(result, releasing: lease)
+        // A reply that went missing after the host let go: its projection says so.
+        if result == .unavailable { state.reconcile(with: store.queue, ownDeviceId: store.deviceId) }
+        ComposerQueueMemory.shared.leaseReleases[chatId] = state
+    }
+
+    /// The closed editor's release, kept per chat (`ComposerQueueMemory`).
+    private var leaseRelease: QueueLeaseReleaseState {
+        get { ComposerQueueMemory.shared.leaseReleases[chat.id] ?? QueueLeaseReleaseState() }
+        nonmutating set {
+            guard newValue != leaseRelease else { return }
+            ComposerQueueMemory.shared.leaseReleases[chat.id] = newValue
+        }
+    }
+
+    /// What the host didn't confirm, with Retry release while retrying can help.
+    @ViewBuilder
+    private var leaseReleaseNotice: some View {
+        let state = leaseRelease
+        if let notice = state.notice {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(notice)
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if state.offersRetry {
+                    Button {
+                        retryLeaseRelease()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if retryingRelease { ProgressView().controlSize(.mini) }
+                            Text("Retry release")
+                                .font(Theme.sans(13, weight: .medium, relativeTo: .footnote))
+                                .foregroundStyle(Theme.text)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(Theme.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 0.5))
+                        .fixedSize()
+                        // A 36 pt capsule with a 44 pt hit area, as the chips have.
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(retryingRelease)
+                    .accessibilityLabel("Retry release")
+                }
+            }
+            .padding(.horizontal, 24)
+            .transition(.opacity)
+        }
     }
 
     @MainActor
@@ -1401,6 +1541,7 @@ struct ComposerView: View {
         // The host confirmed it would park this prompt: nothing is uploaded,
         // stashed, sent or queued, and the draft stays (#379).
         guard gate.maySubmit else { return }
+        leaseRelease.clearNotice()
         let submittedText = text
         let rawPrompt = submittedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = mentionIndex.encode(rawPrompt)
@@ -1530,20 +1671,52 @@ struct ComposerView: View {
     }
 
     private func deliver(content: String, paths: [String]) {
-        // Active-turn messages steer into the live turn on Codex / GPT-6.0+ or
-        // when toggled to Steer, and wait in the queue otherwise (#787).
+        // Active-turn messages steer into the live turn when Steer is chosen
+        // and can steer, and wait in the queue otherwise (#787, #432). A steer
+        // is queued like any follow-up, then promoted by its row id, as the
+        // desktop's `app_queue.steer` does; nothing here stops the turn.
         if runLive {
+            let delivery = delivery(hasAttachments: !paths.isEmpty)
             let queueText = model.hostSupportsCleanQueueAttachmentText(chat)
                 ? MessageQueue.visibleText(content, attachments: paths)
                 : content
-            store.enqueueMessage(text: queueText, attachments: paths, holdForTurnEnd: !effectiveSteersNow)
+            let id = store.enqueueMessage(text: queueText, attachments: paths,
+                                          holdForTurnEnd: delivery.action != .steer)
+            if delivery.action == .steer, let id, model.demo == nil {
+                let store = store
+                Task { await store.steerJustQueuedRow(id: id) }
+            }
         } else {
             store.sendRun(prompt: content, chat: chat, attachments: paths)
         }
     }
 
+    /// What the send button does with the draft as it stands.
+    private var currentDelivery: ComposerDelivery {
+        delivery(hasAttachments: !attachments.isEmpty || !fileAttachments.isEmpty)
+    }
+
+    private func delivery(hasAttachments: Bool) -> ComposerDelivery {
+        MessageQueue.composerDelivery(turnRunning: runLive, hasAttachments: hasAttachments,
+                                      hostSupportsActions: supportsQueueActions,
+                                      hostOnline: model.deviceOnline(queueHostDeviceId),
+                                      agentSteers: agentSteers,
+                                      holdForTurnEnd: !effectiveSteersNow)
+    }
+
+    private var draftHasContent: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !attachments.isEmpty || !fileAttachments.isEmpty
+    }
+
     private var isQueueSteeringDemo: Bool {
         model.demo != nil && ProcessInfo.processInfo.arguments.contains("-demo-queue-steering")
+    }
+
+    /// `-demo-queue-release-fails`: the demo host never confirms the
+    /// Attachments editor's release on close, and confirms a Retry (#438).
+    private var isReleaseFailsDemo: Bool {
+        model.demo != nil && ProcessInfo.processInfo.arguments.contains("-demo-queue-release-fails")
     }
 
     private var queueHostDeviceId: String { store.hostDeviceId ?? chat.deviceId }
@@ -1552,15 +1725,25 @@ struct ComposerView: View {
         isQueueSteeringDemo || model.workspace?.deviceSupports(queueHostDeviceId, EngineCapability.messageQueueActionsV1) == true
     }
 
-    private var queueSteeringTarget: String? {
-        guard runLive, !store.queue.isEmpty, supportsQueueActions,
-              model.deviceOnline(queueHostDeviceId) else { return nil }
-        return "\(chat.id)/\(queueHostDeviceId)/\(harness)"
+    /// The chat, its queue relay host and its agent: what the steering answer is about.
+    private var steeringKey: String { "\(chat.id)/\(queueHostDeviceId)/\(harness)" }
+
+    /// Set while a turn runs on a host that could take a steer; the agent's
+    /// answer is asked for each time this appears.
+    private var steeringCheckKey: String? {
+        guard runLive, supportsQueueActions, model.deviceOnline(queueHostDeviceId) else { return nil }
+        return steeringKey
+    }
+
+    /// The host's live catalog said this agent takes a prompt at a step boundary.
+    private var agentSteers: Bool {
+        isQueueSteeringDemo || ComposerQueueMemory.shared.agentSteers[steeringKey] == true
     }
 
     private var supportsQueuedSteering: Bool {
-        guard let target = queueSteeringTarget else { return false }
-        return isQueueSteeringDemo || queueSteeringConfirmedFor == target
+        guard runLive, !store.queue.isEmpty, supportsQueueActions,
+              model.deviceOnline(queueHostDeviceId) else { return false }
+        return agentSteers
     }
 
     private func advanceQueue() {
