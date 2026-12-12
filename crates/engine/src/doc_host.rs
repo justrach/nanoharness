@@ -5959,6 +5959,15 @@ impl DocHost {
         out
     }
 
+    /// Flush watched transcript updates before a synchronous dispatch step blocks `chat_task`.
+    async fn publish_messages_now(handle: &Arc<ChatDocHandle>) {
+        let publishing = handle.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            publishing.publish_messages_if_watched();
+        })
+        .await;
+    }
+
     /// Host-only outcome write (ledger rule 2).
     fn resolve_command(
         &self,
@@ -5967,16 +5976,19 @@ impl DocHost {
         status: SessionCommandStatus,
         resolution: Option<&str>,
     ) {
-        if let Err(err) = handle
+        match handle
             .doc
             .set_command_status(command_id, status, resolution)
         {
-            tracing::warn!(
-                chat = %handle.chat_id,
-                command = %command_id,
-                error = %err,
-                "command outcome write failed"
-            );
+            Ok(()) => handle.publish_queue(),
+            Err(err) => {
+                tracing::warn!(
+                    chat = %handle.chat_id,
+                    command = %command_id,
+                    error = %err,
+                    "command outcome write failed"
+                );
+            }
         }
     }
 
@@ -6154,13 +6166,16 @@ impl DocHost {
                 // host got around to draining a queued command. Idempotent by
                 // id, so the dispatch path's own execution-time write dedupes
                 // to a no-op.
-                if let Err(err) = handle.write_user_message_with_quotes(
+                match handle.write_user_message_with_quotes(
                     message_id,
                     &request.prompt,
                     entry.issued_at.min(now_ms()),
                     &request.prompt_quotes,
                 ) {
-                    tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
+                    Ok(()) => Self::publish_messages_now(handle).await,
+                    Err(err) => {
+                        tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
+                    }
                 }
                 self.dispatch_with_source_context(
                     sessions,
@@ -6444,11 +6459,13 @@ impl DocHost {
                 Some("held until the turn ends".into()),
             ));
         }
-        if let Some(message_id) = message_id.as_deref()
-            && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
-        {
-            tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
+        if let Some(message_id) = message_id.as_deref() {
+            match handle.write_user_message(message_id, &prompt, issued_at.min(now_ms())) {
+                Ok(()) => Self::publish_messages_now(handle).await,
+                Err(err) => {
+                    tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
+                }
+            }
         }
         // This prompt's own images: composer uploads named on its trailer,
         // kept only when they resolve inside this device's uploads dir.
