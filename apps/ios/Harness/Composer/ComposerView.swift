@@ -1723,8 +1723,6 @@ struct ComposerView: View {
         } else {
             accepted = store.sendRun(prompt: content, chat: chat, attachments: paths)
         }
-            accepted = store.sendRun(prompt: content, chat: chat, attachments: paths)
-        }
         uploadError = accepted ? nil : (store.remoteControlGate.refusal ?? "Couldn't send. Your draft is still here.")
         return accepted
     }
