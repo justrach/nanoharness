@@ -20,11 +20,14 @@ pub const State = struct {
     probed: std.atomic.Value(u8) = .init(0),
     /// On-device dictation (Apple Silicon Macs).
     local: Local = .{},
+    /// System-wide dictation & speak-to-translate (Apple Silicon macOS).
+    global: @import("app_dictation_global.zig").Global = .{},
 
-    /// Stops every producer: the existing path's session, the speech
-    /// engine's thread and the download's (joined, before the workers'
-    /// inbox is drained).
+    /// Stops every producer: the existing path's session, global shortcuts/tap,
+    /// the speech engine's thread and the download's (joined, before the
+    /// workers' inbox is drained).
     pub fn stopRunning(s: *State) void {
+        s.global.stop();
         if (s.running) |r| {
             r.cancel();
             r.destroy();
@@ -35,6 +38,7 @@ pub const State = struct {
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.stopRunning();
+        s.global.deinit(gpa);
         s.local.deinit(gpa);
         s.partial.deinit(gpa);
         if (s.probed.load(.acquire) == 1) {
@@ -123,6 +127,7 @@ pub fn shown(a: *const App) bool {
 /// The mic clicked.
 pub fn toggle(a: *App) void {
     const s = &a.dictation;
+    if (s.global.isBusy()) return;
     if (s.running) |r| {
         if (s.listening and !s.finishing) {
             r.finish();
@@ -244,8 +249,8 @@ pub const ModelState = enum { unloaded, loading, ready, failed };
 pub const Local = struct {
     /// `{data_dir}/models/dictation`, once known (owned).
     root: ?[]u8 = null,
-    provider: local.Provider = .parakeet,
-    model: models.Model = models.parakeet,
+    provider: local.Provider = .cohere,
+    model: models.Model = models.cohere,
     /// The model's folder is whole and verified (as of the last look).
     installed: bool = false,
     /// The download's phase and size, as the main thread last saw them.
@@ -314,7 +319,7 @@ pub const Local = struct {
 
     /// Where takes come from: a test's, else the Mac's microphone (never
     /// in a test build: no test may open it).
-    fn captureOf(l: *Local) ?local.Capture {
+    pub fn captureOf(l: *Local) ?local.Capture {
         if (l.capture) |c| return c;
         if (comptime !local.supported or builtin.is_test) return null;
         const gpa = l.gpa orelse return null;
@@ -327,7 +332,7 @@ pub const Local = struct {
         return r.capture();
     }
 
-    fn micOf(l: *const Local) ?local.Mic {
+    pub fn micOf(l: *const Local) ?local.Mic {
         if (l.mic) |m| return m;
         if (comptime !local.supported or builtin.is_test) return null;
         return mac.mic;
@@ -339,7 +344,8 @@ const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
 
 pub const setup_text = "Parakeet speech model isn't downloaded yet (731 MB). Download it to dictate on this Mac.";
 pub const cohere_setup_text = "Cohere Transcribe speech model isn't downloaded yet (472 MB). Download it to dictate on this Mac.";
-const microphone_text = "The microphone could not be opened. Check that Harness may use it in System Settings.";
+pub const cohere_2b_setup_text = "Cohere Transcribe 2.0 (2B) speech model isn't downloaded yet (2.4 GB). Download it to dictate on this Mac.";
+const microphone_text = "The microphone could not be opened. Check that CodeGraff may use it in System Settings.";
 const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long "Didn't catch anything." stays.
 const nothing_s: f64 = 3;
@@ -347,6 +353,7 @@ const nothing_s: f64 = 3;
 pub fn setupText(a: *const App) []const u8 {
     return switch (currentProvider(a)) {
         .cohere => cohere_setup_text,
+        .cohere_2b => cohere_2b_setup_text,
         else => setup_text,
     };
 }
@@ -354,6 +361,7 @@ pub fn setupText(a: *const App) []const u8 {
 pub fn downloadButtonLabel(a: *const App) []const u8 {
     return switch (currentProvider(a)) {
         .cohere => "Download (472 MB)",
+        .cohere_2b => "Download (2.4 GB)",
         else => "Download (731 MB)",
     };
 }
@@ -381,7 +389,7 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
             }
             if (a.noticeAction() == .download_dictation) a.clearNotice();
         },
-        .parakeet, .cohere => {
+        .parakeet, .cohere, .cohere_2b => {
             const switching_model = l.provider != provider;
             if (switching_model) {
                 const target_model = provider.model().?;
@@ -424,7 +432,7 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
 /// Starts downloading the active on-device model directly from the composer notice action.
 pub fn startDownloadFromComposer(a: *App) void {
     const l = &a.dictation.local;
-    const target: local.Provider = if (currentProvider(a).isLocal()) currentProvider(a) else .parakeet;
+    const target: local.Provider = if (currentProvider(a).isLocal()) currentProvider(a) else .cohere;
     a.settings.setDictationProvider(target.key());
     a.settings.set(.local_dictation, true);
     if (l.provider != target) {
@@ -496,6 +504,7 @@ pub fn tick(a: *App, now: f64) ?f64 {
         next = soonest(next, now + 0.5);
         a.redraw();
     };
+    if (@import("app_dictation_global.zig").tick(a, now)) |t| next = soonest(next, t);
     return next;
 }
 
@@ -560,11 +569,13 @@ fn beginTake(a: *App) void {
     cap.start(cap.ctx) catch return micRefused(a);
     // Lazily, on the first press: loaded (and warmed) while the person
     // speaks; the take waits behind it on the engine's queue.
-    if (l.model_state != .ready or l.unloading) {
+    const global_loaded = a.dictation.global.loaded_provider;
+    if (l.model_state != .ready or l.unloading or (global_loaded != null and global_loaded.? != l.provider)) {
         l.model_state = .loading;
         // Queued behind any unload, it supersedes it: the idle clock
         // starts again from this take.
         l.unloading = false;
+        a.dictation.global.loaded_provider = l.provider;
         e.load(folder);
     }
     l.session = .listening;
@@ -639,6 +650,22 @@ fn ensureEngine(a: *App) ?*local.Engine {
     return e;
 }
 
+/// Ensures the shared on-device engine is running and has `folder` queued for `provider`.
+pub fn ensureGlobalEngine(a: *App, provider: local.Provider, model: models.Model, folder: []const u8) ?*local.Engine {
+    _ = model;
+    const e = ensureEngine(a) orelse return null;
+    const l = &a.dictation.local;
+    const g = &a.dictation.global;
+    const loaded = g.loaded_provider orelse l.provider;
+    if (l.model_state != .ready or l.unloading or loaded != provider) {
+        l.model_state = .loading;
+        l.unloading = false;
+        g.loaded_provider = provider;
+        e.load(folder);
+    }
+    return e;
+}
+
 /// From the engine's or the download's thread: look again, on the main one.
 const Wake = struct {
     a: *App,
@@ -678,6 +705,10 @@ fn pump(a: *App) void {
             },
         }
         while (e.take()) |r| {
+            if (@import("app_dictation_global.zig").ownsResultId(r.id)) {
+                @import("app_dictation_global.zig").onEngineResult(a, r);
+                continue;
+            }
             defer a.gpa.free(r.text);
             // Cancelled, or a take from before.
             if (r.id != l.take_id or l.session != .transcribing) continue;
@@ -784,7 +815,7 @@ fn startDownload(a: *App) void {
     l.refusal_len = 0;
     const env = @import("privacy.zig").Env.fromMap(a.env);
     if (@import("privacy.zig").modelDownloadsOff(env)) |why| return setCardFailure(a, why);
-    const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
+    const d = ensureDownload(a) orelse return setCardFailure(a, "CodeGraff couldn't find its data folder to keep the speech model in.");
     d.env = env;
     if (d.start()) |refusal| return refused(a, refusal);
     if (a.noticeAction() == .download_dictation) a.clearNotice();
@@ -848,7 +879,7 @@ pub fn removeModel(a: *App) void {
 pub fn importFolder(a: *App, folder: []const u8) void {
     const l = &a.dictation.local;
     l.refusal_len = 0;
-    const d = ensureDownload(a) orelse return setCardFailure(a, "Harness couldn't find its data folder to keep the speech model in.");
+    const d = ensureDownload(a) orelse return setCardFailure(a, "CodeGraff couldn't find its data folder to keep the speech model in.");
     if (d.importFrom(folder)) |refusal| return refused(a, refusal);
     l.enable_on_install = true;
     l.phase = .checking;

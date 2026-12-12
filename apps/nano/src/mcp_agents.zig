@@ -125,10 +125,10 @@ fn rowReason(a: Allocator, reason: []const u8, server: ?[]const u8) !?[]const u8
     if (eql(u8, reason, "project_scope")) return "it's saved in this project";
     if (eql(u8, reason, "imported")) return "graff brought it in from another agent's settings";
     if (eql(u8, reason, "session")) return "graff added it for one session only";
-    if (eql(u8, reason, "unknown_source")) return "Harness can't tell where it's saved";
-    if (eql(u8, reason, "reserved_name")) return if (server) |name| try std.fmt.allocPrint(a, "Harness already gives agents a server called {s}", .{name}) else null;
-    if (eql(u8, reason, "unreadable")) return "Harness can't read how it's set up";
-    if (eql(u8, reason, "unknown")) return "Harness can't tell why";
+    if (eql(u8, reason, "unknown_source")) return "CodeGraff can't tell where it's saved";
+    if (eql(u8, reason, "reserved_name")) return if (server) |name| try std.fmt.allocPrint(a, "CodeGraff already gives agents a server called {s}", .{name}) else null;
+    if (eql(u8, reason, "unreadable")) return "CodeGraff can't read how it's set up";
+    if (eql(u8, reason, "unknown")) return "CodeGraff can't tell why";
     return null;
 }
 
@@ -177,19 +177,19 @@ pub fn usedByFor(a: Allocator, server: ?[]const u8, decisions: []const Decision,
 fn settingsClause(a: Allocator, reason: []const u8, agent: []const u8, server: []const u8, many: bool) ![]const u8 {
     const who = agentName(agent);
     if (eql(u8, reason, "off")) return "it's switched off";
-    if (eql(u8, reason, "project_scope")) return "it's saved in a project, and Harness gives agents other than graff only your user-level servers";
+    if (eql(u8, reason, "project_scope")) return "it's saved in a project, and CodeGraff gives agents other than graff only your user-level servers";
     if (eql(u8, reason, "imported")) return "graff brought it in from another agent's settings";
     if (eql(u8, reason, "session")) return "graff added it for one session only";
-    if (eql(u8, reason, "unknown_source")) return "Harness can't tell where it's saved";
-    if (eql(u8, reason, "reserved_name")) return std.fmt.allocPrint(a, "Harness already gives agents a server called {s}", .{server});
-    if (eql(u8, reason, "unreadable")) return "Harness can't read how it's set up, so it can't hand it on";
-    if (eql(u8, reason, "no_mechanism")) return if (many) "Harness can't hand them MCP servers" else std.fmt.allocPrint(a, "Harness can't hand MCP servers to {s}", .{who});
-    if (eql(u8, reason, "not_yet")) return if (many) "Harness doesn't hand them MCP servers yet" else std.fmt.allocPrint(a, "Harness doesn't hand {s} MCP servers yet", .{who});
+    if (eql(u8, reason, "unknown_source")) return "CodeGraff can't tell where it's saved";
+    if (eql(u8, reason, "reserved_name")) return std.fmt.allocPrint(a, "CodeGraff already gives agents a server called {s}", .{server});
+    if (eql(u8, reason, "unreadable")) return "CodeGraff can't read how it's set up, so it can't hand it on";
+    if (eql(u8, reason, "no_mechanism")) return if (many) "CodeGraff can't hand them MCP servers" else std.fmt.allocPrint(a, "CodeGraff can't hand MCP servers to {s}", .{who});
+    if (eql(u8, reason, "not_yet")) return if (many) "CodeGraff doesn't hand them MCP servers yet" else std.fmt.allocPrint(a, "CodeGraff doesn't hand {s} MCP servers yet", .{who});
     if (eql(u8, reason, "no_http")) return if (many) "they can only start local servers, and this one is reached over HTTP" else std.fmt.allocPrint(a, "{s} can only start local servers, and this one is reached over HTTP", .{who});
     if (eql(u8, reason, "sign_in_no_login")) return if (many) "they keep their own sign-in. Add it in their own settings and sign in there" else std.fmt.allocPrint(a, "{s} keeps its own sign-in. Add it in {s}'s own settings and sign in there", .{ who, who });
     if (eql(u8, reason, "agent_has_own")) return if (many) std.fmt.allocPrint(a, "they each have their own server called {s} and use that one", .{server}) else std.fmt.allocPrint(a, "{s} has its own server called {s} and uses that one", .{ who, server });
     // `unknown`: no reason, or one this build doesn't know.
-    return "Harness can't tell why";
+    return "CodeGraff can't tell why";
 }
 
 /// One line of a row's drawer: the words, and the agents' own commands to

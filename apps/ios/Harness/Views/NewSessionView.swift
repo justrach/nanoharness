@@ -33,6 +33,8 @@ struct NewSessionView: View {
     @State private var pickerItems: [PickedPhoto] = []
     @State private var showPhotoPicker = false
     @State private var attachError: String?
+    @State private var editor = ComposerEditorController()
+    @State private var dictation = InlineDictationController()
     /// Only agents actually discovered on this device are offered.
     @State private var liveHarnesses: [HarnessInfo]?
     /// Live or cached metadata, scoped to the execution device.
@@ -495,6 +497,19 @@ struct NewSessionView: View {
         }
         .onAppear {
             focused = true
+            dictation.configureHost(
+                transport: model,
+                chatHostId: deviceId,
+                devices: model.devices,
+                deviceOnline: { model.deviceOnline($0) }
+            )
+            dictation.onApplyDraft = { updatedText, cursor, previewRange in
+                draft = updatedText
+                editor.apply(text: updatedText, selectedOffset: cursor, dimmedRange: previewRange)
+            }
+            dictation.onAutoSendAfterFinalize = {
+                send()
+            }
             if model.launchAutosend {
                 model.launchAutosend = false
                 draft = model.launchAutosendPrompt ?? "Sketch the plan for porting the diff pane."
@@ -504,6 +519,17 @@ struct NewSessionView: View {
                     send()
                 }
             }
+        }
+        .onChange(of: deviceId) { _, _ in
+            dictation.configureHost(
+                transport: model,
+                chatHostId: deviceId,
+                devices: model.devices,
+                deviceOnline: { model.deviceOnline($0) }
+            )
+        }
+        .onDisappear {
+            dictation.teardown()
         }
     }
 
@@ -536,6 +562,7 @@ struct NewSessionView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("session-ref-error")
             }
+            InlineDictationBanner(controller: dictation)
             ComposerShell(
                 draft: $draft,
                 placeholder: isChat ? "Ask anything…" : "Do anything…",
@@ -547,12 +574,21 @@ struct NewSessionView: View {
                 onSend: send,
                 attachments: attachments,
                 onAttach: { showPhotoPicker = true },
+                externalEditor: editor,
                 onPasteImages: { images in
                     let (staged, failed) = StagedAttachment.stage(images: images)
                     attachments.append(contentsOf: staged)
                     attachError = StagedAttachment.failureMessage(failed)
                 },
-                onRemoveAttachment: { id in attachments.removeAll { $0.id == id } }
+                onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+                dictation: dictation,
+                dimmedRange: dictation.livePreviewRange,
+                onBeginDictation: {
+                    dictation.beginHoldOrTap(currentDraft: draft, cursorUTF16: editor.selectedUTF16Offset)
+                },
+                onSendWhileRecording: {
+                    dictation.finishRecording(autoSend: true)
+                }
             ) {
                 // Zeron-style unified model + thinking-tier capsule, keeping
                 // independent button accessibility identities for both parts.
@@ -755,7 +791,10 @@ struct NewSessionView: View {
     private func send() {
         guard let deviceId, canSend else { return }
         let space = space
-        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let submittedText = draft
+        let prompt = submittedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let staged = attachments
+        attachError = nil
         busy = true
         let config = ChatConfig(harness: runHarness, model: selectedModel.id,
                                 reasoning: reasoning, modelOptions: resolvedModelOptions,
@@ -778,8 +817,23 @@ struct NewSessionView: View {
                 }
             }
 
-            let staged = attachments
             let queued = model.hostSupportsQueuedAttachmentsOn(deviceId: deviceId)
+            var batch: UploadStash.Batch?
+            var submitted = false
+            defer {
+                if !submitted { batch?.rollback() }
+                busy = false
+            }
+            if queued, !staged.isEmpty {
+                do {
+                    batch = try UploadStash.Batch(staged.map {
+                        AttachmentTransfer(uploadId: UUID().uuidString.lowercased(), name: $0.name, data: $0.data)
+                    })
+                } catch {
+                    attachError = "Couldn't save the images on this iPhone. Your draft is still here; try Send again."
+                    return
+                }
+            }
 
             // Legacy hosts (< 0.2.12) stage attachments FIRST — before the
             // chat row or store exist — so an upload failure aborts with
@@ -787,7 +841,7 @@ struct NewSessionView: View {
             var legacyPaths: [String] = []
             if !staged.isEmpty, !queued, model.demo == nil {
                 guard let workspace = model.workspace else {
-                    busy = false
+                    attachError = "Couldn't reach the workspace. Your draft is still here."
                     return
                 }
                 do {
@@ -817,34 +871,24 @@ struct NewSessionView: View {
             guard let chatId = createdId,
                   let chat = model.chat(id: chatId),
                   let store = model.sessionStore(for: chat) else {
-                busy = false
+                attachError = "Couldn't open the new chat. Your draft is still here."
                 return
             }
-            if queued, !staged.isEmpty {
-                // Queued flow: pending:// refs make the whole send a durable
-                // local write; the escort pushes bytes afterwards.
-                let transfers = staged.map {
-                    AttachmentTransfer(uploadId: UUID().uuidString.lowercased(),
-                                       name: $0.name, data: $0.data)
-                }
-                for (transfer, att) in zip(transfers, staged) {
-                    AttachmentImageCache.shared.seed(
-                        deviceId: chat.deviceId,
-                        path: UploadStash.pendingRef(uploadId: transfer.uploadId,
-                                                     name: transfer.name),
-                        name: att.name, data: att.data)
-                }
-                store.sendWithTransfers(prompt: prompt, chat: chat, live: false,
-                                        transfers: transfers, worktree: worktree)
+            if let batch {
+                submitted = store.submitStagedImages(prompt: prompt, chat: chat, live: false,
+                                                     batch: batch, worktree: worktree)
             } else {
-                store.sendRun(prompt: legacyPaths.isEmpty ? prompt
-                                  : withAttachments(text: prompt, paths: legacyPaths),
-                              chat: chat, attachments: legacyPaths, worktree: worktree)
+                submitted = store.sendRun(prompt: legacyPaths.isEmpty ? prompt
+                                          : withAttachments(text: prompt, paths: legacyPaths),
+                                          chat: chat, attachments: legacyPaths, worktree: worktree)
+            }
+            guard submitted else {
+                attachError = store.remoteControlGate.refusal ?? "Couldn't send. Your draft is still here."
+                return
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            draft = ""
-            attachments = []
-            busy = false
+            if draft == submittedText { draft = "" }
+            attachments.removeAll { staged.contains($0) }
             // Replace the canvas with the live session (in-place swap, no
             // back-through-canvas).
             if path.last == .newSession(destination) {

@@ -122,7 +122,7 @@ final class HostOutcomesTests: XCTestCase {
         // An older phone answered a proposal; the host refused it in its other-device words.
         let requestId = "mcp-proposal-synthetic"
         let ledger = [row("a", requestId: requestId, status: "rejected",
-                          resolution: "An MCP server can only be added from Harness on the computer the agent runs on. Answer it there.",
+                          resolution: "An MCP server can only be added from CodeGraff on the computer the agent runs on. Answer it there.",
                           labels: ["Add"])]
         XCTAssertNil(card([ask(requestId, resolved: false)], ledger, requestId: requestId),
                      "the proposal card shows instead; nothing offers to send Add again")

@@ -9,6 +9,7 @@ import SwiftUI
 
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     /// Called once the setup is done or skipped.
     let onFinish: () -> Void
 
@@ -16,9 +17,9 @@ struct OnboardingView: View {
     @AppStorage("newSessionModel") private var storedModel = ""
     @AppStorage("newSessionReasoning") private var storedReasoning = ""
 
-    enum Step: Int, CaseIterable { case agent, effort, autonomy, notify, ready }
+    enum Step: Int, CaseIterable { case agent, effort, autonomy, notify, keyboard, ready }
 
-    /// Screenshot rig: `-setup-step N` opens on step N (0 to 4) in demo mode.
+    /// Screenshot rig: `-setup-step N` opens on step N (0 to 5) in demo mode.
     @State private var step: Step = {
         let args = ProcessInfo.processInfo.arguments
         guard args.contains("-demo"), let ix = args.firstIndex(of: "-setup-step"), ix + 1 < args.count,
@@ -38,6 +39,8 @@ struct OnboardingView: View {
     @State private var starter: Int?
     @State private var saving = false
     @State private var error: String?
+    @State private var keyboardMonitor = KeyboardSetupMonitor.shared
+    @State private var keyboardSettings = KeyboardBridge.shared.settings
 
     private static let optionalAgents: [(id: String, name: String, mark: String)] = [
         ("claude-code", "Claude Code", "asterisk"),
@@ -70,17 +73,42 @@ struct OnboardingView: View {
                     HStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
                             if step != .ready { header }
-                            Spacer(minLength: 16)
-                            titleBlock(alignment: .leading)
-                            if step == .effort { modelToggle.padding(.top, 24) }
-                            Spacer(minLength: 16)
+                            GeometryReader { leftGeo in
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        Spacer(minLength: 16)
+                                        titleBlock(alignment: .leading)
+                                        if step == .effort { modelToggle.padding(.top, 24) }
+                                        if step == .keyboard {
+                                            KeyboardVoicePreview(
+                                                cornerRadius: 18,
+                                                selectedStyle: dictationStyleBinding
+                                            )
+                                            .padding(.top, 20)
+                                        }
+                                        Spacer(minLength: 16)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: leftGeo.size.height)
+                                }
+                                .scrollBounceBehavior(.basedOnSize)
+                            }
                         }
                         .padding(.horizontal, 28)
                         .frame(width: geo.size.width / 2)
                         Rectangle().fill(Theme.border).frame(width: 1)
                         VStack(spacing: 0) {
-                            ScrollView { control(wide: true).padding(.top, 40) }
+                            GeometryReader { rightGeo in
+                                ScrollView {
+                                    VStack(spacing: 0) {
+                                        Spacer(minLength: 24)
+                                        control(wide: true)
+                                        Spacer(minLength: 24)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: rightGeo.size.height)
+                                }
                                 .scrollBounceBehavior(.basedOnSize)
+                                .scrollDismissesKeyboard(.interactively)
+                            }
                             footer
                         }
                         .padding(.horizontal, 28)
@@ -89,13 +117,15 @@ struct OnboardingView: View {
                     if step != .ready { header.padding(.horizontal, 20) }
                     ScrollView {
                         VStack(spacing: 0) {
-                            titleBlock(alignment: .center).padding(.top, 20)
+                            titleBlock(alignment: .center).padding(.top, step == .keyboard ? 8 : 20)
                             if step == .effort { modelToggle.padding(.top, 24) }
-                            control(wide: false).padding(.top, 24)
+                            control(wide: false).padding(.top, step == .keyboard ? 12 : 24)
                         }
                         .padding(.horizontal, 20)
+                        .padding(.bottom, step == .keyboard ? 8 : 16)
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.interactively)
                     footer.padding(.horizontal, 20)
                 }
             }
@@ -104,6 +134,23 @@ struct OnboardingView: View {
         .background(Theme.bg.ignoresSafeArea())
         .task { await loadHost() }
         .task(id: host?.id) { await loadHost() }
+        .onAppear {
+            keyboardMonitor.refresh()
+            keyboardSettings = KeyboardBridge.shared.settings
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                keyboardMonitor.refresh()
+                keyboardSettings = KeyboardBridge.shared.settings
+            }
+        }
+        .onChange(of: step) { _, newStep in
+            if newStep == .keyboard || newStep == .ready {
+                keyboardMonitor.refresh()
+                keyboardSettings = KeyboardBridge.shared.settings
+            }
+        }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("setup-\(stepName)")
     }
 
@@ -113,6 +160,7 @@ struct OnboardingView: View {
         case .effort: "effort"
         case .autonomy: "autonomy"
         case .notify: "notify"
+        case .keyboard: "keyboard"
         case .ready: "ready"
         }
     }
@@ -136,16 +184,15 @@ struct OnboardingView: View {
             .accessibilityLabel("Back")
             .accessibilityIdentifier("setup-back")
             HStack(spacing: 6) {
-                ForEach(0..<4, id: \.self) { i in
+                ForEach(0..<5, id: \.self) { i in
                     Capsule()
                         .fill(i <= step.rawValue ? Theme.text : Theme.border)
                         .frame(height: 3)
                 }
             }
-            Text("\(min(step.rawValue + 1, 4))/4")
-                .font(Theme.sans(14))
+            Text("\(min(step.rawValue + 1, 5))/5")
+                .font(Theme.numeric(14))
                 .foregroundStyle(Theme.textMuted)
-                .monospacedDigit()
         }
         .padding(.top, 8)
     }
@@ -153,7 +200,7 @@ struct OnboardingView: View {
     @ViewBuilder
     private func titleBlock(alignment: HorizontalAlignment) -> some View {
         let textAlign: TextAlignment = alignment == .center ? .center : .leading
-        VStack(alignment: alignment, spacing: 10) {
+        VStack(alignment: alignment, spacing: step == .keyboard ? 6 : 10) {
             if step == .ready {
                 Image(systemName: "macmini.fill")
                     .font(.system(size: 88, weight: .thin))
@@ -183,6 +230,7 @@ struct OnboardingView: View {
         case .effort: "How hard should it think?"
         case .autonomy: "How much can it do without asking?"
         case .notify: "Ping you when it needs you?"
+        case .keyboard: "Use CodeGraff in any app"
         case .ready: "Your first agent is ready"
         }
     }
@@ -193,17 +241,19 @@ struct OnboardingView: View {
         case .effort: "Your default for new Graff sessions. Change it per message from the composer."
         case .autonomy: nil
         case .notify: nil
+        case .keyboard: "Swipe, on-device voice, and instant translation."
         case .ready: host.map { "Graff is live on \($0.name)." } ?? "Graff is ready."
         }
     }
 
     private var footer: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 2) {
             if let error {
                 Text(error)
                     .font(Theme.sans(12.5))
                     .foregroundStyle(Theme.danger)
                     .multilineTextAlignment(.center)
+                    .padding(.bottom, 4)
             }
             Button {
                 Task { await advance() }
@@ -224,19 +274,25 @@ struct OnboardingView: View {
                 Text("Change any of this in Settings")
                     .font(Theme.sans(13.5))
                     .foregroundStyle(Theme.textMuted)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
             } else {
                 Button("Skip setup") { finish() }
                     .font(Theme.sans(13.5))
                     .foregroundStyle(Theme.textMuted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                     .accessibilityIdentifier("setup-skip")
             }
         }
-        .padding(.vertical, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 
     private var cta: String {
         switch step {
         case .notify: notify ? "Turn on" : "Next"
+        case .keyboard: keyboardMonitor.isKeyboardEnabled && keyboardMonitor.hasObservedFullAccess && keyboardMonitor.isMicrophoneAllowed ? "Finish setup" : "Next"
         case .ready: "Start a session"
         default: "Next"
         }
@@ -251,6 +307,7 @@ struct OnboardingView: View {
         case .effort: effortStep
         case .autonomy: autonomyStep
         case .notify: notifyStep
+        case .keyboard: keyboardStep(wide: wide)
         case .ready: readyStep
         }
     }
@@ -262,7 +319,11 @@ struct OnboardingView: View {
                     ForEach(hosts) { h in
                         Button(model.deviceOnline(h.id) ? h.name : "\(h.name) (offline)") { hostId = h.id }
                     }
-                } label: { hostChip }
+                } label: {
+                    hostChip
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
                 .accessibilityIdentifier("setup-host")
             } else if host != nil {
                 hostChip
@@ -390,9 +451,10 @@ struct OnboardingView: View {
                                 .foregroundStyle(m.id == selectedModel?.id ? Theme.text : Theme.textMuted)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(m.id == selectedModel?.id ? Theme.bg : .clear,
                                             in: RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("setup-model-\(m.id)")
@@ -465,10 +527,12 @@ struct OnboardingView: View {
                         Text(level.label)
                             .font(Theme.sans(14, weight: level == autonomy ? .semibold : .regular))
                             .foregroundStyle(level == autonomy ? Theme.text : Theme.textFaint)
-                            .frame(maxWidth: .infinity,
+                            .frame(maxWidth: .infinity, minHeight: 44,
                                    alignment: level == .readOnly ? .leading : level == .fullAccess ? .trailing : .center)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .padding(.vertical, -6)
                     .accessibilityIdentifier("setup-autonomy-\(level.rawValue)")
                 }
             }
@@ -544,6 +608,30 @@ struct OnboardingView: View {
 
     private let kindOrder: [PushNotifications.Kind] = [.input, .done, .failed]
 
+    private var dictationStyleBinding: Binding<DictationStyleChoice> {
+        Binding(
+            get: { DictationStyleChoice.from(settings: keyboardSettings) },
+            set: { newChoice in
+                newChoice.apply(to: &keyboardSettings)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func keyboardStep(wide: Bool) -> some View {
+        if wide {
+            KeyboardSetupChecklistCard(cornerRadius: 18)
+        } else {
+            VStack(spacing: 10) {
+                KeyboardVoicePreview(
+                    cornerRadius: 18,
+                    selectedStyle: dictationStyleBinding
+                )
+                KeyboardSetupChecklistCard(cornerRadius: 18)
+            }
+        }
+    }
+
     private func choiceCard(_ label: String, symbol: String, selected: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -573,9 +661,25 @@ struct OnboardingView: View {
                     summary("Thinking", HarnessCatalog.reasoningLabel(level))
                     summary("Access", autonomy.label)
                 }
+                Divider().overlay(Theme.border)
+                GridRow {
+                    summary(
+                        "Keyboard",
+                        Onboarding.keyboardSummary(
+                            enabled: keyboardMonitor.isKeyboardEnabled,
+                            fullAccess: keyboardMonitor.hasObservedFullAccess,
+                            microphoneAllowed: keyboardMonitor.isMicrophoneAllowed
+                        )
+                    )
+                    summary(
+                        "Dictation",
+                        Onboarding.dictationSummary(DictationStyleChoice.from(settings: keyboardSettings))
+                    )
+                }
             }
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.border))
             .clipShape(RoundedRectangle(cornerRadius: 18))
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("setup-summary")
             HStack(spacing: 10) {
                 ForEach(Array(Onboarding.starters.enumerated()), id: \.offset) { i, item in
@@ -587,6 +691,8 @@ struct OnboardingView: View {
                             .frame(height: 38)
                             .background(starter == i ? Theme.text : Theme.bg, in: Capsule())
                             .overlay(Capsule().stroke(Theme.border))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("setup-starter-\(i)")
@@ -598,7 +704,11 @@ struct OnboardingView: View {
     private func summary(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(Theme.sans(13)).foregroundStyle(Theme.textMuted)
-            Text(value).font(Theme.sans(17, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(value)
+                .font(Theme.sans(17, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -660,6 +770,8 @@ struct OnboardingView: View {
             push.enabled = notify
             // The system prompt comes only after Yes, never at launch.
             if notify { _ = await push.requestPermission() }
+        case .keyboard:
+            break
         case .ready:
             if let deviceId = host?.id {
                 let destination = NewSessionDestination.projectless(deviceId: deviceId)

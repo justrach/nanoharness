@@ -5,9 +5,9 @@
 // the doc names the ref; the stash holds the bytes it points at.
 //
 // Lives under DocDisk's directory so sign-out hygiene (wipeAll) covers it.
-// Entries are deleted when the host commits the upload; anything older than
-// the command TTL (24h) is swept on demand.
+// After a host acknowledgement, keep a receipt before discarding the bytes.
 
+import CryptoKit
 import Foundation
 
 enum UploadStash {
@@ -41,8 +41,70 @@ enum UploadStash {
         return directory.appendingPathComponent("\(safe).bin")
     }
 
-    static func save(uploadId: String, data: Data) {
-        try? PerfFileWriter.write(data, to: url(uploadId: uploadId), kind: .attachments)
+    /// Single-write helper for fixtures. Composer sends use `Batch` so they
+    /// don't publish if any write fails.
+    @discardableResult
+    static func save(uploadId: String, data: Data) -> Bool {
+        do {
+            try PerfFileWriter.write(data, to: url(uploadId: uploadId), kind: .attachments)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Owns only the files newly written by this attempt. Never replace an
+    /// earlier send's bytes, even if an upload ID was accidentally reused.
+    @MainActor
+    struct Batch {
+        let transfers: [AttachmentTransfer]
+
+        init(_ transfers: [AttachmentTransfer]) throws {
+            var staged: [String] = []
+            do {
+                for transfer in transfers {
+                    let target = url(uploadId: transfer.uploadId)
+                    do {
+                        _ = try FileManager.default.attributesOfItem(atPath: target.path)
+                        throw CocoaError(.fileWriteFileExists)
+                    } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                        try PerfFileWriter.write(transfer.data, to: target, kind: .attachments)
+                        staged.append(transfer.uploadId)
+                    }
+                }
+            } catch {
+                for id in staged { delete(uploadId: id) }
+                throw error
+            }
+            self.transfers = transfers
+        }
+
+        func rollback() {
+            for transfer in transfers { delete(uploadId: transfer.uploadId) }
+        }
+    }
+
+    private static func receiptURL(host: String, ref: String) -> URL {
+        // The digest includes the original name as well as the upload ID;
+        // a commit on another host or for another name is not evidence.
+        let key = Data("\(host.utf8.count):\(host)\(ref)".utf8)
+        let digest = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("\(digest).receipt")
+    }
+
+    static func recordCommit(host: String, ref: String) throws {
+        try PerfFileWriter.write(Data([1]), to: receiptURL(host: host, ref: ref), kind: .attachments)
+    }
+
+    static func hasCommit(host: String, ref: String) -> Bool {
+        FileManager.default.fileExists(atPath: receiptURL(host: host, ref: ref).path)
+    }
+
+    static func hasBytes(uploadId: String) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url(uploadId: uploadId).path) else {
+            return false
+        }
+        return attrs[.type] as? FileAttributeType == .typeRegular
     }
 
     static func load(uploadId: String) -> Data? {

@@ -1,5 +1,26 @@
 import XCTest
 
+@MainActor
+final class ImageRecoveryUITests: XCTestCase {
+    func testMissingImageShowsReattachInsteadOfRetry() {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-demo", "-phoneSplit", "off", "-route", "chat:chat-tabs", "-image-recovery-fixture"]
+        app.launch()
+        defer { app.terminate() }
+        let recovery = app.buttons["reattach-send-images"]
+        XCTAssertTrue(recovery.waitForExistence(timeout: 12))
+        XCTAssertTrue(recovery.isHittable)
+        XCTAssertGreaterThanOrEqual(recovery.frame.height, 44)
+        XCTAssertFalse(app.buttons["Not delivered — tap to retry"].exists)
+        XCTAssertTrue(app.staticTexts["Review the synthetic image"].exists)
+        let evidence = XCTAttachment(screenshot: app.screenshot())
+        evidence.name = "missing-image-reattach"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+}
+
 /// Uses real press-and-drag gestures and UIKit item-provider transfers, not
 /// direct calls to AttachmentDraft.receive or UITextDropDelegate methods.
 @MainActor

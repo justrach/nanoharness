@@ -15,6 +15,10 @@ const local = @import("dictation_local.zig");
 
 const frames_per_buffer = 1024;
 const buffer_count = 3;
+pub const meter_len: usize = 3;
+/// Pre-roll kept when warm mic mode is enabled (~450 ms at 16 kHz) so the
+/// first syllable is not clipped when global dictation is triggered.
+pub const warm_samples: usize = local.sample_rate * 450 / 1000;
 
 const StreamDescription = extern struct {
     sample_rate: f64,
@@ -68,6 +72,13 @@ pub const Recorder = struct {
     lock: u32 = 0,
     samples: std.ArrayList(f32) = .empty,
     level_now: f32 = 0,
+    level_ring: [meter_len]f32 = @splat(0),
+    level_at: usize = 0,
+    ring: [warm_samples]f32 = @splat(0),
+    ring_at: usize = 0,
+    ring_len: usize = 0,
+    warm_mode: std.atomic.Value(bool) = .init(false),
+    capturing: std.atomic.Value(bool) = .init(false),
     /// The queue is open; buffers that arrive after it closes are dropped.
     running: std.atomic.Value(bool) = .init(false),
 
@@ -75,22 +86,59 @@ pub const Recorder = struct {
         return .{ .ctx = r, .start = start, .stop = stop, .heard = heard, .level = level };
     }
 
+    pub fn setWarm(r: *Recorder, on: bool) !void {
+        if (on) {
+            if (r.queue == null) try r.open();
+            r.warm_mode.store(true, .release);
+        } else {
+            r.warm_mode.store(false, .release);
+            if (!r.capturing.load(.acquire)) r.close();
+        }
+    }
+
     fn start(ctx: *anyopaque) anyerror!void {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
         os_unfair_lock_lock(&r.lock);
         r.samples.clearRetainingCapacity();
         r.level_now = 0;
+        r.level_ring = @splat(0);
+        r.level_at = 0;
+        if (r.queue != null and r.warm_mode.load(.acquire) and r.ring_len > 0) {
+            r.copyWarmTailLocked();
+        }
+        r.ring_at = 0;
+        r.ring_len = 0;
+        r.capturing.store(true, .release);
         os_unfair_lock_unlock(&r.lock);
+        errdefer r.capturing.store(false, .release);
         try r.open();
     }
 
     fn stop(ctx: *anyopaque, gpa: std.mem.Allocator) []f32 {
         const r: *Recorder = @ptrCast(@alignCast(ctx));
-        r.close();
+        r.capturing.store(false, .release);
+        if (!r.warm_mode.load(.acquire)) r.close();
         os_unfair_lock_lock(&r.lock);
         defer os_unfair_lock_unlock(&r.lock);
         defer r.samples.clearRetainingCapacity();
         return gpa.dupe(f32, r.samples.items) catch &.{};
+    }
+
+    /// Last `max_samples` frames recorded so far in the current take, without stopping capture.
+    pub fn snapshot(r: *Recorder, gpa: std.mem.Allocator, max_samples: usize) ![]f32 {
+        os_unfair_lock_lock(&r.lock);
+        defer os_unfair_lock_unlock(&r.lock);
+        const start_ix = r.samples.items.len -| max_samples;
+        return gpa.dupe(f32, r.samples.items[start_ix..]);
+    }
+
+    /// Recent smoothed levels ordered oldest -> newest (for the HUD wave).
+    pub fn levels(r: *Recorder, out: *[meter_len]f32) void {
+        os_unfair_lock_lock(&r.lock);
+        defer os_unfair_lock_unlock(&r.lock);
+        for (0..meter_len) |i| {
+            out[i] = r.level_ring[(r.level_at + i) % meter_len];
+        }
     }
 
     fn heard(ctx: *anyopaque) usize {
@@ -108,6 +156,8 @@ pub const Recorder = struct {
     }
 
     pub fn deinit(r: *Recorder) void {
+        r.capturing.store(false, .release);
+        r.warm_mode.store(false, .release);
         r.close();
         r.samples.deinit(r.gpa);
     }
@@ -160,7 +210,7 @@ pub const Recorder = struct {
         if (!r.running.load(.acquire)) return;
         const n = buffer.byte_size / 4;
         const got: [*]align(1) const f32 = @ptrCast(buffer.data);
-        r.keep(got[0..n]);
+        if (r.capturing.load(.acquire)) r.keep(got[0..n]) else r.keepWarm(got[0..n]);
         _ = AudioQueueEnqueueBuffer(queue, buffer, 0, null);
     }
 
@@ -168,11 +218,35 @@ pub const Recorder = struct {
     fn keep(r: *Recorder, got: []align(1) const f32) void {
         os_unfair_lock_lock(&r.lock);
         defer os_unfair_lock_unlock(&r.lock);
-        r.level_now = loudness(got);
+        const lv = loudness(got);
+        r.level_now = lv;
+        r.level_ring[r.level_at] = lv;
+        r.level_at = (r.level_at + 1) % meter_len;
         const room = local.max_take_samples -| r.samples.items.len;
         const n = @min(room, got.len);
         r.samples.ensureUnusedCapacity(r.gpa, n) catch return;
         for (got[0..n]) |s| r.samples.appendAssumeCapacity(s);
+    }
+
+    fn keepWarm(r: *Recorder, got: []align(1) const f32) void {
+        os_unfair_lock_lock(&r.lock);
+        defer os_unfair_lock_unlock(&r.lock);
+        for (got) |s| {
+            r.ring[r.ring_at] = s;
+            r.ring_at = (r.ring_at + 1) % warm_samples;
+            if (r.ring_len < warm_samples) r.ring_len += 1;
+        }
+    }
+
+    fn copyWarmTailLocked(r: *Recorder) void {
+        const n = @min(r.ring_len, local.max_take_samples -| r.samples.items.len);
+        if (n == 0) return;
+        r.samples.ensureUnusedCapacity(r.gpa, n) catch return;
+        const start_ix = (r.ring_at + warm_samples - r.ring_len) % warm_samples;
+        const skip = r.ring_len - n;
+        for (skip..r.ring_len) |offset| {
+            r.samples.appendAssumeCapacity(r.ring[(start_ix + offset) % warm_samples]);
+        }
     }
 };
 
@@ -285,4 +359,34 @@ test "on-device dictation: the recorder keeps two minutes at most" {
     @memset(&chunk, 0.1);
     for (0..125) |_| r.keep(&chunk);
     try std.testing.expectEqual(@as(usize, local.max_take_samples), r.samples.items.len);
+}
+
+test "on-device dictation: snapshot returns tail without clearing and levels track recent chunks" {
+    var r: Recorder = .{ .gpa = std.testing.allocator };
+    defer r.samples.deinit(r.gpa);
+    var first = [_]f32{ 0.0, 0.0, 0.0, 0.0 };
+    var second = [_]f32{ 0.9, -0.9, 0.9, -0.9 };
+    r.keep(&first);
+    r.keep(&second);
+
+    const snap = try r.snapshot(std.testing.allocator, 4);
+    defer std.testing.allocator.free(snap);
+    try std.testing.expectEqualSlices(f32, &second, snap);
+    try std.testing.expectEqual(@as(usize, 8), r.samples.items.len);
+
+    var lvs: [meter_len]f32 = undefined;
+    r.levels(&lvs);
+    try std.testing.expectEqual(@as(f32, 0), lvs[meter_len - 2]);
+    try std.testing.expectEqual(@as(f32, 1), lvs[meter_len - 1]);
+}
+
+test "on-device dictation: warm ring preserves pre-roll samples up to capacity" {
+    var r: Recorder = .{ .gpa = std.testing.allocator };
+    defer r.samples.deinit(r.gpa);
+    var warm = [_]f32{ 0.25, 0.5, 0.75 };
+    r.keepWarm(&warm);
+    os_unfair_lock_lock(&r.lock);
+    r.copyWarmTailLocked();
+    os_unfair_lock_unlock(&r.lock);
+    try std.testing.expectEqualSlices(f32, &warm, r.samples.items);
 }

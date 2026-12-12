@@ -13,7 +13,8 @@
       "Remove",
       "Edit",
       "Stop editing",
-      "Preview image"
+      "Preview image",
+      "Release not confirmed"
     ],
     "composer": [
       "Queue message",
@@ -30,7 +31,17 @@
       "Couldn't save the protected edit.",
       "Couldn't cancel the protected edit.",
       "Edit protection may have expired — review before sending.",
-      "The host did not confirm the action. The message may have already left the queue."
+      "The host did not confirm the action. The message may have already left the queue.",
+      "Steer message",
+      "Steer takes text only, so this message will wait for the turn to end.",
+      "Update the chat host to steer. This message will wait for the turn to end.",
+      "The chat host is offline, so this message will wait for the turn to end.",
+      "This agent can’t take a message mid-turn, so this one will wait for the turn to end.",
+      "The host didn’t take the steer. Your message is queued for when the turn ends.",
+      "The chat host didn’t confirm it let the queued message go. Retry, or it will need review before it sends.",
+      "The chat host didn’t release the queued message. Retry, or review it in the queue.",
+      "Edit protection changed on the chat host. Check the message in the queue.",
+      "Retry release"
     ],
     "settings": [
       "Signed in with",

@@ -53,6 +53,32 @@ pub const COHERE_NOTICE_BYTES: u64 = 698;
 pub const COHERE_CONVERTED_BYTES: u64 = 472_661_154;
 pub const COHERE_ENGINE_TAG: &str = "nanoattention-cohere-1";
 
+pub const COHERE_2B_MODEL_ID: &str = "cohere-transcribe-2.0";
+pub const COHERE_2B_MODEL_TITLE: &str = "Cohere Transcribe 2.0 (2B, 14 languages)";
+pub const COHERE_2B_FILE_NAME: &str = "model.safetensors";
+pub const COHERE_2B_WEIGHTS_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights-2b/model.safetensors";
+pub const COHERE_2B_WEIGHTS_SHA256: &str =
+    "a63681352815930f00908af476b94e99c1813e0f9067be6f131626bc30c364f9";
+pub const COHERE_2B_WEIGHTS_BYTES: u64 = 2_398_041_920;
+pub const COHERE_2B_CONFIG_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights-2b/config.json";
+pub const COHERE_2B_CONFIG_SHA256: &str =
+    "c8f2a71ecacd588349db0a4fa97bb012e2a63b09d3943cff812ecbe26b8eb8ca";
+pub const COHERE_2B_CONFIG_BYTES: u64 = 154_794;
+pub const COHERE_2B_LICENSE_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights-2b/LICENSE";
+pub const COHERE_2B_LICENSE_SHA256: &str =
+    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30";
+pub const COHERE_2B_LICENSE_BYTES: u64 = 11_358;
+pub const COHERE_2B_NOTICE_URL: &str =
+    "https://codegraff.com/cohere-transcribe/files/weights-2b/NOTICE";
+pub const COHERE_2B_NOTICE_SHA256: &str =
+    "32686ea3adf7d81bc05fdc4c92e6f6aa8bd7e2ec711faf74de2775ea08149e84";
+pub const COHERE_2B_NOTICE_BYTES: u64 = 692;
+pub const COHERE_2B_CONVERTED_BYTES: u64 = 2_398_209_519;
+pub const COHERE_2B_ENGINE_TAG: &str = "nanoattention-cohere-2";
+
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const MIN_TAKE_SAMPLES: usize = 3_200;
 pub const MAX_TAKE_SAMPLES: usize = 1_920_000;
@@ -157,6 +183,29 @@ impl DictationCatalog {
             notice_url: COHERE_NOTICE_URL.into(),
             notice_sha256: COHERE_NOTICE_SHA256.into(),
             notice_bytes: COHERE_NOTICE_BYTES,
+        }
+    }
+
+    pub fn cohere_2b() -> Self {
+        Self {
+            model_id: COHERE_2B_MODEL_ID.into(),
+            title: COHERE_2B_MODEL_TITLE.into(),
+            file_name: COHERE_2B_FILE_NAME.into(),
+            url: COHERE_2B_WEIGHTS_URL.into(),
+            sha256: COHERE_2B_WEIGHTS_SHA256.into(),
+            bytes: COHERE_2B_WEIGHTS_BYTES,
+            converted_bytes: COHERE_2B_CONVERTED_BYTES,
+            engine_tag: COHERE_2B_ENGINE_TAG.into(),
+            format: CatalogFormat::Prebuilt,
+            config_url: COHERE_2B_CONFIG_URL.into(),
+            config_sha256: COHERE_2B_CONFIG_SHA256.into(),
+            config_bytes: COHERE_2B_CONFIG_BYTES,
+            license_url: COHERE_2B_LICENSE_URL.into(),
+            license_sha256: COHERE_2B_LICENSE_SHA256.into(),
+            license_bytes: COHERE_2B_LICENSE_BYTES,
+            notice_url: COHERE_2B_NOTICE_URL.into(),
+            notice_sha256: COHERE_2B_NOTICE_SHA256.into(),
+            notice_bytes: COHERE_2B_NOTICE_BYTES,
         }
     }
 }
@@ -832,6 +881,7 @@ struct InnerConfig {
     platform_supported: bool,
     catalog: DictationCatalog,
     cohere_catalog: DictationCatalog,
+    cohere_2b_catalog: DictationCatalog,
     worker_override: Option<PathBuf>,
     free_space_override: Option<u64>,
 }
@@ -878,6 +928,7 @@ impl DictationManager {
                 platform_supported: cfg!(all(target_os = "macos", target_arch = "aarch64")),
                 catalog: DictationCatalog::default(),
                 cohere_catalog: DictationCatalog::cohere(),
+                cohere_2b_catalog: DictationCatalog::cohere_2b(),
                 worker_override: None,
                 free_space_override: None,
             }),
@@ -913,6 +964,12 @@ impl DictationManager {
         cfg.cohere_catalog = catalog;
     }
 
+    /// Test helper: override the Cohere Transcribe 2.0 (2B) catalog (e.g. loopback mock URLs).
+    pub fn set_cohere_2b_catalog_for_test(&self, catalog: DictationCatalog) {
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.cohere_2b_catalog = catalog;
+    }
+
     fn snapshot_config(
         &self,
         model_id: Option<&str>,
@@ -923,6 +980,9 @@ impl DictationManager {
             Some(id) if id == cfg.catalog.model_id || id == MODEL_ID => cfg.catalog.clone(),
             Some(id) if id == cfg.cohere_catalog.model_id || id == COHERE_MODEL_ID => {
                 cfg.cohere_catalog.clone()
+            }
+            Some(id) if id == cfg.cohere_2b_catalog.model_id || id == COHERE_2B_MODEL_ID => {
+                cfg.cohere_2b_catalog.clone()
             }
             Some(other) => return Err(format!("Unsupported dictation model: {other}")),
         };
@@ -1794,6 +1854,56 @@ mod tests {
         assert_eq!(cat["bytes"].as_u64().unwrap(), def.bytes);
         assert_eq!(cat["convertedBytes"].as_u64().unwrap(), def.converted_bytes);
         assert_eq!(cat["engineTag"].as_str().unwrap(), def.engine_tag);
+
+        let cohere_cat = &v["cohereCatalog"];
+        let cohere_def = DictationCatalog::cohere();
+        assert_eq!(cohere_cat["modelId"].as_str().unwrap(), cohere_def.model_id);
+        assert_eq!(cohere_cat["title"].as_str().unwrap(), cohere_def.title);
+        assert_eq!(
+            cohere_cat["fileName"].as_str().unwrap(),
+            cohere_def.file_name
+        );
+        assert_eq!(cohere_cat["sha256"].as_str().unwrap(), cohere_def.sha256);
+        assert_eq!(cohere_cat["bytes"].as_u64().unwrap(), cohere_def.bytes);
+        assert_eq!(
+            cohere_cat["convertedBytes"].as_u64().unwrap(),
+            cohere_def.converted_bytes
+        );
+        assert_eq!(
+            cohere_cat["engineTag"].as_str().unwrap(),
+            cohere_def.engine_tag
+        );
+
+        let cohere_2b_cat = &v["cohere2BCatalog"];
+        let cohere_2b_def = DictationCatalog::cohere_2b();
+        assert_eq!(
+            cohere_2b_cat["modelId"].as_str().unwrap(),
+            cohere_2b_def.model_id
+        );
+        assert_eq!(
+            cohere_2b_cat["title"].as_str().unwrap(),
+            cohere_2b_def.title
+        );
+        assert_eq!(
+            cohere_2b_cat["fileName"].as_str().unwrap(),
+            cohere_2b_def.file_name
+        );
+        assert_eq!(
+            cohere_2b_cat["sha256"].as_str().unwrap(),
+            cohere_2b_def.sha256
+        );
+        assert_eq!(
+            cohere_2b_cat["bytes"].as_u64().unwrap(),
+            cohere_2b_def.bytes
+        );
+        assert_eq!(
+            cohere_2b_cat["convertedBytes"].as_u64().unwrap(),
+            cohere_2b_def.converted_bytes
+        );
+        assert_eq!(
+            cohere_2b_cat["engineTag"].as_str().unwrap(),
+            cohere_2b_def.engine_tag
+        );
 
         let lim = &v["audioLimits"];
         assert_eq!(lim["sampleRate"].as_u64().unwrap(), u64::from(SAMPLE_RATE));
@@ -2810,6 +2920,28 @@ for line in sys.stdin:
         assert_eq!(c.notice_bytes, COHERE_NOTICE_BYTES);
         assert_eq!(c.converted_bytes, COHERE_CONVERTED_BYTES);
         assert_eq!(c.engine_tag, COHERE_ENGINE_TAG);
+    }
+
+    #[test]
+    fn cohere_2b_catalog_pins_match() {
+        let c = DictationCatalog::cohere_2b();
+        assert_eq!(c.model_id, COHERE_2B_MODEL_ID);
+        assert_eq!(c.title, COHERE_2B_MODEL_TITLE);
+        assert_eq!(c.format, CatalogFormat::Prebuilt);
+        assert_eq!(c.url, COHERE_2B_WEIGHTS_URL);
+        assert_eq!(c.sha256, COHERE_2B_WEIGHTS_SHA256);
+        assert_eq!(c.bytes, COHERE_2B_WEIGHTS_BYTES);
+        assert_eq!(c.config_url, COHERE_2B_CONFIG_URL);
+        assert_eq!(c.config_sha256, COHERE_2B_CONFIG_SHA256);
+        assert_eq!(c.config_bytes, COHERE_2B_CONFIG_BYTES);
+        assert_eq!(c.license_url, COHERE_2B_LICENSE_URL);
+        assert_eq!(c.license_sha256, COHERE_2B_LICENSE_SHA256);
+        assert_eq!(c.license_bytes, COHERE_2B_LICENSE_BYTES);
+        assert_eq!(c.notice_url, COHERE_2B_NOTICE_URL);
+        assert_eq!(c.notice_sha256, COHERE_2B_NOTICE_SHA256);
+        assert_eq!(c.notice_bytes, COHERE_2B_NOTICE_BYTES);
+        assert_eq!(c.converted_bytes, COHERE_2B_CONVERTED_BYTES);
+        assert_eq!(c.engine_tag, COHERE_2B_ENGINE_TAG);
     }
 
     // Unix only: the engine never starts the speech worker on Windows (`platform_supported` is false there), and this fake worker is a POSIX script.

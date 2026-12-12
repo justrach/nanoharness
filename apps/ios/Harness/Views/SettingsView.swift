@@ -1,4 +1,4 @@
-// Settings — opened from the gear on Home: how the app looks and behaves.
+// Settings: opened from the gear on Home for how the app looks and behaves.
 // The account (usage, sign out, deletion) is Profile, behind the person button.
 
 import SwiftUI
@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(PhoneSplit.storageKey) private var phoneSplitRaw = PhoneSplit.off.rawValue
     @AppStorage(HomeUiMode.storageKey) private var uiModeRaw = HomeUiMode.zen.rawValue
     @AppStorage(HomeMovingPart.overridesStorageKey) private var uiPartOverridesRaw = ""
@@ -17,6 +18,10 @@ struct SettingsView: View {
     @State private var showCrashReports: Bool
     /// The first-run setup, opened again from Agents.
     @State private var replaySetup = false
+    @State private var showKeyboardSetup = false
+    @State private var keyboardMonitor = KeyboardSetupMonitor.shared
+    @State private var speechPrep = KeyboardSpeechPreparation.shared
+    @State private var keyboardWordCount = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true).totalWords
     /// Screenshot rig: `-demo -open-autonomy` opens on Agents > Autonomy.
     @State private var showAutonomy = ProcessInfo.processInfo.arguments.contains("-demo")
         && ProcessInfo.processInfo.arguments.contains("-open-autonomy")
@@ -105,6 +110,45 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-haptics")
                 } footer: {
                     Text("A tap when a slider or dial you drag snaps into place.")
+                }
+                .harnessListRow()
+
+                Section("CodeGraff Keyboard") {
+                    Button {
+                        showKeyboardSetup = true
+                    } label: {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(keyboardSummaryDotColor)
+                                    .frame(width: 6, height: 6)
+                                Text(keyboardSummary)
+                                    .font(Theme.sans(14))
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                        } label: {
+                            Text("Keyboard setup")
+                                .font(Theme.sans(15))
+                                .foregroundStyle(Theme.text)
+                        }
+                    }
+                    .foregroundStyle(Theme.text)
+                    .accessibilityIdentifier("settings-keyboard-setup")
+
+                    NavigationLink {
+                        KeyboardStatsView()
+                    } label: {
+                        LabeledContent {
+                            Text("\(keyboardWordCount) words")
+                                .font(Theme.numeric(14))
+                                .foregroundStyle(Theme.textMuted)
+                        } label: {
+                            Text("Keyboard Stats & Backup")
+                                .font(Theme.sans(15))
+                                .foregroundStyle(Theme.text)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-keyboard-stats")
                 }
                 .harnessListRow()
 
@@ -253,7 +297,17 @@ struct SettingsView: View {
                     NavigationLink {
                         PerformanceView()
                     } label: {
-                        LabeledContent("Performance", value: Perf.shared.startupMs.map { "Started in \($0) ms" } ?? "")
+                        LabeledContent {
+                            if let startupMs = Perf.shared.startupMs {
+                                Text("Started in \(startupMs) ms")
+                                    .font(Theme.numeric(14))
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                        } label: {
+                            Text("Performance")
+                                .font(Theme.sans(15))
+                                .foregroundStyle(Theme.text)
+                        }
                     }
                     .accessibilityIdentifier("settings-performance")
                     NavigationLink {
@@ -267,7 +321,15 @@ struct SettingsView: View {
 
                 Section("About") {
                     LabeledContent("CodeGraff", value: "by Standard Harness")
-                    LabeledContent("Version", value: version)
+                    LabeledContent {
+                        Text(version)
+                            .font(Theme.numeric(14))
+                            .foregroundStyle(Theme.textMuted)
+                    } label: {
+                        Text("Version")
+                            .font(Theme.sans(15))
+                            .foregroundStyle(Theme.text)
+                    }
                     Link("Privacy policy", destination: Endpoints.privacyURL)
                     Link("Help and feedback", destination: Endpoints.supportURL)
                     Link("Email support", destination: Endpoints.supportEmailURL)
@@ -278,10 +340,26 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .onAppear {
                 selectedAppIcon = AppIconChoice.from(alternateIconName: UIApplication.shared.alternateIconName)
+                refreshKeyboardState()
+            }
+            .onChange(of: showKeyboardSetup) { _, isShowing in
+                if !isShowing {
+                    refreshKeyboardState()
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    refreshKeyboardState()
+                }
             }
             .navigationDestination(isPresented: $showCrashReports) { CrashReportsView() }
             .navigationDestination(isPresented: $showAutonomy) { AutonomyView() }
             .navigationDestination(isPresented: $showNotifications) { NotificationsView() }
+            .sheet(isPresented: $showKeyboardSetup) {
+                KeyboardSetupSheet()
+                    .harnessAppearance()
+                    .tint(Theme.text)
+            }
             .fullScreenCover(isPresented: $replaySetup) {
                 OnboardingView { replaySetup = false }
                     .environment(model)
@@ -296,5 +374,32 @@ struct SettingsView: View {
             }
         }
         .harnessAppearance()
+    }
+
+    private var keyboardSummaryDotColor: Color {
+        keyboardMonitor.isFullyConfigured(speechReady: speechPrep.isReady)
+            ? Theme.statusCompleted
+            : Theme.accent
+    }
+
+    private func refreshKeyboardState() {
+        keyboardMonitor.refresh()
+        keyboardWordCount = KeyboardStatsStore.shared.snapshot(reloadFromDisk: true).totalWords
+    }
+
+    private var keyboardSummary: String {
+        if keyboardMonitor.isFullyConfigured(speechReady: speechPrep.isReady) {
+            return "Ready"
+        }
+        if !keyboardMonitor.isKeyboardEnabled {
+            return "Not enabled"
+        }
+        if !keyboardMonitor.hasObservedFullAccess {
+            return "Needs Full Access"
+        }
+        if !keyboardMonitor.isMicrophoneAllowed {
+            return "Needs Mic"
+        }
+        return "Preparing"
     }
 }

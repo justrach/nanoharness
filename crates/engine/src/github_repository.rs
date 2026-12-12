@@ -13,8 +13,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::source_control::{
-    ChangeRequestError, CheckoutSourceContext, GitCheckoutInspector, ProcessRequest, ProcessRunner,
-    SystemProcessRunner, classify_github_failure, classify_run_error,
+    ChangeRequestError, CheckoutSourceContext, GitCheckoutInspector, ProcessOutput, ProcessRequest,
+    ProcessRunner, SystemProcessRunner, classify_github_failure, classify_run_error,
+    github_com_token_override,
 };
 use crate::{CheckoutIdentity, Repos, WorkspaceHost};
 
@@ -86,7 +87,21 @@ where
         .map_err(provider_error)?;
     let current_repository = repository_identity(&current).map_err(provider_error)?;
     check_context(&before, &after, &source_repository, &current_repository)?;
-    result.map_err(provider_error)
+    result.map_err(|error| match error {
+        ChangeRequestError::AccessDenied => {
+            let repository = format!("{}/{}", repository.owner, repository.name);
+            let message = match github_com_token_override(|name| std::env::var_os(name)) {
+                Some((source, _)) => {
+                    format!("GitHub denied access to {repository} using {source}")
+                }
+                None => format!(
+                    "GitHub denied access to {repository} via GitHub CLI (no environment token override)"
+                ),
+            };
+            RpcError::Failed(message)
+        }
+        _ => provider_error(error),
+    })
 }
 
 async fn checkout(
@@ -279,7 +294,7 @@ impl Browser {
             .await
             .map_err(classify_run_error)?;
         if !output.success {
-            return Err(classify_github_failure(&output.stderr));
+            return Err(classify_api_failure(&output));
         }
         if output.stdout_truncated || output.stdout.len() > OUTPUT_LIMIT {
             return Err(ChangeRequestError::Decode);
@@ -315,7 +330,40 @@ fn endpoint(repository: &GitHubRepositoryIdentity, params: &BrowseCheckoutGitHub
     }
 }
 
-fn headers_and_body(bytes: &[u8]) -> Result<(&str, &str), ChangeRequestError> {
+fn classify_api_failure(output: &ProcessOutput) -> ChangeRequestError {
+    if let Ok((status, _, body)) = http_response_parts(&output.stdout) {
+        match status {
+            401 => return ChangeRequestError::Authentication,
+            429 => return ChangeRequestError::RateLimited,
+            403 if !output.stdout_truncated => {
+                // Only recognize GitHub's explicit denial. A bare 403 may
+                // mean something else, and a 404 does not establish access.
+                let denial = serde_json::from_str::<Value>(body).is_ok_and(|json| {
+                    json["message"].as_str().is_some_and(|message| {
+                        [
+                            "Resource not accessible by integration",
+                            "Resource not accessible by personal access token",
+                        ]
+                        .into_iter()
+                        .any(|known| {
+                            message == known
+                                || message
+                                    .strip_prefix(known)
+                                    .is_some_and(|suffix| suffix.starts_with(':'))
+                        })
+                    })
+                });
+                if denial {
+                    return ChangeRequestError::AccessDenied;
+                }
+            }
+            _ => {}
+        }
+    }
+    classify_github_failure(&output.stderr)
+}
+
+fn http_response_parts(bytes: &[u8]) -> Result<(u16, &str, &str), ChangeRequestError> {
     let text = std::str::from_utf8(bytes).map_err(|_| ChangeRequestError::Decode)?;
     let (headers, body) = text
         .split_once("\r\n\r\n")
@@ -325,12 +373,20 @@ fn headers_and_body(bytes: &[u8]) -> Result<(&str, &str), ChangeRequestError> {
     if !status.next().is_some_and(|v| v.starts_with("HTTP/")) {
         return Err(ChangeRequestError::Decode);
     }
-    match status.next().and_then(|v| v.parse::<u16>().ok()) {
-        Some(200..=299) => Ok((headers, body)),
-        Some(401) => Err(ChangeRequestError::Authentication),
-        Some(429) => Err(ChangeRequestError::RateLimited),
-        Some(_) => Err(ChangeRequestError::CommandFailed),
-        None => Err(ChangeRequestError::Decode),
+    let status = status
+        .next()
+        .and_then(|v| v.parse::<u16>().ok())
+        .ok_or(ChangeRequestError::Decode)?;
+    Ok((status, headers, body))
+}
+
+fn headers_and_body(bytes: &[u8]) -> Result<(&str, &str), ChangeRequestError> {
+    let (status, headers, body) = http_response_parts(bytes)?;
+    match status {
+        200..=299 => Ok((headers, body)),
+        401 => Err(ChangeRequestError::Authentication),
+        429 => Err(ChangeRequestError::RateLimited),
+        _ => Err(ChangeRequestError::CommandFailed),
     }
 }
 fn has_next(headers: &str) -> bool {

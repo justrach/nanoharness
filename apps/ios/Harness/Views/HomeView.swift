@@ -569,6 +569,7 @@ struct HomeView: View {
         let scope = filteredScopeChats
         return ScrollViewReader { proxy in
             List {
+                KeyboardSetupNudgeCard()
                 sessionsSection(chats: scope.active, asleepCount: scope.asleep.count, totalScoped: scope.totalScoped)
                 AsleepShelf(
                     chats: scope.asleep,
@@ -1142,12 +1143,14 @@ struct HomeView: View {
                                   bottom: 1, trailing: Theme.gutter - ChatRow.insetH))
         .sessionPinAction(chat: chat, model: model)
         .swipeActions(edge: .trailing, allowsFullSwipe: canArchive) {
-            Button {
+            // The swipe removes this row immediately, so let List perform its
+            // native removal. A second animation (including the ID-keyed
+            // resort) draws the outgoing row over its successor (#425).
+            Button(role: .destructive) {
                 guard ActivitySleepRules.canManualArchive(indicator: model.indicator(for: chat)) else { return }
-                // withAnimation, not a value-keyed .animation: the row
-                // leaves THIS section and lands in the archived shelf
-                // — one coordinated List diff, or the hand-off jumps.
-                withAnimation(Motion.resort) {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
                     model.archive(chatId: chat.id)
                 }
             } label: {

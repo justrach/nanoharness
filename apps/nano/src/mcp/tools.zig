@@ -26,6 +26,12 @@ const Value = json.Value;
 /// order. `tools/list` serves it unchanged.
 pub const catalog_json = @import("mcp_tools_json").json;
 
+// A runtime-only tool: the generic shared MCP catalog has no run capability.
+const terminal_tool_name = "request_terminal_handoff";
+const terminal_tool =
+    \\{"name":"request_terminal_handoff","description":"Request that the person review and run a fresh interactive command in this chat’s local CodeGraff terminal. This does not run or attach to an existing process. Use this instead of opening an external terminal. The person reviews exact argv and then enters any response directly in their terminal; this tool cannot read input or output. Never include passwords, tokens, or other secrets in the arguments or prompt marker.","inputSchema":{"type":"object","additionalProperties":false,"required":["argv"],"properties":{"argv":{"type":"array","description":"Absolute executable path followed by literal arguments; no implicit shell.","items":{"type":"string"}},"prompt":{"type":"string","description":"Optional literal non-secret ASCII output marker for the first line-oriented prompt; omit if unknown."}}}}
+;
+
 /// Default and ceiling for blocking waits.
 const default_wait_ms: i64 = 600_000;
 const max_wait_ms: i64 = 3_600_000;
@@ -53,6 +59,7 @@ pub const Origin = struct {
     device_id: ?[]const u8 = null,
     /// What this server offers (`HARNESS_MCP_PROFILE`, mcp/profile.zig).
     profile: profile.Profile = .full,
+    agent_terminal_token: ?[]const u8 = null,
 };
 
 /// `Ok` is the tool's structured result; `err` is text the model reads
@@ -101,6 +108,12 @@ pub const Tools = struct {
             if (self.origin.chat_id == null and isChatOnlyTool(name)) continue;
             try out.append(t);
         }
+        if (profile.allows(self.origin.profile, terminal_tool_name) and
+            self.origin.chat_id != null and
+            self.origin.agent_terminal_token != null)
+        {
+            try out.append(try json.parseFromSliceLeaky(Value, a, terminal_tool, .{}));
+        }
         return .{ .array = out };
     }
 
@@ -113,6 +126,7 @@ pub const Tools = struct {
     }
 
     pub fn has(name: []const u8) bool {
+        if (std.mem.eql(u8, name, terminal_tool_name)) return true;
         var buf: [64]u8 = undefined;
         const needle = std.fmt.bufPrint(&buf, "{{\"name\":\"{s}\",", .{name}) catch return false;
         return std.mem.indexOf(u8, catalog_json, needle) != null;
@@ -138,6 +152,15 @@ pub const Error = error{ToolFailed} || anyerror;
 
 fn dispatch(c: *Ctx, name: []const u8, args: Value) !Value {
     const eq = std.mem.eql;
+    if (eq(u8, name, terminal_tool_name)) {
+        const token = c.t.origin.agent_terminal_token orelse return c.failMsg("In-app terminal handoff is not available for this runtime. CodeGraff cannot attach to an external terminal.");
+        const chat = c.t.origin.chat_id orelse return c.failMsg("Terminal handoff requires a host-bound chat");
+        var p = u.obj(c.a);
+        try p.put("chatId", u.s(chat));
+        try p.put("capability", u.s(token));
+        try p.put("command", args);
+        return c.call("ProposeAgentTerminalHandoff", p.value());
+    }
     if (eq(u8, name, "whoami")) return whoami(c);
     if (eq(u8, name, "list_devices")) return listDevices(c);
     if (eq(u8, name, "list_projects")) return listProjects(c);

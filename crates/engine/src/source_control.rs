@@ -76,6 +76,8 @@ pub enum ChangeRequestError {
     Authentication,
     #[error("GitHub API rate limit reached")]
     RateLimited,
+    #[error("GitHub denied access")]
+    AccessDenied,
     #[error("GitHub request timed out")]
     Timeout,
     #[error("GitHub returned an invalid response")]
@@ -888,6 +890,18 @@ fn to_summary(
         state: pull_request.state.into(),
         base_ref: pull_request.base_ref_name,
         head_ref: pull_request.head_ref_name,
+    })
+}
+
+/// `gh` uses the first nonempty ambient override for github.com. If neither
+/// is set, let `gh` use its own login; direct HTTP callers must not extract it.
+pub(crate) fn github_com_token_override<T: AsRef<std::ffi::OsStr>>(
+    mut lookup: impl FnMut(&str) -> Option<T>,
+) -> Option<(&'static str, T)> {
+    ["GH_TOKEN", "GITHUB_TOKEN"].into_iter().find_map(|name| {
+        lookup(name)
+            .filter(|token| !token.as_ref().is_empty())
+            .map(|token| (name, token))
     })
 }
 

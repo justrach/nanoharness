@@ -187,7 +187,7 @@ pub struct RunControls {
 }
 
 /// See [`RunControls::origin`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RunOrigin {
     pub chat_id: String,
     /// Durable user entry ID, reused if this submission is dispatched again.
@@ -198,6 +198,17 @@ pub struct RunOrigin {
     /// Scoped MCP IPC bearer passed only to Harness's own MCP server process,
     /// never to the agent child environment.
     pub ipc_token: Option<String>,
+    /// Unlisted per-run capability for proposing a local terminal handoff.
+    pub agent_terminal_token: Option<String>,
+}
+
+impl std::fmt::Debug for RunOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunOrigin")
+            .field("chat_id", &self.chat_id)
+            .field("build_wait_dir", &self.build_wait_dir)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Catalog provenance stays internal; RPC clients retain the Vec<Model> shape.

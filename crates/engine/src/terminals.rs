@@ -644,16 +644,7 @@ impl Terminals {
         environment: &HashMap<String, String>,
         command: Option<&str>,
     ) -> Result<TerminalSession, EngineError> {
-        if lock(&self.inner.sessions).len() >= MAX_TERMINALS {
-            return Err(EngineError::Other(format!(
-                "Too many open terminals (maximum {MAX_TERMINALS})"
-            )));
-        }
-        if !std::fs::metadata(cwd).map(|m| m.is_dir()).unwrap_or(false) {
-            return Err(EngineError::Other(
-                "Session working directory is unavailable".into(),
-            ));
-        }
+        self.check_room(cwd)?;
 
         let shell = shell.map(str::to_string).unwrap_or_else(selected_shell);
         let shell_name = std::path::Path::new(&shell)
@@ -689,7 +680,7 @@ impl Terminals {
         };
 
         #[cfg(windows)]
-        let (master, mut child) = {
+        let (master, child) = {
             let mut environment = environment.clone();
             if let Some(script) = initial_script.as_ref() {
                 let path = script.path().to_str().ok_or_else(|| {
@@ -710,7 +701,7 @@ impl Terminals {
         #[cfg(not(windows))]
         debug_assert!(launch_arguments.is_none());
         #[cfg(not(windows))]
-        let (master, mut child) = {
+        let (master, child) = {
             let pty = native_pty_system();
             let pair = pty
                 .openpty(clamp_size(cols, rows))
@@ -721,6 +712,7 @@ impl Terminals {
             }
             cmd.cwd(cwd);
             cmd.env_remove("HARNESS_IPC_TOKEN");
+            cmd.env_remove("HARNESS_AGENT_TERMINAL_TOKEN");
             cmd.env_remove("HARNESS_SANDBOX_TOKEN_FILE");
             cmd.env_remove("HARNESS_EDGE_TOKEN");
             cmd.env("TERM", "xterm-256color");
@@ -739,6 +731,65 @@ impl Terminals {
             drop(pair.slave);
             (pair.master, child)
         };
+        self.attach(cwd, shell_name, master, child, initial_script, bootstrap)
+    }
+
+    fn check_room(&self, cwd: &str) -> Result<(), EngineError> {
+        if lock(&self.inner.sessions).len() >= MAX_TERMINALS {
+            return Err(EngineError::Other(format!(
+                "Too many open terminals (maximum {MAX_TERMINALS})"
+            )));
+        }
+        if !std::fs::metadata(cwd).map(|m| m.is_dir()).unwrap_or(false) {
+            return Err(EngineError::Other(
+                "Session working directory is unavailable".into(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Spawn the reviewed argv directly, without a login shell or inherited
+    /// credentials. The caller owns the local-only approval and access policy.
+    #[cfg(unix)]
+    pub(crate) fn open_agent_command(
+        &self,
+        cwd: &str,
+        argv: &[String],
+    ) -> Result<TerminalSession, EngineError> {
+        self.check_room(cwd)?;
+        let pair = native_pty_system()
+            .openpty(clamp_size(80, 24))
+            .map_err(|e| EngineError::Other(format!("could not open a pty: {e}")))?;
+        let mut cmd = CommandBuilder::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        cmd.cwd(cwd);
+        cmd.env_clear();
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.env("HOME", home);
+        }
+        cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        cmd.env("TERM", "xterm-256color");
+        let child = pair.slave.spawn_command(cmd).map_err(|e| {
+            EngineError::Other(format!("Could not start the approved command: {e}"))
+        })?;
+        drop(pair.slave);
+        self.attach(cwd, "agent".into(), pair.master, child, None, None)
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        lock(&self.inner.sessions).contains_key(id)
+    }
+
+    fn attach(
+        &self,
+        cwd: &str,
+        shell_name: String,
+        master: Box<dyn portable_pty::MasterPty + Send>,
+        mut child: Box<dyn portable_pty::Child + Send + Sync>,
+        initial_script: Option<InitialScript>,
+        bootstrap: Option<String>,
+    ) -> Result<TerminalSession, EngineError> {
         #[cfg(windows)]
         let killer = child.clone_killer();
         #[cfg(not(windows))]

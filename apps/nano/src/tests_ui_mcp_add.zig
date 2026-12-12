@@ -236,7 +236,7 @@ test "mcp add: an unreadable paste says what is wrong and keeps the text" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
-    const problem = "The command line uses “;”, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path.";
+    const problem = "The command line uses “;”, which needs a shell. CodeGraff starts the command directly: put the rest in a script and paste the script's path.";
     const missing = "The `graff` CLI was not found on this device — install it first.";
     try openPage(&h,
         \\{"ListMcpServers":[{"name":"demo-tools","state":"ready"}],

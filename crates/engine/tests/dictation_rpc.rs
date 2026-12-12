@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine as _;
 use harness_engine::dictation::{
-    COHERE_ENGINE_TAG, COHERE_FILE_NAME, COHERE_MODEL_ID, COHERE_MODEL_TITLE, CatalogFormat,
-    DictationCatalog, ENGINE_TAG, MAX_AUDIO_BYTES, MAX_CHUNK_BYTES,
+    COHERE_2B_ENGINE_TAG, COHERE_2B_MODEL_ID, COHERE_2B_MODEL_TITLE, COHERE_ENGINE_TAG,
+    COHERE_FILE_NAME, COHERE_MODEL_ID, COHERE_MODEL_TITLE, CatalogFormat, DictationCatalog,
+    ENGINE_TAG, MAX_AUDIO_BYTES, MAX_CHUNK_BYTES,
 };
 use harness_engine::{EngineCore, HarnessRegistry, is_forwardable};
 use harness_proto::HarnessId;
@@ -446,8 +447,12 @@ async fn dictation_rpc_refuses_killswitch_and_invalid_audio_inputs() {
     core.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dictation_rpc_supports_cohere_model_id_lifecycle() {
+async fn run_cohere_rpc_lifecycle(
+    model_id: &str,
+    title: &str,
+    engine_tag: &str,
+    is_2b: bool,
+) {
     let _guard = ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -530,15 +535,15 @@ for line in sys.stdin:
     let core = EngineCore::assemble(&data, registry, HarnessId::Mock, None).unwrap();
     core.dictation
         .configure_test_overrides(true, DictationCatalog::default(), None, Some(1 << 40));
-    core.dictation.set_cohere_catalog_for_test(DictationCatalog {
-        model_id: COHERE_MODEL_ID.into(),
-        title: COHERE_MODEL_TITLE.into(),
+    let catalog = DictationCatalog {
+        model_id: model_id.into(),
+        title: title.into(),
         file_name: COHERE_FILE_NAME.into(),
         url: format!("http://127.0.0.1:{port}/model.safetensors"),
         sha256: sha256_hex(&weights),
         bytes: weights.len() as u64,
         converted_bytes: (weights.len() + config.len() + license.len() + notice.len()) as u64,
-        engine_tag: COHERE_ENGINE_TAG.into(),
+        engine_tag: engine_tag.into(),
         format: CatalogFormat::Prebuilt,
         config_url: format!("http://127.0.0.1:{port}/config.json"),
         config_sha256: sha256_hex(&config),
@@ -549,33 +554,32 @@ for line in sys.stdin:
         notice_url: format!("http://127.0.0.1:{port}/NOTICE"),
         notice_sha256: sha256_hex(&notice),
         notice_bytes: notice.len() as u64,
-    });
+    };
+    if is_2b {
+        core.dictation.set_cohere_2b_catalog_for_test(catalog);
+    } else {
+        core.dictation.set_cohere_catalog_for_test(catalog);
+    }
     let client = harness_rpc::memory_client(core.rpc_service());
 
     let st = client
-        .call(
-            methods::GET_DICTATION_STATUS,
-            json!({ "modelId": COHERE_MODEL_ID }),
-        )
+        .call(methods::GET_DICTATION_STATUS, json!({ "modelId": model_id }))
         .await
         .unwrap();
-    assert_eq!(st["modelId"], COHERE_MODEL_ID);
+    assert_eq!(st["modelId"], model_id);
     assert_eq!(st["installed"], false);
 
     let _ = client
         .call(
             methods::DOWNLOAD_DICTATION_MODEL,
-            json!({ "modelId": COHERE_MODEL_ID }),
+            json!({ "modelId": model_id }),
         )
         .await
         .unwrap();
     let installed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let s = client
-                .call(
-                    methods::GET_DICTATION_STATUS,
-                    json!({ "modelId": COHERE_MODEL_ID }),
-                )
+                .call(methods::GET_DICTATION_STATUS, json!({ "modelId": model_id }))
                 .await
                 .unwrap();
             if s["installed"] == true {
@@ -596,7 +600,7 @@ for line in sys.stdin:
                 "audioBase64": pcm,
                 "format": "pcm_s16le",
                 "sampleRate": 16000,
-                "modelId": COHERE_MODEL_ID
+                "modelId": model_id
             }),
         )
         .await
@@ -606,7 +610,7 @@ for line in sys.stdin:
     let removed = client
         .call(
             methods::REMOVE_DICTATION_MODEL,
-            json!({ "modelId": COHERE_MODEL_ID }),
+            json!({ "modelId": model_id }),
         )
         .await
         .unwrap();
@@ -615,4 +619,20 @@ for line in sys.stdin:
 
     core.shutdown().await;
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_rpc_supports_cohere_model_id_lifecycle() {
+    run_cohere_rpc_lifecycle(COHERE_MODEL_ID, COHERE_MODEL_TITLE, COHERE_ENGINE_TAG, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_rpc_supports_cohere_2b_model_id_lifecycle() {
+    run_cohere_rpc_lifecycle(
+        COHERE_2B_MODEL_ID,
+        COHERE_2B_MODEL_TITLE,
+        COHERE_2B_ENGINE_TAG,
+        true,
+    )
+    .await;
 }

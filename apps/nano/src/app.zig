@@ -1073,6 +1073,7 @@ pub const App = struct {
         if (change_requests.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_actions.zig").tickHandoff(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_mcp_apps.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("view_settings_agents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;

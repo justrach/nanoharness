@@ -16,6 +16,7 @@ use harness_rpc::{RpcError, RpcReply, RpcService, methods};
 use harness_sync::DocsStore;
 
 pub mod agent_accounts;
+mod agent_terminal;
 pub mod agents_prepare;
 pub mod auth;
 pub mod bots;
@@ -710,8 +711,19 @@ impl EngineCore {
         admin_service: std::sync::Arc<dyn harness_rpc::RpcService>,
         mcp_token: String,
     ) -> harness_rpc::IpcAuth {
+        self.ipc_auth_with_agent_terminals(admin_token, admin_service, mcp_token, None)
+    }
+
+    pub(crate) fn ipc_auth_with_agent_terminals(
+        &self,
+        admin_token: String,
+        admin_service: std::sync::Arc<dyn harness_rpc::RpcService>,
+        mcp_token: String,
+        agent_terminals: Option<Arc<agent_terminal::AgentTerminals>>,
+    ) -> harness_rpc::IpcAuth {
         let mcp_service: std::sync::Arc<dyn harness_rpc::RpcService> = std::sync::Arc::new(
-            rpc::McpScopedRpc::new(self.rpc_service_arriving(crate::doc_host::Arrival::AgentToken)),
+            rpc::McpScopedRpc::new(self.rpc_service_arriving(crate::doc_host::Arrival::AgentToken))
+                .with_agent_terminals(agent_terminals),
         );
         harness_rpc::IpcAuth {
             admin_token,
@@ -826,6 +838,7 @@ struct DeferredBackgroundConfig {
 /// Operations reserved for local `harness headless` IPC, not relayed to peers.
 struct HeadlessRpc {
     inner: Arc<dyn RpcService>,
+    agent_terminals: Option<Arc<agent_terminal::AgentTerminals>>,
     stop_tx: tokio::sync::mpsc::UnboundedSender<()>,
     update_quiescent: update_bridge::QuiescentCheck,
     #[cfg(unix)]
@@ -934,6 +947,15 @@ async fn local_command_terminal_keeps_its_pty_interactive() {
 #[async_trait]
 impl RpcService for HeadlessRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if agent_terminal::is_desktop_method(method) {
+            return self
+                .agent_terminals
+                .as_ref()
+                .ok_or_else(|| {
+                    RpcError::Failed("Agent terminal handoff is not supported on this host".into())
+                })?
+                .desktop(method, params);
+        }
         if method == methods::OPEN_LOCAL_COMMAND_TERMINAL {
             return open_local_command_terminal(
                 #[cfg(unix)]
@@ -1371,15 +1393,30 @@ impl Engine {
         // unlike the headed app, which can still work over its in-process
         // transport (see `serve_ipc`).
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
+        let is_sandbox =
+            std::env::var_os("HARNESS_SANDBOX_TOKEN_FILE").is_some_and(|v| !v.is_empty());
+        let agent_terminals = (cfg!(any(target_os = "macos", target_os = "linux")) && !is_sandbox)
+            .then(|| {
+                runtime.core().sessions.enable_agent_terminals();
+                Arc::new(agent_terminal::AgentTerminals::new(
+                    runtime.core().sessions.clone(),
+                    runtime.core().workspace.clone(),
+                ))
+            });
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
             inner: runtime.core().rpc_service(),
+            agent_terminals: agent_terminals.clone(),
             stop_tx,
             update_quiescent: {
                 let sessions = runtime.core().sessions.clone();
                 let terminals = runtime.core().terminals.clone();
                 let harness_updates = runtime.core().harness_updates.clone();
+                let agent_terminals = agent_terminals.clone();
                 Arc::new(move || {
-                    !sessions.any_active() && !terminals.any_open() && !harness_updates.any_active()
+                    !sessions.any_active()
+                        && !terminals.any_open()
+                        && !harness_updates.any_active()
+                        && agent_terminals.as_ref().is_none_or(|t| !t.any_open())
                 })
             },
             #[cfg(unix)]
@@ -1391,8 +1428,6 @@ impl Engine {
         let mcp_token = new_ipc_token();
         runtime.core().sessions.set_ipc_mcp_token(mcp_token.clone());
 
-        let is_sandbox =
-            std::env::var_os("HARNESS_SANDBOX_TOKEN_FILE").is_some_and(|v| !v.is_empty());
         let admin_path = ipc_token_path(&config.data_dir, bound_port);
         let mcp_path = ipc_mcp_token_path(&config.data_dir, bound_port);
         if is_sandbox {
@@ -1407,7 +1442,12 @@ impl Engine {
 
         let server = serve_ipc_authenticated_listener(
             listener,
-            runtime.core().ipc_auth(admin_token, service, mcp_token),
+            runtime.core().ipc_auth_with_agent_terminals(
+                admin_token,
+                service,
+                mcp_token,
+                agent_terminals.clone(),
+            ),
         );
         runtime.start_background_services();
         // Bot routines run only while this engine does: it checks them once
@@ -1443,6 +1483,9 @@ impl Engine {
         }
         bot_ticker.abort();
         server.abort();
+        if let Some(t) = agent_terminals {
+            t.shutdown();
+        }
         runtime.shutdown().await;
         Ok(())
     }

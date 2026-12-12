@@ -5936,11 +5936,23 @@ impl harness_rpc::RunTokens for AgentRunTokens {
 /// prompts or mutating unrelated device settings/lifecycle.
 pub struct McpScopedRpc {
     inner: std::sync::Arc<dyn RpcService>,
+    agent_terminals: Option<std::sync::Arc<crate::agent_terminal::AgentTerminals>>,
 }
 
 impl McpScopedRpc {
     pub fn new(inner: std::sync::Arc<dyn RpcService>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            agent_terminals: None,
+        }
+    }
+
+    pub(crate) fn with_agent_terminals(
+        mut self,
+        service: Option<std::sync::Arc<crate::agent_terminal::AgentTerminals>>,
+    ) -> Self {
+        self.agent_terminals = service;
+        self
     }
 }
 
@@ -5951,6 +5963,11 @@ impl RpcService for McpScopedRpc {
         method: &str,
         mut params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
+        if method == crate::agent_terminal::PROPOSE
+            && let Some(service) = &self.agent_terminals
+        {
+            return service.propose(params);
+        }
         let allowed = match method {
             methods::WATCH_CHATS
             | methods::WATCH_SPACES

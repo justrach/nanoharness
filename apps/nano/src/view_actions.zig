@@ -78,8 +78,9 @@ pub fn toolbarHeight(a: *const App) f32 {
 
 /// The run dock's height under the chat, with its hairline: none while shut.
 pub fn dockHeight(a: *const App) f32 {
-    if (!a.actions.dock_open or !actions.hasVisibleRun(&a.actions, a.selected)) return 0;
-    return dock_h + 1;
+    const notice: f32 = if (handoffNotice(a)) 34 else 0;
+    if (!a.actions.dock_open or !actions.hasVisibleRun(&a.actions, a.selected)) return notice;
+    return dock_h + 1 + notice;
 }
 
 /// Release desktop keeps project actions inside the conversation panel.
@@ -155,8 +156,11 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 fn reviewCommand(c: *ui.Context, a: *App, k: theme.Colors) void {
     const review = if (a.actions.command_review) |*pending| pending else return;
-    const cwd = actions.commandCwd(a, review.chat) orelse return actions.dismissCommand(a);
-    if (!std.mem.eql(u8, cwd, review.cwd) or c.shortcut(.{ .key = ui.Shortcut.escape })) return actions.dismissCommand(a);
+    if (!actions.canReview(a, review)) return actions.dismissCommand(a);
+    if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
+        c.input.key = null;
+        return actions.dismissCommand(a);
+    }
     {
         const scrim = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(6).bg(.{ .a = 0.35 });
         defer scrim.end();
@@ -166,7 +170,7 @@ fn reviewCommand(c: *ui.Context, a: *App, k: theme.Colors) void {
     const card = kit.shadowLg(ui.div(c).fixed().offset((c.size.w - w) / 2, @max(12, c.size.h * 0.16)).w(w).layer(7)
         .column().p(16).gap(8).bg(k.composer).border(k.border).borderW(1).rounded(12));
     defer card.end();
-    ui.text(c, "Review command", .{ .size = 15, .weight = .semibold, .color = k.text });
+    ui.text(c, if (review.handoff != null) "Review agent terminal request" else "Review command", .{ .size = 15, .weight = .semibold, .color = k.text });
     ui.text(c, c.print("{s} · This device · {s}", .{ review.shell, review.cwd }), kit.style(c, 12, 16, .{ .wrap = true, .color = k.text }));
     ui.text(c, "This runs with your account’s permissions, outside the agent sandbox.", kit.style(c, 12, 16, .{ .wrap = true, .color = k.muted }));
     {
@@ -369,7 +373,7 @@ fn field(c: *ui.Context, k: theme.Colors, buf: *ui.TextBuffer, placeholder: []co
 /// Focused PTY input is sent directly. Do not store it in a text field or
 /// echo it here; the child controls echo, including password prompts.
 fn terminalKeys(c: *ui.Context, a: *App, k: theme.Colors, r: *actions.Run) void {
-    ui.key(c, c.print("command-input-{x}", .{r.block.?}));
+    if (r.agent) |agent| ui.key(c, agent.id) else ui.key(c, c.print("command-input-{x}", .{r.block.?}));
     const input = ui.div(c).row().wFull().h(28).px(10).gap(6).itemsCenter().control().hover(k.hover);
     defer input.end();
     const id = c.node(input.index).id;
@@ -449,10 +453,29 @@ fn sendTyped(c: *ui.Context, a: *App, r: *actions.Run, text: []const u8) void {
     actions.terminalInput(a, r, clean[0..n]);
 }
 
+fn handoffNotice(a: *const App) bool {
+    return actions.visibleHandoff(a) != null or (!a.actions.dock_open and actions.lastAgentRun(a) != null);
+}
+
+fn agentNotice(c: *ui.Context, a: *App, k: theme.Colors) void {
+    if (!handoffNotice(a)) return;
+    const bar = ui.div(c).row().wFull().h(34).px(12).gap(8).itemsCenter();
+    defer bar.end();
+    icons.icon(c, .terminal, 14, k.muted, 0);
+    if (actions.visibleHandoff(a) != null) {
+        ui.text(c, "Agent terminal · Waiting for approval", .{ .size = 11.5, .color = k.text });
+        if (commandReviewButton(c, k, "Review terminal request", false, false)) actions.reviewHandoff(a);
+    } else if (actions.lastAgentRun(a)) |i| {
+        ui.text(c, a.actions.runs.items[i].agentStatus(), .{ .size = 11.5, .color = k.text });
+        if (commandReviewButton(c, k, "Open agent terminal", false, false)) actions.showRun(a, i);
+    }
+}
+
 /// The dock under the chat: a tab per run, its output as a log.
 pub fn dock(c: *ui.Context, a: *App, k: theme.Colors) void {
     const x = &a.actions;
-    if (dockHeight(a) == 0) return;
+    agentNotice(c, a, k);
+    if (!x.dock_open or !actions.hasVisibleRun(x, a.selected)) return;
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     const bg = @import("view_panel_chrome.zig").zenPageBg(k);
     const d = ui.div(c).column().wFull().h(dock_h).bg(bg);
@@ -476,7 +499,7 @@ pub fn dock(c: *ui.Context, a: *App, k: theme.Colors) void {
             defer t.end();
             if (t.clicked()) {
                 x.dock_active = i;
-                x.runs.items[i].want_focus = r.block != null;
+                x.runs.items[i].want_focus = r.interactive();
             }
             icons.icon(c, .terminal, 12, k.muted, 0);
             ui.text(c, r.name, .{ .size = 11.5, .color = if (on) k.text else k.muted });
@@ -497,7 +520,15 @@ pub fn dock(c: *ui.Context, a: *App, k: theme.Colors) void {
         })) x.dock_open = false;
     }
     const r = &x.runs.items[x.dock_active];
-    if (r.block != null) terminalKeys(c, a, k, r);
+    if (r.agent) |agent| {
+        const header = ui.div(c).column().wFull().px(10).gap(2).clip();
+        defer header.end();
+        ui.text(c, r.agentStatus(), .{ .size = 11.5, .color = k.text });
+        ui.scroll(c, .{ .width = .fill, .height = .{ .px = 36 } });
+        defer ui.end(c);
+        ui.text(c, agent.command, kit.style(c, 11, 15, .{ .wrap = true, .mono = true, .color = k.muted }));
+    }
+    if (r.interactive()) terminalKeys(c, a, k, r);
     ui.key(c, c.print("terminal-output-{d}", .{x.dock_active}));
     ui.scroll(c, .{ .grow = 1, .width = .fill, .padding = .{ .left = 14, .right = 14, .top = 4, .bottom = 10 }, .follow_end = true });
     defer ui.end(c);

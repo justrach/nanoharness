@@ -1048,27 +1048,21 @@ impl Repos {
 
         if should_fetch {
             let url = format!("https://api.github.com/repos/{owner}/{repo}/commits");
-            let mut request = self.inner.http().get(url).query(&[
+            let request = self.inner.http().get(url).query(&[
                 ("per_page", per_page.to_string()),
                 ("page", page.to_string()),
             ]);
-            if let Some(token) = std::env::var("GITHUB_TOKEN")
-                .ok()
-                .filter(|token| !token.is_empty())
-                .or_else(|| {
-                    std::env::var("GH_TOKEN")
-                        .ok()
-                        .filter(|token| !token.is_empty())
-                })
-            {
-                request = request.bearer_auth(token);
-            }
+            let request = github_avatar_request_auth(request, |name| std::env::var_os(name));
 
-            let rows = match request.send().await {
-                Ok(response) if response.status().is_success() => {
-                    response.json::<Vec<GitHubCommitAvatar>>().await.ok()
+            let rows = if let Some(request) = request {
+                match request.send().await {
+                    Ok(response) if response.status().is_success() => {
+                        response.json::<Vec<GitHubCommitAvatar>>().await.ok()
+                    }
+                    _ => None,
                 }
-                _ => None,
+            } else {
+                None
             };
             if let Some(rows) = rows {
                 let mut identities_by_url: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -2763,6 +2757,18 @@ fn bounded_field(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn github_avatar_request_auth<T: AsRef<std::ffi::OsStr>>(
+    request: reqwest::RequestBuilder,
+    lookup: impl FnMut(&str) -> Option<T>,
+) -> Option<reqwest::RequestBuilder> {
+    match crate::source_control::github_com_token_override(lookup) {
+        // If the selected override can't be encoded, don't try another token
+        // or send this background request anonymously.
+        Some((_, token)) => Some(request.bearer_auth(token.as_ref().to_str()?)),
+        None => Some(request),
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct GitHubCommitAvatar {
     sha: String,
@@ -2992,6 +2998,47 @@ mod tests {
         assert_eq!(expand_home("~/proj"), home.join("proj").to_string_lossy());
         assert_eq!(expand_home("/abs/path"), "/abs/path");
         assert_eq!(expand_home("~nope"), "~nope");
+    }
+
+    #[test]
+    fn github_credential_diagnostics_avatar_bearer_matches_gh_precedence() {
+        const GH: &str = "fixture-gh";
+        const GITHUB: &str = "fixture-github";
+        // Inspect the actual HTTP request header before sending anything. The
+        // expected order is from gh's environment documentation, not a lookup
+        // of the machine's environment or gh login.
+        let client = reqwest::Client::new();
+        for (gh, github, expected) in [
+            (None, None, None),
+            (Some(""), Some(""), None),
+            (None, Some(GITHUB), Some("Bearer fixture-github")),
+            (Some(""), Some(GITHUB), Some("Bearer fixture-github")),
+            (Some(GH), None, Some("Bearer fixture-gh")),
+            (Some(GH), Some(""), Some("Bearer fixture-gh")),
+            (Some(GH), Some(GITHUB), Some("Bearer fixture-gh")),
+        ] {
+            let request = github_avatar_request_auth(
+                client.get("https://api.github.com/repos/example/project/commits"),
+                |key| match key {
+                    "GH_TOKEN" => gh.map(str::to_owned),
+                    "GITHUB_TOKEN" => github.map(str::to_owned),
+                    _ => panic!("unexpected credential lookup"),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+            let actual = request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .map(|header| header.to_str().unwrap());
+            assert!(
+                actual == expected,
+                "avatar request did not use gh's bearer selection (GH_TOKEN present: {}, GITHUB_TOKEN present: {})",
+                gh.is_some(),
+                github.is_some(),
+            );
+        }
     }
 
     #[test]
