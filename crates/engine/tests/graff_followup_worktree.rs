@@ -454,3 +454,44 @@ async fn graff_chat_never_runs_in_another_chats_tree() {
     assert_eq!(rig.created(), vec![name.clone(), format!("{name}-2")]);
     rig.core.shutdown().await;
 }
+
+/// Both the chat's tree folder and its `worktree-<name>` branch were removed
+/// outside the app. A composer follow-up still carrying the old tree path
+/// (`worktree = None`) must recreate the tree instead of failing to spawn in
+/// a deleted directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn graff_composer_follow_up_recreates_tree_when_folder_and_branch_are_both_gone() {
+    let rig = Rig::new().await;
+    let name = default_name(CHAT);
+    let branch = format!("worktree-{name}");
+    rig.run(
+        CHAT,
+        "m1",
+        "Start the login fix",
+        &rig.repo,
+        Some(rig.spec(None)),
+    );
+    rig.wait_done(CHAT, 1).await;
+    let tree = rig.tree(&name);
+
+    std::fs::remove_dir_all(&tree).unwrap();
+    git(&rig.repo, &["worktree", "prune"]);
+    git(&rig.repo, &["branch", "-D", &branch]);
+
+    rig.run(
+        CHAT,
+        "m2",
+        "Continue after folder and branch went",
+        &tree,
+        None,
+    );
+    rig.wait_done(CHAT, 2).await;
+
+    assert_eq!(rig.errors(CHAT), Vec::<String>::new());
+    assert_eq!(
+        rig.prompt_cwd("Continue after folder and branch went"),
+        canonical(&tree)
+    );
+    assert!(Path::new(&tree).exists());
+    rig.core.shutdown().await;
+}
