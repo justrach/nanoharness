@@ -7,7 +7,7 @@ import UIKit
 /// swipe typing, stats recording, haptics, and clicks.
 @MainActor
 final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
-    var model = FullKeyboardModel() {
+    private(set) var model = FullKeyboardModel() {
         didSet {
             if model != oldValue {
                 refreshLayoutAndPlane()
@@ -96,7 +96,6 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     var onSpace: (() -> Void)?
     var onReturn: (() -> Void)?
     var onRequestNextKeyboard: (() -> Void)?
-    var onModelChanged: ((FullKeyboardModel) -> Void)?
 
     private let dictation: KeyboardLocalDictation
     private let textProxyProvider: () -> (any KeyboardTextEditingTarget)
@@ -147,11 +146,9 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     private var isPerformingOwnEdit = false
 
     init(
-        initialModel: FullKeyboardModel,
         dictation: KeyboardLocalDictation,
         textTargetProvider: @escaping () -> (any KeyboardTextEditingTarget)
     ) {
-        self.model = initialModel
         self.dictation = dictation
         self.textProxyProvider = textTargetProvider
         self.palette = FullKeyboardPalette(
@@ -278,7 +275,20 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         refreshSuggestions()
     }
 
+    func syncShiftToHost(_ updatedModel: FullKeyboardModel? = nil, insertedText: String? = nil) {
+        let target = textProxyProvider()
+        var next = updatedModel ?? model
+        if let insertedText { next.didInsertCharacter(insertedText) }
+        next.syncShiftToContext(
+            beforeCursor: target.documentContextBeforeInput,
+            hasText: target.hasText,
+            autocapitalizationType: target.autocapitalizationType
+        )
+        model = next
+    }
+
     func textContextDidChange() {
+        syncShiftToHost()
         let before = textProxyProvider().documentContextBeforeInput ?? ""
         let externalChange = !isPerformingOwnEdit && before != lastContextPrefix
         lastContextPrefix = before
@@ -345,21 +355,15 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         keyPlaneView.refreshKeys()
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView.frame = bounds
-        let isCompact = traitCollection.verticalSizeClass == .compact || bounds.height < 230
-        let built = KeyboardPlaneLayout.build(
-            size: bounds.size,
-            page: model.page,
-            needsInputModeSwitchKey: needsInputModeSwitchKey,
-            returnKeyType: returnKeyType,
-            isCompactHeight: isCompact,
-            showsNumberRow: dictation.settings.numberRowEnabled,
-            showsCommaPeriodKeys: dictation.settings.commaPeriodKeysEnabled,
-            keyboardType: keyboardType,
-            handedness: dictation.settings.handedness
-        )
+        let built = buildLayout()
         keyPlaneView.layout = built
         keyPlaneView.frame = bounds
         stripView.frame = built.stripFrame
@@ -368,12 +372,12 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         layoutOneHandedGutter(built: built)
         if let globeKey = built.key(for: .globe) {
             globeButton.isHidden = false
-            globeButton.frame = globeKey.frame
+            globeButton.frame = globeKey.hitFrame
         } else {
             globeButton.isHidden = true
             globeButton.frame = .zero
         }
-        layoutLiveDictationOverlay(built: built, isCompact: isCompact)
+        layoutLiveDictationOverlay(built: built, isCompact: traitCollection.verticalSizeClass == .compact)
     }
 
     // MARK: - Wiring & Palette
@@ -549,19 +553,26 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         refreshLayoutAndPlane()
     }
 
-    private func refreshLayoutAndPlane() {
-        let isCompact = traitCollection.verticalSizeClass == .compact || bounds.height < 230
-        keyPlaneView.layout = KeyboardPlaneLayout.build(
+    private func buildLayout() -> KeyboardPlaneLayout {
+        let screenSize = window?.windowScene?.screen.bounds.size ?? .zero
+        return KeyboardPlaneLayout.build(
             size: bounds.size,
             page: model.page,
             needsInputModeSwitchKey: needsInputModeSwitchKey,
             returnKeyType: returnKeyType,
-            isCompactHeight: isCompact,
+            isCompactHeight: traitCollection.verticalSizeClass == .compact,
             showsNumberRow: dictation.settings.numberRowEnabled,
             showsCommaPeriodKeys: dictation.settings.commaPeriodKeysEnabled,
             keyboardType: keyboardType,
-            handedness: dictation.settings.handedness
+            handedness: dictation.settings.handedness,
+            screenHeight: screenSize.height,
+            isPad: traitCollection.userInterfaceIdiom == .pad,
+            screenWidth: screenSize.width
         )
+    }
+
+    private func refreshLayoutAndPlane() {
+        keyPlaneView.layout = buildLayout()
         keyPlaneView.refreshKeys()
         setNeedsLayout()
     }
@@ -947,6 +958,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     }
 
     func keyPlaneDidTriggerTrackpadHaptic(_ kind: TrackpadHapticKind) {
+        if case .characterStep = kind { syncShiftToHost() }
         trackpadHaptics.trigger(kind)
     }
 
@@ -1045,7 +1057,6 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         var next = model
         next.tapShift(now: Date().timeIntervalSince1970)
         model = next
-        onModelChanged?(next)
     }
 
     func keyPlaneBeginShiftHold() {
@@ -1053,7 +1064,6 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         var next = model
         next.beginShiftHold()
         model = next
-        onModelChanged?(next)
     }
 
     func keyPlaneCommitShiftTap() {
@@ -1061,22 +1071,19 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         var next = model
         next.commitShiftTap(now: Date().timeIntervalSince1970)
         model = next
-        onModelChanged?(next)
     }
 
     func keyPlaneRestoreShift(_ shift: KeyboardShiftState) {
         var next = model
         next.setShift(shift)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost(next)
     }
 
     func keyPlaneDidTogglePage() {
         clearSwipeUndoState()
         var next = model
         next.toggleNumbersAndLetters()
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost(next)
     }
 
     func keyPlaneDidToggleSymbols() {
@@ -1084,7 +1091,6 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         var next = model
         next.toggleSymbolsAndNumbers()
         model = next
-        onModelChanged?(next)
     }
 
     func keyPlaneBeginModifierPage(_ page: KeyboardPage) {
@@ -1092,15 +1098,12 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         var next = model
         next.selectPage(page)
         model = next
-        onModelChanged?(next)
     }
 
     func keyPlaneRestoreModifierPage(_ page: KeyboardPage) {
         var next = model
         next.selectPage(page)
-        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost(next)
     }
 
     func keyPlaneDidTapSpace() {
@@ -1153,10 +1156,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 textProxyProvider().insertText(" ")
             }
             lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
-            var next = model
-            next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-            model = next
-            onModelChanged?(next)
+            syncShiftToHost()
             refreshSuggestions()
             return
         }
@@ -1179,10 +1179,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 isErasingCurrentWord = false
                 adaptiveTouch.forget()
                 lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
-                var next = model
-                next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-                model = next
-                onModelChanged?(next)
+                syncShiftToHost()
                 refreshSuggestions()
                 return
             }
@@ -1472,10 +1469,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         lastDoubleSpacePeriodAnchor = nil
         dictation.clearUndo()
         lastContextPrefix = textProxyProvider().documentContextBeforeInput ?? ""
-        var next = model
-        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost()
         refreshSuggestions()
     }
 
@@ -1507,6 +1501,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             return
         }
 
+        syncShiftToHost()
         let formattedTop = formatSwipedCandidate(top.word)
         let before = textProxyProvider().documentContextBeforeInput ?? ""
         let needsLeadingSpace: String
@@ -1526,11 +1521,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             previousCommittedWord = formattedTop
         }
 
-        var next = model
-        next.didInsertCharacter(formattedTop)
-        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost(insertedText: inserted)
 
         lastSwipedCandidates = candidates
         lastSwipedInsertedText = inserted
@@ -1627,10 +1618,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         retroactiveRepair.reapplyUnit = unit
         previousCommittedWord = unit.next
         KeyboardStatsStore.shared.recordAutocorrectionReverted()
-        var next = model
-        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost()
         refreshSuggestions()
     }
 
@@ -1648,10 +1636,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         retroactiveRepair.liveUndo = unit
         previousCommittedWord = unit.next
         KeyboardStatsStore.shared.recordAutocorrectionApplied()
-        var next = model
-        next.syncShiftToContext(beforeCursor: textProxyProvider().documentContextBeforeInput)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost()
         refreshSuggestions()
     }
 
@@ -1779,6 +1764,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             finishedWord = nil
             previousCommittedWord = reverted.original
             KeyboardStatsStore.shared.recordAutocorrectionReverted()
+            syncShiftToHost()
             refreshSuggestions()
             return
         }
@@ -1809,10 +1795,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             tokenTaps.removeAll(keepingCapacity: true)
             erasedWordBeforeRetype = nil
             clearSwipeUndoState()
-            var next = model
-            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
-            model = next
-            onModelChanged?(next)
+            syncShiftToHost(insertedText: suggestion.replacement)
             refreshSuggestions()
             return
         }
@@ -1846,6 +1829,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 previousCommittedWord = suggestion.replacement
             }
             lastSwipedInsertedText = replacement
+            syncShiftToHost()
             refreshSuggestions()
             return
         }
@@ -1872,10 +1856,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             lastContextPrefix = proxy.documentContextBeforeInput ?? ""
             lastInsertionAppendedAutoSpace = true
             clearSwipeUndoState()
-            var next = model
-            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
-            model = next
-            onModelChanged?(next)
+            syncShiftToHost()
             refreshSuggestions()
             return
         }
@@ -1897,10 +1878,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             lastInsertionAppendedAutoSpace = true
             KeyboardStatsStore.shared.recordTypedWord()
             clearSwipeUndoState()
-            var next = model
-            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
-            model = next
-            onModelChanged?(next)
+            syncShiftToHost(insertedText: rendered)
             refreshSuggestions()
             return
         }
@@ -1946,10 +1924,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             tokenTaps.removeAll(keepingCapacity: true)
             erasedWordBeforeRetype = nil
             clearSwipeUndoState()
-            var next = model
-            next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
-            model = next
-            onModelChanged?(next)
+            syncShiftToHost(insertedText: rendered)
             refreshSuggestions()
         }
     }
@@ -1974,10 +1949,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             proxy.adjustTextPosition(byCharacterOffset: plan.back)
         }
         dictation.clearUndo()
-        var next = model
-        next.syncShiftToContext(beforeCursor: proxy.documentContextBeforeInput)
-        model = next
-        onModelChanged?(next)
+        syncShiftToHost()
         refreshSuggestions()
     }
 

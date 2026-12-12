@@ -21,7 +21,9 @@ struct FullKeyboardModel: Equatable, Sendable {
 
     private(set) var page: KeyboardPage = .letters
     private(set) var shift: KeyboardShiftState = .shifted
-    private var lastShiftTapAt: TimeInterval = 0
+    private var lastShiftTapAt: TimeInterval?
+    private var hasManualShift = false
+    private var isHoldingShift = false
     private var lastSpaceTapAt: TimeInterval = 0
     private var typedOnNonLetterPage: Bool = false
 
@@ -62,21 +64,15 @@ struct FullKeyboardModel: Equatable, Sendable {
 
     mutating func tapShift(now: TimeInterval) {
         guard page == .letters else { return }
-        switch shift {
-        case .off:
-            if now - lastShiftTapAt <= Self.doubleTapThresholdSeconds {
-                shift = .capsLock
-            } else {
-                shift = .shifted
-            }
-        case .shifted:
-            if now - lastShiftTapAt <= Self.doubleTapThresholdSeconds {
-                shift = .capsLock
-            } else {
-                shift = .off
-            }
-        case .capsLock:
+        if shift == .capsLock {
             shift = .off
+            hasManualShift = false
+        } else if isDoubleShiftTap(now: now) {
+            shift = .capsLock
+            hasManualShift = false
+        } else {
+            shift = shift == .off ? .shifted : .off
+            hasManualShift = true
         }
         lastShiftTapAt = now
     }
@@ -84,31 +80,34 @@ struct FullKeyboardModel: Equatable, Sendable {
     mutating func beginShiftHold() {
         guard page == .letters else { return }
         if shift == .off {
+            isHoldingShift = true
             shift = .shifted
         }
     }
 
     mutating func commitShiftTap(now: TimeInterval) {
         guard page == .letters else { return }
-        if now - lastShiftTapAt <= Self.doubleTapThresholdSeconds {
-            shift = .capsLock
-        } else {
-            shift = .shifted
-        }
+        isHoldingShift = false
+        shift = isDoubleShiftTap(now: now) ? .capsLock : .shifted
+        hasManualShift = shift != .capsLock
         lastShiftTapAt = now
+    }
+
+    private func isDoubleShiftTap(now: TimeInterval) -> Bool {
+        guard let lastShiftTapAt else { return false }
+        return now - lastShiftTapAt <= Self.doubleTapThresholdSeconds
     }
 
     mutating func setShift(_ next: KeyboardShiftState) {
         guard page == .letters else { return }
+        if !isHoldingShift { hasManualShift = false }
+        isHoldingShift = false
         shift = next
     }
 
     mutating func selectPage(_ next: KeyboardPage) {
         page = next
         typedOnNonLetterPage = false
-        if next != .letters {
-            shift = .off
-        }
     }
 
     mutating func toggleNumbersAndLetters() {
@@ -131,18 +130,25 @@ struct FullKeyboardModel: Equatable, Sendable {
         }
     }
 
-    mutating func didInsertCharacter(_ text: String = "") {
+    mutating func didInsertCharacter(_ text: String) {
+        guard !text.isEmpty else { return }
+        lastShiftTapAt = nil
         if page != .letters {
             typedOnNonLetterPage = true
-        } else if shift == .shifted {
-            shift = .off
-        }
-        if let last = text.last, (last == "." || last == "!" || last == "?") {
-            // Leave auto-caps ready after sentence punctuation when explicitly triggered.
+        } else {
+            hasManualShift = false
+            if shift == .shifted && !isHoldingShift { shift = .off }
         }
     }
 
-    mutating func handleSpace(beforeCursor: String?, now: TimeInterval) -> SpaceAction {
+    private static let closingPunctuation = "\"'”’)]}»›"
+
+    #if canImport(UIKit)
+    mutating func handleSpace(
+        beforeCursor: String?,
+        now: TimeInterval,
+        autocapitalizationType: UITextAutocapitalizationType? = nil
+    ) -> SpaceAction {
         defer { lastSpaceTapAt = now }
         if page != .letters && typedOnNonLetterPage {
             page = .letters
@@ -154,15 +160,19 @@ struct FullKeyboardModel: Equatable, Sendable {
               before.hasSuffix(" ") else {
             return .insert(" ")
         }
-        let trimmed = before.dropLast()
-        guard let prev = trimmed.last, prev.isLetter || prev.isNumber || prev == ")" || prev == "\"" else {
+        let ending = before.dropLast()
+        guard let last = ending.reversed().drop(while: Self.closingPunctuation.contains).first,
+              last.isLetter || last.isNumber else {
             return .insert(" ")
         }
-        if page == .letters && shift == .off {
-            shift = .shifted
-        }
+        syncShiftToContext(
+            beforeCursor: String(ending) + ". ",
+            hasText: true,
+            autocapitalizationType: autocapitalizationType
+        )
         return .replaceTrailingSpaceWithPeriodAndSpace
     }
+    #endif
 
     mutating func handleReturn() {
         if page != .letters {
@@ -176,21 +186,37 @@ struct FullKeyboardModel: Equatable, Sendable {
         case replaceTrailingSpaceWithPeriodAndSpace
     }
 
-    mutating func syncShiftToContext(beforeCursor: String?) {
-        guard page == .letters, shift != .capsLock else { return }
-        guard let before = beforeCursor, !before.isEmpty else {
-            shift = .shifted
-            return
-        }
-        let trimmed = before.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?") || before.hasSuffix("\n") {
-            shift = .shifted
-        } else if shift == .shifted && before.last?.isWhitespace == false {
-            shift = .off
-        }
+    #if canImport(UIKit)
+    mutating func syncShiftToContext(
+        beforeCursor: String?,
+        hasText: Bool,
+        autocapitalizationType: UITextAutocapitalizationType?
+    ) {
+        guard page == .letters, shift != .capsLock, !hasManualShift, !isHoldingShift else { return }
+        shift = Self.shouldAutoCapitalize(beforeCursor, hasText: hasText, type: autocapitalizationType ?? .sentences)
+            ? .shifted : .off
     }
 
-    #if canImport(UIKit)
+    private static func shouldAutoCapitalize(
+        _ beforeCursor: String?,
+        hasText: Bool,
+        type: UITextAutocapitalizationType
+    ) -> Bool {
+        switch type {
+        case .none: return false
+        case .allCharacters: return true
+        default: break
+        }
+        guard let beforeCursor, !beforeCursor.isEmpty else { return !hasText }
+        let reversed = beforeCursor.reversed()
+        let trailingWhitespace = reversed.prefix(while: \.isWhitespace)
+        guard !trailingWhitespace.isEmpty else { return false }
+        if type == .words || trailingWhitespace.contains(where: \.isNewline) { return true }
+        let preceding = reversed.dropFirst(trailingWhitespace.count)
+        guard let last = preceding.drop(while: closingPunctuation.contains).first else { return preceding.isEmpty }
+        return last == "." || last == "!" || last == "?"
+    }
+
     static func returnKeyLabel(for type: UIReturnKeyType) -> String {
         switch type {
         case .go: "go"

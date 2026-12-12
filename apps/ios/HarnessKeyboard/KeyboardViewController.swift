@@ -4,7 +4,6 @@ import UIKit
 
 @MainActor
 final class KeyboardViewController: UIInputViewController {
-    private var model = FullKeyboardModel()
     private let dictation = KeyboardLocalDictation()
     private var fullKeyboardView: FullKeyboardView?
     private var heightConstraint: NSLayoutConstraint?
@@ -22,7 +21,6 @@ final class KeyboardViewController: UIInputViewController {
         dictation.onInsertText = { [weak self] text in
             guard let self else { return }
             self.textDocumentProxy.insertText(text)
-            self.syncShift()
             self.fullKeyboardView?.textContextDidChange()
         }
         dictation.beforeCursorProvider = { [weak self] in
@@ -39,7 +37,6 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let keyboardView = FullKeyboardView(
-            initialModel: model,
             dictation: dictation,
             textTargetProvider: { [weak self] in
                 if let proxy = self?.textDocumentProxy {
@@ -56,54 +53,43 @@ final class KeyboardViewController: UIInputViewController {
         )
 
         keyboardView.onInsertText = { [weak self] ch in
-            guard let self else { return }
+            guard let self, let keyboardView = self.fullKeyboardView else { return }
             self.textDocumentProxy.insertText(ch)
-            var next = keyboardView.model
-            next.didInsertCharacter(ch)
-            self.model = next
-            keyboardView.model = next
-            self.syncShift()
+            keyboardView.syncShiftToHost(insertedText: ch)
         }
         keyboardView.onDeleteBackward = { [weak self] in
             guard let self else { return }
             self.textDocumentProxy.deleteBackward()
-            self.syncShift()
+            self.fullKeyboardView?.syncShiftToHost()
         }
         keyboardView.onSpace = { [weak self] in
-            guard let self else { return }
+            guard let self, let keyboardView = self.fullKeyboardView else { return }
+            let proxy = self.textDocumentProxy
             var next = keyboardView.model
             let action = next.handleSpace(
-                beforeCursor: self.textDocumentProxy.documentContextBeforeInput,
-                now: Date().timeIntervalSince1970
+                beforeCursor: proxy.documentContextBeforeInput,
+                now: Date().timeIntervalSince1970,
+                autocapitalizationType: proxy.autocapitalizationType
             )
             switch action {
             case .insert(let s):
-                self.textDocumentProxy.insertText(s)
+                proxy.insertText(s)
             case .replaceTrailingSpaceWithPeriodAndSpace:
-                self.textDocumentProxy.deleteBackward()
-                self.textDocumentProxy.insertText(". ")
-                keyboardView.recordDoubleSpacePeriodApplied(
-                    anchor: self.textDocumentProxy.documentContextBeforeInput
-                )
+                proxy.deleteBackward()
+                proxy.insertText(". ")
+                keyboardView.recordDoubleSpacePeriodApplied(anchor: proxy.documentContextBeforeInput)
             }
-            self.model = next
-            keyboardView.model = next
-            self.syncShift()
+            keyboardView.syncShiftToHost(next)
         }
         keyboardView.onReturn = { [weak self] in
-            guard let self else { return }
+            guard let self, let keyboardView = self.fullKeyboardView else { return }
             self.textDocumentProxy.insertText("\n")
             var next = keyboardView.model
             next.handleReturn()
-            self.model = next
-            keyboardView.model = next
-            self.syncShift()
+            keyboardView.syncShiftToHost(next)
         }
         keyboardView.onRequestNextKeyboard = { [weak self] in
             self?.advanceToNextInputMode()
-        }
-        keyboardView.onModelChanged = { [weak self] updated in
-            self?.model = updated
         }
 
         view.addSubview(keyboardView)
@@ -131,7 +117,7 @@ final class KeyboardViewController: UIInputViewController {
         dictation.refreshFromBridge(hasFullAccess: hasFullAccess)
         heightConstraint?.constant = preferredKeyboardHeight()
         refreshHostEnvironment()
-        syncShift()
+        fullKeyboardView?.syncShiftToHost()
         fullKeyboardView?.beginTypingSession()
         fullKeyboardView?.prepareHaptics()
         fullKeyboardView?.refreshDictationUI()
@@ -153,12 +139,29 @@ final class KeyboardViewController: UIInputViewController {
         dictation.evictCaptureOnMemoryWarning()
     }
 
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // The window's screen may not yet be available during viewDidLoad/viewWillAppear.
+        updateKeyboardGeometry()
+    }
+
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            guard let self else { return }
-            self.heightConstraint?.constant = self.preferredKeyboardHeight()
-            self.fullKeyboardView?.setNeedsLayout()
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.updateKeyboardGeometry(invalidateLayout: true)
+        }, completion: { [weak self] _ in
+            // The scene screen's bounds may not settle until the transition completes.
+            self?.updateKeyboardGeometry(invalidateLayout: true)
+        })
+    }
+
+    private func updateKeyboardGeometry(invalidateLayout: Bool = false) {
+        let preferredHeight = preferredKeyboardHeight()
+        if let heightConstraint, heightConstraint.constant != preferredHeight {
+            heightConstraint.constant = preferredHeight
+            fullKeyboardView?.setNeedsLayout()
+        } else if invalidateLayout {
+            fullKeyboardView?.setNeedsLayout()
         }
     }
 
@@ -166,15 +169,12 @@ final class KeyboardViewController: UIInputViewController {
         super.textDidChange(textInput)
         dictation.consumePendingTranscriptIfAny()
         refreshHostEnvironment()
-        syncShift()
         fullKeyboardView?.textContextDidChange()
     }
 
-    private func syncShift() {
-        var next = fullKeyboardView?.model ?? model
-        next.syncShiftToContext(beforeCursor: textDocumentProxy.documentContextBeforeInput)
-        model = next
-        fullKeyboardView?.model = next
+    override func selectionDidChange(_ textInput: (any UITextInput)?) {
+        super.selectionDidChange(textInput)
+        fullKeyboardView?.syncShiftToHost()
     }
 
     private func refreshHostEnvironment() {
@@ -225,10 +225,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func preferredKeyboardHeight() -> CGFloat {
-        let isCompact = traitCollection.verticalSizeClass == .compact
-        let base: CGFloat = isCompact ? 214 : ((view.window?.windowScene?.screen.bounds.height ?? 852 >= 900) ? 278 : 268)
-        let extraNumberRow: CGFloat = dictation.settings.numberRowEnabled ? (isCompact ? 32 : 38) : 0
-        return base + extraNumberRow
+        let screenSize = view.window?.windowScene?.screen.bounds.size ?? .zero
+        return KeyboardPlaneLayout.preferredHeight(
+            isCompactHeight: view.traitCollection.verticalSizeClass == .compact,
+            screenHeight: screenSize.height,
+            isPad: view.traitCollection.userInterfaceIdiom == .pad,
+            showsNumberRow: dictation.settings.numberRowEnabled,
+            screenWidth: screenSize.width
+        )
     }
 
     deinit {
