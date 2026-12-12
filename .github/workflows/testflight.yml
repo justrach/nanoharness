@@ -232,6 +232,32 @@ jobs:
             fi
             echo "Enabled Push Notifications on harness.codegraff.ios."
           fi
+          if jq -e '.data[] | select(.attributes.capabilityType == "APP_GROUPS")' "$caps" > /dev/null; then
+            echo "App Groups enabled on harness.codegraff.ios."
+          else
+            echo "::warning::App Groups capability not reported on harness.codegraff.ios."
+          fi
+          kbd_ids="$RUNNER_TEMP/kbd-bundle-ids.json"
+          if api 'https://api.appstoreconnect.apple.com/v1/bundleIds?filter[identifier]=harness.codegraff.ios.keyboard&fields[bundleIds]=identifier&limit=10' > "$kbd_ids"; then
+            kbd_bundle_id="$(jq -r '[.data[] | select(.attributes.identifier == "harness.codegraff.ios.keyboard")][0].id // empty' "$kbd_ids")"
+            if [ -z "$kbd_bundle_id" ]; then
+              echo "::warning::No App ID registered for harness.codegraff.ios.keyboard."
+            else
+              echo "Found App ID for harness.codegraff.ios.keyboard ($kbd_bundle_id)."
+              kbd_caps="$RUNNER_TEMP/kbd-capabilities.json"
+              if api "https://api.appstoreconnect.apple.com/v1/bundleIds/$kbd_bundle_id/bundleIdCapabilities" > "$kbd_caps"; then
+                if jq -e '.data[] | select(.attributes.capabilityType == "APP_GROUPS")' "$kbd_caps" > /dev/null; then
+                  echo "App Groups enabled on harness.codegraff.ios.keyboard."
+                else
+                  echo "::warning::App Groups capability not reported on harness.codegraff.ios.keyboard."
+                fi
+              else
+                echo "::warning::Couldn't read capabilities of harness.codegraff.ios.keyboard."
+              fi
+            fi
+          else
+            echo "::warning::Couldn't query App IDs for harness.codegraff.ios.keyboard."
+          fi
 
           echo "AC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
           echo "AC_TOKEN_PATH=$token_path" >> "$GITHUB_ENV"
@@ -321,8 +347,8 @@ jobs:
             # cannot be found: …mobileprovision"), as with the Watch app's
             # targets. The profiles are on disk by the next attempt. Any other
             # failure stops here.
-            grep -q 'Build input file cannot be found: .*\.mobileprovision' "$log" || exit 1
-            echo "::warning::Archive attempt $attempt packaged a provisioning profile before it was on disk; retrying."
+            grep -Eq 'Build input file cannot be found: .*\.mobileprovision|Authentication failed: Make sure a bearer token was provided' "$log" || exit 1
+            echo "::warning::Archive attempt $attempt hit transient provisioning/token failure; retrying with cached profiles."
             rm -rf "$RUNNER_TEMP/Harness.xcarchive"
           done
           exit 1
@@ -340,7 +366,9 @@ jobs:
 
       - name: Upload to TestFlight
         if: inputs.ci_certificates != 'list'
+        shell: bash
         run: |
+          set -o pipefail
           options="$RUNNER_TEMP/ExportOptions.plist"
           plutil -create xml1 "$options"
           plutil -insert method -string app-store-connect "$options"
@@ -351,14 +379,23 @@ jobs:
           if [ "$AUDIENCE" = "internal" ]; then
             plutil -insert testFlightInternalTestingOnly -bool true "$options"
           fi
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/Harness.xcarchive" \
-            -exportPath "$RUNNER_TEMP/TestFlightExport" \
-            -exportOptionsPlist "$options" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$AC_KEY_PATH" \
-            -authenticationKeyID "$AC_API_KEY_ID" \
-            -authenticationKeyIssuerID "$AC_API_ISSUER_ID"
+          export_log="$RUNNER_TEMP/export.log"
+          for attempt in 1 2 3; do
+            if xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/Harness.xcarchive" \
+              -exportPath "$RUNNER_TEMP/TestFlightExport" \
+              -exportOptionsPlist "$options" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$AC_KEY_PATH" \
+              -authenticationKeyID "$AC_API_KEY_ID" \
+              -authenticationKeyIssuerID "$AC_API_ISSUER_ID" 2>&1 | tee "$export_log"; then
+              exit 0
+            fi
+            grep -q 'Authentication failed: Make sure a bearer token was provided' "$export_log" || exit 1
+            echo "::warning::Export attempt $attempt hit Xcode bearer-token expiry; retrying with cached profiles."
+            rm -rf "$RUNNER_TEMP/TestFlightExport"
+          done
+          exit 1
 
       - name: Verify App Store Connect processing
         if: inputs.ci_certificates != 'list'

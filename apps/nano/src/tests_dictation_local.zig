@@ -101,9 +101,9 @@ const Fixture = struct {
         l.backend = f.echo.backend();
         l.capture = f.cap.capture();
         l.mic = f.mic.mic();
+        dictate.setProvider(&f.a, .parakeet);
         l.root = testing.allocator.dupe(u8, "/synthetic/data/models/dictation") catch null;
         l.installed = true;
-        dictate.setProvider(&f.a, .parakeet);
         f.a.dictation.probed.store(1, .release);
     }
 
@@ -246,7 +246,7 @@ test "on-device dictation: a refused microphone says how to allow it, with a lin
     defer f.deinit();
     f.mic.permission = .denied;
     dictate.toggle(&f.a);
-    try testing.expectEqualStrings("The microphone could not be opened. Check that Harness may use it in System Settings.", (f.a.noticeText() orelse return error.Missing));
+    try testing.expectEqualStrings("The microphone could not be opened. Check that CodeGraff may use it in System Settings.", (f.a.noticeText() orelse return error.Missing));
     const link = f.a.noticeLink() orelse return error.NoLink;
     try testing.expectEqualStrings("Open System Settings", link.label);
     try testing.expectEqualStrings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone", link.url);
@@ -430,6 +430,7 @@ test "on-device dictation: downloading installs the model, provider survives a r
         defer b.deinit();
         b.settings.path = try testing.allocator.dupe(u8, settings_path);
         b.settings.load();
+        dictate.refreshLocal(&b);
         b.dictation.local.model = syn.pin();
         dictate.refreshLocal(&b);
         try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&b));
@@ -566,6 +567,7 @@ test "on-device dictation: the card, not downloaded, offers Download (731 MB) an
     if (!local.supported) return error.SkipZigTest;
     var p: Page = undefined;
     try p.open(false);
+    dictate.setProvider(&p.a, .parakeet);
     try p.draw();
     defer p.deinit();
     try testing.expect(p.t.hasText(title));
@@ -1130,6 +1132,24 @@ test "parakeet transcription picker: parity transcription.json matches catalog, 
     try testing.expectEqual(@as(u64, @intCast(cat.get("convertedBytes").?.integer)), models.parakeet.converted_bytes);
     try testing.expectEqualStrings(cat.get("engineTag").?.string, models.engine_tag);
 
+    const cohere_cat = root.get("cohereCatalog").?.object;
+    try testing.expectEqualStrings(cohere_cat.get("modelId").?.string, models.cohere.id);
+    try testing.expectEqualStrings(cohere_cat.get("title").?.string, models.cohere.title);
+    try testing.expectEqualStrings(cohere_cat.get("fileName").?.string, models.cohere.file_name);
+    try testing.expectEqualStrings(cohere_cat.get("sha256").?.string, models.cohere.sha256);
+    try testing.expectEqual(@as(u64, @intCast(cohere_cat.get("bytes").?.integer)), models.cohere.bytes);
+    try testing.expectEqual(@as(u64, @intCast(cohere_cat.get("convertedBytes").?.integer)), models.cohere.converted_bytes);
+    try testing.expectEqualStrings(cohere_cat.get("engineTag").?.string, models.cohere.engineTag());
+
+    const cohere_2b_cat = root.get("cohere2BCatalog").?.object;
+    try testing.expectEqualStrings(cohere_2b_cat.get("modelId").?.string, models.cohere_2b.id);
+    try testing.expectEqualStrings(cohere_2b_cat.get("title").?.string, models.cohere_2b.title);
+    try testing.expectEqualStrings(cohere_2b_cat.get("fileName").?.string, models.cohere_2b.file_name);
+    try testing.expectEqualStrings(cohere_2b_cat.get("sha256").?.string, models.cohere_2b.sha256);
+    try testing.expectEqual(@as(u64, @intCast(cohere_2b_cat.get("bytes").?.integer)), models.cohere_2b.bytes);
+    try testing.expectEqual(@as(u64, @intCast(cohere_2b_cat.get("convertedBytes").?.integer)), models.cohere_2b.converted_bytes);
+    try testing.expectEqualStrings(cohere_2b_cat.get("engineTag").?.string, models.cohere_2b.engineTag());
+
     // Audio limits.
     const lim = root.get("audioLimits").?.object;
     try testing.expectEqual(@as(usize, @intCast(lim.get("sampleRate").?.integer)), local.sample_rate);
@@ -1184,7 +1204,7 @@ test "parakeet transcription picker: parity transcription.json matches catalog, 
     }
 }
 
-test "parakeet transcription picker: fresh Apple Silicon defaults to Parakeet and mic prompts one-click download without starting Codex" {
+test "parakeet transcription picker: fresh Apple Silicon defaults to Cohere Transcribe and mic prompts one-click download without starting Codex" {
     if (!local.supported) return error.SkipZigTest;
     theme.registerFonts();
     var a: App = .init(testing.allocator, testing.io, 1);
@@ -1194,7 +1214,7 @@ test "parakeet transcription picker: fresh Apple Silicon defaults to Parakeet an
     // Legacy flag was off and no saved dictationProvider exists yet.
     try testing.expect(!a.settings.get(.local_dictation));
     try testing.expect(a.settings.dictationProvider() == null);
-    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&a));
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
     // Even if Codex voice was probed, Apple Silicon must route to setup, never hosted.
     a.dictation.probed.store(1, .release);
     a.dictation.local.installed = false;
@@ -1219,7 +1239,7 @@ test "parakeet transcription picker: fresh Apple Silicon defaults to Parakeet an
     try testing.expect(a.dictation.running == null);
     try testing.expectEqual(dictate.Session.off, a.dictation.local.session);
     try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
-    try testing.expect(t.hasText("Download (731 MB)"));
+    try testing.expect(t.hasText("Download (472 MB)"));
 }
 
 test "parakeet transcription picker: composer download action starts once, blocks duplicate mic press while downloading, and shows killswitch refusal in notice" {
@@ -1261,14 +1281,14 @@ test "parakeet transcription picker: composer download action starts once, block
     defer t.deinit();
     t.settle(1);
 
-    try t.clickText("Download (731 MB)");
+    try t.clickText("Download (472 MB)");
     t.settle(1);
     try testing.expectEqual(dl.Phase.idle, a.dictation.local.phase);
     try testing.expect(a.dictation.local.download == null);
     try testing.expect(a.noticeAction() == null);
     try testing.expectEqualStrings("Speech model downloads are off because DO_NOT_TRACK is on.", a.noticeText() orelse return error.MissingNotice);
 
-    // 2. Without killswitch, clicking "Download (731 MB)" starts a loopback download once,
+    // 2. Without killswitch, clicking "Download (472 MB)" starts a loopback download once,
     // and pressing mic while .downloading prevents duplicate downloads and never starts Codex.
     a.env = &clear_env;
 
@@ -1292,7 +1312,7 @@ test "parakeet transcription picker: composer download action starts once, block
     a.clearNotice();
     dictate.toggle(&a);
     t.settle(1);
-    try t.clickText("Download (731 MB)");
+    try t.clickText("Download (472 MB)");
     t.settle(1);
 
     try testing.expectEqual(dl.Phase.downloading, a.dictation.local.phase);
@@ -1330,7 +1350,7 @@ test "parakeet transcription picker: launch probe never auto-downloads the model
     dictate.probe(&a);
     dictate.settleLocal(&a);
 
-    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&a));
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
     try testing.expect(!a.dictation.local.installed);
     try testing.expectEqual(dl.Phase.idle, a.dictation.local.phase);
     try testing.expect(a.dictation.local.download == null);
@@ -1380,20 +1400,30 @@ test "parakeet transcription picker: Settings Transcription card renders picker,
     try p.draw();
     defer p.deinit();
 
-    // Default state on Apple Silicon: Parakeet selected, Not downloaded pill + Download (731 MB).
+    // Default state on Apple Silicon: Cohere Transcribe selected, Not downloaded pill + Download (472 MB).
     try testing.expect(p.t.hasText("Transcription"));
+    try testing.expect(p.t.hasText("Cohere Transcribe"));
+    try testing.expect(p.t.hasText("Cohere 2.0 (2B)"));
     try testing.expect(p.t.hasText("Parakeet (On-device)"));
     try testing.expect(p.t.hasText("Codex voice"));
     try testing.expect(p.t.hasText("Not downloaded"));
-    try testing.expect(p.t.hasText("Download (731 MB)"));
-    try testing.expect(p.t.hasText("Choose folder…"));
-
-    // Clicking "Cohere Transcribe" switches provider via UI and shows 472 MB + Apache-2.0 licence.
-    try p.t.clickText("Cohere Transcribe");
-    p.t.settle(1);
-    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&p.a));
     try testing.expect(p.t.hasText("Download (472 MB)"));
+    try testing.expect(p.t.hasText("Choose folder…"));
     try testing.expect(p.t.hasText(card.cohere_licence));
+
+    // Clicking "Parakeet (On-device)" switches provider via UI and shows 731 MB + NVIDIA licence.
+    try p.t.clickText("Parakeet (On-device)");
+    p.t.settle(1);
+    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&p.a));
+    try testing.expect(p.t.hasText("Download (731 MB)"));
+    try testing.expect(p.t.hasText(licence_line));
+
+    // Clicking "Cohere 2.0 (2B)" switches provider via UI and shows 2.4 GB + Apache-2.0 licence.
+    try p.t.clickText("Cohere 2.0 (2B)");
+    p.t.settle(1);
+    try testing.expectEqual(local.Provider.cohere_2b, dictate.currentProvider(&p.a));
+    try testing.expect(p.t.hasText("Download (2.4 GB)"));
+    try testing.expect(p.t.hasText(card.cohere_2b_licence));
 
     // Clicking "Codex voice" switches provider via UI.
     try p.t.clickText("Codex voice");
@@ -1402,13 +1432,14 @@ test "parakeet transcription picker: Settings Transcription card renders picker,
     try testing.expect(!p.t.hasText("Not downloaded"));
     try testing.expect(!p.t.hasText("Download (731 MB)"));
     try testing.expect(!p.t.hasText("Download (472 MB)"));
+    try testing.expect(!p.t.hasText("Download (2.4 GB)"));
 
-    // Clicking back to "Parakeet (On-device)" restores Parakeet actions.
-    try p.t.clickText("Parakeet (On-device)");
+    // Clicking back to "Cohere Transcribe" restores Cohere actions.
+    try p.t.clickText("Cohere Transcribe");
     p.t.settle(1);
-    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&p.a));
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&p.a));
     try testing.expect(p.t.hasText("Not downloaded"));
-    try testing.expect(p.t.hasText("Download (731 MB)"));
+    try testing.expect(p.t.hasText("Download (472 MB)"));
 }
 
 test "parakeet transcription picker: Remove model deletes files and keeps Parakeet selected in Not downloaded state" {
@@ -1420,6 +1451,7 @@ test "parakeet transcription picker: Remove model deletes files and keeps Parake
 
     var p: Page = undefined;
     try p.open(true);
+    dictate.setProvider(&p.a, .parakeet);
     p.a.dictation.local.root = try testing.allocator.dupe(u8, dir);
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const folder = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, models.parakeet.id });
@@ -1787,7 +1819,7 @@ test "parakeet transcription picker: starting download from Settings clears stal
     Prep.url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/synthetic.gguf", .{server.port});
     a.dictation.local.prepare = Prep.prepare;
 
-    // User clicks composer mic -> setup notice with "Download (731 MB)" action appears.
+    // User clicks composer mic -> setup notice with "Download (472 MB)" action appears.
     dictate.toggle(&a);
     try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
 
@@ -1808,10 +1840,10 @@ test "parakeet transcription picker: reloading settings without dictationProvide
     dictate.setProvider(&a, .codex);
     try testing.expectEqual(local.Provider.codex, dictate.currentProvider(&a));
 
-    // Reloading settings JSON where dictationProvider was cleared/removed must revert to the Apple Silicon default (.parakeet).
+    // Reloading settings JSON where dictationProvider was cleared/removed must revert to the Apple Silicon default (.cohere).
     a.settings.apply("{}");
     try testing.expect(a.settings.dictationProvider() == null);
-    try testing.expectEqual(local.Provider.parakeet, dictate.currentProvider(&a));
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
 }
 
 test "parakeet transcription picker: narrow 607px and fullscreen layout keep composer Download notice and Settings card within bounds" {
@@ -1843,10 +1875,10 @@ test "parakeet transcription picker: narrow 607px and fullscreen layout keep com
         defer t.deinit();
         t.settle(1);
 
-        // 1. Composer Download (731 MB) notice banner at this viewport size.
+        // 1. Composer Download (472 MB) notice banner at this viewport size.
         dictate.toggle(&a);
         t.settle(1);
-        const dl_btn = t.findText("Download (731 MB)") orelse return error.MissingComposerDownload;
+        const dl_btn = t.findText("Download (472 MB)") orelse return error.MissingComposerDownload;
         try testing.expect(dl_btn.w > 0 and dl_btn.h > 0);
         try testing.expect(dl_btn.x >= 0 and dl_btn.x + dl_btn.w <= lc.w);
         try testing.expect(dl_btn.y >= 0 and dl_btn.y + dl_btn.h <= lc.h);
@@ -1860,11 +1892,12 @@ test "parakeet transcription picker: narrow 607px and fullscreen layout keep com
         const pill_r = t.findText("Not downloaded") orelse return error.MissingPill;
         const seg_p = t.findText("Parakeet (On-device)") orelse return error.MissingParakeetSeg;
         const seg_co = t.findText("Cohere Transcribe") orelse return error.MissingCohereSeg;
+        const seg_co2b = t.findText("Cohere 2.0 (2B)") orelse return error.MissingCohere2BSeg;
         const seg_c = t.findText("Codex voice") orelse return error.MissingCodexSeg;
-        const card_dl = t.findText("Download (731 MB)") orelse return error.MissingCardDownload;
+        const card_dl = t.findText("Download (472 MB)") orelse return error.MissingCardDownload;
         const card_cf = t.findText("Choose folder…") orelse return error.MissingChooseFolder;
 
-        for ([_]ui.Rect{ title_r, pill_r, seg_p, seg_co, seg_c, card_dl, card_cf }) |r| {
+        for ([_]ui.Rect{ title_r, pill_r, seg_p, seg_co, seg_co2b, seg_c, card_dl, card_cf }) |r| {
             try testing.expect(r.w > 0 and r.h > 0);
             try testing.expect(r.x >= 0 and r.x + r.w <= lc.w);
         }
@@ -1901,4 +1934,33 @@ test "cohere transcription: composer setup prompt shows Download (472 MB) and ke
     try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
     try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
     try testing.expect(t.hasText("Download (472 MB)"));
+}
+
+test "cohere 2b transcription: composer setup prompt shows Download (2.4 GB) and keeps provider cohere_2b" {
+    if (!local.supported) return error.SkipZigTest;
+    theme.registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.account.scope = .local;
+    a.dictation.probed.store(1, .release);
+    dictate.setProvider(&a, .cohere_2b);
+    a.dictation.local.installed = false;
+
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/synthetic-notes","gitDetected":false}]
+    , .{});
+    defer spaces.deinit();
+    try a.spaces.replace(spaces.value);
+
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780, .theme = theme.ui(false) });
+    defer t.deinit();
+    t.settle(1);
+
+    dictate.toggle(&a);
+    t.settle(1);
+    try testing.expectEqual(local.Provider.cohere_2b, dictate.currentProvider(&a));
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), a.noticeAction());
+    try testing.expect(t.hasText("Download (2.4 GB)"));
 }

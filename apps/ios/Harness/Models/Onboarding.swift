@@ -103,6 +103,22 @@ enum Onboarding {
     /// The ladder the dial shows when the model reports none.
     static let fallbackLadder = ["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]
 
+    /// Short summary label for the keyboard setup status on the ready screen.
+    static func keyboardSummary(enabled: Bool, fullAccess: Bool, microphoneAllowed: Bool) -> String {
+        guard enabled else { return "Not added" }
+        guard fullAccess else { return "Needs access" }
+        return microphoneAllowed ? "Ready" : "Needs mic"
+    }
+
+    /// Short dictation style label for the ready screen summary grid.
+    static func dictationSummary(_ choice: DictationStyleChoice) -> String {
+        switch choice {
+        case .polished: "Polished"
+        case .clean: "Clean"
+        case .lowercase: "Lowercase"
+        }
+    }
+
     /// Starter prompts on the ready screen.
     static let starters = [
         ("Tour this project", "Give me a tour of this project: what it does, how it is laid out, and where to start."),

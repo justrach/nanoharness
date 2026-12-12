@@ -18,6 +18,7 @@ struct HarnessApp: App {
         _model = State(initialValue: model)
         // A Watch message can launch the app with no window to restore from.
         WatchBridge.shared.attach(model)
+        KeyboardDictationCoordinator.shared.startListening()
     }
 
     var body: some Scene {
@@ -45,6 +46,11 @@ struct HarnessApp: App {
                         PerfSharing.flush()
                     } else if phase == .active {
                         ThemeStore.shared.refreshSystemAppearance()
+                        KeyboardSetupMonitor.shared.refresh()
+                        KeyboardStatsBackup.shared.autoBackupIfNeeded()
+                        if KeyboardSetupMonitor.shared.isKeyboardEnabled {
+                            KeyboardSpeechPreparation.shared.prepareIfNeeded()
+                        }
                         // Suspension kills sockets without running any
                         // failure path — without this kick the workspace
                         // room stays dead after foregrounding while chat
@@ -59,6 +65,7 @@ struct HarnessApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @State private var keyboardCoordinator = KeyboardDictationCoordinator.shared
 
     var body: some View {
         Group {
@@ -100,5 +107,48 @@ struct RootView: View {
         }
         .task { model.restore() }
         .onOpenURL { model.openDeepLink($0) }
+        .sheet(isPresented: Bindable(model).showKeyboardSetup) {
+            KeyboardSetupSheet()
+                .harnessAppearance()
+        }
+        .overlay(alignment: .top) {
+            if keyboardCoordinator.isForegroundDictating {
+                KeyboardDictationBanner(coordinator: keyboardCoordinator)
+                    .padding(.top, 54)
+                    .padding(.horizontal, 16)
+            }
+        }
+    }
+}
+
+private struct KeyboardDictationBanner: View {
+    let coordinator: KeyboardDictationCoordinator
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(coordinator.phase == .listening ? Color.red : Theme.accent)
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Keyboard Dictation (\(coordinator.activeModelLabel))")
+                    .font(Theme.sans(13, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                Text(coordinator.statusSubtitle)
+                    .font(Theme.sans(12))
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Spacer()
+            Button("Cancel") {
+                coordinator.cancelDictation()
+            }
+            .font(Theme.sans(12, weight: .medium))
+            Button("Done") {
+                Task { await coordinator.finishDictation() }
+            }
+            .font(Theme.sans(12, weight: .semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 }

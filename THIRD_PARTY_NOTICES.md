@@ -68,19 +68,56 @@ On Apple Silicon Macs, on-device dictation supports two selectable local models:
 
 2. **Cohere Transcribe 2.0 Nano** ([`CohereLabs/cohere-transcribe-2.0-nano`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
    revision `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8`, 14 languages). When
-   selected, Harness downloads the pre-converted affine Q8_0 (`group_size=64`,
+   selected, CodeGraff downloads the pre-converted affine Q8_0 (`group_size=64`,
    472,661,154 bytes across `model.safetensors`, `config.json`, `LICENSE`, and
    `NOTICE`) from [codegraff.com/cohere-transcribe](https://codegraff.com/cohere-transcribe).
    Licensed under the Apache License, Version 2.0; a complete copy is
    retained in [`third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt`](third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt).
 
+3. **Cohere Transcribe 2.0 (2B)** ([`CohereLabs/cohere-transcribe-2.0`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
+   revision `48365bd792a8542f8a833ee468c261106a9dc80d`, 14 languages). When
+   selected, CodeGraff downloads the pre-converted affine Q8_0 (`group_size=32`,
+   2,398,209,519 bytes across `model.safetensors`, `config.json`, `LICENSE`,
+   `NOTICE`, and `README.md`) from
+   [codegraff.com/cohere-transcribe](https://codegraff.com/cohere-transcribe).
+   Licensed under the Apache License, Version 2.0; a complete copy is
+   retained in [`third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt`](third_party/licenses/Cohere-Transcribe-APACHE-2.0.txt).
+
 The engines are [nanoattention](https://github.com/justrach/nanoattention)
-`v0.3.76`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
-compiled into the macOS Apple Silicon build. Its own notices are in that release's
-`THIRD_PARTY_NOTICES.md`. The download, staged install, engine thread and
-microphone capture are adapted from
+`v0.3.82`'s `parakeet` and `cohere` modules (MIT, Copyright (c) 2026 justrach),
+compiled into the macOS Apple Silicon build, and `v0.3.83`'s `CohereASRKit`
+Swift package (`CohereASR.xcframework`) on iOS. Its own notices are in that
+release's `THIRD_PARTY_NOTICES.md`. The download, staged install, engine thread
+and microphone capture are adapted from
 [nanowhisper](https://github.com/justrach/nanowhisper) (MIT, Copyright (c)
 2026 justrach); the files that carry them say so.
+
+## iOS Keyboard (Hex)
+
+Parts of the CodeGraff iOS keyboard extension (`apps/ios/HarnessKeyboard/` and
+`apps/ios/HarnessKeyboardShared/FullKeyboard/`), including the UIKit key plane
+and backdrop layout, floating key callouts, long-press accent catalog, Core
+Haptics key tick and trackpad haptic drivers, delete-word swipe, spacebar
+trackpad cursor, SHARK2-inspired swipe decoder, `WKWebView` microphone capture,
+`SpeechAnalyzer` live transcription, dictation undo planner, and the
+`ContainingAppOpener` bridge, are adapted from
+[Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton).
+
+The bundled English swipe-typing word list
+(`apps/ios/HarnessKeyboardShared/en_swipe_words.txt`) is derived from Hex's
+English typing model (`ios/HEXKeyboard/TypingModel/en.hextm`), which aggregates
+word frequency data from:
+
+- **Google Books Ngram Viewer v3** (2020-02-17) by Google and the Google Books
+  Ngram contributors (`https://storage.googleapis.com/books/ngrams/books/datasetsv3.html`),
+  licensed under Creative Commons Attribution 3.0 Unported (CC BY 3.0).
+- **SCOWL and VarCon** (sizes up to 70, `http://wordlist.aspell.net/`), Copyright
+  2000-2018 by Kevin Atkinson (permissive SCOWL license), with inflections from
+  WordNet 1.6 (Copyright 1997 Princeton University).
+- **Leipzig Corpora Collection** (English news 2023-2025, Leipzig University
+  and the Saxon Academy of Sciences and Humanities in Leipzig; D. Goldhahn,
+  T. Eckart and U. Quasthoff, LREC 2012), licensed under Creative Commons
+  Attribution 4.0 International (CC BY 4.0).
 
 ## Model maker marks
 

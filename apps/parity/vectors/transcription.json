@@ -9,6 +9,24 @@
     "convertedBytes": 765278974,
     "engineTag": "nanoattention-0.3.5"
   },
+  "cohereCatalog": {
+    "modelId": "cohere-transcribe-2.0-nano",
+    "title": "Cohere Transcribe 2.0 Nano (14 languages)",
+    "fileName": "model.safetensors",
+    "sha256": "32f9d8a6f586f5972cc31357ef2125c3f9e48d97b935bd5c834154883da48c62",
+    "bytes": 472493568,
+    "convertedBytes": 472661154,
+    "engineTag": "nanoattention-cohere-1"
+  },
+  "cohere2BCatalog": {
+    "modelId": "cohere-transcribe-2.0",
+    "title": "Cohere Transcribe 2.0 (2B, 14 languages)",
+    "fileName": "model.safetensors",
+    "sha256": "a63681352815930f00908af476b94e99c1813e0f9067be6f131626bc30c364f9",
+    "bytes": 2398041920,
+    "convertedBytes": 2398209519,
+    "engineTag": "nanoattention-cohere-2"
+  },
   "audioLimits": {
     "sampleRate": 16000,
     "minTakeSamples": 3200,
@@ -19,18 +37,32 @@
   },
   "desktopProviderCases": [
     {
-      "name": "fresh Apple Silicon defaults to parakeet even when legacy localDictation was false",
+      "name": "fresh Apple Silicon defaults to cohere even when legacy localDictation was false",
       "appleSilicon": true,
       "savedProvider": null,
       "legacyLocalDictation": false,
-      "expect": "parakeet"
+      "expect": "cohere"
     },
     {
-      "name": "Apple Silicon with legacy localDictation true and no savedProvider resolves parakeet",
+      "name": "Apple Silicon with legacy localDictation true and no savedProvider resolves cohere",
       "appleSilicon": true,
       "savedProvider": null,
       "legacyLocalDictation": true,
-      "expect": "parakeet"
+      "expect": "cohere"
+    },
+    {
+      "name": "Apple Silicon with explicit cohere resolves cohere",
+      "appleSilicon": true,
+      "savedProvider": "cohere",
+      "legacyLocalDictation": false,
+      "expect": "cohere"
+    },
+    {
+      "name": "Apple Silicon with explicit cohere-2b resolves cohere-2b",
+      "appleSilicon": true,
+      "savedProvider": "cohere-2b",
+      "legacyLocalDictation": false,
+      "expect": "cohere-2b"
     },
     {
       "name": "Apple Silicon with explicit parakeet resolves parakeet",
@@ -64,6 +96,20 @@
       "name": "non-Apple-Silicon with saved parakeet still forces codex",
       "appleSilicon": false,
       "savedProvider": "parakeet",
+      "legacyLocalDictation": true,
+      "expect": "codex"
+    },
+    {
+      "name": "non-Apple-Silicon with saved cohere still forces codex",
+      "appleSilicon": false,
+      "savedProvider": "cohere",
+      "legacyLocalDictation": true,
+      "expect": "codex"
+    },
+    {
+      "name": "non-Apple-Silicon with saved cohere-2b still forces codex",
+      "appleSilicon": false,
+      "savedProvider": "cohere-2b",
       "legacyLocalDictation": true,
       "expect": "codex"
     },
@@ -185,6 +231,60 @@
       "expect": "hosted"
     },
     {
+      "name": "Apple Silicon cohere installed routes local",
+      "appleSilicon": true,
+      "provider": "cohere",
+      "installed": true,
+      "downloading": false,
+      "cliProbed": false,
+      "expect": "local"
+    },
+    {
+      "name": "Apple Silicon cohere downloading routes downloading",
+      "appleSilicon": true,
+      "provider": "cohere",
+      "installed": false,
+      "downloading": true,
+      "cliProbed": true,
+      "expect": "downloading"
+    },
+    {
+      "name": "Apple Silicon cohere not installed routes setup",
+      "appleSilicon": true,
+      "provider": "cohere",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "setup"
+    },
+    {
+      "name": "Apple Silicon cohere-2b installed routes local",
+      "appleSilicon": true,
+      "provider": "cohere-2b",
+      "installed": true,
+      "downloading": false,
+      "cliProbed": false,
+      "expect": "local"
+    },
+    {
+      "name": "Apple Silicon cohere-2b not installed routes setup",
+      "appleSilicon": true,
+      "provider": "cohere-2b",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": false,
+      "expect": "setup"
+    },
+    {
+      "name": "non-Apple-Silicon cohere with cliProbed falls back to hosted",
+      "appleSilicon": false,
+      "provider": "cohere",
+      "installed": false,
+      "downloading": false,
+      "cliProbed": true,
+      "expect": "hosted"
+    },
+    {
       "name": "non-Apple-Silicon codex without cliProbed routes none",
       "appleSilicon": false,
       "provider": "codex",
@@ -281,11 +381,15 @@
     }
   ],
   "iosProviderCases": [
-    { "storedRaw": null, "expect": "parakeet" },
-    { "storedRaw": "", "expect": "parakeet" },
+    { "storedRaw": null, "expect": "cohere-local" },
+    { "storedRaw": "", "expect": "cohere-local" },
     { "storedRaw": "parakeet", "expect": "parakeet" },
+    { "storedRaw": "cohere", "expect": "cohere" },
+    { "storedRaw": "cohere-2b", "expect": "cohere-2b" },
+    { "storedRaw": "cohere-local", "expect": "cohere-local" },
+    { "storedRaw": "cohere-2b-local", "expect": "cohere-2b-local" },
     { "storedRaw": "apple", "expect": "apple" },
-    { "storedRaw": "unknown", "expect": "parakeet" }
+    { "storedRaw": "unknown", "expect": "cohere-local" }
   ],
   "iosHostCases": [
     {

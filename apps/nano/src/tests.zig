@@ -215,7 +215,20 @@ test {
     _ = @import("dictation_models.zig");
     _ = @import("dictation_download.zig");
     _ = @import("parakeet_worker.zig");
+    _ = @import("dictation_shortcut.zig");
+    _ = @import("dictation_machine.zig");
+    _ = @import("dictation_text.zig");
+    _ = @import("dictation_history.zig");
+    _ = @import("dictation_hud.zig");
+    _ = @import("dictation_translate.zig");
+    _ = @import("dictation_tap_mac.zig");
+    _ = @import("app_dictation_global.zig");
     _ = @import("tests_dictation_local.zig");
+    _ = @import("tests_dictation_global.zig");
+    if (@import("dictation_local.zig").supported) {
+        _ = @import("dictation_hotkey_mac.zig");
+        _ = @import("dictation_hud_mac.zig");
+    }
     _ = @import("tests_dictation_live.zig");
     if (comptime @import("dictation_local.zig").supported) _ = @import("dictation_mac.zig");
     _ = @import("view_settings_theme_import.zig");

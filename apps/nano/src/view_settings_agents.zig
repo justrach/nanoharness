@@ -58,6 +58,8 @@ pub const SignIn = struct {
 pub const SignInFailure = struct { harness: agents.Id, message: []u8, phase: agents.SignInPhase };
 
 /// The page's state, kept between visits as the GPUI app keeps its page.
+pub const DictationTab = enum { models, system, translate, history };
+
 pub const Page = struct {
     list: ?agents.Descriptors = null,
     phase: Phase = .idle,
@@ -107,6 +109,12 @@ pub const Page = struct {
     /// Code input for `paste-code` agent sign-ins (e.g., Antigravity).
     sign_in_code: ui.TextBuffer = .{},
     focus_sign_in_code: bool = false,
+    /// Active tab inside Settings › Agents › Transcription card.
+    dictation_tab: DictationTab = .models,
+    /// System-wide dictation replacement rules (`heard => written`) and history filter.
+    dictation_replacements: ui.TextBuffer = .{},
+    dictation_replacements_synced: bool = false,
+    dictation_history_search: ui.TextBuffer = .{},
     /// Keep cancelled starts until their reply: it owns the engine login
     /// which must be cancelled even though the visible flow has gone away.
     sign_in_starts: std.ArrayList(SignInStart) = .empty,
@@ -140,6 +148,8 @@ pub const Page = struct {
         if (p.title_model) |m| gpa.free(m);
         if (p.sign_in) |*s| s.deinit(gpa);
         @import("text_buffer.zig").deinit(&p.sign_in_code);
+        @import("text_buffer.zig").deinit(&p.dictation_replacements);
+        @import("text_buffer.zig").deinit(&p.dictation_history_search);
         p.sign_in_starts.deinit(gpa);
         if (p.sign_in_failure) |f| gpa.free(f.message);
     }

@@ -119,6 +119,21 @@ struct VoiceSessionSheet: View {
                 return "Cohere · \(host)"
             }
             return "Cohere Transcribe (Mac)"
+        case .desktopCohere2B:
+            if let host = manager.activeHostName, !host.isEmpty {
+                return "Cohere 2B · \(host)"
+            }
+            return "Cohere 2.0 · 2B (Mac)"
+        case .localCohere:
+            if let backend = manager.activeBackendSummary, !backend.isEmpty {
+                return "Cohere · \(backend)"
+            }
+            return "Cohere (On-device)"
+        case .localCohere2B:
+            if let backend = manager.activeBackendSummary, !backend.isEmpty {
+                return "Cohere 2B · \(backend)"
+            }
+            return "Cohere 2B (On-device)"
         case .appleSpeech:
             return "Apple Speech"
         }
@@ -147,6 +162,36 @@ struct VoiceSessionSheet: View {
             .accessibilityIdentifier("voice-provider-cohere")
 
             Button {
+                Task { await manager.switchProvider(.desktopCohere2B) }
+            } label: {
+                Label(
+                    manager.activeHostName.map { "Cohere 2B · \($0)" } ?? "Cohere Transcribe 2.0 · 2B (Mac)",
+                    systemImage: manager.provider == .desktopCohere2B ? "checkmark" : "globe"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-cohere-2b")
+
+            Button {
+                Task { await manager.switchProvider(.localCohere) }
+            } label: {
+                Label(
+                    "Cohere (On-device)",
+                    systemImage: manager.provider == .localCohere ? "checkmark" : "iphone"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-cohere-local")
+
+            Button {
+                Task { await manager.switchProvider(.localCohere2B) }
+            } label: {
+                Label(
+                    "Cohere 2B (On-device)",
+                    systemImage: manager.provider == .localCohere2B ? "checkmark" : "iphone"
+                )
+            }
+            .accessibilityIdentifier("voice-provider-cohere-2b-local")
+
+            Button {
                 Task { await manager.switchProvider(.appleSpeech) }
             } label: {
                 Label(
@@ -173,13 +218,16 @@ struct VoiceSessionSheet: View {
     @ViewBuilder
     private var phaseActionControls: some View {
         switch manager.phase {
-        case .needsDownload(_, let hostName, let totalBytes):
-            let mb = max(totalBytes, 1) / 1_000_000
+        case .needsDownload(let hostId, let hostName, let totalBytes):
+            let sizeLabel = VoiceTranscriptionRules.formatBytes(totalBytes)
+            let downloadLabel = hostId == SessionVoiceManager.localDeviceHostId
+                ? "Download on this device (\(sizeLabel))"
+                : "Download on \(hostName) (\(sizeLabel))"
             VStack(spacing: 10) {
                 Button {
                     Task { await manager.downloadModelOnHost() }
                 } label: {
-                    Text("Download on \(hostName) (\(mb) MB)")
+                    Text(downloadLabel)
                         .font(Theme.sans(14, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -204,7 +252,7 @@ struct VoiceSessionSheet: View {
             VStack(spacing: 10) {
                 ProgressView(value: Double(partBytes), total: Double(total))
                     .tint(orbTint)
-                Text("\(partBytes / 1_000_000) of \(total / 1_000_000) MB")
+                Text(VoiceTranscriptionRules.formatProgress(partBytes: partBytes, totalBytes: total))
                     .font(Theme.sans(12, weight: .medium))
                     .foregroundStyle(Theme.textMuted)
                     .monospacedDigit()
@@ -263,8 +311,14 @@ struct VoiceSessionSheet: View {
     private var statusTitle: String {
         switch manager.phase {
         case .idle, .requestingPermission: return "Starting Voice Mode…"
-        case .needsDownload(_, let hostName, _): return "Parakeet on \(hostName)"
-        case .downloading(_, let hostName, _, _): return "Downloading on \(hostName)…"
+        case .needsDownload(let hostId, let hostName, _):
+            return hostId == SessionVoiceManager.localDeviceHostId
+                ? manager.provider.shortName
+                : "\(manager.provider.shortName) on \(hostName)"
+        case .downloading(let hostId, let hostName, _, _):
+            return hostId == SessionVoiceManager.localDeviceHostId
+                ? "Downloading on this device…"
+                : "Downloading on \(hostName)…"
         case .listening: return runLive ? "Agent working · Listening" : "Listening…"
         case .transcribing: return "Transcribing…"
         case .processing: return "Thinking…"

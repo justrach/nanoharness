@@ -152,13 +152,17 @@ final class SessionVoiceRegistry {
 @MainActor
 @Observable
 final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
+    static let localDeviceHostId = "this-device"
+    static let localDeviceHostName = "this device"
+
     private(set) var phase: SessionVoiceRules.Phase = .idle
     private(set) var audioLevel: Double = 0
     var autoSpeakReplies: Bool = true
     private(set) var lastSpokenEntryId: String?
-    private(set) var provider: TranscriptionProvider = .appleSpeech
+    private(set) var provider: TranscriptionProvider = .localCohere
     private(set) var notice: String?
     private(set) var activeHostName: String?
+    private(set) var activeBackendSummary: String?
     private(set) var isStartingDownload = false
 
     private let chatId: String
@@ -167,6 +171,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     private var runLive = false
 
     @ObservationIgnored private var transport: (any DesktopDictationTransport)?
+    @ObservationIgnored private let onDeviceEngineOverride: (any OnDeviceDictationEngine)?
     @ObservationIgnored private var chatHostId: String?
     @ObservationIgnored private var devices: [DeviceRow]
     @ObservationIgnored private var deviceOnline: (String) -> Bool
@@ -189,7 +194,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var remoteMonitorTask: Task<Void, Never>?
     @ObservationIgnored private var isFinishingRemoteTake = false
     @ObservationIgnored private var isRemoteCapturing = false
-    @ObservationIgnored private var audioSessionActive = false
+    @ObservationIgnored private var activeAudioSessionToken: UInt64?
 
     @ObservationIgnored private let audioEngine = AVAudioEngine()
     @ObservationIgnored private var speechRecognizer = SFSpeechRecognizer()
@@ -203,6 +208,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         chatId: String,
         demoMode: Bool = false,
         transport: (any DesktopDictationTransport)? = nil,
+        onDeviceEngine: (any OnDeviceDictationEngine)? = nil,
         chatHostId: String? = nil,
         devices: [DeviceRow] = [],
         deviceOnline: @escaping (String) -> Bool = { _ in false },
@@ -217,6 +223,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         self.chatId = chatId
         self.demoMode = demoMode
         self.transport = transport
+        self.onDeviceEngineOverride = onDeviceEngine
         self.chatHostId = chatHostId
         self.devices = devices
         self.deviceOnline = deviceOnline
@@ -257,6 +264,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         self.isFinishingRemoteTake = false
         self.isStartingDownload = false
         self.notice = nil
+        self.activeBackendSummary = nil
 
         if demoMode {
             self.provider = VoiceTranscriptionRules.resolveProvider(storedRaw: resolvedProviderRaw())
@@ -272,11 +280,48 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         await startCurrentProvider()
     }
 
-    /// Starts downloading the active desktop speech model on the resolved Mac host from `.needsDownload`.
+    /// Starts downloading the active speech model (on this device or on the resolved Mac host) from `.needsDownload`.
     func downloadModelOnHost() async {
         let activeProvider = provider
-        guard !demoMode, !isStartingDownload, activeProvider.isDesktopHost else { return }
+        guard !demoMode, !isStartingDownload, activeProvider.usesPcmCapture else { return }
         if case .downloading = phase { return }
+
+        if activeProvider.isOnDeviceLocal {
+            guard let modelId = activeProvider.modelId else { return }
+            isStartingDownload = true
+            notice = nil
+            downloadPollGeneration &+= 1
+            let sessionGen = sessionGeneration
+            let pollGen = downloadPollGeneration
+            defer {
+                if sessionGeneration == sessionGen && downloadPollGeneration == pollGen {
+                    isStartingDownload = false
+                }
+            }
+            do {
+                let engine = resolvedOnDeviceEngine()
+                let status = try await engine.downloadDictationModel(modelId: modelId)
+                guard sessionGeneration == sessionGen,
+                      downloadPollGeneration == pollGen,
+                      provider == activeProvider else { return }
+                await handleDownloadStatus(
+                    status,
+                    for: activeProvider,
+                    hostId: Self.localDeviceHostId,
+                    hostName: Self.localDeviceHostName,
+                    sessionGen: sessionGen,
+                    pollGen: pollGen
+                )
+            } catch {
+                guard sessionGeneration == sessionGen,
+                      downloadPollGeneration == pollGen,
+                      provider == activeProvider else { return }
+                phase = .error(describeUserFacingError(error))
+                syncRegistry(detail: nil)
+            }
+            return
+        }
+
         guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
             phase = .error("No Mac is signed in to run \(activeProvider.shortName). Use Apple Speech instead.")
             syncRegistry(detail: nil)
@@ -320,13 +365,23 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    /// Cancels an active desktop speech model download on the Mac host.
+    /// Cancels an active speech model download (on this device or on the Mac host).
     func cancelHostDownload() async {
         downloadPollGeneration &+= 1
         isStartingDownload = false
         let sessionGen = sessionGeneration
         let activeProvider = provider
-        guard !demoMode, activeProvider.isDesktopHost else { return }
+        guard !demoMode, activeProvider.usesPcmCapture else { return }
+        if activeProvider.isOnDeviceLocal {
+            guard let modelId = activeProvider.modelId else { return }
+            notice = nil
+            let status = await resolvedOnDeviceEngine().cancelDictationDownload(modelId: modelId)
+            guard sessionGeneration == sessionGen, provider == activeProvider else { return }
+            let total = status.totalBytes > 0 ? status.totalBytes : activeProvider.defaultBytes
+            phase = .needsDownload(hostId: Self.localDeviceHostId, hostName: Self.localDeviceHostName, totalBytes: total)
+            syncRegistry(detail: nil)
+            return
+        }
         guard let (hostId, hostName) = resolveTargetHostIdAndName(),
               let transport else {
             return
@@ -355,6 +410,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         teardownCapture()
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         notice = nil
+        activeBackendSummary = nil
         provider = next
         saveProvider(next)
         if demoMode {
@@ -366,10 +422,10 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         await startCurrentProvider()
     }
 
-    /// Ends the current remote capture take and transcribes it through the Mac host.
+    /// Ends the current PCM capture take and transcribes it on-device or through the Mac host.
     func finishRemoteTake() async {
         let activeProvider = provider
-        guard activeProvider.isDesktopHost, !isFinishingRemoteTake else { return }
+        guard activeProvider.usesPcmCapture, !isFinishingRemoteTake else { return }
         isFinishingRemoteTake = true
         let sessionGen = sessionGeneration
         let takeGen = remoteTakeGeneration
@@ -383,16 +439,6 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         guard sessionGeneration == sessionGen,
               remoteTakeGeneration == takeGen,
               provider == activeProvider else { return }
-        guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
-            phase = .error("No Mac is signed in to run \(activeProvider.shortName). Use Apple Speech instead.")
-            syncRegistry(detail: nil)
-            return
-        }
-        guard let transport else {
-            phase = .error("Not connected to \(hostName).")
-            syncRegistry(detail: nil)
-            return
-        }
 
         // Bound PCM16 length cleanly and ensure even byte count.
         let cappedCount = min(pcm.count, VoiceCaptureRules.maxAudioBytes) & ~1
@@ -401,6 +447,55 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         if trimmedPcm.count < VoiceCaptureRules.minTakeSamples * 2 {
             notice = "Didn't catch anything."
             beginRemoteListening()
+            return
+        }
+
+        if activeProvider.isOnDeviceLocal {
+            let pcmData = Data(trimmedPcm)
+            if VoiceCaptureRules.isSilent(pcm16Data: pcmData) {
+                notice = "Didn't catch anything."
+                beginRemoteListening()
+                return
+            }
+            guard let modelId = activeProvider.modelId else { return }
+            phase = .transcribing
+            audioLevel = 0
+            syncRegistry(detail: "Transcribing…")
+            do {
+                let engine = resolvedOnDeviceEngine()
+                let reply = try await engine.transcribeAudio(pcm16Data: pcmData, modelId: modelId)
+                guard sessionGeneration == sessionGen,
+                      remoteTakeGeneration == takeGen,
+                      provider == activeProvider else { return }
+                activeBackendSummary = Self.formatBackendLabel(reply.backendName)
+                let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if reply.verdict == "silent" || text.isEmpty {
+                    notice = "Didn't catch anything."
+                    beginRemoteListening()
+                    return
+                }
+                notice = nil
+                phase = .processing(prompt: text)
+                syncRegistry(detail: text)
+                onSendPrompt?(text)
+            } catch {
+                guard sessionGeneration == sessionGen,
+                      remoteTakeGeneration == takeGen,
+                      provider == activeProvider else { return }
+                phase = .error(describeUserFacingError(error))
+                syncRegistry(detail: nil)
+            }
+            return
+        }
+
+        guard let (hostId, hostName) = resolveTargetHostIdAndName() else {
+            phase = .error("No Mac is signed in to run \(activeProvider.shortName). Use Apple Speech instead.")
+            syncRegistry(detail: nil)
+            return
+        }
+        guard let transport else {
+            phase = .error("Not connected to \(hostName).")
+            syncRegistry(detail: nil)
             return
         }
 
@@ -526,7 +621,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func sendCurrentTranscriptNow() {
         guard case .listening(let text) = phase else { return }
-        if provider.isDesktopHost {
+        if provider.usesPcmCapture {
             Task { @MainActor [weak self] in
                 await self?.finishRemoteTake()
             }
@@ -576,14 +671,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
-        if audioSessionActive {
-            audioSessionActive = false
-            DispatchQueue.global(qos: .utility).async {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
-        }
+        deactivateAudioSessionIfNeeded()
         audioLevel = 0
         phase = .idle
+        if provider == .localCohere2B {
+            resolvedOnDeviceEngine().unloadModel()
+        }
         SessionVoiceRegistry.shared.update(chatId: chatId, state: nil, detail: nil)
     }
 
@@ -621,10 +714,26 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         return (deviceId, deviceName(for: deviceId))
     }
 
+    private func resolvedOnDeviceEngine() -> any OnDeviceDictationEngine {
+        onDeviceEngineOverride ?? OnDeviceCohereManager.shared
+    }
+
+    private static func formatBackendLabel(_ raw: String) -> String {
+        switch raw {
+        case "metal4+mpp", "metal4+mpp-hybrid": return "Metal 4 + MPP"
+        case "metal4": return "Metal 4"
+        case "metal3+mpp", "metal3+mpp-hybrid": return "Metal 3 + MPP"
+        case "metal3": return "Metal 3"
+        default: return raw
+        }
+    }
+
     private func startCurrentProvider() async {
         switch provider {
-        case .desktopParakeet, .desktopCohere:
+        case .desktopParakeet, .desktopCohere, .desktopCohere2B:
             await startDesktopDictation(for: provider)
+        case .localCohere, .localCohere2B:
+            await startOnDeviceDictation(for: provider)
         case .appleSpeech:
             await startAppleSpeech()
         }
@@ -632,11 +741,39 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func resumeListening() {
         switch provider {
-        case .desktopParakeet, .desktopCohere:
+        case .desktopParakeet, .desktopCohere, .desktopCohere2B, .localCohere, .localCohere2B:
             beginRemoteListening()
         case .appleSpeech:
             beginListening()
         }
+    }
+
+    private func startOnDeviceDictation(for activeProvider: TranscriptionProvider) async {
+        let sessionGen = sessionGeneration
+        let pollGen = downloadPollGeneration
+        activeHostId = nil
+        activeHostName = nil
+
+        phase = .requestingPermission
+        let micGranted = await requestMicPermissionOnly()
+        guard sessionGeneration == sessionGen, provider == activeProvider else { return }
+        guard micGranted else {
+            phase = .error("Enable Microphone access in Settings to use voice mode.")
+            syncRegistry(detail: nil)
+            return
+        }
+
+        guard let modelId = activeProvider.modelId else { return }
+        let engine = resolvedOnDeviceEngine()
+        let status = engine.dictationStatus(modelId: modelId)
+        await handleDownloadStatus(
+            status,
+            for: activeProvider,
+            hostId: Self.localDeviceHostId,
+            hostName: Self.localDeviceHostName,
+            sessionGen: sessionGen,
+            pollGen: pollGen
+        )
     }
 
     private func startAppleSpeech() async {
@@ -738,10 +875,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         let total = status.totalBytes > 0 ? status.totalBytes : activeProvider.defaultBytes
         switch VoiceTranscriptionRules.hostAction(status: status) {
         case .unsupported:
-            if !status.platformSupported {
+            if activeProvider.isOnDeviceLocal {
+                phase = .error("\(activeProvider.shortName) requires Metal support on this device. Switch to Apple Speech.")
+            } else if !status.platformSupported {
                 phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
             } else {
-                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update Harness on \(hostName) or switch to Apple Speech.")
+                phase = .error("\(activeProvider.shortName) worker isn't available on \(hostName). Update CodeGraff on \(hostName) or switch to Apple Speech.")
             }
             syncRegistry(detail: nil)
         case .needsDownload:
@@ -778,7 +917,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         sessionGen: Int,
         pollGen: Int
     ) async {
-        guard let transport else { return }
+        if !activeProvider.isOnDeviceLocal && transport == nil { return }
         while !Task.isCancelled && sessionGeneration == sessionGen && downloadPollGeneration == pollGen && provider == activeProvider {
             if let sleepOverride {
                 await sleepOverride(500_000_000)
@@ -790,7 +929,14 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                   downloadPollGeneration == pollGen,
                   provider == activeProvider else { return }
             do {
-                let status = try await transport.dictationStatus(deviceId: hostId, modelId: activeProvider.modelId)
+                let status: HostDictationStatus
+                if activeProvider.isOnDeviceLocal {
+                    guard let modelId = activeProvider.modelId else { return }
+                    status = resolvedOnDeviceEngine().dictationStatus(modelId: modelId)
+                } else {
+                    guard let transport else { return }
+                    status = try await transport.dictationStatus(deviceId: hostId, modelId: activeProvider.modelId)
+                }
                 guard !Task.isCancelled,
                       sessionGeneration == sessionGen,
                       downloadPollGeneration == pollGen,
@@ -817,7 +963,11 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                     syncRegistry(detail: nil)
                     return
                 case .unsupported:
-                    phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
+                    if activeProvider.isOnDeviceLocal {
+                        phase = .error("\(activeProvider.shortName) requires Metal support on this device. Switch to Apple Speech.")
+                    } else {
+                        phase = .error("\(activeProvider.shortName) requires an Apple Silicon Mac (\(hostName) doesn't support it). Switch to Apple Speech.")
+                    }
                     syncRegistry(detail: nil)
                     return
                 }
@@ -874,24 +1024,23 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
+            activeAudioSessionToken = try VoiceAudioSessionCoordinator.shared.activate(mode: .voiceChat)
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let inputFormat = inputNode.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
                 isRemoteCapturing = false
+                deactivateAudioSessionIfNeeded()
                 phase = .error("No microphone input is available on this device.")
                 syncRegistry(detail: nil)
                 return
             }
             guard let converterBox = RemotePcmConverter(from: inputFormat) else {
+                deactivateAudioSessionIfNeeded()
                 phase = .error("Could not configure 16 kHz microphone converter.")
                 syncRegistry(detail: nil)
                 return
             }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            audioSessionActive = true
 
             remoteAudioData = Data()
             hasRemoteSpeech = false
@@ -917,6 +1066,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             armRemoteMonitorTimer()
         } catch {
             isRemoteCapturing = false
+            deactivateAudioSessionIfNeeded()
             phase = .error("Could not start microphone capture: \(error.localizedDescription)")
             syncRegistry(detail: nil)
         }
@@ -991,18 +1141,16 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         do {
+            activeAudioSessionToken = try VoiceAudioSessionCoordinator.shared.activate(mode: .voiceChat)
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
+                deactivateAudioSessionIfNeeded()
                 phase = .error("No microphone input is available on this device.")
                 syncRegistry(detail: nil)
                 return
             }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            audioSessionActive = true
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -1042,6 +1190,7 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
                 }
             }
         } catch {
+            deactivateAudioSessionIfNeeded()
             phase = .error("Could not start microphone capture: \(error.localizedDescription)")
             syncRegistry(detail: nil)
         }
@@ -1100,6 +1249,12 @@ final class SessionVoiceManager: NSObject, AVSpeechSynthesizerDelegate {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
         }
+    }
+
+    private func deactivateAudioSessionIfNeeded() {
+        guard let token = activeAudioSessionToken else { return }
+        activeAudioSessionToken = nil
+        VoiceAudioSessionCoordinator.shared.deactivateAsync(token: token)
     }
 
     private static func nowMs() -> Int64 {

@@ -81,6 +81,7 @@ pub const Config = struct {
                 .chat_id = read(env, "HARNESS_CHAT_ID"),
                 .device_id = read(env, "HARNESS_DEVICE_ID"),
                 .profile = tools.profile.fromEnv(env.get(tools.profile.env_name)),
+                .agent_terminal_token = read(env, "HARNESS_AGENT_TERMINAL_TOKEN"),
             },
             .home = env.get("HOME"),
             .graff_executable = env.get("GRAFF_EXECUTABLE"),
@@ -464,6 +465,10 @@ test "daemon unit generation" {
     const unit = try generateDaemonUnit(gpa, false, "/usr/bin/harness-engine", 27990);
     defer gpa.free(unit);
     try testing.expect(std.mem.indexOf(u8, unit, "HARNESS_IPC_PORT=27990") != null);
+}
+
+test "mcp terminal handoff tool is run-scoped and forwards no authority from model arguments" {
+    try @import("mcp/unit_tests.zig").verifyTerminalHandoffTool();
 }
 
 test {

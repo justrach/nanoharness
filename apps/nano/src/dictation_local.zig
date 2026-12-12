@@ -19,12 +19,14 @@ pub const supported = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
 pub const Provider = enum {
     parakeet,
     cohere,
+    cohere_2b,
     codex,
 
     pub fn key(p: Provider) []const u8 {
         return switch (p) {
             .parakeet => "parakeet",
             .cohere => "cohere",
+            .cohere_2b => "cohere-2b",
             .codex => "codex",
         };
     }
@@ -33,6 +35,7 @@ pub const Provider = enum {
         const s = raw orelse return null;
         if (std.mem.eql(u8, s, "parakeet")) return .parakeet;
         if (std.mem.eql(u8, s, "cohere")) return .cohere;
+        if (std.mem.eql(u8, s, "cohere-2b")) return .cohere_2b;
         if (std.mem.eql(u8, s, "codex")) return .codex;
         return null;
     }
@@ -40,17 +43,19 @@ pub const Provider = enum {
     pub fn fromModelId(id: []const u8) ?Provider {
         if (std.mem.eql(u8, id, models.parakeet.id)) return .parakeet;
         if (std.mem.eql(u8, id, models.cohere.id)) return .cohere;
+        if (std.mem.eql(u8, id, models.cohere_2b.id)) return .cohere_2b;
         return null;
     }
 
     pub fn isLocal(p: Provider) bool {
-        return p == .parakeet or p == .cohere;
+        return p == .parakeet or p == .cohere or p == .cohere_2b;
     }
 
     pub fn model(p: Provider) ?models.Model {
         return switch (p) {
             .parakeet => models.parakeet,
             .cohere => models.cohere,
+            .cohere_2b => models.cohere_2b,
             .codex => null,
         };
     }
@@ -59,6 +64,7 @@ pub const Provider = enum {
         return switch (p) {
             .parakeet => "Parakeet (On-device)",
             .cohere => "Cohere Transcribe",
+            .cohere_2b => "Cohere 2.0 (2B)",
             .codex => "Codex voice",
         };
     }
@@ -71,7 +77,7 @@ pub fn resolveProvider(apple_silicon: bool, saved: ?[]const u8, legacy_local_dic
     if (Provider.fromKey(saved)) |p| {
         return p;
     }
-    return .parakeet;
+    return .cohere;
 }
 
 /// Where a mic press goes.
@@ -178,6 +184,8 @@ pub const Engine = struct {
     results: std.ArrayList(Result) = .empty,
     /// A job is out of the queue and running.
     busy: bool = false,
+    /// Queued + in-flight transcription takes (so live partial previews yield to real takes).
+    pending: std.atomic.Value(usize) = .init(0),
     quit: bool = false,
     thread: ?std.Thread = null,
 
@@ -203,6 +211,7 @@ pub const Engine = struct {
         e.thread = null;
         for (e.jobs.items) |j| e.drop(j);
         e.jobs.deinit(e.gpa);
+        e.pending.store(0, .release);
         for (e.results.items) |r| e.gpa.free(r.text);
         e.results.deinit(e.gpa);
     }
@@ -255,6 +264,7 @@ pub const Engine = struct {
         e.mu.lockUncancelable(e.io);
         defer e.mu.unlock(e.io);
         e.jobs.append(e.gpa, job) catch return e.drop(job);
+        if (job == .take) _ = e.pending.fetchAdd(1, .release);
         e.cv.signal(e.io);
     }
 
@@ -301,6 +311,7 @@ pub const Engine = struct {
                 e.status.store(.empty, .release);
             },
             .take => |t| {
+                defer _ = e.pending.fetchSub(1, .release);
                 var result: Result = .{ .id = t.id, .text = &.{} };
                 if (e.backend.transcribe(e.backend.ctx, e.gpa, t.samples)) |text| {
                     result.text = text;
@@ -327,7 +338,7 @@ fn isCohereCheckpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool
     return std.mem.indexOf(u8, bytes, "cohere_asr_v2") != null;
 }
 
-/// The engine's real backend: Parakeet and Cohere Transcribe 2.0 Nano in nanoattention's Metal kernels.
+/// The engine's real backend: Parakeet and Cohere Transcribe 2.0 Nano / 2B in nanoattention's Metal kernels.
 pub const Parakeet = struct {
     gpa: std.mem.Allocator,
     io: std.Io,

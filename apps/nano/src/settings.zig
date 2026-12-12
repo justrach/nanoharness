@@ -146,6 +146,17 @@ pub const Prefs = struct {
     /// Settings › Appearance › Motion › "Haptic feedback": the trackpad
     /// clicks when a drag lands (`haptic_drags.zig`).
     haptics_enabled: bool = true,
+    /// Settings › Agents › System-Wide Dictation & Speak-to-Translate (`app_dictation_global.zig`).
+    global_dictation_enabled: bool = false,
+    global_dictation_live_preview: bool = true,
+    global_dictation_warm_mic: bool = false,
+    global_dictation_restore_clipboard: bool = true,
+    global_dictation_join_takes: bool = true,
+    global_dictation_no_final_period: bool = false,
+    global_dictation_lowercase: bool = false,
+    global_dictation_sounds: bool = true,
+    global_dictation_hud_bottom: bool = false,
+    global_dictation_translate: bool = false,
 };
 
 /// One of `Prefs`'s switches.
@@ -185,6 +196,16 @@ pub const Flag = enum {
     github_charts_expanded,
     local_dictation,
     haptics_enabled,
+    global_dictation_enabled,
+    global_dictation_live_preview,
+    global_dictation_warm_mic,
+    global_dictation_restore_clipboard,
+    global_dictation_join_takes,
+    global_dictation_no_final_period,
+    global_dictation_lowercase,
+    global_dictation_sounds,
+    global_dictation_hud_bottom,
+    global_dictation_translate,
 };
 
 /// Settings › Appearance's "Reduce motion", as saved in `reduceMotion`.
@@ -444,6 +465,7 @@ fn jsonNumber(v: ?json.Value) ?f64 {
 }
 
 comptime {
+    @setEvalBranchQuota(10_000);
     // A switch for every pref, and a pref for every switch.
     for (@typeInfo(Prefs).@"struct".field_names, std.enums.values(Flag)) |name, flag| {
         if (!std.mem.eql(u8, name, @tagName(flag))) @compileError("Flag and Prefs disagree at " ++ name);
@@ -494,7 +516,7 @@ pub const Store = struct {
     /// The GPUI app's `openTabs`: chats opened as tabs, in visual order.
     open_tabs: std.ArrayList([]const u8) = .empty,
     doc_arena: ?std.heap.ArenaAllocator = null,
-    /// Saved `dictationProvider` key (`"parakeet"`, `"cohere"`, or `"codex"`), or null if unchosen.
+    /// Saved `dictationProvider` key (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`), or null if unchosen.
     dictation_provider: ?[]const u8 = null,
     /// The file wasn't there to read: a first run (view_setup.zig).
     fresh: bool = false,
@@ -598,12 +620,12 @@ pub const Store = struct {
         s.setNumber("customThemeOpacity", clamped);
     }
 
-    /// Saved dictation provider (`"parakeet"`, `"cohere"`, or `"codex"`), if explicitly chosen.
+    /// Saved dictation provider (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`), if explicitly chosen.
     pub fn dictationProvider(s: *const Store) ?[]const u8 {
         return s.dictation_provider orelse s.text("dictationProvider");
     }
 
-    /// Persists the dictation provider (`"parakeet"`, `"cohere"`, or `"codex"`).
+    /// Persists the dictation provider (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`).
     pub fn setDictationProvider(s: *Store, provider: []const u8) void {
         s.setText("dictationProvider", provider);
         s.dictation_provider = s.text("dictationProvider");

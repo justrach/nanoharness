@@ -45,13 +45,53 @@ const CommandReview = struct {
     cwd: []u8,
     source: []u8,
     shell: []const u8,
-    block: u64,
+    block: ?u64,
+    handoff: ?[]u8 = null,
     want_focus: bool = true,
 
     fn deinit(r: CommandReview, gpa: Allocator) void {
         gpa.free(r.chat);
         gpa.free(r.cwd);
         gpa.free(r.source);
+        if (r.handoff) |id| gpa.free(id);
+    }
+};
+
+const Handoff = struct {
+    chat: []const u8,
+    id: []const u8,
+    cwd: []const u8,
+    command: []const u8,
+    prompt: []const u8,
+};
+
+const AgentRun = struct {
+    id: []u8,
+    command: []u8,
+    prompt: []u8,
+    tail: [128]u8 = undefined,
+    tail_len: usize = 0,
+    waiting: bool = false,
+    prompt_seen: bool = false,
+    sending_answer: bool = false,
+    last_seq: ?u64 = null,
+
+    fn matchPrompt(r: *AgentRun, bytes: []const u8) void {
+        if (r.prompt_seen or r.prompt.len == 0) return;
+        // Retain the longest prefix that can continue in the next PTY batch.
+        for (bytes) |b| {
+            r.tail[r.tail_len] = b;
+            r.tail_len += 1;
+            while (!std.mem.startsWith(u8, r.prompt, r.tail[0..r.tail_len])) {
+                r.tail_len -= 1;
+                std.mem.copyForwards(u8, r.tail[0..r.tail_len], r.tail[1..][0..r.tail_len]);
+            }
+            if (r.tail_len == r.prompt.len) {
+                r.waiting = true;
+                r.prompt_seen = true;
+                return;
+            }
+        }
     }
 };
 
@@ -65,9 +105,21 @@ pub const Run = struct {
     host: ?[]u8 = null,
     chat: ?[]u8 = null,
     block: ?u64 = null,
+    agent: ?AgentRun = null,
     want_focus: bool = false,
     writing: ?u64 = null,
     pending_input: std.ArrayList(u8) = .empty,
+
+    pub fn interactive(r: Run) bool {
+        return r.block != null or r.agent != null;
+    }
+
+    pub fn agentStatus(r: Run) []const u8 {
+        if (r.opening != null) return "Starting";
+        if (r.exited) |code| return if (code == 0) "Done" else "Failed";
+        if (r.watch == null) return "Terminal status unavailable";
+        return if (r.agent.?.waiting) "Waiting for input" else "Running";
+    }
 
     pub fn visible(r: Run, chat: ?[]const u8) bool {
         return if (r.chat) |owner| std.mem.eql(u8, owner, chat orelse "") else true;
@@ -86,6 +138,10 @@ pub const Actions = struct {
     anchor: ?nanoui.ui.Rect = null,
     editor: ?Editor = null,
     command_review: ?CommandReview = null,
+    handoff: ?Handoff = null,
+    handoff_arena: ?std.heap.ArenaAllocator = null,
+    handoff_request: ?u64 = null,
+    handoff_next: f64 = 0,
     /// The last action run, by project, for the control's main button.
     last: std.StringHashMapUnmanaged([]u8) = .empty,
     runs: std.ArrayList(Run) = .empty,
@@ -98,6 +154,7 @@ pub const Actions = struct {
 
     pub fn deinit(x: *Actions) void {
         x.arena.deinit();
+        if (x.handoff_arena) |arena| arena.deinit();
         if (x.space) |s| x.gpa.free(s);
         if (x.editor) |*e| e.deinit(x.gpa);
         if (x.command_review) |review| review.deinit(x.gpa);
@@ -117,6 +174,11 @@ fn freeRun(gpa: Allocator, r: *Run) void {
     gpa.free(r.name);
     if (r.host) |dev| gpa.free(dev);
     if (r.chat) |id| gpa.free(id);
+    if (r.agent) |agent| {
+        gpa.free(agent.id);
+        gpa.free(agent.command);
+        gpa.free(agent.prompt);
+    }
     r.pending_input.deinit(gpa);
     r.log.deinit();
 }
@@ -163,6 +225,9 @@ pub fn refresh(a: *App) void {
 
 pub fn disconnected(a: *App) void {
     const x = &a.actions;
+    x.handoff_request = null;
+    x.handoff_next = 0;
+    clearHandoff(a);
     if (x.status == .loading) {
         x.status = .idle;
         x.request = null;
@@ -170,7 +235,9 @@ pub fn disconnected(a: *App) void {
     for (x.runs.items) |*r| {
         if (r.opening != null) {
             r.opening = null;
-            failRun(r, "Engine disconnected while opening terminal");
+            if (r.agent != null) {
+                r.log.feed("Engine disconnected before confirming terminal launch.\n");
+            } else failRun(r, "Engine disconnected while opening terminal");
         }
         r.watch = null;
         r.writing = null;
@@ -186,6 +253,9 @@ pub fn reconnected(a: *App) void {
         x.request = null;
     }
     if (a.selected != null) refresh(a);
+    for (x.runs.items) |*r| {
+        if (r.agent != null and r.watch == null and r.terminal.len != 0 and r.exited == null) watchRun(a, r);
+    }
 }
 
 fn onSnapshot(a: *App, id: u64, r: rpc.Reply) void {
@@ -345,10 +415,10 @@ pub fn toggleDock(a: *App) void {
     a.redraw();
 }
 
-fn showRun(a: *App, i: usize) void {
+pub fn showRun(a: *App, i: usize) void {
     a.actions.dock_active = i;
     a.actions.dock_open = true;
-    a.actions.runs.items[i].want_focus = a.actions.runs.items[i].block != null;
+    a.actions.runs.items[i].want_focus = a.actions.runs.items[i].interactive();
     a.redraw();
 }
 
@@ -374,6 +444,139 @@ pub fn commandCwd(a: *const App, chat_id: []const u8) ?[]const u8 {
     return if (std.fs.path.isAbsolute(space.path)) space.path else null;
 }
 
+fn handoffChat(a: *const App) ?[]const u8 {
+    if (builtin.os.tag != .macos and builtin.os.tag != .linux) return null;
+    const chat = a.selected orelse return null;
+    _ = commandCwd(a, chat) orelse return null;
+    _ = spaceOf(a) orelse return null;
+    return chat;
+}
+
+pub fn visibleHandoff(a: *const App) ?Handoff {
+    const h = a.actions.handoff orelse return null;
+    if (!std.mem.eql(u8, handoffChat(a) orelse return null, h.chat)) return null;
+    return h;
+}
+
+fn clearHandoff(a: *App) void {
+    if (a.actions.handoff_arena) |arena| a.retireArena(arena);
+    a.actions.handoff_arena = null;
+    a.actions.handoff = null;
+}
+
+pub fn tickHandoff(a: *App, now: f64) ?f64 {
+    const chat = handoffChat(a) orelse return null;
+    const x = &a.actions;
+    if (now >= x.handoff_next) {
+        x.handoff_next = now + 2;
+        if (x.handoff_request == null) x.handoff_request = a.send_(requests.getAgentHandoff(chat), .of(App, a, onHandoff));
+    }
+    return x.handoff_next;
+}
+
+fn onHandoff(a: *App, id: u64, reply: rpc.Reply) void {
+    const x = &a.actions;
+    if (x.handoff_request != id) return;
+    x.handoff_request = null;
+    const value = if (reply == .ok) reply.ok else .null;
+    if (value != .object) {
+        if (x.handoff != null) {
+            clearHandoff(a);
+            a.redraw();
+        }
+        return;
+    }
+    const o = value.object;
+    const chat = str(o, "chatId") orelse return;
+    if (!std.mem.eql(u8, handoffChat(a) orelse return, chat)) return;
+    const proposal = str(o, "id") orelse return;
+    if (x.handoff) |h| if (std.mem.eql(u8, h.id, proposal)) return;
+    for (x.runs.items) |r| if (r.agent) |agent| {
+        if (std.mem.eql(u8, agent.id, proposal)) return;
+    };
+    const cwd = str(o, "cwd") orelse return;
+    const command = str(o, "command") orelse return;
+    const prompt = str(o, "prompt") orelse "";
+    if (prompt.len > 128) return;
+    var arena = std.heap.ArenaAllocator.init(x.gpa);
+    const m = arena.allocator();
+    const h: Handoff = .{
+        .chat = m.dupe(u8, chat) catch {
+            arena.deinit();
+            return;
+        },
+        .id = m.dupe(u8, proposal) catch {
+            arena.deinit();
+            return;
+        },
+        .cwd = m.dupe(u8, cwd) catch {
+            arena.deinit();
+            return;
+        },
+        .command = m.dupe(u8, command) catch {
+            arena.deinit();
+            return;
+        },
+        .prompt = m.dupe(u8, prompt) catch {
+            arena.deinit();
+            return;
+        },
+    };
+    clearHandoff(a);
+    x.handoff_arena = arena;
+    x.handoff = h;
+    a.redraw();
+}
+
+pub fn reviewHandoff(a: *App) void {
+    const h = visibleHandoff(a) orelse return;
+    const id = a.gpa.dupe(u8, h.id) catch return;
+    reviewCommand(a, h.chat, h.cwd, null, "Agent request", h.command) catch return a.gpa.free(id);
+    a.actions.command_review.?.handoff = id;
+    a.redraw();
+}
+
+pub fn canReview(a: *const App, review: *const CommandReview) bool {
+    if (review.handoff) |id| {
+        const h = visibleHandoff(a) orelse return false;
+        return std.mem.eql(u8, id, h.id) and std.mem.eql(u8, h.chat, review.chat);
+    }
+    const cwd = commandCwd(a, review.chat) orelse return false;
+    return std.mem.eql(u8, cwd, review.cwd);
+}
+
+pub fn lastAgentRun(a: *const App) ?usize {
+    var i = a.actions.runs.items.len;
+    while (i != 0) {
+        i -= 1;
+        const r = a.actions.runs.items[i];
+        if (r.agent != null and r.visible(a.selected)) return i;
+    }
+    return null;
+}
+
+fn newAgentRun(gpa: Allocator, h: Handoff) !AgentRun {
+    const id = try gpa.dupe(u8, h.id);
+    errdefer gpa.free(id);
+    const command = try gpa.dupe(u8, h.command);
+    errdefer gpa.free(command);
+    return .{ .id = id, .command = command, .prompt = try gpa.dupe(u8, h.prompt) };
+}
+
+fn startHandoff(a: *App) void {
+    const h = visibleHandoff(a) orelse return;
+    const x = &a.actions;
+    var r: Run = .{ .name = x.gpa.dupe(u8, "Agent terminal") catch return, .log = .{ .gpa = x.gpa, .palette = a.ansi } };
+    r.chat = x.gpa.dupe(u8, h.chat) catch return freeRun(x.gpa, &r);
+    r.agent = newAgentRun(x.gpa, h) catch return freeRun(x.gpa, &r);
+    x.runs.append(x.gpa, r) catch return freeRun(x.gpa, &r);
+    showRun(a, x.runs.items.len - 1);
+    const opened = &x.runs.items[x.dock_active];
+    opened.opening = a.send_(requests.approveAgentHandoff(h.chat, h.id), .of(App, a, onRun));
+    if (opened.opening == null) failRun(opened, "Could not request terminal launch");
+    clearHandoff(a);
+}
+
 pub fn commandRun(a: *const App, chat: []const u8, block: u64) ?usize {
     for (a.actions.runs.items, 0..) |r, i| {
         if (r.block == block and r.visible(chat)) return i;
@@ -388,7 +591,7 @@ pub fn openCommand(a: *App, chat: []const u8, block: u64, shell: []const u8, sou
     a.redraw();
 }
 
-fn reviewCommand(a: *App, chat: []const u8, cwd: []const u8, block: u64, shell: []const u8, source: []const u8) !void {
+fn reviewCommand(a: *App, chat: []const u8, cwd: []const u8, block: ?u64, shell: []const u8, source: []const u8) !void {
     const gpa = a.gpa;
     const owner = try gpa.dupe(u8, chat);
     errdefer gpa.free(owner);
@@ -409,8 +612,8 @@ pub fn startCommand(a: *App) void {
     const x = &a.actions;
     const review = x.command_review orelse return;
     defer dismissCommand(a);
-    const cwd = commandCwd(a, review.chat) orelse return;
-    if (!std.mem.eql(u8, cwd, review.cwd)) return;
+    if (!canReview(a, &review)) return;
+    if (review.handoff != null) return startHandoff(a);
     var r = Run{ .name = x.gpa.dupe(u8, review.shell) catch return, .log = .{ .gpa = x.gpa, .palette = a.ansi }, .block = review.block };
     r.chat = x.gpa.dupe(u8, review.chat) catch return freeRun(x.gpa, &r);
     x.runs.append(x.gpa, r) catch return freeRun(x.gpa, &r);
@@ -421,7 +624,7 @@ pub fn startCommand(a: *App) void {
 }
 
 pub fn terminalInput(a: *App, r: *Run, bytes: []const u8) void {
-    if (r.block == null or r.watch == null or r.exited != null or !r.visible(a.selected) or bytes.len == 0) return;
+    if (!r.interactive() or r.watch == null or r.exited != null or !r.visible(a.selected) or bytes.len == 0) return;
     if (bytes.len > 64 * 1024 - r.pending_input.items.len) {
         a.setNotice("Terminal input is too large");
         return a.redraw();
@@ -437,7 +640,11 @@ fn flushInput(a: *App, r: *Run) void {
     const enc = std.base64.standard.Encoder;
     const buf = a.gpa.alloc(u8, enc.calcSize(r.pending_input.items.len)) catch return;
     defer a.gpa.free(buf);
-    r.writing = a.send_(requests.writeTerminal(r.terminal, enc.encode(buf, r.pending_input.items)), .of(App, a, onWrite));
+    const data = enc.encode(buf, r.pending_input.items);
+    if (r.agent) |*agent| {
+        agent.sending_answer = std.mem.indexOfAny(u8, r.pending_input.items, "\r\x03\x04") != null;
+        r.writing = a.send_(requests.writeAgentTerminal(r.chat.?, r.terminal, data), .of(App, a, onWrite));
+    } else r.writing = a.send_(requests.writeTerminal(r.terminal, data), .of(App, a, onWrite));
     r.pending_input.clearAndFree(a.gpa);
     if (r.writing == null) {
         a.setNotice("Could not send terminal input");
@@ -450,7 +657,13 @@ fn onWrite(a: *App, id: u64, reply: rpc.Reply) void {
         if (run_.writing == id) break run_;
     } else return;
     r.writing = null;
-    if (reply == .ok) return flushInput(a, r);
+    if (reply == .ok) {
+        if (r.agent) |*agent| if (agent.sending_answer and agent.waiting) {
+            agent.waiting = false;
+            a.redraw();
+        };
+        return flushInput(a, r);
+    }
     r.pending_input.clearAndFree(a.gpa);
     App.onNotice(a, id, reply);
 }
@@ -477,6 +690,13 @@ fn failRun(r: *Run, msg: []const u8) void {
     r.exited = -1;
 }
 
+fn watchRun(a: *App, r: *Run) void {
+    r.watch = if (r.agent) |agent|
+        a.send_(requests.subscribeAgentTerminal(r.chat.?, r.terminal, agent.last_seq), .checkedStream(.of(App, a, onOutput)))
+    else
+        a.send_(requests.subscribeTerminal(r.terminal, r.host), .of(App, a, onOutput));
+}
+
 fn onRun(a: *App, id: u64, r: rpc.Reply) void {
     const x = &a.actions;
     const run_ = for (x.runs.items) |*it| {
@@ -485,11 +705,11 @@ fn onRun(a: *App, id: u64, r: rpc.Reply) void {
     run_.opening = null;
     switch (r) {
         .ok => |v| {
-            const term = if (v != .object) null else if (run_.block != null) v else v.object.get("terminal");
+            const term = if (v != .object) null else if (run_.interactive()) v else v.object.get("terminal");
             const tid = if (term) |t| (if (t == .object) str(t.object, "id") else null) else null;
             if (tid) |terminal| {
                 run_.terminal = x.gpa.dupe(u8, terminal) catch return;
-                run_.watch = a.send_(requests.subscribeTerminal(run_.terminal, run_.host), .of(App, a, onOutput));
+                watchRun(a, run_);
             } else failRun(run_, "Terminal did not return a session ID");
         },
         .err => |e| failRun(run_, e),
@@ -507,6 +727,9 @@ fn onOutput(a: *App, id: u64, r: rpc.Reply) void {
         .item => |v| if (v == .object) {
             const o = v.object;
             const kind = str(o, "type") orelse "";
+            if (run_.agent) |*agent| if (o.get("seq")) |seq| {
+                if (seq == .integer and seq.integer > 0) agent.last_seq = @intCast(seq.integer);
+            };
             if (std.mem.eql(u8, kind, "data")) {
                 const b64 = str(o, "data") orelse "";
                 const dec = std.base64.standard.Decoder;
@@ -515,8 +738,11 @@ fn onOutput(a: *App, id: u64, r: rpc.Reply) void {
                 defer x.gpa.free(buf);
                 dec.decode(buf, b64) catch return;
                 run_.log.feed(buf);
+                if (run_.agent) |*agent| agent.matchPrompt(buf);
             } else if (std.mem.eql(u8, kind, "exit")) {
-                const code = if (o.get("exitCode")) |c| (if (c == .integer) c.integer else 0) else 0;
+                const status = o.get("exitCode") orelse return;
+                if (status != .integer) return;
+                const code = status.integer;
                 run_.exited = code;
                 run_.pending_input.clearAndFree(a.gpa);
                 var buf: [64]u8 = undefined;
@@ -544,7 +770,9 @@ pub fn closeRun(a: *App, i: usize) void {
     if (i >= x.runs.items.len or x.runs.items[i].opening != null) return;
     var r = x.runs.orderedRemove(i);
     if (r.watch) |w| a.engine.cancel(w);
-    if (r.terminal.len > 0) a.request(requests.closeTerminal(r.terminal, r.host), .of(App, a, App.onNotice));
+    if (r.terminal.len > 0) {
+        if (r.agent != null) a.request(requests.closeAgentTerminal(r.chat.?, r.terminal), .of(App, a, App.onNotice)) else a.request(requests.closeTerminal(r.terminal, r.host), .of(App, a, App.onNotice));
+    }
     freeRun(x.gpa, &r);
     if (i < x.dock_active) x.dock_active -= 1;
     if (x.dock_active >= x.runs.items.len) x.dock_active = x.runs.items.len -| 1;

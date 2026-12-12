@@ -63,6 +63,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 install -m 755 "$ENGINE_BINARY" "$APP/Contents/MacOS/harness-engine"
 install -m 755 "$ROOT/apps/nano/zig-out/bin/harness" "$APP/Contents/MacOS/harness"
 install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-nano" "$APP/Contents/MacOS/harness-nano"
+if [[ -f "$ROOT/apps/nano/zig-out/bin/harness-translate" ]]; then
+  install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-translate" "$APP/Contents/MacOS/harness-translate"
+fi
 install -m 755 "$ROOT/apps/nano/zig-out/bin/harness-github-runners" "$APP/Contents/Resources/bin/harness-github-runners"
 sed "s/__VERSION__/$VERSION/" "$ROOT/dist/macos/Info.plist" >"$APP/Contents/Info.plist"
 # ADR 0008: Verify both binaries inside the bundle carry the exact Cargo.toml
@@ -118,13 +121,14 @@ fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
 # flint and nano (justrach/nanoattention) ship inside Apple Silicon macOS
 # bundles only (Contents/Resources/bin/{flint,nano}) for managed local
-# inference. v0.3.76 runs Qwen4-35B-A3B, Parakeet, and Cohere Transcribe 2.0
-# Nano and still targets macOS 15. Pin each archive as well as the tag;
-# FLINT_BINARY / NANO_BINARY are local development overrides.
+# inference. v0.3.82 runs Qwen4-35B-A3B, Parakeet, Cohere Transcribe 2.0 Nano
+# (with word timestamps), and Cohere Transcribe 2.0 (2B) and still targets
+# macOS 15. Pin each archive as well as the tag; FLINT_BINARY / NANO_BINARY
+# are local development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
-  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.76}"
-  FLINT_SHA256="f97e3bca366536574fe20c2cbc3faca92d220e0709cc34f95d6088c4fc0c1c29"
-  NANO_SHA256="05e0cd457c86f947d4d37fa9d0b40138a76e777a9a8cd14d9f42f7487dbaf11e"
+  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.82}"
+  FLINT_SHA256="08c9ba794c6845e2663d1b50e1e27a83eb837166a5138f78cf650424c8dab92d"
+  NANO_SHA256="538f432e99fbd6326f91dc5385e8c423892168e7ce7e716f96c726875fe3d4a8"
   install_nanoattention_bin() {
     local name="$1"
     local override="$2"
@@ -178,6 +182,9 @@ sys.exit(0 if parse(sys.argv[1]) <= parse(sys.argv[2]) else 1)
 check_macho_minos "$APP/Contents/MacOS/harness" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/MacOS/harness-nano" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/MacOS/harness-engine" "$MIN_MACOS"
+if [[ -f "$APP/Contents/MacOS/harness-translate" ]]; then
+  check_macho_minos "$APP/Contents/MacOS/harness-translate" "$MIN_MACOS"
+fi
 check_macho_minos "$APP/Contents/Resources/bin/harness-github-runners" "$MIN_MACOS"
 check_macho_minos "$APP/Contents/Resources/bin/graff" "15.0"
 check_macho_minos "$APP/Contents/Resources/bin/codedb" "15.0"
@@ -251,6 +258,10 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/harness-engine"
   codesign --force --options runtime --timestamp \
     --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/harness"
+  if [[ -f "$APP/Contents/MacOS/harness-translate" ]]; then
+    codesign --force --options runtime --timestamp \
+      --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/harness-translate"
+  fi
   codesign --force --options runtime --timestamp \
     --entitlements "$ROOT/dist/macos/Harness.entitlements" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP"
 else

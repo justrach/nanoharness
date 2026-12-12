@@ -110,6 +110,7 @@ fn deferredStartup(ctx: ?*anyopaque) callconv(.c) void {
         }
     }
     @import("app_dictation.zig").probe(a);
+    if (!a.offscreen) @import("app_dictation_global.zig").start(a);
     @import("view_updates.zig").checkForUpdates(a);
     @import("graff_update.zig").start(a);
 }

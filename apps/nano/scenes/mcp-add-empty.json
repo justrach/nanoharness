@@ -35,7 +35,7 @@
     "PreviewMcpServer": {
       "problem": {
         "code": "shell_syntax",
-        "message": "The command line uses “;”, which needs a shell. Harness starts the command directly: put the rest in a script and paste the script's path."
+        "message": "The command line uses “;”, which needs a shell. CodeGraff starts the command directly: put the rest in a script and paste the script's path."
       }
     }
   },
