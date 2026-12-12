@@ -25,6 +25,8 @@ const zoom_view = @import("view_image_zoom.zig");
 const Arrival = struct {
     row: state.Row = .{},
     progress: f32 = 1,
+    jump: bool = false,
+    folding: bool = false,
 };
 
 pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts: []const tr.Part, tail: bool, parent: ?[]const u8) void {
@@ -38,34 +40,60 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
     // Current GPUI on macOS keeps work behind its summary even at the
     // streaming tail; other desktop platforms retain tail auto-open.
     const auto = tail and builtin.os.tag != .macos;
-    const open = a.view.groups.get(key) orelse a.view.groups.get(first) orelse a.view.groups.get(legacy) orelse auto;
+    var open = a.view.groups.get(key) orelse a.view.groups.get(first) orelse a.view.groups.get(legacy) orelse auto;
     const box = ui.div(c).column().wFull();
     defer box.end();
     const arrivals = c.alloc().alloc(Arrival, parts.len) catch return;
+    var failure: ?usize = null;
     // Keep transcript storage and group/detail keys chronological. Only the
     // displayed rows run newest-first; the arrival stagger follows that order.
     for (arrivals, 0..) |*arrival, i| {
         const p = &parts[parts.len - 1 - i];
+        // First in reading order. A blocked command or an empty grep may
+        // carry the same wire error bit, but neither is a failure.
+        if (failure == null and p.tool == .exec and @import("tool_outcome.zig").of(p) == .failed) failure = i;
         const id = state.key(parent, e.id, p.id);
         const r = a.view.tool_ui.observe(a.gpa, id, e.status != .streaming or (p.kind != .reasoning and p.resolved), e.status == .streaming, c.time, 0.090 + @as(f64, @floatFromInt(@min(i, 12))) * 0.065);
         arrival.* = .{ .row = r, .progress = rules.rowProgress(r.reveal, c.time, c.reduced_motion) };
     }
     {
-        const h = kit.pressFeedback(ui.div(c).row().wFull().h(26).gap(6).pr(4).itemsCenter().rounded(4).clip().control().hover(k.wash(0.04)));
-        defer h.end();
-        if (h.clicked()) a.view.toggleGroup(a.gpa, key, open);
-        const slot = ui.div(c).row().size(22, 18).center();
-        chrome.chevron(c, k, open, 14);
-        slot.end();
-        const buf = c.alloc().alloc(u8, 320) catch return;
-        const active = e.status == .streaming and for (parts) |p| {
-            if (p.kind == .reasoning or (p.kind == .tool and !p.resolved)) break true;
-        } else false;
-        const col_est = @import("view_composer.zig").dockedWidth(transcript_view.paneWidth(c, a), transcript_view.column_w);
-        const max_title_w = if (c.rects.get(c.node(h.index).id)) |hr| @import("motion_rules.zig").toolGroupTitleCap(hr.w, 28, 8) else @import("motion_rules.zig").toolGroupTitleCap(col_est, 28, 8);
-        const title_slot = ui.div(c).row().grow().w(0).clip();
-        defer title_slot.end();
-        chrome.title(c, k, tools.label(buf, parts), parts, active, h.hovered(), max_title_w);
+        const height: f32 = if (failure != null) card.hit_target else 26;
+        const line = ui.div(c).row().wFull().h(height).itemsCenter().clip();
+        defer line.end();
+        const label = tools.label(c.alloc().alloc(u8, 320) catch return, parts);
+        const width = if (c.rects.get(c.node(line.index).id)) |r| r.w else @import("view_composer.zig").dockedWidth(transcript_view.paneWidth(c, a), transcript_view.column_w);
+        const action_st = kit.style(c, 12, 18, .{ .color = k.muted, .weight = .medium });
+        const action = "Show failure";
+        const action_w = if (!open and failure != null) c.text.width(action, action_st) + 16 else 0;
+        const title_w = @import("motion_rules.zig").toolGroupTitleCap(width, 28, 8);
+        const words = action_w > 0 and title_w - action_w >= c.text.width(label, kit.style(c, kit.type_body, 18, .{}));
+        const reserve: f32 = if (action_w == 0 or words) action_w else card.hit_target;
+        {
+            const h = kit.pressFeedback(ui.div(c).row().grow().w(0).h(height).gap(6).pr(4).itemsCenter().rounded(4).clip().control().hover(k.wash(0.04)));
+            defer h.end();
+            const hot = h.hovered();
+            if (activateRow(c, h.index, k, label, true, open)) a.view.toggleGroup(a.gpa, key, open);
+            const slot = ui.div(c).row().size(22, 18).center();
+            chrome.chevron(c, k, open, 14);
+            slot.end();
+            const active = e.status == .streaming and for (parts) |p| {
+                if (p.kind == .reasoning or (p.kind == .tool and !p.resolved)) break true;
+            } else false;
+            const title_slot = ui.div(c).row().grow().w(0).clip();
+            defer title_slot.end();
+            chrome.title(c, k, label, parts, active, hot, @max(0, title_w - reserve));
+        }
+        if (failure) |i| if (!open) {
+            const hint = "Show first failed command";
+            const button = @import("view_tooltip.zig").on(kit.pressFeedback(ui.div(c).row().size(reserve, height).center().rounded(4).control().hover(k.wash(0.06))), k, .{ .text = hint });
+            defer button.end();
+            if (activateRow(c, button.index, k, hint, true, false)) {
+                a.view.toggleGroup(a.gpa, key, false);
+                open = true;
+                arrivals[i].jump = true;
+            }
+            if (words) ui.text(c, action, action_st) else icons.icon(c, .@"danger-triangle", 15, k.danger, 0);
+        };
     }
     const fold_id = state.key(parent, key, "group-fold");
     const initial_height = 6 + 2 + @as(f32, @floatFromInt(parts.len)) * (card.row_height + card.hairline) + rules.footer_gap + rules.footer_height;
@@ -82,11 +110,12 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
     {
         const box_card = cardBox(c, k);
         defer box_card.end();
-        for (arrivals, 0..) |arrival, i| {
+        for (arrivals, 0..) |*arrival, i| {
             const p = &parts[parts.len - 1 - i];
             if (i > 0) hairline(c, k);
             ui.key(c, c.print("tool-{s}", .{p.id}));
-            rowImpl(c, a, k, e, p, parent, arrival);
+            arrival.folding = is_animating;
+            rowImpl(c, a, k, e, p, parent, arrival.*);
             if (arrival.progress < 1 and !c.reduced_motion) c.animationFrame();
         }
     }
@@ -364,6 +393,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
 
     const has_preview = picture_path != null;
     const has_detail = !linked and (has_preview or is_todo_list or rules.hasVisibleBody(c.alloc(), p, header_fits));
+    if (arrival.jump and has_detail and !a.view.groupOpen(detail_key, false)) a.view.toggleGroup(a.gpa, detail_key, false);
     const open = has_detail and a.view.groupOpen(detail_key, p.kind == .reasoning);
     const has_chevron = linked or has_detail;
     const room = @max(0, inner - fixed - (if (has_chevron) chevron_room else 0) - (if (show_meta) meta_w + card.meta_gap else 0));
@@ -469,6 +499,8 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     const fold = a.view.tool_ui.fold(a.gpa, fold_id, open, if (a.view.tool_ui.folds.contains(fold_id)) 0 else initial_height, c.time, c.reduced_motion);
     const is_animating = fold.animating(c.time, c.reduced_motion);
     if (!open and !is_animating) return;
+    if (arrival.jump) c.focus = c.node(head.index).id;
+    if (open and c.focus == c.node(head.index).id) revealFailure(c, item.index, arrival.jump, arrival.folding or is_animating);
     var clip = ui.div(c).column().wFull().clip();
     // A picture's stage holds its height until the fold has measured the
     // new one, then settles to it over the fold's 140 ms: one move, in one
@@ -498,6 +530,30 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
         defer action.end();
         ui.text(c, if (loading) "Loading full output…" else if (blob != null and blob.?.status == .failed) "Retry full output" else "Show full output", .{ .size = 12, .color = k.muted });
         if (!loading and action.clicked()) a.fetchToolBlob(p.output_ref);
+    }
+}
+
+/// Only the explicit jump scrolls. Wait for both folds to lay out, then
+/// show the row and its output without moving a reader who can see both.
+fn revealFailure(c: *ui.Context, item: u32, jump: bool, folding: bool) void {
+    const pending = c.state(struct { frame: ?u64 = null }, "reveal-failure");
+    if (!jump and pending.frame != c.frame) return;
+    if (jump or folding) {
+        pending.frame = c.frame + 1;
+        c.animationFrame();
+        return;
+    }
+    pending.frame = null;
+    const r = c.rects.get(c.node(item).id) orelse return;
+    var i = c.node(item).parent;
+    while (i != std.math.maxInt(u32)) : (i = c.node(i).parent) {
+        const n = c.node(i);
+        if (!n.style.scroll) continue;
+        const view = c.rects.get(n.id) orelse return;
+        if (r.y >= view.y + 24 and r.y + r.h <= view.y + view.h) return;
+        n.style.scroll_anchor = .{ .id = c.node(item).id, .y = 32 };
+        c.scroll_follow.put(c.gpa, n.id, false) catch {};
+        return;
     }
 }
 

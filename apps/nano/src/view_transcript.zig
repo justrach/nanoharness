@@ -1,5 +1,5 @@
 //! The open chat's transcript, as the GPUI transcript draws it
-//! (crates/ui/src/transcript.rs): a centred column 736 points wide, the
+//! (crates/ui/src/transcript.rs): a centred reading column, the
 //! user's messages as bubbles on the right, the agent's Markdown, its tool
 //! calls and reasoning folded into groups ("Ran 2 commands"), errors as
 //! chips, and under each message a lane whose copy button shows on hover.
@@ -28,8 +28,8 @@ const App = @import("app.zig").App;
 const rows_st = @import("view_settings_accounts_rows.zig").st;
 
 /// The column's width: Settings › Appearance's conversation width
-/// (`transcript_width`, 736 unless set), as of this frame.
-pub var column_w: f32 = 736;
+/// (`transcriptWidth`), as of this frame.
+pub var column_w: f32 = @import("view_settings_appearance.zig").default_transcript_width;
 
 /// The chat area's width at the narrower end of the sidebar's slide, as of
 /// this frame; null while nothing slides.
@@ -1051,7 +1051,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
     if (!hovered) return;
     if (e.created_ms != 0) {
         const buf = c.alloc().alloc(u8, 32) catch return;
-        ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted.alpha(0.55) });
+        ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.metadata(0.55) });
     }
     if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14, .label = "Copy message" })) {
         var text: std.ArrayList(u8) = .empty;
@@ -1280,6 +1280,9 @@ fn part(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const 
 /// divider, 12 points over the answer, under a muted "Worked for …" (or
 /// "Final answer") unless compact mode's work line already says it.
 fn answerHeading(c: *ui.Context, k: theme.Colors, e: *const tr.Entry, label: bool) void {
+    // A single untimed text reply has no work to separate from its answer.
+    // Keep the divider after a compact work line, even when its label is hidden.
+    if (label and e.parts.items.len == 1 and compact.workedSecs(e) == null) return;
     const h = ui.div(c).column().wFull().pb(12).control();
     defer h.end();
     if (label) {
@@ -1780,7 +1783,7 @@ pub fn estimateEntryHeight(e: *const tr.Entry, col_w: f32) f32 {
             var h: f32 = 44;
             const bubble_cpl = @max(18.0, @min(eff_w * 0.78, 520.0) / 7.8);
             for (e.parts.items) |*p| switch (p.kind) {
-                .text => h += estimateMarkdownHeight(p.text.items, bubble_cpl, 22.5, false),
+                .text => h += estimateMarkdownHeight(p.text.items, bubble_cpl, @import("view_markdown.zig").prose_line, false),
                 .image => h += 96,
                 else => {},
             };
@@ -1792,7 +1795,7 @@ pub fn estimateEntryHeight(e: *const tr.Entry, col_w: f32) f32 {
             for (e.parts.items) |*p| switch (p.kind) {
                 .text => {
                     in_tools = false;
-                    h += 12 + estimateMarkdownHeight(p.text.items, chars_per_line, 22.5, true);
+                    h += 12 + estimateMarkdownHeight(p.text.items, chars_per_line, @import("view_markdown.zig").prose_line, true);
                 },
                 .tool, .delegation => {
                     if (!in_tools) {

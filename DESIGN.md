@@ -41,7 +41,7 @@ Both Codegraff variants recommend frost, so a new install starts frosted on macO
 
   | Role | Face |
   | --- | --- |
-  | Interface text: sidebar, tabs, buttons, settings, transcript prose, the composer | **Nanosans** 0.0.3 (Geist with softened corners and looser spacing) |
+  | Interface text: sidebar, tabs, buttons, settings, transcript prose, the composer | **Nanosans** (desktop 0.0.4, iOS 0.0.3). Desktop prose uses 15 px on 24 px lines; the conversation and composer default to 656 px unless the user chooses another width. |
   | Code: code blocks, inline code, diffs, terminal and tool output, paths and commands shown as code | **Nanosans Mono** (every character 0.6 em) |
   | Numbers that change or line up: timers ("Worked for 17m 31s"), token and cost counters, diff stats, badges, table columns | Nanosans with tabular figures (`tnum`: `.tabular = true` or `theme.roleStyle(.numeric, …)`; `Theme.numeric` on iOS), never a mono face |
   | Math | STIX Two Math on the desktop; Unicode text on iOS |

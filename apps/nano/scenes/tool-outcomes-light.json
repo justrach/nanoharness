@@ -103,13 +103,13 @@
       "wait": 0.4
     },
     {
-      "expect": "Ran 3 commands · 1 blocked · 1 no match · 1 failed"
+      "expect": "Ran 3 commands · 1 failed · 1 blocked · 1 no match"
     },
     {
       "snap": "summary"
     },
     {
-      "click": "Ran 3 commands · 1 blocked · 1 no match · 1 failed"
+      "click": "Ran 3 commands · 1 failed · 1 blocked · 1 no match"
     },
     {
       "wait": 0.4
@@ -127,7 +127,7 @@
       "snap": "rows"
     },
     {
-      "click": "Ran 3 commands · 1 blocked · 1 no match · 1 failed"
+      "click": "Ran 3 commands · 1 failed · 1 blocked · 1 no match"
     },
     {
       "wait": 0.3

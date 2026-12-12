@@ -556,7 +556,7 @@ test "activity card rule a group summary counts blocked calls and empty searches
     , "complete");
     defer f.deinit();
     var buf: [160]u8 = undefined;
-    try testing.expectEqualStrings("Ran 3 commands · 1 blocked · 1 no match · 1 failed", tools.label(&buf, f.parts()));
+    try testing.expectEqualStrings("Ran 3 commands · 1 failed · 1 blocked · 1 no match", tools.label(&buf, f.parts()));
 }
 
 test "activity card rule a blocked call and an empty search say so in muted words, a failure in danger (#380)" {
@@ -576,7 +576,7 @@ test "activity card rule a blocked call and an empty search say so in muted word
     try testing.expectEqual(card.Tone.muted, card.statusTone(.no_match));
     try testing.expectEqual(card.Tone.danger, card.statusTone(.failed));
     var buf: [160]u8 = undefined;
-    try testing.expectEqualStrings("Ran 3 commands · edited 1 file · 2 blocked · 1 no match · 1 failed", tools.label(&buf, f.parts()));
+    try testing.expectEqualStrings("Ran 3 commands · edited 1 file · 1 failed · 2 blocked · 1 no match", tools.label(&buf, f.parts()));
 }
 
 // ------------------------------------------------------------------ breaker

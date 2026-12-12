@@ -234,6 +234,45 @@ test "desktop parity composer alignment matches the reference and compact width 
     try testing.expect(h.a.view.composer_anchor.?.h >= composer.expanded_min);
 }
 
+fn expectComposerHint(h: *Harness, expected: []const u8) !void {
+    h.t.settle(1);
+    const hint = h.t.ctx.node(textNode(&h.t, expected) orelse return error.NoComposerHint);
+    const field = for (h.t.ctx.nodes.items) |node| {
+        if (node.id == h.a.view.composer_id) break node.rect.inset(node.style.padding);
+    } else return error.NoComposerField;
+    const width = h.t.ctx.text.width(expected, hint.content.text.style);
+    try testing.expect(hint.rect.x >= field.x - 0.01);
+    try testing.expect(hint.rect.x + width <= field.x + field.w + 0.01);
+}
+
+test "desktop parity composer fits engine and editing hints beside a visible sidebar" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.openChatInTab("synthetic-chat");
+    try expectComposerHint(&h, "Waiting for the engine…");
+    h.t.resize(430, 640);
+    try expectComposerHint(&h, "Connecting…");
+    try testing.expect(h.a.view.composer_expanded);
+    const field_id = h.a.view.composer_id;
+    const start = &h.a.engine_start;
+    const Status = @import("engine_start.zig").Status;
+    for ([_]struct { Status, []const u8 }{ .{ .missing, "Install CodeGraff" }, .{ .failed, "Engine failed" } }) |case| {
+        start.status = case[0];
+        const detail = "Synthetic diagnostic with a long installation or log path";
+        @memcpy(start.message[0..detail.len], detail);
+        start.message_len = detail.len;
+        try expectComposerHint(&h, case[1]);
+    }
+    h.a.engine.state = .connected;
+    try expectComposerHint(&h, "Do anything…");
+    h.a.queue_edit = .{ .row = &.{}, .lease = &.{}, .base_hash = &.{}, .renew_at = std.math.inf(f64) };
+    try expectComposerHint(&h, "Edit message…");
+    h.t.resize(1200, 640);
+    try expectComposerHint(&h, "Edit queued message…");
+    try testing.expectEqual(field_id, h.a.view.composer_id);
+}
+
 test "desktop parity sidebar history is the footer's last control and has the sidebar's 700ms tooltip" {
     var h: Harness = undefined;
     try h.init(true);
@@ -265,7 +304,7 @@ test "desktop parity drafts and conversations share the compact dock and maximum
         try testing.expect(h.a.selected == null);
         const fresh = h.a.view.composer_anchor orelse return error.NoDraftComposer;
         try testing.expectApproxEqAbs(@as(f32, 49), fresh.h, 1);
-        try testing.expectApproxEqAbs(@as(f32, 736), fresh.w, 1);
+        try testing.expectApproxEqAbs(@import("view_settings_appearance.zig").default_transcript_width, fresh.w, 1);
         try testing.expect(fresh.y > 600);
         try testing.expect(!h.t.hasText("Working in"));
         const starter = h.t.findText("Build something new") orelse return error.NoStarter;
