@@ -263,6 +263,13 @@ final class DemoDataset {
     func sessionStore(for chatId: String) -> SessionStore {
         if let existing = stores[chatId] { return existing }
         let store = SessionStore(chatId: chatId, config: Self.dummyConfig, offline: true)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-image-recovery-fixture") {
+            store.seedMissingImageFixture()
+            stores[chatId] = store
+            return store
+        }
+        #endif
         if ProcessInfo.processInfo.arguments.contains("-appshots") {
             seedAppshots(store)
         } else if ProcessInfo.processInfo.arguments.contains("-longhistory") {

@@ -1587,7 +1587,7 @@ struct ComposerView: View {
         defer { recheckAfterSend() }
 
         if staged.isEmpty && stagedFiles.isEmpty {
-            Perf.measure(PerfSpan.sendApply) { deliver(content: prompt, paths: []) }
+            guard Perf.measure(PerfSpan.sendApply, { deliver(content: prompt, paths: []) }) else { return }
             mentionIndex.clear()
             clearDraft(matching: submittedText)
             return
@@ -1603,16 +1603,12 @@ struct ComposerView: View {
                 AttachmentTransfer(uploadId: UUID().uuidString.lowercased(),
                                    name: $0.name, data: $0.data)
             }
-            for (transfer, att) in zip(transfers, staged) {
-                // Seed under the pending ref — the echo's thumbnail renders
-                // from local bytes while the upload crosses the relay.
-                AttachmentImageCache.shared.seed(
-                    deviceId: chat.deviceId,
-                    path: UploadStash.pendingRef(uploadId: transfer.uploadId, name: transfer.name),
-                    name: att.name, data: att.data)
+            guard store.sendWithTransfers(prompt: prompt, chat: chat, live: runLive, transfers: transfers) else {
+                uploadError = store.remoteControlGate.refusal
+                    ?? "Couldn't save the images on this iPhone. Your draft is still here; try Send again."
+                return
             }
-            store.sendWithTransfers(prompt: prompt, chat: chat, live: runLive,
-                                    transfers: transfers)
+            uploadError = nil
             attachments = []
             mentionIndex.clear()
             clearDraft(matching: submittedText)
@@ -1675,9 +1671,13 @@ struct ComposerView: View {
                 if !imagePaths.isEmpty {
                     content = withAttachments(text: content, paths: imagePaths)
                 }
-                deliver(content: content, paths: imagePaths)
-                attachments = []
-                fileAttachments = []
+                guard deliver(content: content, paths: imagePaths) else { return }
+                // An upload can suspend while the user adds to the draft.
+                // Clear only the attachments this command actually sent.
+                let sentImageIds = Set(staged.map(\.id))
+                let sentFileIds = Set(stagedFiles.map(\.id))
+                attachments.removeAll { sentImageIds.contains($0.id) }
+                fileAttachments.removeAll { sentFileIds.contains($0.id) }
                 mentionIndex.clear()
                 clearDraft(matching: submittedText)
             } catch {
@@ -1702,7 +1702,8 @@ struct ComposerView: View {
         steerOverride ?? MessageQueue.defaultSteersNow(harness: harness, model: currentModel.id)
     }
 
-    private func deliver(content: String, paths: [String]) {
+    private func deliver(content: String, paths: [String]) -> Bool {
+        let accepted: Bool
         // Active-turn messages steer into the live turn when Steer is chosen
         // and can steer, and wait in the queue otherwise (#787, #432). A steer
         // is queued like any follow-up, then promoted by its row id, as the
@@ -1714,13 +1715,18 @@ struct ComposerView: View {
                 : content
             let id = store.enqueueMessage(text: queueText, attachments: paths,
                                           holdForTurnEnd: delivery.action != .steer)
+            accepted = id != nil
             if delivery.action == .steer, let id, model.demo == nil {
                 let store = store
                 Task { await store.steerJustQueuedRow(id: id) }
             }
         } else {
-            store.sendRun(prompt: content, chat: chat, attachments: paths)
+            accepted = store.sendRun(prompt: content, chat: chat, attachments: paths)
         }
+            accepted = store.sendRun(prompt: content, chat: chat, attachments: paths)
+        }
+        uploadError = accepted ? nil : (store.remoteControlGate.refusal ?? "Couldn't send. Your draft is still here.")
+        return accepted
     }
 
     /// What the send button does with the draft as it stands.

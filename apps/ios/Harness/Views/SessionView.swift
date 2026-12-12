@@ -2,6 +2,7 @@
 // while input is requested, replacing the composer like the desktop). Reading
 // marks the chat seen (the synced LWW marker behind the green dot everywhere).
 
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -60,6 +61,10 @@ struct SessionView: View {
     /// Follow intent belongs to the session, independent of composer focus.
     @State private var scroll = ScrollState()
     @State private var attachmentDraft = AttachmentDraft()
+    @State private var imageRecovery: SessionStore.ImageRecovery?
+    @State private var pickingReplacementImages = false
+    @State private var replacementImages: [PhotosPickerItem] = []
+    @State private var recoveryError: String?
     /// When the question panel last gave way to the composer (`StopGuard`).
     @State private var questionClosedAtMs: Int64?
     @State private var hostLink: HostLink?
@@ -735,12 +740,12 @@ struct SessionView: View {
                 // transcript, and text ran under and between the glass chips.
                 runPill(chat: chat, store: store)
                 // A Duo's running turn is the pill; the strip shows only sends and connection trouble there.
-                if duoChat ? (status == .errored || model.sendState(for: chat) != nil
-                              || model.connectivity.state != .connected)
-                    : (verticalSizeClass != .compact || status == .working || status == .errored
-                    || model.sendState(for: chat) != nil || model.connectivity.state != .connected) {
+                let sendState = model.sendState(for: chat)
+                let needsRecovery = store.imageRecovery(now: nowMs()) != nil
+                if needsRecovery || sendState != nil || model.connectivity.state != .connected
+                    || status == .errored || (!duoChat && (verticalSizeClass != .compact || status == .working)) {
                     statusStrip(chat: chat, status: status, store: store)
-                        .allowsHitTesting(model.sendState(for: chat).map { $0 == .failed || $0 == .waiting } ?? false)
+                        .allowsHitTesting(needsRecovery || sendState == .failed || sendState == .waiting)
                         // The turn's steps and agents, then the context ring, at the strip's far end (the
                         // desktop footer's order); they take taps, the strip doesn't.
                         .overlay(alignment: .trailing) {
@@ -861,7 +866,40 @@ struct SessionView: View {
                 Color.clear.frame(width: chatColumnWidth).seam(.trailing, chrome: Theme.surface)
             }
         }
+        .photosPicker(isPresented: $pickingReplacementImages, selection: $replacementImages,
+                      maxSelectionCount: imageRecovery?.refs.count, selectionBehavior: .ordered, matching: .images)
+        .onChange(of: replacementImages) { _, selected in
+            guard !selected.isEmpty, let recovery = imageRecovery else { return }
+            replacementImages = []
+            Task { @MainActor in
+                defer { imageRecovery = nil }
+                do {
+                    var transfers: [AttachmentTransfer] = []
+                    for item in selected {
+                        guard let bytes = try await item.loadTransferable(type: Data.self),
+                              let image = StagedAttachment.stage(data: bytes) else {
+                            recoveryError = "Choose supported images under 24 MB. The message has not been resent."
+                            return
+                        }
+                        transfers.append(AttachmentTransfer(uploadId: image.id, name: image.name, data: image.data))
+                    }
+                    guard imageRecovery?.id == recovery.id else { return }
+                    store.remoteControlGate = model.composerGate(for: chat, store: store)
+                    try store.recoverImages(recovery, transfers: transfers)
+                } catch {
+                    recoveryError = error.localizedDescription
+                }
+            }
+        }
+        .alert("Couldn't reattach images", isPresented: Binding(
+            get: { recoveryError != nil }, set: { if !$0 { recoveryError = nil } }
+        )) {
+            Button("OK", role: .cancel) { recoveryError = nil }
+        } message: {
+            Text(recoveryError ?? "")
+        }
         .onChange(of: chatId) { _, _ in
+            imageRecovery = nil
             attachmentDraft = AttachmentDraft()
             questionClosedAtMs = nil
         }
@@ -892,9 +930,25 @@ struct SessionView: View {
         let timed = status == .working || model.sendState(for: chat) != nil
             || model.connectivity.state != .connected
         return TimelineView(.animation(minimumInterval: 1, paused: !timed)) { _ in
+            let recovery = store.imageRecovery(now: nowMs())
             HStack(spacing: 6) {
-                switch model.sendState(for: chat) {
-                case .failed?:
+                switch (recovery, model.sendState(for: chat)) {
+                case (let recovery?, _):
+                    Button {
+                        imageRecovery = recovery
+                        pickingReplacementImages = true
+                    } label: {
+                        Text(recovery.refs.count == 1 ? "Not delivered — reattach image" : "Not delivered — reattach \(recovery.refs.count) images")
+                            .font(Theme.sans(11))
+                            .foregroundStyle(Theme.danger)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.composerGate(for: chat, store: store).maySubmit)
+                    .accessibilityIdentifier("reattach-send-images")
+                    .accessibilityHint("Choose replacement photos to resend the original message.")
+                case (nil, .failed?):
                     Button {
                         store.retryDelivery()
                     } label: {
@@ -903,7 +957,7 @@ struct SessionView: View {
                             .foregroundStyle(Theme.danger)
                     }
                     .buttonStyle(.plain)
-                case .waiting?:
+                case (nil, .waiting?):
                     // Still pending in the doc: the host can start it at any
                     // time (#413). Tapping re-checks delivery; it never sends
                     // a second copy of a command that can still run.
@@ -922,14 +976,14 @@ struct SessionView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                case .queued?:
+                case (nil, .queued?):
                     Circle()
                         .fill(Theme.warning)
                         .frame(width: 5, height: 5)
                     Text("Queued — will send automatically")
                         .font(Theme.sans(11))
                         .foregroundStyle(Theme.warning.opacity(0.9))
-                case .sending?:
+                case (nil, .sending?):
                     // The percent tracks the REAL relay transfer (escort
                     // bytes committed to the host), not just local staging.
                     if let progress = store.transferProgress {
@@ -942,7 +996,7 @@ struct SessionView: View {
                             .font(Theme.sans(11))
                             .foregroundStyle(Theme.textMuted)
                     }
-                case nil:
+                case (nil, nil):
                     switch model.connectivity.state {
                     case .offline:
                         Circle().fill(Theme.warning).frame(width: 5, height: 5)
@@ -969,7 +1023,7 @@ struct SessionView: View {
                     }
                 }
             }
-            .frame(height: 24)
+            .frame(height: recovery == nil ? 24 : 44)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 26)  // aligns with the composer's text start
         }

@@ -24,6 +24,313 @@ final class SessionStoreDurabilityTests: XCTestCase {
         try part.insert(key: "text", v: text)
     }
 
+    func testSecondAttachmentWriteFailureDoesNotPublishCommandOrRemoveOtherBytes() throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        UploadStash.save(uploadId: "other-send", data: Data([9]))
+        let blocked = UploadStash.directory.appendingPathComponent("second.bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+        let marker = blocked.appendingPathComponent("leave-this-alone")
+        try Data([7]).write(to: marker)
+        let store = SessionStore(chatId: "image-send", config: config())
+        defer { store.stop() }
+        let chat = Chat(id: store.chatId, deviceId: "synthetic-mac", title: "Image review", archived: false,
+                        cwd: nil, branch: nil, checkoutId: nil, config: nil, lastMessagePreview: nil,
+                        lastMessageAt: nil, createdAt: 1, spaceId: nil, lastSeenAt: nil)
+        let transfers = [AttachmentTransfer(uploadId: "first", name: "first.png", data: Data([1])),
+                         AttachmentTransfer(uploadId: "second", name: "second.png", data: Data([2]))]
+        _ = store.sendWithTransfers(prompt: "Review these images", chat: chat, live: false, transfers: transfers)
+
+        XCTAssertEqual(store.doc.getList(id: "commands").len(), 0, "A command must not refer to incomplete staging")
+        XCTAssertTrue(store.pendingSends.isEmpty, "The failed staging should not create a pending bubble")
+        XCTAssertNil(UploadStash.load(uploadId: "first"), "Roll back the new bytes from this send")
+        XCTAssertEqual(UploadStash.load(uploadId: "other-send"), Data([9]))
+        XCTAssertEqual(try Data(contentsOf: marker), Data([7]))
+    }
+
+    func testRestoredPendingImageSendOnlyShowsOwnUnadoptedMessageOnce() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let seed = SessionStore(chatId: "restore-image-send", config: config())
+        UploadStash.save(uploadId: "recoverable", data: Data([1]))
+        try addImageRun(to: seed, id: "a", message: "waiting", upload: "recoverable")
+        try addImageRun(to: seed, id: "b", message: "waiting", upload: "recoverable")
+        try addImageRun(to: seed, id: "c", message: "already-adopted", upload: "recoverable")
+        try addImageRun(to: seed, id: "d", message: "from-other-phone", upload: "recoverable", sender: "different-phone")
+        try appendEntry(seed, id: "already-adopted", text: "Adopted on the host")
+        seed.doc.commit()
+        XCTAssertTrue(DocDisk.saveChat2(doc: seed.doc, id: seed.chatId, cursor: 1, verified: true))
+
+        let restored = SessionStore(chatId: seed.chatId, config: config())
+        restored.start(holdDial: true)
+        defer { restored.stop() }
+        await waitForInitialImageProjection(restored)
+        XCTAssertEqual(restored.entries.map(\.id), ["already-adopted"])
+        XCTAssertEqual(restored.pendingSends.map(\.messageId), ["waiting"])
+        XCTAssertTrue(restored.pendingSends.first?.text.contains("Synthetic image prompt") == true)
+        XCTAssertTrue(restored.undeliverableSends(now: 50).isEmpty)
+    }
+
+    func testRestoredExpiredImageSendCanRetryUsingSavedBytes() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let seed = SessionStore(chatId: "restore-expired-image-send", config: config())
+        UploadStash.save(uploadId: "retry-image", data: Data([1]))
+        try addImageRun(to: seed, id: "old", message: "try-again", upload: "retry-image", expiresAt: 25)
+        seed.doc.commit()
+        XCTAssertTrue(DocDisk.saveChat2(doc: seed.doc, id: seed.chatId, cursor: 1, verified: true))
+
+        let restored = SessionStore(chatId: seed.chatId, config: config())
+        restored.start(holdDial: true)
+        defer { restored.stop() }
+        await waitForInitialImageProjection(restored)
+        XCTAssertEqual(restored.undeliverableSends(now: 50), ["try-again"])
+        restored.retryDelivery()
+        XCTAssertEqual(restored.doc.getList(id: "commands").len(), 2, "Retry mints exactly one fresh command")
+        XCTAssertTrue(restored.undeliverableSends(now: 50).isEmpty)
+        XCTAssertEqual(restored.pendingSends.map(\.messageId), ["try-again"], "Retry must not add a second bubble")
+    }
+
+    func testRestoredMissingImageDoesNotRetryWithTheSameBrokenReference() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let seed = SessionStore(chatId: "restore-missing-image-send", config: config())
+        try addImageRun(to: seed, id: "old", message: "missing-bytes", upload: "not-stashed", expiresAt: 25)
+        seed.doc.commit()
+        XCTAssertTrue(DocDisk.saveChat2(doc: seed.doc, id: seed.chatId, cursor: 1, verified: true))
+
+        let restored = SessionStore(chatId: seed.chatId, config: config())
+        restored.start(holdDial: true)
+        defer { restored.stop() }
+        await waitForInitialImageProjection(restored)
+        XCTAssertEqual(restored.pendingSends.map(\.messageId), ["missing-bytes"])
+        restored.retryDelivery()
+        XCTAssertEqual(restored.doc.getList(id: "commands").len(), 1, "An absent image must be reattached, not resent blindly")
+    }
+
+    func testRestoredLiveImageShowsRecoveryAfterLedgerRejection() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let seed = SessionStore(chatId: "image-rejected", config: config())
+        try addImageRun(to: seed, id: "live", message: "rejected", upload: "missing")
+        seed.doc.commit()
+        XCTAssertTrue(DocDisk.saveChat2(doc: seed.doc, id: seed.chatId, cursor: 1, verified: true))
+        let store = SessionStore(chatId: seed.chatId, config: config())
+        store.attachView()
+        store.start(holdDial: true)
+        defer { store.stop() }
+        await waitForInitialImageProjection(store)
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["rejected"])
+        XCTAssertNil(store.imageRecovery(now: 50), "A live command can still run")
+        let row = try XCTUnwrap(store.doc.getList(id: "commands").get(index: 0)?.asLoroMap())
+        try row.insert(key: "status", v: "rejected")
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+        XCTAssertEqual(store.undeliverableSends(now: 50), ["rejected"])
+        XCTAssertEqual(store.imageRecovery(now: 50)?.messageId, "rejected")
+    }
+
+    func testRetryUsesCommitReceiptOnlyForItsHost() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let store = SessionStore(chatId: "commit-receipt", config: config(), offline: true)
+        defer { store.stop() }
+        try addImageRun(to: store, id: "old", message: "committed", upload: "sent", expiresAt: 25)
+        store.doc.commit()
+        let ref = UploadStash.pendingRef(uploadId: "sent", name: "fixture.png")
+        try UploadStash.recordCommit(host: "original-host", ref: ref)
+        store.project()
+        await waitForInitialImageProjection(store)
+        XCTAssertEqual(store.imageRecovery(now: 50)?.refs, [ref], "An unknown host cannot inherit a receipt")
+        store.hostDeviceId = "original-host"
+        XCTAssertNil(store.imageRecovery(now: 50))
+        store.retryDelivery()
+        XCTAssertEqual(store.doc.getList(id: "commands").len(), 2)
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["committed"])
+    }
+
+    func testRetryCannotUseReceiptForDifferentFileOnSameHost() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let host = "synthetic-host"
+        let store = SessionStore(chatId: "receipt-file-name", config: config(), offline: true)
+        defer { store.stop() }
+        store.hostDeviceId = host
+        let upload = "same-upload-id"
+        let expectedRef = UploadStash.pendingRef(uploadId: upload, name: "fixture.png")
+        let otherRef = UploadStash.pendingRef(uploadId: upload, name: "other.png")
+        try UploadStash.recordCommit(host: host, ref: otherRef)
+        try addImageRun(to: store, id: "old", message: "needs-correct-file", upload: upload, expiresAt: 25)
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+
+        XCTAssertEqual(store.imageRecovery(now: 50)?.refs, [expectedRef])
+        store.retryDelivery()
+        XCTAssertEqual(store.doc.getList(id: "commands").len(), 1, "A receipt for a different name must not permit replay")
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["needs-correct-file"])
+    }
+
+    func testPartialReattachmentKeepsGoodImageAndRecoversAfterStagingRefusal() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let store = SessionStore(chatId: "partial-reattachment", config: config(), offline: true)
+        defer { store.stop() }
+        let host = "synthetic-host"
+        store.hostDeviceId = host
+        let goodRef = UploadStash.pendingRef(uploadId: "present", name: "good.png")
+        let missingRef = UploadStash.pendingRef(uploadId: "missing", name: "lost.png")
+        try UploadStash.recordCommit(host: host, ref: goodRef)
+        let prompt = "راجع الصورتين — cafe\u{0301} 🖼️"
+        let initial = withAttachments(text: prompt, paths: [goodRef, missingRef])
+        let commands = store.doc.getList(id: "commands")
+        let row = try commands.pushContainer(child: LoroMap())
+        try row.insert(key: "id", v: "old")
+        try row.insert(key: "kind", v: "run")
+        try row.insert(key: "issuedBy", v: "phone")
+        try row.insert(key: "status", v: "expired")
+        try row.insert(key: "payload", v: LoroValue.fromJSON([
+            "kind": "run", "messageId": "partial",
+            "request": ["prompt": initial, "attachments": [goodRef, missingRef]],
+        ]))
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+        let recovery = try XCTUnwrap(store.imageRecovery(now: 50))
+        XCTAssertEqual(recovery.refs, [missingRef])
+
+        let existingBytes = Data([42])
+        XCTAssertTrue(UploadStash.save(uploadId: "occupied", data: existingBytes))
+        let collision = AttachmentTransfer(uploadId: "occupied", name: "replace.png", data: Data([7]))
+        XCTAssertThrowsError(try store.recoverImages(recovery, transfers: [collision])) { error in
+            XCTAssertEqual(error.localizedDescription, "Couldn't save the replacement images on this iPhone. The message has not been resent.")
+        }
+        XCTAssertEqual(commands.len(), 1)
+        XCTAssertEqual(store.pendingSends.map(\.text), [initial])
+        XCTAssertEqual(store.imageRecovery(now: 50)?.refs, [missingRef])
+        XCTAssertEqual(UploadStash.load(uploadId: "occupied"), existingBytes)
+
+        let replacement = AttachmentTransfer(uploadId: "replacement", name: "replace.png", data: Data([7]))
+        try store.recoverImages(recovery, transfers: [replacement])
+        let newRef = UploadStash.pendingRef(uploadId: replacement.uploadId, name: replacement.name)
+        let expected = withAttachments(text: prompt, paths: [goodRef, newRef])
+        XCTAssertEqual(commands.len(), 2)
+        let request = commands.get(index: 1)?.asLoroMap()?.get(key: "payload")?.asValue()?.mapValue?["request"]?.mapValue
+        XCTAssertEqual(request?["attachments"]?.listValue?.compactMap(\.stringValue), [goodRef, newRef])
+        XCTAssertEqual(request?["prompt"]?.stringValue.map { Array($0.utf8) }, Array(expected.utf8))
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["partial"])
+        XCTAssertNil(store.imageRecovery(now: 50))
+    }
+
+    func testReplacementKeepsThePromptAndCannotBeSubmittedTwice() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let store = SessionStore(chatId: "reattachment", config: config())
+        defer { store.stop() }
+        try addImageRun(to: store, id: "old", message: "replace", upload: "missing", expiresAt: 25)
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+        let recovery = try XCTUnwrap(store.imageRecovery(now: 50))
+        XCTAssertThrowsError(try store.recoverImages(recovery, transfers: []))
+        XCTAssertEqual(store.doc.getList(id: "commands").len(), 1)
+        let transfer = AttachmentTransfer(uploadId: "replacement", name: "new.png", data: Data([7]))
+        try store.recoverImages(recovery, transfers: [transfer])
+        XCTAssertThrowsError(try store.recoverImages(recovery, transfers: [transfer]))
+        let commands = try XCTUnwrap(store.doc.getList(id: "commands").getDeepValue().listValue)
+        XCTAssertEqual(commands.count, 2)
+        let payload = commands.last?.mapValue?["payload"]?.mapValue
+        let newRef = UploadStash.pendingRef(uploadId: "replacement", name: "new.png")
+        XCTAssertEqual(payload?["messageId"]?.stringValue, "replace")
+        XCTAssertEqual(payload?["request"]?.mapValue?["attachments"]?.listValue?.compactMap(\.stringValue), [newRef])
+        let expected = withAttachments(text: "Synthetic image prompt", paths: [newRef])
+        XCTAssertEqual(payload?["request"]?.mapValue?["prompt"]?.stringValue, expected)
+        XCTAssertEqual(store.pendingSends.map(\.text), [expected])
+    }
+
+    func testRetryDoesNotRaceAnEchoAlreadyInTheDocument() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let store = SessionStore(chatId: "late-echo", config: config())
+        store.attachView()
+        defer { store.stop() }
+        UploadStash.save(uploadId: "image", data: Data([1]))
+        try addImageRun(to: store, id: "old", message: "landed", upload: "image", expiresAt: 25)
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["landed"])
+        try appendEntry(store, id: "landed", text: "Just adopted")
+        store.doc.commit()
+        store.retryDelivery()
+        XCTAssertEqual(store.doc.getList(id: "commands").len(), 1)
+        store.project()
+        await waitForInitialImageProjection(store)
+        XCTAssertTrue(store.pendingSends.isEmpty)
+    }
+
+    func testRetryRestoredImageDoesNotResendAnInvisibleTextCommand() async throws {
+        let root = isolatedImageSendDirectory()
+        defer { cleanImageSendDirectory(root) }
+        let store = SessionStore(chatId: "retry-visible-image", config: config(), offline: true)
+        defer { store.stop() }
+        let text = try store.doc.getList(id: "commands").pushContainer(child: LoroMap())
+        try text.insert(key: "id", v: "text-command")
+        try text.insert(key: "kind", v: "steer")
+        try text.insert(key: "issuedBy", v: "phone")
+        try text.insert(key: "status", v: "expired")
+        try text.insert(key: "payload", v: LoroValue.fromJSON([
+            "kind": "steer", "messageId": "old-text", "prompt": "Unrelated expired text",
+        ]))
+        let ref = UploadStash.pendingRef(uploadId: "committed-image", name: "fixture.png")
+        store.hostDeviceId = "synthetic-host"
+        try UploadStash.recordCommit(host: "synthetic-host", ref: ref)
+        try addImageRun(to: store, id: "image-command", message: "visible-image", upload: "committed-image", expiresAt: 25)
+        store.doc.commit()
+        store.project()
+        await waitForInitialImageProjection(store)
+        XCTAssertEqual(store.pendingSends.map(\.messageId), ["visible-image"])
+
+        store.retryDelivery()
+        let commands = try XCTUnwrap(store.doc.getList(id: "commands").getDeepValue().listValue)
+        let messageIds = commands.compactMap { $0.mapValue?["payload"]?.mapValue?["messageId"]?.stringValue }
+        XCTAssertEqual(messageIds, ["old-text", "visible-image", "visible-image"])
+    }
+
+    private func addImageRun(to store: SessionStore, id: String, message: String, upload: String,
+                             sender: String = "phone", expiresAt: Int64 = .max) throws {
+        let ref = UploadStash.pendingRef(uploadId: upload, name: "fixture.png")
+        let row = try store.doc.getList(id: "commands").pushContainer(child: LoroMap())
+        try row.insert(key: "id", v: id)
+        try row.insert(key: "kind", v: "run")
+        try row.insert(key: "issuedBy", v: sender)
+        try row.insert(key: "issuedAt", v: Int64(10))
+        try row.insert(key: "expiresAt", v: expiresAt)
+        try row.insert(key: "status", v: "pending")
+        try row.insert(key: "payload", v: LoroValue.fromJSON([
+            "kind": "run", "messageId": message,
+            "request": ["prompt": withAttachments(text: "Synthetic image prompt", paths: [ref]), "attachments": [ref]],
+        ]))
+    }
+
+    private func isolatedImageSendDirectory() -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        DocDisk.directoryOverride = root
+        return root
+    }
+
+    private func cleanImageSendDirectory(_ root: URL) {
+        DocDisk.directoryOverride = nil
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func waitForInitialImageProjection(_ store: SessionStore) async {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.docIsBusy, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertFalse(store.docIsBusy, "The saved session must finish its initial projection")
+    }
+
     func testCommitNowSavesImmediatelyAndNotifies() {
         var saves = 0
         var callbacks = 0
