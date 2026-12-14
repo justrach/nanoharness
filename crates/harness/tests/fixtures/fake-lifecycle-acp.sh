@@ -38,6 +38,14 @@ for line in sys.stdin:
         text = params["prompt"][0]["text"]
         if text == "require-resume":
             assert loaded, "engine did not load stored Pi session"
+        if text == "error-before-eof":
+            # Back-pressure the output stream before closing the response pipe.
+            for _ in range(320):
+                update("progress")
+            emit({"id":req["id"],"error":{"code":-32603,"message":"Rejected final request"}})
+            os.close(1)
+            open(record_path+".closed", "w").close()
+            os._exit(0)
         if text == "inherited-pipe-crash":
             subprocess.Popen(["sleep", "300"])
             print("pi fatal: inherited pipe context", file=sys.stderr, flush=True)

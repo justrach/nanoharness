@@ -77,7 +77,7 @@ use harness_proto::{
     RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
-use crate::jsonrpc::{Incoming, RpcClient};
+use crate::jsonrpc::{Incoming, RpcClient, RpcReply};
 pub(crate) use crate::process::owned as child;
 use crate::process::{Command, Stdio};
 use crate::scratch::ScratchDir;
@@ -3509,7 +3509,7 @@ fn prompt_turn(
     images: bool,
     prompt_id: Option<String>,
     harness: HarnessId,
-) -> BoxFuture<'static, Result<Value, HarnessError>> {
+) -> BoxFuture<'static, Result<RpcReply, HarnessError>> {
     Box::pin(async move {
         // A room delivery's tag line becomes `_meta["harness/room"]`, so the
         // agent can tell another agent's post from the user's words.
@@ -3535,7 +3535,7 @@ fn prompt_turn(
         if let Some(command) = command {
             params["_meta"]["harness/command"] = command.into();
         }
-        client.request("session/prompt", params).await
+        client.request_reply("session/prompt", params).await
     })
 }
 
@@ -4855,7 +4855,7 @@ async fn run_session(session: Session) {
     // Engine-resolved uploads this run may inline: the request's, plus each
     // steer's as it arrives. Paths only written in prompt text are never read.
     let mut allowed_images: Vec<String> = request.attachments.clone();
-    let mut turn: Option<BoxFuture<'static, Result<Value, HarnessError>>> = Some({
+    let mut turn: Option<BoxFuture<'static, Result<RpcReply, HarnessError>>> = Some({
         prompt_turn(
             client.clone(),
             session_id.clone(),
@@ -4948,15 +4948,13 @@ async fn run_session(session: Session) {
 
             res = async { turn.as_mut().expect("guarded by if").await }, if turn.is_some() => {
                 turn = None;
-                // A request failed by the reader's EOF cleanup is a crash. A
-                // reauth error is the agent's own answer, and the agent may
-                // exit right after sending it, so it still ends the turn below.
-                if res.is_err()
-                    && !matches!(&res, Err(HarnessError::ReauthRequired { .. } | HarnessError::RunFailed { .. }))
-                    && client.is_closed()
-                {
-                    break 'main;
-                }
+                // A decoded response, including an ordinary RPC error, ends
+                // the turn even if the agent has already closed stdout.
+                let res = match res {
+                    Ok(reply) => reply,
+                    Err(_) if client.is_closed() => break 'main,
+                    Err(error) => Err(error),
+                };
                 starve_deadline = None;
                 prompt_stall_deadline = None;
                 if let Some(id) = current_prompt_id.take() {
@@ -5255,7 +5253,7 @@ async fn run_session(session: Session) {
                                 });
                             }
                             turn = Some(Box::pin(async move {
-                                Ok(json!({ "stopReason": stop }))
+                                Ok(Ok(json!({ "stopReason": stop })))
                             }));
                         }
                     }
@@ -5366,9 +5364,8 @@ async fn run_session(session: Session) {
                     // failed by the reader's EOF cleanup falls through to the
                     // crash-message bookkeeping below (stderr tail intact).
                     if let Some(mut fut) = turn.take()
-                        && let Ok(res) =
+                        && let Ok(Ok(res)) =
                             tokio::time::timeout(Duration::from_millis(50), &mut fut).await
-                        && (res.is_ok() || matches!(&res, Err(HarnessError::ReauthRequired { .. } | HarnessError::RunFailed { .. })))
                     {
                         let (prev, _next) = rotate(&mut assistant_message_id);
                         let _ = send(
