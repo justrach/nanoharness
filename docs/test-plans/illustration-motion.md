@@ -45,6 +45,8 @@ No simulator was used for this pass.
 
 IM-12 failed all five subcases on `2d1e2843` in each of 20 runs. The compiler silently produced
 unchanged native data for each unsupported edit to a temporary flight composition.
+The compiler now rejects each edit before writing the native tables. IM-12 passes
+even when Python runs with assertions disabled.
 
 Run `python3 scripts/test-art-motion.py` at the root and
 `../../scripts/heavy-build.sh zig build test -Dtest-filter="art motion"` in `apps/nano`.

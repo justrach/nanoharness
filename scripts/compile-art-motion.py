@@ -15,30 +15,38 @@ NAMES = ("flight", "welcome", "recovery")
 
 def layers(name):
     doc = json.loads((MOTION / (name + ".json")).read_text())
-    assert (doc["fr"], doc["ip"], doc["op"]) == (30, 0, 36)
-    assert doc["w"] == (200 if name == "recovery" else 300) and doc["h"] == 200
+    def require(condition, reason):
+        if not condition:
+            raise ValueError(f"{name}: {reason}")
+
+    require((doc["fr"], doc["ip"], doc["op"]) == (30, 0, 36), "expected 36 frames at 30 fps")
+    require(doc["w"] == (200 if name == "recovery" else 300) and doc["h"] == 200, "wrong artboard size")
     for layer in reversed(doc["layers"]):  # Lottie puts the frontmost layer first.
-        assert layer["ty"] == 4 and layer["ip"] == 0 and layer["op"] == 36
+        require(layer["ty"] == 4 and layer["ip"] == 0 and layer["op"] == 36, "expected a full-length shape layer")
+        require(not layer.get("hd") and "parent" not in layer, "layers must be visible and unparented")
+        require(layer.get("st", 0) == 0 and layer.get("sr", 1) == 1, "shifted or stretched layer")
         path, fill = layer["shapes"]
-        assert path["ty"] == "sh" and fill["ty"] == "fl" and fill["o"]["k"] == 100
+        require(path["ty"] == "sh" and fill["ty"] == "fl" and fill["o"]["k"] == 100, "expected a solid fill")
+        require(not path.get("hd") and not fill.get("hd"), "hidden shape or fill")
         outline = path["ks"]["k"]
-        assert outline["c"] and 3 <= len(outline["v"]) <= 8
-        assert all(p == [0, 0] for p in outline["i"] + outline["o"])
+        require(outline["c"] and 3 <= len(outline["v"]) <= 8, "expected a closed polygon with 3 to 8 points")
+        require(all(p == [0, 0] for p in outline["i"] + outline["o"]), "curved edges")
         rgb = bytes(round(255 * n) for n in fill["c"]["k"][:3]).hex()
         tr = layer["ks"]
-        assert tr["r"]["k"] == 0 and tr["a"]["k"] == [0, 0, 0]
+        require(tr["r"]["k"] == 0 and tr["a"]["k"] == [0, 0, 0], "rotated or offset layer")
         keys = []
         for pos, scale, alpha in zip(*(tr[k]["k"] for k in "pso"), strict=True):
             t = pos["t"]
-            assert t == scale["t"] == alpha["t"] and 0 <= t < doc["op"]
-            assert not keys or t > keys[-1][0]
+            require(t == scale["t"] == alpha["t"] and 0 <= t < doc["op"], "unaligned keyframes")
+            require(not keys or t > keys[-1][0], "keyframes out of order")
             for key in (pos, scale, alpha):
-                assert all(key[h]["x"] == key[h]["y"] for h in ("i", "o"))
+                require(not key.get("h") and "to" not in key and "ti" not in key, "held or curved motion")
+                require(all(key[h]["x"] == key[h]["y"] for h in ("i", "o")), "nonlinear interpolation")
             x, y, _ = pos["s"]
             sx, sy, _ = scale["s"]
-            assert sx == sy and sx >= 0 and 0 <= alpha["s"][0] <= 100
+            require(sx == sy and sx >= 0 and 0 <= alpha["s"][0] <= 100, "invalid scale or opacity")
             keys.append((t, x, y, sx / 100, alpha["s"][0] / 100))
-        assert keys[0][-1] == keys[-1][-1] == 0
+        require(keys and keys[0][-1] == keys[-1][-1] == 0, "layer must start and end transparent")
         yield rgb, outline["v"], keys
 
 
