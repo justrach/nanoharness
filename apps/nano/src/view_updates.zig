@@ -3,8 +3,7 @@
 //! `render_graff_notice`):
 //! - `#sidebar-graff-update-row` and `#sidebar-update-row` in the sidebar
 //!   footer above the account avatar (bottom-left).
-//! - `#titlebar-update` in the titlebar's left cluster when the sidebar is
-//!   collapsed or in Settings.
+//! - One Updates menu in the trailing toolbar, including when the sidebar is hidden.
 //! - `#app-updated` and `#graff-notice` floating cards at the bottom-right.
 //! - `olderEngineNotice` (`crates/ui/src/state.rs`) when attaching to an
 //!   older background engine daemon.
@@ -68,8 +67,6 @@ pub const State = struct {
 
     restart_dismissed: [32]u8 = undefined,
     restart_dismissed_len: usize = 0,
-    titlebar_dismissed: [32]u8 = undefined,
-    titlebar_dismissed_len: usize = 0,
     /// True in the desktop app and unit tests; false only in legacy GPUI
     /// parity scenes recorded against an unmanaged binary.
     desktop_update: bool = true,
@@ -126,10 +123,6 @@ pub const State = struct {
 
     pub fn restartDismissed(s: *const State) ?[]const u8 {
         return if (s.restart_dismissed_len == 0) null else s.restart_dismissed[0..s.restart_dismissed_len];
-    }
-
-    pub fn titlebarDismissed(s: *const State) ?[]const u8 {
-        return if (s.titlebar_dismissed_len == 0) null else s.titlebar_dismissed[0..s.titlebar_dismissed_len];
     }
 
     fn acquire(s: *State) void {
@@ -1108,37 +1101,6 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
             a.redraw();
         }
     }
-}
-
-pub fn titlebarVisible(a: *const App) bool {
-    if (a.settings.uiMode() == .zen) return false;
-    const ver = appUpdateVersion(a) orelse return false;
-    if (appRestartVersion(a)) |rver| {
-        if (restartPlace(rver, sidebarFits(a), a.updates.restartDismissed()) != .titlebar) return false;
-    }
-    if (a.updates.titlebarDismissed()) |d| if (std.mem.eql(u8, d, ver)) return false;
-    return true;
-}
-
-/// The update button in the titlebar's left cluster when the sidebar is
-/// collapsed (`render_update_control` in `crates/ui/src/shell/app_update.rs`).
-pub fn titlebarControl(c: *ui.Context, a: *App, k: theme.Colors) void {
-    if (!titlebarVisible(a)) return;
-    const ver = appUpdateVersion(a).?;
-    ui.div(c).w(4).end();
-    ui.key(c, "titlebar-update");
-    const ready = appRestartVersion(a) != null;
-    const label = if (ready)
-        c.print("v{s} is ready — click to restart now.", .{ver})
-    else
-        c.print("CodeGraff v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
-    const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.delayFor(.title_bar) });
-    defer b.end();
-    icons.icon(c, .refresh, 15, k.accent, 0);
-    if (ready) {
-        ui.div(c).absolute().offset(24 - 3 - 6, 3).size(6, 6).roundedFull().bg(k.accent).end();
-    }
-    if (b.clicked()) triggerAppUpdate(a, ver);
 }
 
 /// Confirmation for stopping the shared local engine. It is intentionally

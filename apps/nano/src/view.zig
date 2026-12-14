@@ -279,7 +279,9 @@ pub fn view(a: *App, c: *ui.Context) void {
             null;
         strip_layout = strip.rendering.layout(c, a);
         if (!fs and strip_layout.pane_row) {
-            const extra = chrome.tab_height + ws_gutter;
+            // Give the split a single continuous header with a hairline
+            // below the controls. The column gutter only separates panes.
+            const extra = chrome.tab_height + 1;
             a.view.chrome.y += extra;
             a.view.chrome.height = @max(0, a.view.chrome.height - extra);
         }
@@ -292,7 +294,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             // Let the windowed title bar share the page surface. Fullscreen
             // keeps its black handle and pane headers above the page.
             ui.key(c, "workspace-titlebar-fill");
-            ui.div(c).absolute().wFull().h(top_inset)
+            ui.div(c).absolute().wFull().h(if (strip_layout.pane_row) top_inset + chrome.tab_height else top_inset)
                 .bg(panel_chrome.zenPageBg(k).alpha(1 - inset / ws_gutter)).end();
         }
         if (a.view.settings_open) {
@@ -1485,7 +1487,6 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     // The history control arrives when the seam finishes collapsing rather
     // than on the ⌘B press, so it never pops over the still-sliding sidebar.
     if (a.view.sidebar_width <= 1) historyAndMode(c, a, k, true);
-    @import("view_updates.zig").titlebarControl(c, a, k);
 }
 
 fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {

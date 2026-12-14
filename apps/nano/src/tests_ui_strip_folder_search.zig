@@ -473,13 +473,13 @@ fn slotRect(h: *Harness, pane: usize) !ui.Rect {
     return rects[pane];
 }
 
-/// The folder chip inside a slot: the last of its 14pt chips.
+/// The folder chip is the rightmost picker in either header layout.
 fn slotFolderChip(h: *Harness, pane: usize) !ui.Rect {
     const slot = try slotRect(h, pane);
     var found: ?ui.Rect = null;
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
-        if (@abs(r.h - 14) > 0.1 or node.style.radius != 3 or r.w < 8) continue;
+        if ((@abs(r.h - 14) > 0.1 and @abs(r.h - 26) > 0.1) or node.style.radius != 3 or r.w < 8) continue;
         if (r.x < slot.x or r.x + r.w > slot.x + slot.w + 0.5 or r.y < slot.y or r.y + r.h > slot.y + slot.h + 0.5) continue;
         if (found == null or r.x > found.?.x) found = r;
     }

@@ -1088,8 +1088,7 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     h.t.settle(1);
     try testing.expect(hasCasualInSidebar(&h.t));
 
-    // A single chat has one way back from Settings. Multiple tabs can
-    // still be selected directly from the aligned strip.
+    // Settings has one way back even with several underlying chats.
     @import("view_settings.zig").open(&h.a);
     h.t.settle(0.4);
     _ = try expectDocked(&h.t.ctx, 256, 42);
@@ -1104,19 +1103,23 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     @import("view_settings.zig").open(&h.a);
     h.t.settle(0.4);
     _ = try expectDocked(&h.t.ctx, 256, 42);
-    var settings_top_tab: ?ui.Rect = null;
-    for (h.t.ctx.nodes.items) |n| {
+    try testing.expect(!h.t.hasText("Initial Greeting Session"));
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+    try h.t.clickText("Back to chats");
+    h.t.settle(0.4);
+    try testing.expect(!h.a.view.settings_open);
+    try testing.expectEqualStrings("c-casual", h.a.selected.?);
+    // All tabs remain available on return, with the previous selection intact.
+    const first_tab = for (h.t.ctx.nodes.items) |n| {
         switch (n.content) {
             .text => |tx| if (n.rect.y < 42 and n.rect.x >= 256 and std.mem.eql(u8, tx.str, "Initial Greeting Session")) {
-                settings_top_tab = n.rect;
+                break n.rect;
             },
             else => {},
         }
-    }
-    const first_tab = settings_top_tab orelse return error.MissingSettingsTab;
+    } else return error.MissingReturnedTab;
     h.t.click(first_tab.x + 3, first_tab.y + first_tab.h / 2);
     h.t.settle(0.4);
-    try testing.expect(!h.a.view.settings_open);
     try testing.expectEqualStrings("c-init", h.a.selected.?);
 
     // Pure luminance invariant: Zen cards stay strictly lighter than the shell across dark×frosted combinations.

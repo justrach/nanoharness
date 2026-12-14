@@ -41,7 +41,7 @@ Both Codegraff variants recommend frost, so a new install starts frosted on macO
 
   | Role | Face |
   | --- | --- |
-  | Interface text: sidebar, tabs, buttons, settings, transcript prose, the composer | **Nanosans** (desktop 0.0.4, iOS 0.0.3). Desktop prose uses 15 px on 24 px lines; the conversation and composer default to 656 px unless the user chooses another width. |
+  | Interface text: sidebar, tabs, buttons, settings, transcript prose, the composer | **Nanosans** (desktop and iOS 0.0.4). Desktop prose uses 15 px on 24 px lines; the conversation and composer default to 656 px unless the user chooses another width. |
   | Code: code blocks, inline code, diffs, terminal and tool output, paths and commands shown as code | **Nanosans Mono** (every character 0.6 em) |
   | Numbers that change or line up: timers ("Worked for 17m 31s"), token and cost counters, diff stats, badges, table columns | Nanosans with tabular figures (`tnum`: `.tabular = true` or `theme.roleStyle(.numeric, …)`; `Theme.numeric` on iOS), never a mono face |
   | Math | STIX Two Math on the desktop; Unicode text on iOS |
@@ -133,7 +133,7 @@ Some agents, graff and opencode among them, serve models from several providers 
 
 ⌘D splits the conversation column to the right, like Ghostty; ⌘T opens a chat tab (Settings → Shortcuts lists both; splitting downward has no default key). The focused pane is the selected chat with the composer; other panes show their chats read only, and clicking one moves focus there.
 
-Each pane names itself in one header, in a window as in fullscreen. A side-by-side split in a window has a row of pane headers under the title bar, and its cards add no second header. The workspace tabs tuck into a centered title-bar handle there. Click the handle or reach the top edge to slide the tabs over the pane headers. Clicking back into a pane or pressing Esc tucks the tabs away, with the pane and its draft still in place. Zen's context header inside a card is drawn only where nothing above the card names the pane: one chat, or a stacked split (`cardHeader` in [`apps/nano/src/top_bar_rules.zig`](apps/nano/src/top_bar_rules.zig)).
+Each pane names itself in one header, in a window as in fullscreen. A side-by-side split in a window has a row of pane headers under the title bar, and its cards add no second header. The workspace tabs tuck into a centered title-bar handle there. Click the handle or reach the top edge to slide the tabs over the pane headers. The strip slides away 280 ms after the pointer leaves. Returning to the strip, holding a drag or using a menu cancels the timer. Keyboard and assistive activation keep the tabs available until the pointer visits the strip or the user dismisses it. Clicking back into a pane, typing in its composer or pressing Esc tucks the tabs away and keeps the draft in place. Wide panes place the title and pickers on one line. Narrow panes stack them. Settings hides the tab strip and Back to chats restores the selection. Zen's context header inside a card is drawn only where nothing above the card names the pane: one chat, or a stacked split (`cardHeader` in [`apps/nano/src/top_bar_rules.zig`](apps/nano/src/top_bar_rules.zig)).
 
 A top-row tab reads as one line, left to right: its agent mark, the stack's count, its status, its title and, where it has one, its close (`layout` in [`apps/nano/src/tab_parts.zig`](apps/nano/src/tab_parts.zig)). Nothing overlaps by accident:
 

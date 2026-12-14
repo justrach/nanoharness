@@ -68,7 +68,7 @@ fn paneHeaderStyle(k: theme.Colors, active: bool) TabVisual {
     var style = tabStyle(k, active, false);
     if (active) {
         style.bg = k.accent.alpha(if (k.dark) 0.13 else 0.09);
-        style.border = k.accent.alpha(if (k.dark) 0.30 else 0.25);
+        style.border = k.accent.alpha(if (k.dark) 0.22 else 0.16);
         style.shadows = &.{};
     }
     return style;
@@ -156,13 +156,42 @@ pub fn windowedPeekOpen(a: *const App) bool {
 pub fn dismissWindowedPeek(a: *App) void {
     a.view.strip.workspace_peek = null;
     a.view.strip.workspace_edge_inside = true;
+    a.view.strip.workspace_wait_for_hover = false;
+    a.view.strip.workspace_left_at = null;
+}
+
+/// The pointer can brush past the strip on its way to a control. Schedule
+/// a single wake-up and cancel the dismissal on re-entry, menu use or drag.
+pub fn workspacePeekExpired(c: *ui.Context, a: *App, bottom: f32) bool {
+    const state = &a.view.strip;
+    const mouse = c.input.mouse;
+    const hover = mouse.y >= 0 and mouse.y <= bottom and mouse.x >= a.view.sidebar_width and mouse.x < c.size.w;
+    if (hover) state.workspace_wait_for_hover = false;
+    if (hover or state.workspace_wait_for_hover or c.input.down or @import("view.zig").menuKeepsKeys(a)) {
+        state.workspace_left_at = null;
+        return false;
+    }
+    const since = state.workspace_left_at orelse c.time;
+    const remaining = @import("view_fullscreen_chrome.zig").left_grace_s - (c.time - since);
+    if (remaining <= 0) {
+        state.workspace_left_at = null;
+        return true;
+    }
+    state.workspace_left_at = since;
+    c.frameIn(@floatCast(@max(0.016, remaining)));
+    return false;
 }
 
 pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
     const state = &a.view.strip;
     if (a.view.full_screen or !paneRowShown(a)) {
         state.workspace_peek = null;
-        state.workspace_edge_inside = false;
+        state.workspace_wait_for_hover = false;
+        // Fullscreen owns the edge latch and leave timer in that mode.
+        if (!a.view.full_screen) {
+            state.workspace_edge_inside = false;
+            state.workspace_left_at = null;
+        }
         return;
     }
     const mouse = c.input.mouse;
@@ -170,12 +199,19 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
     const entered = at_edge and !state.workspace_edge_inside;
     state.workspace_edge_inside = at_edge;
     if (state.workspace_peek != a.tabs.active) state.workspace_peek = null;
-    if (@import("view.zig").menuKeepsKeys(a)) return;
+    if (!windowedPeekOpen(a)) {
+        state.workspace_wait_for_hover = false;
+        state.workspace_left_at = null;
+    }
+    if (@import("view.zig").menuKeepsKeys(a)) {
+        state.workspace_left_at = null;
+        return;
+    }
     if (windowedPeekOpen(a)) {
         // An editing event or press still reaches the underlying pane.
         const typing = c.focus != 0 and c.focus == a.view.composer_id and (c.input.chars.len > 0 or c.input.ops.len > 0);
         const pane_press = c.input.pressed and (mouse.y >= chrome.header_height + chrome.tab_height or mouse.x < a.view.sidebar_width);
-        if (typing or pane_press) {
+        if (typing or pane_press or workspacePeekExpired(c, a, chrome.header_height + chrome.tab_height)) {
             dismissWindowedPeek(a);
             a.redraw();
         }
@@ -201,13 +237,19 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void
         .size(w, 32).center().rounded(16).layer(3).control(), k, .{ .text = name, .look = .tab, .delay = tip.delayFor(.title_bar) });
     defer hit.end();
     if (@import("control_behavior.zig").activate(c, hit, k, name, true, open) and !@import("view.zig").menuKeepsKeys(a)) {
-        if (open) dismissWindowedPeek(a) else a.view.strip.workspace_peek = a.tabs.active;
+        if (open) {
+            dismissWindowedPeek(a);
+        } else {
+            a.view.strip.workspace_peek = a.tabs.active;
+            a.view.strip.workspace_wait_for_hover = !hit.hovered();
+        }
         a.redraw();
     }
     const hot = hit.hovered();
-    const long: f32 = if (hot) 58 else 44;
-    ui.div(c).size(@min(w - 4, long), if (hot) @as(f32, 3) else 2.5).rounded(2)
-        .bg(k.ink(if (hot or open) 0.56 else 0.38)).end();
+    const emphasis = std.math.clamp(ui.motion.springNumber(c, "workspace-handle-emphasis", if (hot or open) 1 else 0, .spatial, .fast), 0, 1);
+    const long = 44 + 14 * emphasis;
+    ui.div(c).size(@min(w - 4, long), 2.5 + emphasis * 0.5).rounded(2)
+        .bg(k.ink(0.38 + 0.18 * emphasis)).end();
     if (needs_attention and w >= 76) {
         ui.div(c).absolute().offset((w + long) / 2 + 5, 13).size(6, 6).rounded(3)
             .bg(status_view.color(k, session_state.look(state).role)).end();
@@ -266,12 +308,8 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
 }
 
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths: *const [tabs.max_panes]?f32) void {
-    if (a.view.settings_open) {
-        // A lone chat is already reachable through Back to chats. A strip
-        // here is useful only when there is another tab to switch to.
-        if (a.settings.uiMode() == .zen and singleSpec(a).n > 1) single(c, a, k, lane.left);
-        return;
-    }
+    // Settings takes over the workspace. Back to chats restores all tabs.
+    if (a.view.settings_open) return;
     if (!strip.hasHost(a)) a.view.strip.host_tab_rect = null;
     a.view.strip.glide = null;
     if (lane.count == 0) return single(c, a, k, lane.left);
@@ -320,7 +358,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
                     .size(frame.width, chrome.tab_height).bg(fill).control();
                 defer drawer.end();
                 _ = drawer.interaction();
-                splitWorkspaceRow(c, a, k, left, frame.x);
+                splitWorkspaceRow(c, a, k, left, .{ .x = frame.x, .moving = progress < 1 });
             } else if (a.selected != null) {
                 // Keep the last titled pane current while its tab is tucked.
                 _ = workspaceTitleChat(a, a.tabs.active);
@@ -347,7 +385,9 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
     newTab(c, a, k);
 }
 
-fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, peek_x: ?f32) void {
+const Drawer = struct { x: f32, moving: bool };
+
+fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, drawer: ?Drawer) void {
     ui.key(c, "instrument-workspaces");
     const ws_n = a.tabs.items.items.len;
     const active_ws = a.tabs.active;
@@ -357,8 +397,8 @@ fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, peek_x
     const ws_avail = row_lane.available;
     const ws_win = singleWindow(ws_avail, ws_n, active_ws, row_lane.add_room);
     a.view.strip.top_hidden = ws_win.hidden_count;
-    const actions = if (peek_x) |x|
-        ui.div(c).absolute().offset(row_lane.x - x, 0).size(ws_avail, chrome.tab_height).row().gap(tab_gap).itemsCenter()
+    const actions = if (drawer) |d|
+        ui.div(c).absolute().offset(row_lane.x - d.x, 0).size(ws_avail, chrome.tab_height).row().gap(tab_gap).itemsCenter()
     else
         ui.div(c).fixed().offset(row_lane.x, 0).size(ws_avail, chrome.tab_height + chrome.tab_top)
             .pt(chrome.top_pad).row().gap(tab_gap).itemsCenter().layer(2);
@@ -366,7 +406,9 @@ fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, peek_x
     // Sizes first: while any tab's width eases, its neighbours follow the
     // layout and don't also slide.
     var sizes: [64]PillSize = undefined;
-    var any_moving = false;
+    // The drawer already moves the whole track. Applying the per-tab
+    // layout transition as well drags the labels out of the drawer's clip.
+    var any_moving = if (drawer) |d| d.moving else false;
     const shown_n = @min(ws_win.win_end - ws_win.win_start, sizes.len);
     for (0..shown_n) |i| {
         const ws = ws_win.win_start + i;
@@ -1101,7 +1143,20 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
     }
 }
 
-const chip_st: ui.TextStyle = .{ .size = 10, .line_height = 12 };
+/// In a wide pane the title and both pickers share a baseline. Budget for
+/// the full set even while a pane is unfocused, so its title never jumps.
+/// Keep the compact stacked layout when a second line is needed.
+fn inlinePickerWidth(room: f32, computer: f32, project: ?f32) f32 {
+    const chip_min: f32 = @floatFromInt(bar.chip_min_w);
+    const gap: f32 = @floatFromInt(bar.chip_gap);
+    const limit = room - @as(f32, @floatFromInt(bar.tab_min_w)) - picker_gap;
+    const needed = if (project != null) 2 * chip_min + gap else chip_min;
+    if (limit < needed) return 0;
+    const desired = @max(chip_min, computer) + if (project) |width| gap + @max(chip_min, width) else 0;
+    return @min(limit, desired);
+}
+
+const picker_gap: f32 = 8;
 
 /// A chip's width for a label `text_w` wide: icon and gap, and its chevron
 /// and padding when it can be changed (`motion_rules.icon_and_gap`,
@@ -1212,48 +1267,56 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const differs = in_split and !focused_pane and !std.mem.eql(u8, computer, strip.deviceLabel(a, strip.device(a, strip.pickerPanel(a))));
     const project_drawn = shed.project and project != null and (!in_split or focused_pane);
     const computer_drawn = shed.computer and (!in_split or focused_pane or differs);
-    // The title fades between its focused and plain looks (`title_emphasis`)
-    // and sits centred on its mark over an empty chip row, rising to the
-    // first line as chips fade in under it (`title_lift`); its x never moves.
+    const device_editable = target == .chat;
+    const chip_min: f32 = @floatFromInt(bar.chip_min_w);
+    const gap: f32 = @floatFromInt(bar.chip_gap);
+    const pick_changeable = if (project) |f| f.changeable else false;
+    const wide_chip: ui.TextStyle = .{ .size = 11, .line_height = 14, .color = k.muted };
+    const reserved = if (pane_row and target == .chat)
+        inlinePickerWidth(room, @ceil(c.text.width(computer, wide_chip)) + chipChrome(true), if (project) |f| @ceil(c.text.width(f.name, wide_chip)) + chipChrome(f.changeable) else null)
+    else
+        0;
+    const one_line = reserved > 0;
+    const chip_st: ui.TextStyle = if (one_line) wide_chip else .{ .size = 10, .line_height = 12, .color = k.muted };
+    const chip_h: f32 = if (one_line) 26 else 14;
+    const picker_w = if (one_line) reserved else room;
+    const title_w = if (one_line) room - reserved - picker_gap else room;
     const emph = tbm.toward(c, .title_emphasis, c.print("title-{d}-{d}", .{ ws, ix }), on);
-    const dy = tbm.value(c, .title_lift, c.print("title-{d}-{d}", .{ ws, ix }), @floatFromInt(bar.titleDy(!project_drawn and !computer_drawn)));
+    const lift = tbm.value(c, .title_lift, c.print("title-{d}-{d}", .{ ws, ix }), @floatFromInt(bar.titleDy(!project_drawn and !computer_drawn)));
+    const dy = if (one_line) 0 else lift;
     if (target == .chat) a.view.strip.panes[target.chat].title_dy = dy;
     {
-        const text = ui.div(c).column().w(room).clip();
+        var text = ui.div(c).w(room).clip();
+        text = if (one_line) text.row().gap(picker_gap).itemsCenter() else text.column();
         defer text.end();
         if (target == .chat) {
             if (c.rects.get(c.node(text.index).id)) |r| {
                 a.view.strip.panes[target.chat].title_x = r.x;
-                a.view.strip.panes[target.chat].title_w = r.w;
+                a.view.strip.panes[target.chat].title_w = title_w;
             }
         }
         {
-            const title_box = ui.div(c).row().w(room).h(14).offset(0, dy);
+            const title_box = ui.div(c).row().w(title_w).h(14).offset(0, dy);
             defer title_box.end();
             const strong: ui.TextStyle = .{ .size = 12, .line_height = 14, .weight = .medium, .color = k.text };
             const plain: ui.TextStyle = .{ .size = 12, .line_height = 14, .weight = .regular, .color = if (hot) k.text else k.muted };
             if (emph > 0.001) {
                 const layer_on = ui.div(c).absolute().offset(0, 0).opacity(emph);
                 defer layer_on.end();
-                kit.ellipsisText(c, name, strong, room);
+                kit.ellipsisText(c, name, strong, title_w);
             }
             if (emph < 0.999) {
                 const layer_off = ui.div(c).absolute().offset(0, 0).opacity(1 - emph);
                 defer layer_off.end();
-                kit.ellipsisText(c, name, plain, room);
+                kit.ellipsisText(c, name, plain, title_w);
             }
         }
-        const meta = ui.div(c).row().h(14).wFull().itemsCenter().clip();
+        const meta = ui.div(c).row().h(chip_h).w(picker_w).itemsCenter().clip();
         defer meta.end();
-        const device_editable = target == .chat;
-        const chip_min: f32 = @floatFromInt(bar.chip_min_w);
-        const gap: f32 = @floatFromInt(bar.chip_gap);
         const dev_text_w = @ceil(c.text.width(computer, chip_st));
         const pick_text_w: f32 = if (project) |f| @ceil(c.text.width(f.name, chip_st)) else 0;
-        const pick_changeable = if (project) |f| f.changeable else false;
-        // The project chip, when drawn, keeps at least its readable width;
-        // where it isn't (an unfocused pane) the computer may use its room.
-        const dev_cap = room - (if (project_drawn) chip_min + gap else 0);
+        // The project chip, when drawn, keeps at least its readable width.
+        const dev_cap = picker_w - (if (project_drawn) chip_min + gap else 0);
         const dev_w = std.math.clamp(dev_text_w + chipChrome(device_editable), chip_min, @max(chip_min, dev_cap));
         // A chip's room grows in and collapses (`chip_slot`) while the chip,
         // clipped to it, fades (`chip_fade`): shed by width or by focus alike.
@@ -1264,10 +1327,10 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             a.view.strip.panes[target.chat].computer_opacity = dev_fade;
         }
         if (dev_room > 0.5 or dev_fade > 0.001) {
-            const dev_slot = ui.div(c).row().w(dev_room).h(14).itemsCenter().clip();
+            const dev_slot = ui.div(c).row().w(dev_room).h(chip_h).itemsCenter().clip();
             defer dev_slot.end();
             ui.key(c, "slot-device");
-            var dev = ui.div(c).row().w(dev_w).h(14).gap(3).itemsCenter().rounded(3).clip().opacity(dev_fade);
+            var dev = ui.div(c).row().w(dev_w).h(chip_h).gap(3).itemsCenter().rounded(3).clip().opacity(dev_fade);
             if (device_editable and computer_drawn) dev = dev.px(3).hover(k.ink(0.10)).control() else if (device_editable) dev = dev.px(3);
             if (computer_drawn and dev_text_w + chipChrome(device_editable) > dev_w) dev = tip.on(dev, k, .{ .text = computer, .look = .tab });
             defer dev.end();
@@ -1292,15 +1355,15 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             }
         }
         const pick_fade = tbm.toward(c, .chip_fade, c.print("pick-{d}-{d}", .{ ws, ix }), project_drawn);
-        const pick_room = room - (if (computer_drawn) dev_w + gap else 0);
+        const pick_room = picker_w - (if (computer_drawn) dev_w + gap else 0);
         const pick_w = std.math.clamp(pick_text_w + chipChrome(pick_changeable), chip_min, @max(chip_min, pick_room));
         const pick_slot_w = tbm.value(c, .chip_slot, c.print("pick-{d}-{d}", .{ ws, ix }), if (project_drawn) pick_w else 0);
         if (target == .chat) a.view.strip.panes[target.chat].project = project_drawn;
         if (project) |f| if (pick_slot_w > 0.5 or pick_fade > 0.001) {
-            const pick_slot = ui.div(c).row().w(pick_slot_w).h(14).itemsCenter().clip();
+            const pick_slot = ui.div(c).row().w(pick_slot_w).h(chip_h).itemsCenter().clip();
             defer pick_slot.end();
             ui.key(c, "slot-folder");
-            var pick = ui.div(c).row().w(pick_w).h(14).gap(3).itemsCenter().rounded(3).clip().opacity(pick_fade);
+            var pick = ui.div(c).row().w(pick_w).h(chip_h).gap(3).itemsCenter().rounded(3).clip().opacity(pick_fade);
             if (f.changeable and project_drawn) pick = pick.px(3).hover(k.ink(0.10)).control() else if (f.changeable) pick = pick.px(3);
             if (project_drawn and pick_text_w + chipChrome(pick_changeable) > pick_w) pick = tip.on(pick, k, .{ .text = f.name, .look = .tab });
             defer pick.end();
@@ -1558,8 +1621,7 @@ pub fn selectedBounds(a: *const App) ?Selected {
 
 fn zenTabStartX(a: *const App) f32 {
     const open_x = @max(@max(a.settings.sidebarWidth(), a.view.sidebar_width) + chrome.zen_gutter, caption.leading + 24 + 14);
-    const updates: f32 = if (!a.view.settings_open and @import("view_updates.zig").titlebarVisible(a)) 26 else 0;
-    const closed_x = caption.leading + 24 + (if (a.view.settings_open) @as(f32, 0) else 56) + updates + 14;
+    const closed_x = caption.leading + 24 + (if (a.view.settings_open) @as(f32, 0) else 56) + 14;
     const t = std.math.clamp(a.view.sidebar_width / @max(1, a.settings.sidebarWidth()), 0, 1);
     return closed_x + (open_x - closed_x) * t;
 }
@@ -1803,8 +1865,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
                 }
             }
         } else if (show_spacer) ui.div(c).size(16, 16).end();
-        if (!handled and cap.clicked() and (settings_open or ix != selected)) {
-            if (settings_open) @import("view_settings.zig").close(a);
+        if (!handled and cap.clicked() and ix != selected) {
             if (ix != selected) switch (item) {
                 .panel => |pt| strip.queue(a, .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
                 .global => |ws| strip.queue(a, .{ .global_tab = ws }),

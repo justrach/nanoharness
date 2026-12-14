@@ -60,7 +60,9 @@ pub const Harness = struct {
         if (h.a.view.full_screen or !strip.rendering.paneRowShown(&h.a)) return;
         h.t.moveTo((h.t.ctx.size.w + h.a.view.sidebar_width) / 2, 90);
         h.t.moveTo((h.t.ctx.size.w + h.a.view.sidebar_width) / 2, 1);
-        h.t.moveTo(1, 90);
+        // Park inside the title bar, clear of the tabs. Leaving the
+        // header entirely now tucks the workspace strip away.
+        h.t.moveTo(h.a.view.sidebar_width + 10, 10);
         h.t.settle(1);
     }
 

@@ -821,6 +821,9 @@ test "cua ui: Settings and chat agree on concurrent grants and describe what Res
         t.deinit();
         a.deinit();
     }
+    // Exercise the Mac card on every runner without consulting the host.
+    PermProbe.reset(true, false);
+    a.cua.read_perms = PermProbe.read;
     a.cua.setTurnInput(true);
     a.cua.setInput(true);
     a.cua.setWholeScreen(true);
