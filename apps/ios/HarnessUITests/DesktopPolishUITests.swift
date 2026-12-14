@@ -51,9 +51,7 @@ final class DesktopPolishUITests: XCTestCase {
 
     func testRecoveryCardsKeepProviderGuidance() {
         let app = launch(["-route", "chat:chat-tabs", "-errors"])
-        let labels = app.descendants(matching: .any).matching(identifier: "error-chip-label")
-        XCTAssertTrue(labels.firstMatch.waitForExistence(timeout: 15))
-        let headings = labels.allElementsBoundByIndex.map(\.label)
+        let headings = app.recoveryCardHeadings()
         XCTAssertTrue(headings.contains("Signed out"), "\(headings)")
         XCTAssertTrue(headings.contains("Limit reached"), "\(headings)")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "error-chip-hint").count, 2)

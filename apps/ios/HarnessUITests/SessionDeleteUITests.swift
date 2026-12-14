@@ -1,5 +1,23 @@
 import XCTest
 
+extension XCUIApplication {
+    /// The transcript opens at the latest message. Earlier table cells can be
+    /// offscreen and recycled on phones, especially with the Developer strip.
+    @MainActor
+    func recoveryCardHeadings() -> Set<String> {
+        let labels = descendants(matching: .any).matching(identifier: "error-chip-label")
+        XCTAssertTrue(labels.firstMatch.waitForExistence(timeout: 15))
+        var headings = Set(labels.allElementsBoundByIndex.map(\.label))
+        if !headings.contains("Signed out") {
+            otherElements["transcript"].swipeDown()
+            let signedOut = labels.matching(NSPredicate(format: "label == %@", "Signed out")).firstMatch
+            XCTAssertTrue(signedOut.waitForExistence(timeout: 5))
+            headings.formUnion(labels.allElementsBoundByIndex.map(\.label))
+        }
+        return headings
+    }
+}
+
 /// Error cards name a sign-in problem, and a session's Delete asks first.
 /// Demo data only (`-demo`); nothing reaches a host.
 @MainActor
@@ -22,9 +40,7 @@ final class SessionDeleteUITests: XCTestCase {
 
     func testErrorCardsNameSignedOutAndLimitReached() {
         let app = launch(["-route", "chat:chat-tabs", "-errors"])
-        let labels = app.descendants(matching: .any).matching(identifier: "error-chip-label")
-        XCTAssertTrue(labels.firstMatch.waitForExistence(timeout: 15))
-        let texts = (0..<labels.count).map { labels.element(boundBy: $0).label }
+        let texts = app.recoveryCardHeadings()
         XCTAssertTrue(texts.contains("Signed out"), "\(texts)")
         XCTAssertTrue(texts.contains("Limit reached"), "\(texts)")
         XCTAssertTrue(texts.contains("Error"), "\(texts)")
