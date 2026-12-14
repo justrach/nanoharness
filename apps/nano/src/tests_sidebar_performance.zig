@@ -657,11 +657,24 @@ test "Cmd+B rows measured after the slide leave a chat at its end" {
             }
         }
     }
-    // Toggled again before the rows of the last slide are all measured.
-    for (0..3) |_| {
+    // Let the first pass invalidate more rows than the reverse pass can
+    // finish. Equal waits can exhaust the work on the way back, since
+    // rows still at the original width need no measurement on reversal.
+    for ([_]usize{ 30, 10, 10 }, 0..) |delay, pass| {
+        errdefer std.debug.print("Interrupted sidebar slide {d} after {d} frames\n", .{ pass, delay });
         _ = h.t.shortcut(.{ .key = 'b', .cmd = true });
         while (h.a.view.sidebar_tween != null) h.t.frame();
-        for (0..10) |_| h.t.frame();
+        var probed = false;
+        for (0..delay) |_| {
+            h.t.frame();
+            for (h.t.ctx.nodes.items) |n| if (n.rect.y <= -5e5) {
+                probed = true;
+                break;
+            };
+            const id = transcriptBox(h.a.selected.?);
+            try testing.expectApproxEqAbs(h.t.ctx.scroll_max.get(id).?, h.t.ctx.scroll.get(id).?, 0.5);
+        }
+        try testing.expect(probed);
         try testing.expect(h.t.ctx.animating);
     }
     while (h.t.ctx.animating) h.t.frame();
