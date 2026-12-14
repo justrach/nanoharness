@@ -201,7 +201,7 @@ pub fn descriptorEnabled(d: Descriptor) bool {
 
 /// The agents that can title sessions (`supports_titles`).
 pub fn supportsTitles(id: Id) bool {
-    return id == .codex or id == .claude_code or id == .mock;
+    return id == .graff or id == .codex or id == .claude_code or id == .mock;
 }
 
 /// The rows shown (`visible_harnesses`): the mock only when the dev rig
@@ -273,6 +273,7 @@ pub const SignInPhase = enum {
 pub fn titleHarnessLabel(id: ?Id) []const u8 {
     const h = id orelse return "Automatic (session agent when supported)";
     return switch (h) {
+        .graff => "Graff",
         .claude_code => "Claude Code",
         .codex => "Codex",
         else => h.debugName(),
@@ -380,5 +381,5 @@ test "compact-at pills, a custom point, and the title labels" {
     try testing.expectEqual(Id.claude_code, Id.parse("claude-code").?);
     try testing.expect(Id.parse("claude_code") == null);
     try testing.expect(defaultOn(.graff) and !defaultOn(.pi));
-    try testing.expect(supportsTitles(.codex) and !supportsTitles(.graff));
+    try testing.expect(supportsTitles(.codex) and supportsTitles(.graff) and !supportsTitles(.cursor));
 }

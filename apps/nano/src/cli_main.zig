@@ -17,6 +17,8 @@ const updates_host = @import("updates_host.zig");
 const visual_luau = @import("visual_luau.zig");
 const preview_catalog = @import("preview/catalog.zig");
 const preview_service = @import("preview/service.zig");
+const cua_proxy = @import("cua/proxy.zig");
+const cua_ctl = @import("cua/ctl.zig");
 
 const default_ipc_port: u16 = 27664;
 const default_edge_url = "https://edge.codegraff.com";
@@ -38,6 +40,8 @@ pub const usage =
     \\                   Remove build output (target, node_modules, ...) from
     \\                   idle worktrees the engine created
     \\  mcp              Serve the CodeGraff MCP server on stdin/stdout
+    \\  cua mcp          Run the Computer Use MCP proxy on stdin/stdout (--turn-scoped)
+    \\  cua ctl          Control Computer Use (status|stop|open|off|allow|grant)
     \\  daemon           install | uninstall | start | stop | restart | status
     \\  update [--check] Check for or apply a release update
     \\  visual-check     Validate a Luau show_visual script on stdin
@@ -51,6 +55,24 @@ pub const usage =
     \\  -V, --version    Print version
     \\
 ;
+
+pub const CuaCtlAction = union(enum) {
+    status,
+    stop,
+    open,
+    off: enum { input, whole_screen },
+    allow: enum { input, whole_screen, @"resume" },
+    grant: enum { accessibility, screen },
+};
+
+pub const CuaAction = union(enum) {
+    mcp: struct { turn_scoped: bool = false },
+    ctl: struct {
+        cmd: CuaCtlAction,
+        json: bool = false,
+        from: []const u8 = "harness cua ctl",
+    },
+};
 
 pub const Action = union(enum) {
     version,
@@ -75,6 +97,7 @@ pub const Action = union(enum) {
         device_name: []const u8 = "CodeGraff",
     },
     update_daemon: struct { edge_url: ?[]const u8 = null },
+    cua: CuaAction,
 };
 
 pub const ParseOutcome = union(enum) {
@@ -84,6 +107,15 @@ pub const ParseOutcome = union(enum) {
     missing_daemon_action,
     unknown_daemon_action: []const u8,
 };
+
+/// Bundled Graff releases before native discovery start this exact private
+/// link as `nanocua mcp [--turn-scoped]`. Keep the ordinary workspace MCP
+/// entry point separate, including when called from another symlink.
+pub fn parseInvocation(program: []const u8, args: []const []const u8) ParseOutcome {
+    if (builtin.os.tag == .macos and std.mem.endsWith(u8, program, "/Contents/Resources/bin/nanocua.app/Contents/MacOS/nanocua"))
+        return parseCuaArgs(args);
+    return parseArgs(args);
+}
 
 pub fn parseArgs(args: []const []const u8) ParseOutcome {
     if (args.len == 0) return .{ .ok = .{ .headed = .{} } };
@@ -223,9 +255,99 @@ pub fn parseArgs(args: []const []const u8) ParseOutcome {
         }
         return .{ .ok = .{ .update_daemon = .{ .edge_url = edge_url } } };
     }
+    if (std.mem.eql(u8, first, "cua")) {
+        return parseCuaArgs(rest);
+    }
     if (first.len > 0 and first[0] == '-') return .{ .bad_arg = first };
     if (rest.len > 0) return .{ .bad_arg = rest[0] };
     return .{ .ok = .{ .headed = .{ .open_arg = first } } };
+}
+
+fn parseCuaArgs(rest: []const []const u8) ParseOutcome {
+    if (rest.len == 0) return .{ .missing_value = "cua" };
+    const sub = rest[0];
+    const sub_rest = rest[1..];
+    if (std.mem.eql(u8, sub, "mcp")) {
+        var turn_scoped = false;
+        for (sub_rest) |arg| {
+            if (std.mem.eql(u8, arg, "--turn-scoped")) {
+                turn_scoped = true;
+            } else {
+                return .{ .bad_arg = arg };
+            }
+        }
+        return .{ .ok = .{ .cua = .{ .mcp = .{ .turn_scoped = turn_scoped } } } };
+    }
+    if (std.mem.eql(u8, sub, "ctl")) {
+        var json = false;
+        var from: []const u8 = "harness cua ctl";
+        var pos: [3][]const u8 = undefined;
+        var npos: usize = 0;
+        for (sub_rest) |arg| {
+            if (std.mem.eql(u8, arg, "--json")) {
+                json = true;
+            } else if (std.mem.startsWith(u8, arg, "--from=")) {
+                from = arg["--from=".len..];
+            } else if (arg.len > 0 and arg[0] == '-') {
+                return .{ .bad_arg = arg };
+            } else {
+                if (npos >= pos.len) return .{ .bad_arg = arg };
+                pos[npos] = arg;
+                npos += 1;
+            }
+        }
+        if (npos == 0) return .{ .missing_value = "ctl" };
+        const verb = pos[0];
+        if (std.mem.eql(u8, verb, "status")) {
+            if (npos > 1) return .{ .bad_arg = pos[1] };
+            return .{ .ok = .{ .cua = .{ .ctl = .{ .cmd = .status, .json = json, .from = from } } } };
+        }
+        if (std.mem.eql(u8, verb, "stop")) {
+            if (npos > 1) return .{ .bad_arg = pos[1] };
+            return .{ .ok = .{ .cua = .{ .ctl = .{ .cmd = .stop, .json = json, .from = from } } } };
+        }
+        if (std.mem.eql(u8, verb, "open")) {
+            if (npos > 1) return .{ .bad_arg = pos[1] };
+            return .{ .ok = .{ .cua = .{ .ctl = .{ .cmd = .open, .json = json, .from = from } } } };
+        }
+        if (std.mem.eql(u8, verb, "off")) {
+            if (npos < 2) return .{ .missing_value = "off" };
+            if (npos > 2) return .{ .bad_arg = pos[2] };
+            const cmd: CuaCtlAction = if (std.mem.eql(u8, pos[1], "input"))
+                .{ .off = .input }
+            else if (std.mem.eql(u8, pos[1], "whole_screen"))
+                .{ .off = .whole_screen }
+            else
+                return .{ .bad_arg = pos[1] };
+            return .{ .ok = .{ .cua = .{ .ctl = .{ .cmd = cmd, .json = json, .from = from } } } };
+        }
+        if (std.mem.eql(u8, verb, "allow")) {
+            if (npos < 2) return .{ .missing_value = "allow" };
+            if (npos > 2) return .{ .bad_arg = pos[2] };
+            const cmd: CuaCtlAction = if (std.mem.eql(u8, pos[1], "input"))
+                .{ .allow = .input }
+            else if (std.mem.eql(u8, pos[1], "whole_screen"))
+                .{ .allow = .whole_screen }
+            else if (std.mem.eql(u8, pos[1], "resume"))
+                .{ .allow = .@"resume" }
+            else
+                return .{ .bad_arg = pos[1] };
+            return .{ .ok = .{ .cua = .{ .ctl = .{ .cmd = cmd, .json = json, .from = from } } } };
+        }
+        if (std.mem.eql(u8, verb, "grant")) {
+            if (npos < 2) return .{ .missing_value = "grant" };
+            if (npos > 2) return .{ .bad_arg = pos[2] };
+            const cmd: CuaCtlAction = if (std.mem.eql(u8, pos[1], "accessibility"))
+                .{ .grant = .accessibility }
+            else if (std.mem.eql(u8, pos[1], "screen"))
+                .{ .grant = .screen }
+            else
+                return .{ .bad_arg = pos[1] };
+            return .{ .ok = .{ .cua = .{ .ctl = .{ .cmd = cmd, .json = json, .from = from } } } };
+        }
+        return .{ .bad_arg = verb };
+    }
+    return .{ .bad_arg = sub };
 }
 
 pub const WaitForExitParse = union(enum) {
@@ -312,7 +434,7 @@ fn run(init: std.process.Init) !u8 {
     };
     if (wait_split.pid) |pid| waitForExitProcess(arena, io, pid);
 
-    const action: Action = switch (parseArgs(wait_split.rest)) {
+    const action: Action = switch (parseInvocation(if (all_args.len == 0) "" else all_args[0], wait_split.rest)) {
         .ok => |a| a,
         .bad_arg => |arg| {
             try err_w.print("error: unexpected argument '{s}'\n", .{arg});
@@ -407,6 +529,7 @@ fn run(init: std.process.Init) !u8 {
             return 0;
         },
         .appshot => return runAppshot(gpa, io, env, err_w),
+        .cua => |cua_act| return runCua(gpa, arena, env, cua_act, err_w),
         .headed => |h| return runHeaded(gpa, arena, io, env, progName(all_args), h.open_arg, err_w),
     }
 }
@@ -637,6 +760,66 @@ fn macBundleExists(io: Io, arena: Allocator, bundle_path: []const u8) bool {
     const nano = std.fs.path.join(arena, &.{ bundle_path, "Contents", "MacOS", "harness-nano" }) catch return false;
     _ = Io.Dir.cwd().statFile(io, nano, .{}) catch return false;
     return true;
+}
+
+fn runCua(
+    gpa: Allocator,
+    arena: Allocator,
+    env: *const Map,
+    cua_act: CuaAction,
+    err_w: *Io.Writer,
+) !u8 {
+    switch (cua_act) {
+        .mcp => |m| {
+            return cua_proxy.run(gpa, env, m.turn_scoped) catch |e| {
+                try err_w.print("harness cua mcp: {t}\n", .{e});
+                try err_w.flush();
+                return 1;
+            };
+        },
+        .ctl => |c| {
+            var words: [2][]const u8 = undefined;
+            const slice: []const []const u8 = switch (c.cmd) {
+                .status => blk: {
+                    words[0] = "status";
+                    break :blk words[0..1];
+                },
+                .stop => blk: {
+                    words[0] = "stop";
+                    break :blk words[0..1];
+                },
+                .open => blk: {
+                    words[0] = "open";
+                    break :blk words[0..1];
+                },
+                .off => |what| blk: {
+                    words[0] = "off";
+                    words[1] = @tagName(what);
+                    break :blk words[0..2];
+                },
+                .allow => |what| blk: {
+                    words[0] = "allow";
+                    words[1] = @tagName(what);
+                    break :blk words[0..2];
+                },
+                .grant => |which| blk: {
+                    words[0] = "grant";
+                    words[1] = @tagName(which);
+                    break :blk words[0..2];
+                },
+            };
+            const cmd = (try cua_ctl.parse(arena, slice, c.from)) orelse {
+                try err_w.writeAll(cua_ctl.usage);
+                try err_w.flush();
+                return 2;
+            };
+            return cua_ctl.runCommand(arena, env, cmd, c.json) catch |e| {
+                try err_w.print("harness cua ctl: {t}\n", .{e});
+                try err_w.flush();
+                return 1;
+            };
+        },
+    }
 }
 
 fn runHeaded(

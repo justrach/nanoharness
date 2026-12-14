@@ -47,6 +47,40 @@ pub fn zenEdgeOn(k: theme.Colors, black_canvas: bool) ui.Color {
     return if (black_canvas) ui.Color.white.alpha(0.095) else zenEdge(k);
 }
 
+/// Draw beneath the page. At either end extend the sidebar material into
+/// the cutout, then put a 1pt larger curve behind the page's own clip.
+/// This keeps translucent navigation single-layer and the outer edges flush.
+pub fn sidebarSeam(c: *ui.Context, k: theme.Colors, x: f32, top: f32) void {
+    const height = @max(0, c.size.h - top);
+    // Continuous corners extend past the nominal radius before straightening.
+    const reach = @min(chrome.zen_radius * 2, height / 2);
+    const stroke = zenEdge(k);
+    ui.key(c, "sidebar-seam");
+    ui.div(c).absolute().offset(x - 1, top + reach).size(1, height - 2 * reach).bg(stroke).end();
+    for ([_]bool{ false, true }) |lower| {
+        const y = if (lower) c.size.h - reach else top;
+        const corner = ui.div(c).absolute().offset(x - 1, y).size(reach + 1, reach).clip();
+        defer corner.end();
+        ui.div(c).absolute().offset(1, 0).w(reach).hFull().bg(zenSidebarBg(k)).end();
+        ui.div(c).absolute().offset(0, if (lower) 1 - reach else -1)
+            .size(2 * reach + 2, 2 * reach).rounded(chrome.zen_radius + 1).bg(stroke).end();
+    }
+}
+
+pub fn clipLeadingCorners(box: ui.Div, top: bool, bottom: bool) void {
+    const corners = (if (top) @as(u4, 1) else 0) | (if (bottom) @as(u4, 8) else 0);
+    _ = box.clip().roundedCorners(chrome.zen_radius, corners);
+}
+
+/// In fullscreen the black pane header stays outside the top curve. Keep
+/// the same parent during the sidebar slide to preserve the pane's focus.
+pub fn fullscreenPageClip(c: *ui.Context, first: bool, inset: f32) ?ui.Div {
+    if (!first) return null;
+    const box = ui.div(c).column().grow().wFull().h(0);
+    if (inset == 0) clipLeadingCorners(box, true, false);
+    return box;
+}
+
 pub fn zenSidebar(c: *ui.Context, k: theme.Colors) ui.Div {
     return zenSidebarOn(c, k, false);
 }
@@ -60,7 +94,17 @@ pub fn zenBody(c: *ui.Context, k: theme.Colors) ui.Div {
 }
 
 pub fn zenBodyOn(c: *ui.Context, k: theme.Colors, black_canvas: bool) ui.Div {
-    return ui.div(c).column().bg(zenPageBg(k)).border(zenEdgeOn(k, black_canvas)).borderW(1).p(1).rounded(chrome.zen_radius);
+    return workspaceBody(c, k, black_canvas, chrome.zen_gutter);
+}
+
+/// Flat when docked. Restore the exposed frame with the sidebar animation,
+/// keeping the content inset stable for the composer and split focus ring.
+pub fn workspaceBody(c: *ui.Context, k: theme.Colors, black_canvas: bool, inset: f32) ui.Div {
+    const page = ui.div(c).column().bg(zenPageBg(k)).p(1);
+    if (inset == 0) return page;
+    const t = inset / chrome.zen_gutter;
+    const stroke = zenEdgeOn(k, black_canvas);
+    return page.border(stroke.alpha(t)).borderW(1).rounded(chrome.zen_radius * t);
 }
 
 pub fn body(c: *ui.Context, k: theme.Colors) ui.Div {

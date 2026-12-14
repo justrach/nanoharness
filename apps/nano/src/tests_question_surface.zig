@@ -247,6 +247,37 @@ fn command(h: *Harness, kind: []const u8) !std.json.Parsed(std.json.Value) {
     return error.NoQuestionCommand;
 }
 
+test "journey: an agent's Unicode question header stays readable beside its page number" {
+    const payload =
+        \\{"reset":[{"id":"ask","role":"assistant","parts":[{"kind":"input","requestId":"name","resolved":false,"questions":[
+        \\{"id":"title","header":"Đặt tên 📚","question":"What should this library be called?","options":[]},
+        \\{"id":"desc","header":"Details","question":"Describe the library.","options":[]}]}]}]}
+    ;
+    var h: Harness = undefined;
+    try h.initWithInput(440, 640, 0, payload);
+    defer h.deinit();
+    try h.snap("journey-question-unicode");
+    const header = textRect(&h.t, "Đặt tên 📚") orelse return error.MissingUnicodeHeader;
+    const count = textRect(&h.t, "1/2") orelse return error.MissingQuestionNumber;
+    try testing.expect(header.x >= 0 and header.x + header.w <= count.x);
+    try bounded(&h.t, "1/2", 440, 640);
+}
+
+test "journey: a free text question does not offer nonexistent choices" {
+    var h: Harness = undefined;
+    try h.init(960, 720, 0);
+    defer h.deinit();
+    try testing.expect(h.t.hasText("Type your own answer, or pick an option above"));
+    _ = h.t.shortcut(.{ .key = '2' });
+    h.draw();
+    try h.t.clickText("Next");
+    h.draw();
+    try h.snap("journey-question-text");
+    try testing.expect(h.t.hasText("2/2") and h.t.hasText("Submit"));
+    try testing.expect(h.t.hasText("Type your answer"));
+    try testing.expect(!h.t.containsText("pick an option above"));
+}
+
 test "question surface keyboard picks free text back next submit preserve exact answers" {
     var h: Harness = undefined;
     try h.init(1000, 700, 7);

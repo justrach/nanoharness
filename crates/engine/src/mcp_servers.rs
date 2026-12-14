@@ -45,8 +45,7 @@ pub async fn list_within(
     names: &[String],
     timeout: Duration,
 ) -> Result<Vec<McpServerRow>, EngineError> {
-    let out = run("status", names, graff_home, cwd, timeout).await?;
-    parse(&out)
+    run("status", names, graff_home, cwd, timeout).await
 }
 
 /// Apply `verb` and return the affected rows. `name` None is only valid for
@@ -70,10 +69,10 @@ pub async fn act(
             list(graff_home, cwd, &names).await
         }
         McpServerVerb::Reconnect => {
-            parse(&run("reconnect", &names, graff_home, cwd, RECONNECT_TIMEOUT).await?)
+            run("reconnect", &names, graff_home, cwd, RECONNECT_TIMEOUT).await
         }
         McpServerVerb::Enable | McpServerVerb::Disable => {
-            parse(&run(verb.as_str(), &names, graff_home, cwd, STATUS_TIMEOUT).await?)
+            run(verb.as_str(), &names, graff_home, cwd, STATUS_TIMEOUT).await
         }
     }
 }
@@ -84,7 +83,7 @@ async fn run(
     graff_home: &Path,
     cwd: Option<&Path>,
     timeout: Duration,
-) -> Result<String, EngineError> {
+) -> Result<Vec<McpServerRow>, EngineError> {
     let cwd = cwd.filter(|dir| dir.is_dir());
     let mut command = harness_adapters::graff_mcp_command(verb, names, cwd)
         .await
@@ -112,7 +111,53 @@ async fn run(
             .unwrap_or("graff exited with an error");
         return Err(EngineError::Other(last.trim().to_string()));
     }
-    Ok(stdout)
+    if verb == "login" {
+        return Ok(Vec::new());
+    }
+    let rows = parse(&stdout)?;
+    #[cfg(target_os = "macos")]
+    if names == ["nanocua"] && matches!(verb, "status" | "reconnect") {
+        let mut rows = rows;
+        if let [server] = rows.as_mut_slice()
+            && server.name == "nanocua"
+            && server.source == "shipped"
+            && server.transport == "stdio"
+            && server.origin == "nanocua"
+            && uses_private_alias(&command).await
+        {
+            server.origin = "harness".into();
+        }
+        return Ok(rows);
+    }
+    Ok(rows)
+}
+
+// A legacy Graff may prefer an existing standalone app over the sibling link.
+// Check the selected command in the same home before identifying it as Harness.
+#[cfg(target_os = "macos")]
+async fn uses_private_alias(command: &harness_adapters::process::Command) -> bool {
+    let program = Path::new(command.as_std().get_program());
+    let Some(alias) = harness_adapters::graff_bundle::computer_use_alias(program) else {
+        return false;
+    };
+    let mut list = harness_adapters::process::Command::new(program);
+    for (key, value) in command.as_std().get_envs() {
+        if let Some(value) = value {
+            list.env(key, value);
+        } else {
+            list.env_remove(key);
+        }
+    }
+    if let Some(dir) = command.as_std().get_current_dir() {
+        list.current_dir(dir);
+    }
+    list.args(["mcp", "list", "--json"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), list.output()).await else {
+        return false;
+    };
+    output.status.success() && lists_private_alias(&String::from_utf8_lossy(&output.stdout), &alias)
 }
 
 /// The rows from `--json` output. An older graff prints its usage text
@@ -730,10 +775,58 @@ fn resolve_failed(err: harness_adapters::HarnessError) -> EngineError {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn lists_private_alias(json: &str, alias: &Path) -> bool {
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(json) else {
+        return false;
+    };
+    let Some(rows) = report["servers"].as_array() else {
+        return false;
+    };
+    let mut matches = rows.iter().filter(|row| row["name"] == "nanocua");
+    let Some(row) = matches.next() else {
+        return false;
+    };
+    matches.next().is_none()
+        && row["enabled"] == true
+        && row["url"].is_null()
+        && row["command"]
+            .as_str()
+            .is_some_and(|path| Path::new(path) == alias)
+        && row["args"] == serde_json::json!(["mcp"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use harness_proto::McpServerState;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lists_private_alias_requires_one_exact_enabled_command() {
+        use serde_json::json;
+        let alias = Path::new("/the/exact/private/alias");
+        let row = json!({
+            "name":"nanocua", "source":"imported", "enabled":true,
+            "command":alias, "args":["mcp"], "url":null
+        });
+        let matches = |rows| lists_private_alias(&json!({"servers":rows}).to_string(), alias);
+        assert!(matches(json!([row])));
+        for (key, value) in [
+            ("name", json!("other")),
+            (
+                "command",
+                json!("/Applications/nanocua.app/Contents/MacOS/nanocua"),
+            ),
+            ("args", json!(["mcp", "--extra"])),
+            ("enabled", json!(false)),
+        ] {
+            let mut other = row.clone();
+            other[key] = value;
+            assert!(!matches(json!([other])), "accepted mismatched {key}");
+        }
+        assert!(!matches(json!([row, row])));
+    }
 
     #[test]
     fn parses_graff_rows_and_explains_an_older_graff() {

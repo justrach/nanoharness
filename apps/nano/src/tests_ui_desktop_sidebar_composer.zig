@@ -5,6 +5,7 @@ const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const sidebar = @import("view_sidebar.zig");
+const expectDocked = @import("tests_ui_tab_strip.zig").expectDocked;
 const composer = @import("view_composer.zig");
 const draft = @import("view_newchat.zig");
 const menus = @import("view_sidebar_menus.zig");
@@ -87,7 +88,7 @@ test "sidebar disclosure arrows stay aligned through hover collapse and Cmd+B" {
     const pinned = try disclosureArrow(&h.t, "Pinned");
     const project = try disclosureArrow(&h.t, "synthetic-notes");
     const archived = try disclosureArrow(&h.t, "Archived");
-    try testing.expectApproxEqAbs(sidebar.widthOf(&h.a) - 31, project.x, 0.01);
+    try testing.expectApproxEqAbs(sidebar.widthOf(&h.a) - 16, project.x + project.w, 0.01);
     try testing.expectApproxEqAbs(pinned.x, project.x, 0.01);
     try testing.expectApproxEqAbs(pinned.x, archived.x, 0.01);
 
@@ -136,10 +137,11 @@ test "retention 194 open workspace rows use each chat harness mark" {
     try h.a.sessions.replace(sessions.value);
     h.t.settle(1);
     h.snap("retention-194-mixed-harness");
+    const tree = try @import("tests_ui_tab_strip.zig").workspaceTreeBounds(&h.t, sidebar.widthOf(&h.a));
     inline for (.{ .{ "Claude pane", "claude-mark" }, .{ "Codex pane", "openai-mark" }, .{ "Future pane", "graff-mark" } }) |pair| {
         var found = false;
         for (h.t.ctx.nodes.items) |node| switch (node.content) {
-            .text => |text| if (std.mem.eql(u8, text.str, pair[0]) and node.rect.x < sidebar.widthOf(&h.a) and node.rect.y < 210) {
+            .text => |text| if (std.mem.eql(u8, text.str, pair[0]) and node.rect.x < sidebar.widthOf(&h.a) and node.rect.y >= tree.y and node.rect.y < tree.y + tree.h) {
                 for (h.t.ctx.nodes.items) |mark| switch (mark.content) {
                     .image => |image| if (@abs(mark.rect.y + mark.rect.h / 2 - node.rect.y - node.rect.h / 2) < 3 and mark.rect.x < node.rect.x) {
                         if (image.source == .encoded and std.mem.eql(u8, image.source.encoded, @import("icons_svg").get(pair[1]))) found = true;
@@ -154,12 +156,24 @@ test "retention 194 open workspace rows use each chat harness mark" {
     // The ordinary list still shows the pending question beside Claude.
     const row = for (h.t.ctx.a11y_items.items) |item| {
         const r = h.t.ctx.node(item.node_index).rect;
-        if (r.x < sidebar.widthOf(&h.a) and r.y > 220 and std.mem.eql(u8, item.label, "Claude pane")) break r;
+        if (r.x < sidebar.widthOf(&h.a) and r.y >= tree.y + tree.h and std.mem.eql(u8, item.label, "Claude pane")) break r;
     } else return error.MissingClaudeSession;
-    const status_dot = for (h.t.ctx.nodes.items) |node| {
-        if (node.rect.w == 6 and node.rect.h == 6 and node.rect.x < 30 and node.rect.y >= row.y and node.rect.y + 6 <= row.y + row.h and node.style.background != null) break true;
-    } else false;
-    try testing.expect(status_dot);
+    const title = for (h.t.ctx.nodes.items) |node| {
+        if (row.contains(.{ .x = node.rect.x, .y = node.rect.y }) and node.content == .text and
+            std.mem.eql(u8, node.content.text.str, "Claude pane")) break node.rect;
+    } else return error.MissingWaitingRow;
+    try expectRowIcon(&h, title, "chat-round-line");
+}
+
+fn expectRowIcon(h: *Harness, title: ui.Rect, comptime name: []const u8) !void {
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.x < title.x + title.w or r.x + r.w > sidebar.widthOf(&h.a) or
+            @abs(r.y + r.h / 2 - title.y - title.h / 2) >= 3) continue;
+        if (node.content == .image and node.content.image.source == .encoded and
+            std.mem.eql(u8, node.content.image.source.encoded, @import("icons_svg").get(name))) return;
+    }
+    return error.MissingSidebarStatusIcon;
 }
 
 fn textNode(t: *ui.Tester, label: []const u8) ?u32 {
@@ -191,8 +205,11 @@ test "desktop parity composer alignment matches the reference and compact width 
     try h.init(true);
     defer h.deinit();
     h.a.dictation.probed.store(1, .release);
-    // The shell keeps 235 points outside this pane (sidebar + inset panel chrome).
-    h.t.resize(607, 440);
+    // A wide sidebar exercises the compact pane at a normal window size.
+    // Allow 1pt of page padding on each side of the 372pt content area.
+    h.a.settings.setNumber("sidebarWidth", 400);
+    const reference_width = 400 + 2 + 372;
+    h.t.resize(reference_width, 480);
     h.t.settle(1);
     const pill = h.a.view.composer_anchor orelse return error.NoComposer;
     const field = for (h.t.ctx.nodes.items) |node| {
@@ -238,7 +255,7 @@ test "desktop parity composer alignment matches the reference and compact width 
 
     // GPUI's compact_capacity is the measured field less eight points.
     // Six fewer pane points cross its 200-point compact minimum even empty.
-    h.t.resize(601, 440);
+    h.t.resize(reference_width - 6, 480);
     h.t.settle(1);
     try testing.expect(h.a.view.composer_expanded);
     try testing.expect(h.a.view.composer_anchor.?.h >= composer.expanded_min);
@@ -330,6 +347,22 @@ test "desktop parity drafts and conversations share the compact dock and maximum
     }
 }
 
+test "joined sidebar keeps the greeting readable in a four-way split" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.resize(1100, 760);
+    h.a.openChatInTab("synthetic-chat");
+    for (0..3) |_| h.a.splitPane(.horizontal);
+    h.t.settle(1);
+    const heading = h.t.findText("What should Graff do?") orelse return error.ClippedGreeting;
+    const starter = h.t.findText("Build something new") orelse return error.NoStarter;
+    const dock = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    try testing.expect(dock.w < 200);
+    try testing.expect(heading.x >= dock.x - 1 and heading.x + heading.w <= dock.x + dock.w + 1);
+    try testing.expect(heading.y + heading.h <= starter.y and starter.y + starter.h <= dock.y);
+}
+
 test "desktop parity starter keeps suggestions, focuses input, and targets a fresh folder" {
     var h: Harness = undefined;
     try h.init(false);
@@ -408,7 +441,7 @@ test "desktop parity sidebar starts with project filter and exposes only current
     h.t.click(sub_7d.x + sub_7d.w / 2, sub_7d.y + sub_7d.h / 2);
     h.t.settle(0.3);
     try testing.expectEqual(settings.LastActivity.d7, h.a.settings.lastActivity());
-    // Completed (unseen ✓) and pinned sessions older than 7d must be filtered out.
+    // Unread and pinned sessions older than 7d must be filtered out.
     const now = std.Io.Clock.Timestamp.now(testing.io, .real).raw.toMilliseconds();
     const old_ms = now - 14 * 24 * 60 * 60 * 1000;
     const recent_ms = now - 2 * 60 * 60 * 1000;
@@ -634,6 +667,14 @@ test "desktop parity project navigation reuses its workspace and keeps peer conv
     try testing.expect(h.a.tabs.layout() != null);
     try testing.expectEqualStrings("other", h.a.selected.?);
     h.t.settle(1);
+    // A single pane in a project workspace is still an ordinary tab.
+    try testing.expect(!h.t.hasText("Open tabs"));
+    try testing.expect(!h.t.hasText("Open workspaces"));
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+    // Explicit opt-in also exposes it above the project groups.
+    @import("tests_ui_tab_strip.zig").optInWorkspaceTree(&h.a);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Open tabs"));
     const project_group = h.t.findText("notes") orelse return error.NoProjectGroup;
     var other_workspace_row = false;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
@@ -699,6 +740,7 @@ test "desktop parity sidebar exposes independent drafts and restores their promp
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
+    @import("tests_ui_tab_strip.zig").optInWorkspaceTree(&h.a);
     h.a.openChat("synthetic-chat", "synthetic-project");
     try h.a.tabs.isolateWorkspace();
     h.a.addChatTab(false);
@@ -975,12 +1017,12 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     h.a.chats.items[2].last_message_ms = now - 23 * 60 * 60 * 1000;
     h.t.settle(1);
 
-    // Titlebar hosts right-aligned [⋯] at y < 38, and filterRow is a compact pill ("All projects").
+    // The titlebar keeps its right-aligned menu above the full-width project button.
     const more = h.a.view.more_anchor orelse return error.MissingMoreButton;
     try testing.expect(more.y < 38);
     try testing.expect(more.x > 180);
-    const filter = h.a.view.filter_anchor orelse return error.MissingFilterPill;
-    try testing.expect(filter.w >= 90 and filter.w <= 200);
+    const filter = h.a.view.filter_anchor orelse return error.MissingProjectButton;
+    try testing.expectApproxEqAbs(sidebar.cardInnerW(&h.a) - 16, filter.w, 0.5);
     try testing.expect(h.t.hasText("All projects"));
     try testing.expect(h.t.hasText("New chat"));
     try testing.expect(h.t.hasText("Search"));
@@ -999,20 +1041,11 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     try testing.expect(!h.a.canGoForward());
     h.snap("desktop-zeron-sidebar");
 
-    // Zen mode omits Developer mode's protruding folder-tab cap and frames
-    // both the sidebar and right workspace panel as symmetric rounded-12 inset cards.
+    // Both surfaces extend to the window edges.
     try testing.expect(@import("view_tab_strip.zig").rendering.selectedBounds(&h.a) == null);
-    var zen_left_card = false;
-    var zen_right_card = false;
-    for (h.t.ctx.nodes.items) |n| {
-        if (n.style.radius == 12 and @abs(n.rect.y - 42) < 0.5) {
-            if (n.rect.x < 256 and n.rect.w > 200 and n.rect.h > 400) zen_left_card = true;
-            if (n.rect.x >= 256 and n.rect.w > 400 and n.rect.h > 400) zen_right_card = true;
-        }
-    }
-    try testing.expect(zen_left_card and zen_right_card);
+    _ = try expectDocked(&h.t.ctx, 256, 42);
 
-    // Selected chat appears in the topbar session pill as well as the sidebar.
+    // The lone chat keeps its title in the window header.
     var topbar_pill = false;
     for (h.t.ctx.nodes.items) |n| switch (n.content) {
         .text => |tx| if (n.rect.y < 42 and std.mem.eql(u8, tx.str, "Initial Greeting Session")) {
@@ -1055,27 +1088,36 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     h.t.settle(1);
     try testing.expect(hasCasualInSidebar(&h.t));
 
-    // Opening Settings in Zen mode frames both Settings nav and page as symmetric rounded-12 cards
-    // at y == 42 while keeping the active session pill clickable in the 42pt top bar.
+    // A single chat has one way back from Settings. Multiple tabs can
+    // still be selected directly from the aligned strip.
     @import("view_settings.zig").open(&h.a);
     h.t.settle(0.4);
-    var settings_top_tab = false;
-    var settings_chat_left_card = false;
-    var settings_chat_right_card = false;
+    _ = try expectDocked(&h.t.ctx, 256, 42);
+    try testing.expect(!h.t.hasText("Initial Greeting Session"));
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+    try h.t.clickText("Back to chats");
+    h.t.settle(0.4);
+    try testing.expect(!h.a.view.settings_open);
+    try testing.expectEqualStrings("c-init", h.a.selected.?);
+    h.a.newWorkspaceSession();
+    h.a.openChat("c-casual", "proj-m");
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(0.4);
+    _ = try expectDocked(&h.t.ctx, 256, 42);
+    var settings_top_tab: ?ui.Rect = null;
     for (h.t.ctx.nodes.items) |n| {
-        if (n.style.radius == 12 and @abs(n.rect.y - 42) < 0.5 and n.rect.h > 400) {
-            if (n.rect.x < 256 and n.rect.w > 200) settings_chat_left_card = true;
-            if (n.rect.x >= 256 and n.rect.w > 400) settings_chat_right_card = true;
-        }
         switch (n.content) {
             .text => |tx| if (n.rect.y < 42 and n.rect.x >= 256 and std.mem.eql(u8, tx.str, "Initial Greeting Session")) {
-                settings_top_tab = true;
+                settings_top_tab = n.rect;
             },
             else => {},
         }
     }
-    try testing.expect(settings_top_tab);
-    try testing.expect(settings_chat_left_card and settings_chat_right_card);
+    const first_tab = settings_top_tab orelse return error.MissingSettingsTab;
+    h.t.click(first_tab.x + 3, first_tab.y + first_tab.h / 2);
+    h.t.settle(0.4);
+    try testing.expect(!h.a.view.settings_open);
+    try testing.expectEqualStrings("c-init", h.a.selected.?);
 
     // Pure luminance invariant: Zen cards stay strictly lighter than the shell across dark×frosted combinations.
     const panel_chrome = @import("view_panel_chrome.zig");
@@ -1477,7 +1519,7 @@ test "sidebar star banner, right-click menu, bottom account row, and compact mod
     try testing.expect(!h.t.hasText("Star on GitHub"));
 
     // Clicking Sign in in bottom sidebar account row opens Settings directly on the Account section
-    // with symmetric rounded-12 Settings cards at y == 42, single Back to chats + esc hints, and no duplicate Back button.
+    // with aligned Settings panels at y == 42, single Back to chats + esc hints, and no duplicate Back button.
     try h.t.clickText("Sign in");
     h.t.settle(0.4);
     try testing.expect(h.a.view.settings_open);
@@ -1486,16 +1528,11 @@ test "sidebar star banner, right-click menu, bottom account row, and compact mod
     try testing.expect(h.t.hasText("Yours when you sign in"));
     try testing.expect(h.t.hasText("Back to chats"));
     const side_w = h.a.settings.sidebarWidth();
-    var settings_left_card = false;
-    var settings_right_card = false;
+    _ = try expectDocked(&h.t.ctx, side_w, 42);
     var duplicate_back_row = false;
     var topbar_nav_control = false;
     var esc_badge_count: usize = 0;
     for (h.t.ctx.nodes.items) |n| {
-        if (n.style.radius == 12 and @abs(n.rect.y - 42) < 0.5 and n.rect.h > 400) {
-            if (n.rect.x < side_w and n.rect.w > side_w - 20) settings_left_card = true;
-            if (n.rect.x >= side_w and n.rect.w > 400) settings_right_card = true;
-        }
         switch (n.content) {
             .text => |tx| {
                 if (std.mem.eql(u8, tx.str, "Back")) duplicate_back_row = true;
@@ -1507,7 +1544,6 @@ test "sidebar star banner, right-click menu, bottom account row, and compact mod
             topbar_nav_control = true;
         }
     }
-    try testing.expect(settings_left_card and settings_right_card);
     try testing.expect(!duplicate_back_row);
     try testing.expect(!topbar_nav_control);
     // One way out of Settings, Back to chats with its esc hint; no second Close pill.
@@ -1759,18 +1795,10 @@ test "session footer renders account usage ring alongside context ring, opens ac
     try testing.expect(h.t.hasText("Context"));
 }
 
-test "zen topbar right-aligns a lone chat caption while two tabs and settings stay flush with the right rounded-12 card" {
+test "single Zen chat and settings stay flush with the joined sidebar without a stray tab" {
     const rendering = @import("view_tab_strip.zig").rendering;
     const Find = struct {
-        fn rightCard(ctx: *ui.Context, side_w: f32) ?ui.Rect {
-            for (ctx.nodes.items) |n| {
-                if (n.style.radius == 12 and @abs(n.rect.y - 42) < 0.5 and n.rect.x >= side_w and n.rect.w > 400 and n.rect.h > 400) {
-                    return n.rect;
-                }
-            }
-            return null;
-        }
-        /// The first title-bar pill in node order: the lone chat caption, or the strip's leftmost tab.
+        /// Find the leftmost tab in the title bar.
         fn firstPill(ctx: *ui.Context) ?ui.Rect {
             for (ctx.nodes.items) |n| {
                 if (n.rect.y < 38 and @abs(n.rect.h - 28) < 0.5 and n.style.clip and n.style.control) {
@@ -1779,18 +1807,12 @@ test "zen topbar right-aligns a lone chat caption while two tabs and settings st
             }
             return null;
         }
-        /// Where #225 ends a lone windowed Zen caption: beside the device picker and the
-        /// trailing controls (the anchor of `tests_ui_tab_strip.zig`'s single-chat test).
-        fn captionEnd(a: *const App, ctx: *ui.Context) f32 {
-            const utilities = @import("view_tab_strip.zig").rendering.utilityWidth(a);
-            return ctx.size.w - @import("window_chrome.zig").trailing - utilities - 10 - @import("panel_chrome.zig").device_room - 12;
-        }
     };
 
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
-    // Two synthetic devices show the device picker the caption ends beside, and a
+    // Two synthetic devices keep the device picker visible, and a
     // second conversation in the same project lets the strip hold two tabs later.
     const devices = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\[{"id":"synthetic-device","name":"Synthetic studio"},{"id":"synthetic-remote","name":"Synthetic build box"}]
@@ -1807,43 +1829,32 @@ test "zen topbar right-aligns a lone chat caption while two tabs and settings st
     h.a.openChatInTab("synthetic-chat");
     h.t.settle(1);
 
-    // Default sidebarWidth (224), one chat: the lone windowed caption ends beside the
-    // device picker and trailing controls (#225) and still clears [⋯] and the traffic lights.
-    try testing.expect(rendering.usesWindowedChatCaption(&h.a));
-    {
-        const pill = Find.firstPill(&h.t.ctx) orelse return error.MissingActivePill;
+    // Only real tabs belong above the conversation. Preserve the device picker
+    // and [⋯] clearance for both the default and a wider docked sidebar.
+    for ([_]f32{ 224, 300 }) |width| {
+        h.a.settings.setNumber("sidebarWidth", width);
+        h.t.settle(0.5);
+        const card = try expectDocked(&h.t.ctx, h.a.view.sidebar_width, 42);
         const more = h.a.view.more_anchor orelse return error.MissingMoreAnchor;
-        try testing.expectApproxEqAbs(Find.captionEnd(&h.a, &h.t.ctx), pill.x + pill.w, 1);
-        try testing.expect(more.x + more.w + 12 <= pill.x);
-        try testing.expect(pill.x >= @import("window_chrome.zig").leading);
+        const device = h.a.view.strip.device_anchor orelse return error.MissingDeviceAnchor;
+        try testing.expectApproxEqAbs(width, card.x, 0.5);
+        try testing.expect(Find.firstPill(&h.t.ctx) == null);
+        try testing.expect(more.x + more.w + 12 <= device.x);
+        try testing.expect(device.x >= @import("window_chrome.zig").leading);
     }
 
-    // Wider sidebar (300), one chat: the right card follows (303) but the caption keeps its right-hand anchor.
-    h.a.settings.setNumber("sidebarWidth", 300);
-    h.t.settle(0.5);
-    try testing.expect(rendering.usesWindowedChatCaption(&h.a));
-    {
-        const card = Find.rightCard(&h.t.ctx, h.a.view.sidebar_width) orelse return error.MissingRightCard;
-        const pill = Find.firstPill(&h.t.ctx) orelse return error.MissingActivePill;
-        const more = h.a.view.more_anchor orelse return error.MissingMoreAnchor;
-        try testing.expectApproxEqAbs(@as(f32, 303), card.x, 0.5);
-        try testing.expectApproxEqAbs(Find.captionEnd(&h.a, &h.t.ctx), pill.x + pill.w, 1);
-        try testing.expect(more.x + more.w + 12 <= pill.x);
-    }
-
-    // Settings open: no lone caption; the pill is flush with the Zen Settings right rounded-12 card.
+    // A single hidden chat must not become a selected tab in Settings.
     try h.t.clickText("Sign in");
     h.t.settle(0.4);
     try testing.expect(h.a.view.settings_open);
-    try testing.expect(!rendering.usesWindowedChatCaption(&h.a));
     {
-        const card = Find.rightCard(&h.t.ctx, h.a.view.sidebar_width) orelse return error.MissingRightCard;
-        const pill = Find.firstPill(&h.t.ctx) orelse return error.MissingActivePill;
-        try testing.expectApproxEqAbs(@as(f32, 303), card.x, 0.5);
-        try testing.expectApproxEqAbs(card.x, pill.x, 0.5);
+        const card = try expectDocked(&h.t.ctx, h.a.view.sidebar_width, 42);
+        try testing.expectApproxEqAbs(@as(f32, 300), card.x, 0.5);
+        try testing.expect(Find.firstPill(&h.t.ctx) == null);
+        try testing.expect(h.a.view.strip.active_tab_anchor == null);
     }
 
-    // Back in chats with a second tab: no lone caption; the strip's first tab is flush with the right card (303).
+    // The page stays flush while the first tab clears its rounded corner.
     try h.t.clickText("Back to chats");
     h.t.settle(0.4);
     h.a.openChatInTab("synthetic-second");
@@ -1851,21 +1862,21 @@ test "zen topbar right-aligns a lone chat caption while two tabs and settings st
     try testing.expectEqual(@as(usize, 2), rendering.singleSpec(&h.a).n);
     try testing.expect(!rendering.usesWindowedChatCaption(&h.a));
     {
-        const card = Find.rightCard(&h.t.ctx, h.a.view.sidebar_width) orelse return error.MissingRightCard;
+        const card = try expectDocked(&h.t.ctx, h.a.view.sidebar_width, 42);
         const pill = Find.firstPill(&h.t.ctx) orelse return error.MissingActivePill;
-        try testing.expectApproxEqAbs(@as(f32, 303), card.x, 0.5);
-        try testing.expectApproxEqAbs(card.x, pill.x, 0.5);
+        try testing.expectApproxEqAbs(@as(f32, 300), card.x, 0.5);
+        try testing.expectApproxEqAbs(card.x + 6, pill.x, 0.5);
     }
 
-    // Two tabs at the default sidebarWidth (224): the first tab follows the card back to 227 and clears [⋯].
+    // At the default width the first tab follows the chat back to 224 and clears [⋯].
     h.a.settings.setNumber("sidebarWidth", 224);
     h.t.settle(0.5);
     {
-        const card = Find.rightCard(&h.t.ctx, h.a.view.sidebar_width) orelse return error.MissingRightCard;
+        const card = try expectDocked(&h.t.ctx, h.a.view.sidebar_width, 42);
         const pill = Find.firstPill(&h.t.ctx) orelse return error.MissingActivePill;
         const more = h.a.view.more_anchor orelse return error.MissingMoreAnchor;
-        try testing.expectApproxEqAbs(@as(f32, 227), card.x, 0.5);
-        try testing.expectApproxEqAbs(card.x, pill.x, 0.5);
+        try testing.expectApproxEqAbs(@as(f32, 224), card.x, 0.5);
+        try testing.expectApproxEqAbs(card.x + 6, pill.x, 0.5);
         try testing.expect(more.x + more.w + 12 <= pill.x);
     }
 
@@ -1879,4 +1890,769 @@ test "zen topbar right-aligns a lone chat caption while two tabs and settings st
         const min_x = @import("window_chrome.zig").leading + 24 + 56 + 14;
         try testing.expect(pill.x >= min_x - 0.5);
     }
+}
+
+fn sidebarRefinementRows(h: *Harness, empty: bool) !void {
+    const data = try std.json.parseFromSlice(std.json.Value, testing.allocator, if (empty) "[]" else
+        \\[{"id":"guide","deviceId":"synthetic-device","spaceId":"synthetic-project","title":"Field guide","archived":false},
+        \\ {"id":"route","deviceId":"synthetic-device","spaceId":"synthetic-project","title":"Walking route","archived":false},
+        \\ {"id":"itinerary","deviceId":"synthetic-device","spaceId":"synthetic-project","title":"Island itinerary","archived":false}]
+    , .{});
+    defer data.deinit();
+    try h.a.chats.replace(data.value);
+    h.a.chats_synced = true;
+    const day = 24 * 60 * 60 * 1000;
+    for (h.a.chats.items, 0..) |*ch, i| ch.last_message_ms = h.a.nowMs() - (2 + @as(i64, @intCast(i)) * 4) * day;
+    h.t.settle(0.5);
+}
+
+test "sidebar refinement: first message guidance" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try sidebarRefinementRows(&h, true);
+    for ([_][]const u8{ "inOneList", "byStatus" }) |organization| {
+        h.a.settings.setText("sidebarOrganization", organization);
+        h.t.settle(0.4);
+        try testing.expect(h.t.hasText("No sessions yet"));
+        try testing.expect(h.t.hasText("Send a message to start."));
+        try testing.expect(!h.t.hasText("Sessions"));
+        try testing.expect(!h.t.hasText("No recent sessions"));
+    }
+}
+
+test "sidebar refinement: activity filters and recovery" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try sidebarRefinementRows(&h, false);
+    const filter = h.t.findText("All projects") orelse return error.MissingProjects;
+    var right: f32 = 0;
+    for ([_][]const u8{ "Last active", "1d", "7d", "All" }) |label| {
+        const r = h.t.findText(label) orelse return error.MissingActivityLabel;
+        try testing.expect(r.x >= right and r.x + r.w < sidebar.widthOf(&h.a));
+        try testing.expect(r.y >= filter.y + filter.h);
+        right = r.x + r.w;
+    }
+    try h.t.clickText("7d");
+    h.t.settle(0.4);
+    try testing.expectEqual(settings.LastActivity.d7, h.a.settings.lastActivity());
+    try testing.expect(h.t.hasText("Field guide"));
+    try testing.expect(h.t.hasText("Walking route"));
+    try testing.expect(!h.t.hasText("Island itinerary"));
+    try h.t.clickText("1d");
+    h.t.settle(0.4);
+    try testing.expectEqual(settings.LastActivity.d1, h.a.settings.lastActivity());
+    try testing.expect(!h.t.hasText("Field guide"));
+    try testing.expect(!h.t.hasText("No sessions yet"));
+    try testing.expect(h.t.hasText("No recent sessions"));
+    try testing.expect(h.t.containsText("Choose All to see older chats."));
+    try h.t.clickText("All");
+    h.t.settle(0.4);
+    try testing.expectEqual(settings.LastActivity.all, h.a.settings.lastActivity());
+    try testing.expect(h.t.hasText("Island itinerary"));
+    try testing.expect(!h.t.hasText("No recent sessions"));
+}
+
+test "sidebar refinement: compact list keeps selection" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.set(.sidebar_compact, true);
+    h.a.settings.setText("sidebarOrganization", "inOneList");
+    try sidebarRefinementRows(&h, false);
+    try h.t.clickText("Walking route");
+    h.t.settle(0.4);
+    try testing.expectEqualStrings("route", h.a.selected orelse return error.MissingSelection);
+    try h.t.clickText("7d");
+    h.t.settle(0.4);
+    try testing.expectEqualStrings("route", h.a.selected orelse return error.MissingSelection);
+    try testing.expect(h.t.hasText("Field guide"));
+    try testing.expect(!h.t.hasText("Island itinerary"));
+    h.a.settings.applyUiMode(.zen);
+    h.t.settle(0.4);
+    try testing.expect(!h.t.hasText("7d"));
+    try testing.expect(!h.t.hasText("1d"));
+}
+
+test "sidebar refinement: another project's older chats cannot cause a recovery hint" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/synthetic-notes"},
+        \\ {"id":"empty-project","deviceId":"synthetic-device","path":"/work/empty-notes"}]
+    , .{});
+    defer spaces.deinit();
+    try h.a.spaces.replace(spaces.value);
+    try sidebarRefinementRows(&h, false);
+    try h.t.clickText("1d");
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("No recent sessions"));
+    h.a.setSpaceFilter("empty-project");
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("No sessions yet"));
+    try testing.expect(!h.t.containsText("Choose All to see older chats."));
+    try h.t.clickText("All");
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("No sessions yet"));
+    try testing.expect(!h.t.hasText("Field guide"));
+    h.a.setSpaceFilter(null);
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("Field guide"));
+}
+
+test "sidebar refinement: menu activity ranges remain visible and selectable" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.setNumber("sidebarWidth", 224);
+    try sidebarRefinementRows(&h, false);
+    for ([_]settings.LastActivity{ .d3, .d30 }) |range| {
+        h.a.settings.setText("sidebarLastActivity", range.key());
+        h.t.settle(0.4);
+        const label = if (range == .d3) "3d" else "30d";
+        const middle = h.t.findText(label) orelse return error.MissingActivityRange;
+        const all = h.t.findText("All") orelse return error.MissingAll;
+        try testing.expect(middle.x + middle.w <= all.x);
+        try testing.expect(!h.t.hasText("7d"));
+        try testing.expect(h.t.hasText("Field guide"));
+        try testing.expectEqual(range == .d30, h.t.hasText("Island itinerary"));
+        try h.t.clickText(label);
+        h.t.settle(0.4);
+        try testing.expectEqual(range, h.a.settings.lastActivity());
+        try h.t.clickText("All");
+        h.t.settle(0.4);
+        try testing.expect(h.t.hasText("7d"));
+        try testing.expect(!h.t.hasText(label));
+        try testing.expect(h.t.hasText("Island itinerary"));
+    }
+}
+
+fn sidebarButton(h: *Harness, label: []const u8, row_y: ?f32) !ui.Rect {
+    var button: ?ui.Rect = null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, label)) continue;
+        const r = h.t.ctx.nodes.items[item.node_index].rect;
+        if (r.x >= sidebar.widthOf(&h.a)) continue;
+        if (row_y) |y| if (@abs(r.y + r.h / 2 - y) > 2) continue;
+        try testing.expect(button == null and item.role == .button and item.enabled and !item.hidden);
+        try testing.expectEqual(@as(f32, 32), r.w);
+        try testing.expectEqual(@as(f32, 32), r.h);
+        try testing.expect(r.x + r.w <= sidebar.widthOf(&h.a));
+        button = r;
+    }
+    return button orelse error.MissingSidebarButton;
+}
+
+test "sidebar refinement: search sits beside the project selector" {
+    for ([_]@import("motion_rules.zig").UiMode{ .developer, .design }) |mode| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.a.settings.applyUiMode(mode);
+        for ([_]f32{ 224, 300 }) |width| {
+            h.a.settings.setNumber("sidebarWidth", width);
+            h.t.settle(0.4);
+            const filter = h.a.view.filter_anchor orelse return error.MissingProjectSelector;
+            const search = h.a.view.search_anchor orelse return error.MissingSearchAnchor;
+            try testing.expectEqual(try sidebarButton(&h, "Search sessions", null), search);
+            const gap = search.x - filter.x - filter.w;
+            try testing.expect(gap >= 0 and gap <= 10);
+            try testing.expectApproxEqAbs(search.y + search.h / 2, filter.y + filter.h / 2, 1);
+            h.t.click(search.x + search.w / 2, search.y + search.h / 2);
+            h.t.settle(0.4);
+            try testing.expect(h.a.view.search.open and h.t.hasText("Include archived sessions"));
+            _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+            h.t.settle(0.4);
+            try testing.expect(!h.a.view.search.open);
+            try h.t.clickText("All projects");
+            h.t.settle(0.4);
+            try testing.expect(h.a.view.filter_menu and !h.a.view.search.open);
+            menus.close(&h.a);
+        }
+    }
+}
+
+test "sidebar refinement: search covers all dates and restores the activity window" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try sidebarRefinementRows(&h, false);
+    try h.t.clickText("1d");
+    h.t.settle(0.4);
+    try testing.expect(!h.t.hasText("Island itinerary"));
+    const search = h.a.view.search_anchor orelse return error.MissingSearchAnchor;
+    h.t.click(search.x + search.w / 2, search.y + search.h / 2);
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("Last active"));
+    h.t.typeText("Island itinerary");
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("1 result"));
+    try testing.expect(h.t.hasText("Searching all dates"));
+    try testing.expect(!h.t.hasText("Last active") and !h.t.hasText("1d"));
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+    h.t.settle(0.4);
+    try testing.expect(h.a.view.search.open and h.a.view.search.query.text().len == 0);
+    try testing.expectEqual(settings.LastActivity.d1, h.a.settings.lastActivity());
+    try testing.expect(h.t.hasText("Last active") and h.t.hasText("1d"));
+    try testing.expect(!h.t.hasText("Searching all dates"));
+    try testing.expect(h.t.hasText("No recent sessions") and !h.t.hasText("Island itinerary"));
+}
+
+fn sidebarTitle(h: *Harness, prefix: []const u8) !u32 {
+    for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
+        .text => |text| if (node.rect.x < sidebar.widthOf(&h.a) and std.mem.startsWith(u8, text.str, prefix)) return @intCast(i),
+        else => {},
+    };
+    return error.MissingSidebarTitle;
+}
+
+test "sidebar simplicity: Zen navigation has four aligned full-width buttons" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.zen);
+        h.a.settings.setNumber("sidebarWidth", if (dark) 300 else 224);
+        h.t.moveTo(650, 300);
+        h.t.settle(0.5);
+        var previous: ?ui.Rect = null;
+        var label_x: ?f32 = null;
+        for ([_][]const u8{ "New chat", "Search", "Pull requests", "All projects" }) |label| {
+            const title = h.t.ctx.node(try sidebarTitle(&h, label)).rect;
+            if (label_x) |x| try testing.expectApproxEqAbs(x, title.x, 0.5);
+            label_x = title.x;
+            const row = for (h.t.ctx.a11y_items.items) |item| {
+                if (!std.mem.eql(u8, item.label, label)) continue;
+                const n = h.t.ctx.node(item.node_index);
+                if (!n.rect.contains(.{ .x = title.x + 1, .y = title.y + title.h / 2 })) continue;
+                try testing.expect(item.role == .button and item.enabled and !item.hidden);
+                try testing.expect(n.style.border == null);
+                if (n.style.background) |bg| try testing.expect(bg.a == 0);
+                break n.rect;
+            } else return error.MissingZenNavigationButton;
+            try testing.expectEqual(@as(f32, 32), row.h);
+            try testing.expect(row.w >= sidebar.widthOf(&h.a) - 40);
+            if (previous) |p| {
+                try testing.expectApproxEqAbs(p.x, row.x, 0.5);
+                try testing.expectApproxEqAbs(p.w, row.w, 0.5);
+                try testing.expect(row.y >= p.y + p.h);
+            }
+            previous = row;
+        }
+        const filter = previous.?;
+        h.t.click(filter.x + filter.w - 5, filter.y + 16);
+        h.t.settle(0.3);
+        try testing.expect(h.a.view.filter_menu);
+    }
+}
+
+// Only inspect the visual line in the sidebar. The same title and mark can
+// also appear in a tab, the chat itself or a tooltip.
+const ChatLine = struct {
+    title: ui.Rect,
+    images: usize = 0,
+    monograms: usize = 0,
+    times: usize = 0,
+    status_shapes: usize = 0,
+    working_pixels: usize = 0,
+
+    fn read(h: *Harness, title: []const u8, comptime mark: []const u8) !ChatLine {
+        var line = ChatLine{ .title = h.t.ctx.node(try sidebarTitle(h, title)).rect };
+        const cy = line.title.y + line.title.h / 2;
+        for (h.t.ctx.nodes.items) |n| {
+            const r = n.rect;
+            if (r.x >= sidebar.widthOf(&h.a) or @abs(r.y + r.h / 2 - cy) > 5) continue;
+            switch (n.content) {
+                .image => |img| {
+                    try testing.expect(img.source == .encoded);
+                    try testing.expect(std.mem.eql(u8, img.source.encoded, @import("icons_svg").get(mark)));
+                    line.images += 1;
+                },
+                .text => |txt| {
+                    if (txt.style.mono and txt.str.len == 1) line.monograms += 1;
+                    if (txt.style.tabular) line.times += 1;
+                },
+                else => if (n.style.background != null) {
+                    if ((r.w == 6 and r.h == 6) or (r.w == 3 and r.h == 13)) line.status_shapes += 1;
+                    if (r.w == 2 and r.h == 2) line.working_pixels += 1;
+                },
+            }
+        }
+        return line;
+    }
+};
+
+// The same title and project may be visible elsewhere in the workspace.
+// Only descendants of the actual tooltip count as preview content.
+fn hoverTextNode(t: *ui.Tester, value: []const u8) !u32 {
+    const tip = t.ctx.tooltip.shown orelse return error.MissingChatPreview;
+    for (t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .text or std.ascii.findIgnoreCasePos(n.content.text.str, 0, value) == null) continue;
+        var p = n.parent;
+        while (p != std.math.maxInt(u32)) : (p = t.ctx.node(p).parent) {
+            if (t.ctx.node(p).id == tip.id) return @intCast(i);
+        }
+    }
+    return error.MissingChatPreviewText;
+}
+
+test "sidebar simplicity: delayed chat preview separates title and context and yields to row actions" {
+    const contrast = @import("surface_palette.zig").contrast;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.zen);
+        h.a.settings.setText("surface", "opaque");
+        try sidebarRefinementRows(&h, false);
+        const row = h.t.ctx.node(try sidebarTitle(&h, "Field guide")).rect;
+        h.t.moveTo(row.x + 5, row.y + row.h / 2);
+        h.t.advance(0.60);
+        try testing.expect(h.t.tooltipRect() == null);
+        h.t.advance(0.20);
+        const box = h.t.tooltipRect() orelse return error.NoChatPreview;
+        try testing.expect(box.x >= sidebar.widthOf(&h.a) and box.x + box.w <= h.t.size.w);
+        const bg = for (h.t.ctx.nodes.items) |n| {
+            if (n.id == h.t.ctx.tooltip.shown.?.id) break n.style.background orelse return error.NoChatPreviewFill;
+        } else return error.NoChatPreview;
+        try testing.expect(contrast(theme.colors(dark).text, bg) >= 4.5);
+        const title = h.t.ctx.node(try hoverTextNode(&h.t, "Field guide"));
+        try testing.expectEqualStrings("Field guide", title.content.text.str);
+        for ([_][]const u8{ "Graff", "synthetic-notes", "2d" }) |value| {
+            const detail = h.t.ctx.node(try hoverTextNode(&h.t, value));
+            try testing.expect(detail.rect.y >= title.rect.y + title.rect.h);
+            try testing.expect(detail.content.text.style.size < title.content.text.style.size);
+            try testing.expect(contrast(detail.content.text.color, bg) >= 4.5);
+        }
+        for ([_][]const u8{ "Archive chat", "Chat options" }, [_][]const u8{ "Archive", "More actions" }) |label, hint| {
+            const action = for (h.t.ctx.a11y_items.items) |item| {
+                if (!std.mem.eql(u8, item.label, label)) continue;
+                try testing.expect(item.enabled and !item.hidden and item.role == .button);
+                break h.t.ctx.node(item.node_index).rect;
+            } else return error.MissingChatHoverAction;
+            try testing.expect(action.x + action.w <= box.x);
+            h.t.moveTo(action.x + action.w / 2, action.y + action.h / 2);
+            h.t.advance(0.8);
+            try testing.expectEqualStrings(hint, h.t.tooltipText() orelse return error.MissingActionHint);
+        }
+        h.t.moveTo(650, 300);
+        h.t.advance(0.1);
+        try testing.expect(h.t.tooltipRect() == null);
+    }
+}
+
+test "sidebar simplicity: a long chat preview wraps inside the narrow window clear of the title" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.t.resize(390, 684);
+    const name = "Import notes from Kindle and sort the reading list by author and publication year";
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator, "[{\"id\":\"import\",\"title\":\"" ++ name ++ "\",\"spaceId\":\"synthetic-project\",\"config\":{\"harness\":\"codex\"}}]", .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(0.4);
+    const row = h.t.ctx.node(try sidebarTitle(&h, "Import")).rect;
+    h.t.moveTo(row.x + 5, row.y + row.h / 2);
+    h.t.advance(0.8);
+    const box = h.t.tooltipRect() orelse return error.NoChatPreview;
+    try testing.expect(box.x >= 0 and box.y >= 0 and box.x + box.w <= h.t.size.w and box.y + box.h <= h.t.size.h);
+    try testing.expect(box.y >= row.y + row.h or box.y + box.h <= row.y);
+    const title = h.t.ctx.node(try hoverTextNode(&h.t, name));
+    try testing.expectEqualStrings(name, title.content.text.str);
+    try testing.expect(title.content.text.style.wrap and title.rect.h > 24);
+    const agent = h.t.ctx.node(try hoverTextNode(&h.t, "Codex"));
+    try testing.expect(agent.rect.y >= title.rect.y + title.rect.h and agent.rect.y + agent.rect.h <= box.y + box.h);
+}
+
+test "sidebar simplicity: Zen keeps one harness mark and reveals time on hover" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try sidebarRefinementRows(&h, false);
+    const line = try ChatLine.read(&h, "Field guide", "graff-mark");
+    try testing.expectEqual(1, line.images);
+    try testing.expectEqual(0, line.monograms);
+    try testing.expectEqual(0, line.times);
+    h.t.moveTo(line.title.x + 5, line.title.y + line.title.h / 2);
+    h.t.advance(0.8);
+    _ = try hoverTextNode(&h.t, "2d");
+    try testing.expectApproxEqAbs(line.title.x, h.t.ctx.node(try sidebarTitle(&h, "Field guide")).rect.x, 0.5);
+}
+
+test "sidebar simplicity: unread replies use a ring while input and failure have distinct shapes" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try sidebarRefinementRows(&h, false);
+    // All three chats have unseen messages. Only the idle one is just unread.
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"guide","status":"idle"},{"chatId":"route","status":"awaitingInput"},{"chatId":"itinerary","status":"errored"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    for (h.a.sessions.items) |*session| session.updated_ms = h.a.nowMs();
+    h.t.settle(0.4);
+    try expectRowIcon(&h, h.t.ctx.node(try sidebarTitle(&h, "Walking route")).rect, "chat-round-line");
+    try expectRowIcon(&h, h.t.ctx.node(try sidebarTitle(&h, "Island itinerary")).rect, "danger-triangle");
+    const title = h.t.ctx.node(try sidebarTitle(&h, "Field guide")).rect;
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.x < title.x + title.w or r.x + r.w > sidebar.widthOf(&h.a) or @abs(r.y + r.h / 2 - title.y - title.h / 2) >= 3) continue;
+        try testing.expect(node.content != .image);
+        if (r.w >= 5 and r.w <= 9 and r.h == r.w and node.style.border != null) {
+            try testing.expectEqual(theme.colors(false).accent, node.style.border.?);
+            try testing.expect(node.style.border_width > 0 and node.style.radius == r.w / 2 and node.style.background == null);
+            break;
+        }
+    } else return error.MissingUnreadRing;
+    h.t.moveTo(title.x + 5, title.y + title.h / 2);
+    h.t.advance(0.8);
+    _ = try hoverTextNode(&h.t, "Unread");
+    h.t.moveTo(650, 300);
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.set(.sidebar_compact, false);
+    h.t.settle(0.4);
+    _ = try sidebarTitle(&h, "Unread");
+    try testing.expect(!h.t.hasText("Done"));
+}
+
+test "sidebar simplicity: working chats keep their own harness and title position" {
+    for ([_]@import("motion_rules.zig").UiMode{ .zen, .developer }) |mode| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        h.a.settings.applyUiMode(mode);
+        h.a.settings.set(.sidebar_compact, true);
+        const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\[{"id":"map","title":"Map key","spaceId":"synthetic-project","config":{"harness":"codex"}},
+            \\ {"id":"trails","title":"Trail map","spaceId":"synthetic-project","config":{"harness":"graff"}}]
+        , .{});
+        defer chats.deinit();
+        try h.a.chats.replace(chats.value);
+        h.t.settle(0.4);
+        const idle = try ChatLine.read(&h, "Map key", "openai-mark");
+        try testing.expectEqual(1, idle.images);
+        const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\[{"chatId":"map","status":"working"}]
+        , .{});
+        defer sessions.deinit();
+        try h.a.sessions.replace(sessions.value);
+        h.a.sessions.items[0].updated_ms = h.a.nowMs();
+        h.t.settle(0.4);
+        const busy = try ChatLine.read(&h, "Map key", "openai-mark");
+        const other = try ChatLine.read(&h, "Trail map", "graff-mark");
+        try testing.expectEqual(1, busy.images);
+        try testing.expectEqual(1, other.images);
+        try testing.expectEqual(6, busy.working_pixels);
+        try testing.expectEqual(0, other.working_pixels);
+        try testing.expectApproxEqAbs(idle.title.x, busy.title.x, 0.5);
+        try testing.expectApproxEqAbs(other.title.x, busy.title.x, 0.5);
+    }
+}
+
+test "sidebar simplicity: compact Developer leaves idle rows clear and honors identity settings" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.set(.sidebar_compact, true);
+    h.a.settings.set(.sidebar_show_project_icon, false);
+    try sidebarRefinementRows(&h, false);
+    try h.t.clickText("Walking route");
+    h.t.moveTo(650, 300);
+    h.t.settle(0.5);
+    for ([_][]const u8{ "Field guide", "Walking route" }) |title| {
+        const line = try ChatLine.read(&h, title, "graff-mark");
+        try testing.expectEqual(1, line.images);
+        try testing.expectEqual(0, line.monograms);
+        try testing.expectEqual(0, line.status_shapes);
+    }
+    h.a.settings.set(.sidebar_show_harness, false);
+    h.a.settings.set(.sidebar_show_project_icon, true);
+    h.t.settle(0.4);
+    const custom = try ChatLine.read(&h, "Field guide", "graff-mark");
+    try testing.expectEqual(0, custom.images);
+    try testing.expectEqual(1, custom.monograms);
+}
+
+test "sidebar simplicity: Zen honors saved row options with Compact off" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    // Compact is a Developer menu choice. Zen reads the saved choice
+    // without repeating the field toggles in its own menu.
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.set(.sidebar_compact, true);
+    try sidebarRefinementRows(&h, false);
+    menus.openView(&h.a);
+    h.t.settle(0.3);
+    try h.t.clickText("Compact");
+    h.t.settle(0.3);
+    try testing.expect(!h.a.settings.get(.sidebar_compact));
+    menus.close(&h.a);
+    h.a.settings.applyUiMode(.zen);
+    h.a.settings.set(.sidebar_show_harness, false);
+    h.a.settings.set(.sidebar_show_project_icon, true);
+    h.a.settings.set(.sidebar_show_updated, true);
+    h.t.moveTo(650, 300);
+    h.t.settle(0.4);
+    const project = try ChatLine.read(&h, "Field guide", "graff-mark");
+    try testing.expectEqual(0, project.images);
+    try testing.expectEqual(1, project.monograms);
+    try testing.expectEqual(1, project.times);
+
+    h.a.settings.set(.sidebar_show_harness, true);
+    h.a.settings.set(.sidebar_show_project_icon, false);
+    h.a.settings.set(.sidebar_show_updated, false);
+    h.t.moveTo(650, 300);
+    h.t.settle(0.4);
+    const agent = try ChatLine.read(&h, "Field guide", "graff-mark");
+    try testing.expectEqual(1, agent.images);
+    try testing.expectEqual(0, agent.monograms);
+    try testing.expectEqual(0, agent.times);
+}
+
+test "sidebar simplicity: hovering a Zen search result reveals its full context" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try sidebarRefinementRows(&h, false);
+    try h.t.clickText("Search");
+    h.t.settle(0.3);
+    h.t.typeText("guide");
+    h.t.settle(0.4);
+    try testing.expect(h.t.hasText("1 result"));
+    const title = h.t.ctx.node(try sidebarTitle(&h, "Field guide")).rect;
+    h.t.moveTo(title.x + 5, title.y + title.h / 2);
+    h.t.advance(0.8);
+    for ([_][]const u8{ "Field guide", "synthetic-notes", "Graff", "2d" }) |value| {
+        _ = try hoverTextNode(&h.t, value);
+    }
+    const box = h.t.tooltipRect() orelse return error.MissingSearchHintFrame;
+    try testing.expect(box.x >= sidebar.widthOf(&h.a) or box.y >= title.y + title.h);
+}
+
+test "sidebar simplicity: clicking the harness mark opens its chat" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try sidebarRefinementRows(&h, false);
+    const title = (try ChatLine.read(&h, "Walking route", "graff-mark")).title;
+    const mark = for (h.t.ctx.nodes.items) |n| {
+        const r = n.rect;
+        if (n.content == .image and r.x < title.x and @abs(r.y + r.h / 2 - title.y - title.h / 2) < 3) break r;
+    } else return error.MissingHarnessMark;
+    h.t.moveTo(mark.x + mark.w / 2, mark.y + mark.h / 2);
+    h.t.advance(0.8);
+    const hint = h.t.tooltipText() orelse return error.MissingHarnessName;
+    try testing.expect(std.ascii.findIgnoreCasePos(hint, 0, "Graff") != null);
+    h.t.click(mark.x + mark.w / 2, mark.y + mark.h / 2);
+    h.t.settle(0.4);
+    try testing.expectEqualStrings("route", h.a.selected orelse return error.MissingSelection);
+}
+
+test "sidebar simplicity: the scrolling chat list fades above Archived" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.a.settings.set(.sidebar_show_archived, true);
+    h.t.resize(960, 410);
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"a","title":"Alder"},{"id":"b","title":"Birch"},{"id":"c","title":"Cedar"},
+        \\ {"id":"d","title":"Dogwood"},{"id":"e","title":"Elm"},{"id":"f","title":"Fir"},
+        \\ {"id":"g","title":"Ginkgo"},{"id":"h","title":"Holly"},{"id":"i","title":"Ivy","archived":true}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(0.5);
+    try testing.expect(h.t.hasText("Archived"));
+    var parent = h.t.ctx.node(try sidebarTitle(&h, "Alder")).parent;
+    while (parent != 0 and !h.t.ctx.node(parent).style.scroll) parent = h.t.ctx.node(parent).parent;
+    if (parent == 0) return error.MissingChatScroller;
+    const list = h.t.ctx.node(parent);
+    try testing.expect((h.t.ctx.scroll_max.get(list.id) orelse 0) > 0);
+    try testing.expect(list.style.scroll_edge_fade > 0 and list.style.scroll_edge_fade <= 18);
+}
+
+test "sidebar refinement: compact emphasis follows the selected session" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.set(.sidebar_compact, true);
+    try sidebarRefinementRows(&h, false);
+    for ([_][]const u8{ "Field guide", "Walking route" }, [_][]const u8{ "Walking route", "Field guide" }) |active, other| {
+        try h.t.clickText(active);
+        h.t.moveTo(650, 300);
+        h.t.settle(0.5);
+        const current = try sidebarTitle(&h, active);
+        const inactive = try sidebarTitle(&h, other);
+        try testing.expectEqual(ui.Weight.medium, h.t.ctx.node(current).content.text.style.weight);
+        try testing.expectEqual(ui.Weight.regular, h.t.ctx.node(inactive).content.text.style.weight);
+    }
+    try testing.expectEqualStrings("route", h.a.selected orelse return error.NoSelectedSession);
+    const x = h.t.ctx.node(try sidebarTitle(&h, "Walking route")).rect.x;
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"route","status":"working"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    h.a.sessions.items[0].updated_ms = h.a.nowMs();
+    h.t.settle(0.4);
+    try testing.expectApproxEqAbs(x, h.t.ctx.node(try sidebarTitle(&h, "Walking route")).rect.x, 0.5);
+}
+
+fn busySidebar(h: *Harness) !void {
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.setText("sidebarLastActivity", "all");
+    h.a.settings.set(.sidebar_compact, true);
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic-project","deviceId":"synthetic-device","path":"/work/Atlas"},
+        \\ {"id":"coast","deviceId":"synthetic-device","path":"/work/Coastal research and marine conservation"}]
+    , .{});
+    defer spaces.deinit();
+    try h.a.spaces.replace(spaces.value);
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"map","deviceId":"synthetic-device","spaceId":"synthetic-project","title":"Trail maps"},
+        \\ {"id":"print","deviceId":"synthetic-device","spaceId":"synthetic-project","title":"Print edition"},
+        \\ {"id":"survey","deviceId":"synthetic-device","spaceId":"coast","title":"Compare the seasonal survey results across all monitoring sites"},
+        \\ {"id":"tide","deviceId":"synthetic-device","spaceId":"coast","title":"Tide tables"},
+        \\ {"id":"photos","deviceId":"synthetic-device","spaceId":"coast","title":"Sort photos"},
+        \\ {"id":"bird","deviceId":"synthetic-device","spaceId":"coast","title":"Species list"},
+        \\ {"id":"draft","deviceId":"synthetic-device","spaceId":"coast","title":"First draft","archived":true}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"survey","status":"working"},{"chatId":"photos","status":"awaitingInput"},{"chatId":"bird","status":"errored"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    const now = h.a.nowMs();
+    for (h.a.sessions.items) |*session| session.updated_ms = now;
+    for (h.a.chats.items, 1..) |*chat, i| chat.last_message_ms = now - @as(i64, @intCast(i)) * 600_000;
+    h.a.settings.setPins(&.{"map"});
+    h.a.settings.set(.sidebar_show_archived, true);
+    h.a.view.archived_open = true;
+    h.t.settle(0.5);
+}
+
+test "sidebar refinement: project action reserves space and starts in its project" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try busySidebar(&h);
+    const idle = h.t.ctx.node(try sidebarTitle(&h, "Coast")).rect;
+    h.t.moveTo(idle.x + 4, idle.y + idle.h / 2);
+    h.t.settle(0.3);
+    const label = h.t.ctx.node(try sidebarTitle(&h, "Coast")).rect;
+    try testing.expectEqual(idle, label);
+    const cy = label.y + label.h / 2;
+    var folder = false;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .image => |img| if (img.source == .encoded and std.mem.eql(u8, img.source.encoded, @import("icons_svg").get("folder")) and
+            node.rect.x + node.rect.w <= label.x and @abs(node.rect.y + node.rect.h / 2 - cy) < 3)
+        {
+            folder = true;
+        },
+        else => {},
+    };
+    try testing.expect(folder);
+    const button = try sidebarButton(&h, "New session in this project", cy);
+    try testing.expect(label.x + label.w <= button.x);
+    const before = h.a.tabs.items.items.len;
+    h.t.click(button.x + button.w / 2, button.y + button.h / 2);
+    h.t.settle(0.5);
+    try testing.expectEqual(before + 1, h.a.tabs.items.items.len);
+    try testing.expectEqualStrings("coast", h.a.space orelse return error.WrongProject);
+    try testing.expect(!h.a.new_no_project and h.a.selected == null);
+    try testing.expect(h.a.view.groupOpen("project:coast", true));
+    try testing.expect(h.t.hasText("Tide tables"));
+}
+
+test "sidebar refinement: footer history accepts an edge click and Escape preserves the draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.setNumber("sidebarWidth", 224);
+    h.a.composer.set("Field notes in progress");
+    h.t.settle(0.4);
+    const account = try sidebarButton(&h, "Account menu", null);
+    const theme_button = try sidebarButton(&h, "Switch theme", null);
+    const history = try sidebarButton(&h, "Chat history", null);
+    try testing.expect(account.x + account.w <= theme_button.x);
+    try testing.expect(theme_button.x + theme_button.w <= history.x);
+    // The last two points of the 32pt hit target lie outside its 26pt icon.
+    h.t.click(history.x + history.w - 2, history.y + history.h / 2);
+    h.t.settle(0.4);
+    try testing.expect(h.a.view.palette.open and h.a.view.palette.navigation == .chat_history);
+    try testing.expect(h.t.hasText("Chat history") and !h.a.view.account_menu);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+    h.t.settle(0.4);
+    try testing.expect(!h.a.view.palette.open);
+    try testing.expectEqualStrings("Field notes in progress", h.a.composer.text());
+}
+
+test "sidebar refinement: synthetic screenshots" {
+    if (std.c.getenv("NANO_SNAP_DIR") == null) return;
+    inline for (.{ false, true }) |dark| {
+        inline for (.{ false, true }) |full| {
+            const suffix = (if (dark) "-dark" else "-light") ++ (if (full) "-full" else "-window");
+            var h: Harness = undefined;
+            try h.init(dark);
+            defer h.deinit();
+            h.a.settings.setText("surface", "opaque");
+            if (full) h.a.setFullScreen(true);
+            h.a.view.sidebar_open = true;
+            h.t.resize(if (full) 1440 else 960, if (full) 960 else 780);
+            try sidebarRefinementRows(&h, true);
+            try testing.expect(h.t.hasText("All projects"));
+            h.snap("empty" ++ suffix);
+            try sidebarRefinementRows(&h, false);
+            try testing.expect(h.t.hasText("Island itinerary"));
+            h.snap("sessions" ++ suffix);
+            h.a.settings.setText("sidebarLastActivity", "1d");
+            h.t.settle(0.5);
+            try testing.expect(!h.t.hasText("Field guide"));
+            h.snap("filtered" ++ suffix);
+            try busySidebar(&h);
+            h.snap("busy" ++ suffix);
+            const group = h.t.ctx.node(try sidebarTitle(&h, "Coast")).rect;
+            h.t.moveTo(group.x + 4, group.y + group.h / 2);
+            h.t.settle(0.2);
+            h.snap("hover-project" ++ suffix);
+        }
+    }
+}
+
+test "sidebar refinement: a search result shows the matched word beyond the title prefix" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"import","spaceId":"synthetic-project","deviceId":"synthetic-device","title":"Import notes from the 📚 archive into the Reading list","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(0.4);
+    const search = h.a.view.search_anchor orelse return error.MissingSearchAnchor;
+    h.t.click(search.x + search.w / 2, search.y + search.h / 2);
+    h.t.typeText("reading");
+    for ([_]bool{ true, false }) |compact| {
+        h.a.settings.set(.sidebar_compact, compact);
+        h.t.settle(0.4);
+        try testing.expect(h.t.hasText("1 result"));
+        try testing.expect(h.t.containsText("Reading list"));
+    }
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.enter });
+    h.t.settle(0.4);
+    try testing.expectEqualStrings("import", h.a.selected orelse return error.NoSelectedSession);
 }

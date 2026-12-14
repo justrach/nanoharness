@@ -1408,8 +1408,8 @@ pub fn sidebarTitlebarLayout(sidebar_w_in: f32) SidebarTitlebarLayout {
 pub fn zenSidebarTitlebarLayout(sidebar_w_in: f32) SidebarTitlebarLayout {
     const sidebar_w = @max(0, sidebar_w_in);
     const group_gap: f32 = if (sidebar_w >= 240) 8 else 4;
-    // Keep >= 13pt clearance from the Zen right card & topbar session pill at `sidebar_w + 3`.
-    const right_margin: f32 = 10;
+    // The first tab starts at the divider. Leave 12pt after view options.
+    const right_margin: f32 = 12;
     const toggle_end: f32 = @import("window_chrome.zig").leading + 24;
     const back_x = toggle_end + group_gap;
     const forward_x = back_x + 24 + 2;

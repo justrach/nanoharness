@@ -61,6 +61,8 @@ pub const SignInFailure = struct { harness: agents.Id, message: []u8, phase: age
 pub const DictationTab = enum { models, system, translate, history };
 
 pub const Page = struct {
+    /// Pin the local card above the asynchronously loaded list for this visit.
+    computer_use: enum { normal, reveal, first } = .normal,
     list: ?agents.Descriptors = null,
     phase: Phase = .idle,
     failure: std.ArrayList(u8) = .empty,
@@ -964,10 +966,17 @@ pub fn setTarget(a: *App, target: ?[]const u8) void {
 
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.view.agents;
+    const cua = @import("view_settings_agents_cua.zig");
+    // Only a native backend or an injected permission probe can service this card.
+    const show_cua = @import("builtin").os.tag == .macos or a.cua.read_perms != null;
     if (p.phase == .idle and live(a)) load(a);
     if (p.sign_in) |s| if (s.next_poll) |t| {
         if (c.time >= t) poll(a) else c.frameIn(@floatCast(t - c.time));
     };
+    if (show_cua and p.computer_use != .normal) {
+        cua.card(c, a, k);
+        set.space(c, 24);
+    }
     {
         const h = ui.div(c).row().wFull().h(28).itemsCenter();
         defer h.end();
@@ -978,8 +987,6 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.subtitle(c, k, "This GUI drives whatever agent is installed on the selected device. A custom build can point at its binary with that agent's *_EXECUTABLE variable. Downloads start only when you choose Install.", true);
     if (p.err.items.len > 0) _ = errorStrip(c, k, p.err.items, set.inner_w);
     if (p.install_notice.items.len > 0) set.subtitle(c, k, p.install_notice.items, false);
-    // Above the list: a missing grant breaks every agent's screenshots.
-    cards.screenAccess(c, a, k);
     switch (p.phase) {
         .idle, .loading => {
             const cd = set.card(c, k);
@@ -1003,6 +1010,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     cards.nativeFlintCard(c, a, k);
     @import("view_settings_dictation.zig").dictationCard(c, a, k);
+    if (show_cua and p.computer_use == .normal) cua.card(c, a, k);
     cards.draftCard(c, a, k);
     cards.botsCard(c, a, k);
     cards.titlesCard(c, a, k);

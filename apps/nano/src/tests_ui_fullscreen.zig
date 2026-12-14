@@ -87,6 +87,120 @@ fn countCardRects(h: *Harness, y: f32, want_h: f32, border: ui.Color) usize {
     return n;
 }
 
+fn pixel(image: anytype, x: usize, y: usize) [4]u8 {
+    const i = (y * image.width + x) * 4;
+    return image.bytes[i..][0..4].*;
+}
+
+// Sample empty padding inside both surfaces, away from text and controls.
+fn expectJoinedEdge(h: *Harness) !void {
+    const image = try h.t.render(testing.allocator);
+    defer image.deinit(testing.allocator);
+    const scale: usize = @intFromFloat(h.t.scale);
+    const x: usize = @intFromFloat(h.a.view.sidebar_width * h.t.scale);
+    const top: usize = @intFromFloat(h.a.view.chrome.y * h.t.scale);
+    const bottom: usize = @intFromFloat((h.a.view.chrome.y + h.a.view.chrome.height) * h.t.scale);
+    const sidebar = pixel(image, x - 16 * scale, top + 2 * scale);
+    const page = pixel(image, x + 16 * scale, top + 2 * scale);
+    const seam = pixel(image, x - 1, image.height / 2);
+    try testing.expect(!std.meta.eql(sidebar, page));
+    try testing.expect(!std.meta.eql(sidebar, seam) and !std.meta.eql(page, seam));
+    // The area above chat is part of the same page in a window. Fullscreen
+    // reserves the top edge for the black reveal handle.
+    const top_color = if (h.a.view.full_screen) [4]u8{ 0, 0, 0, 255 } else page;
+    try testing.expectEqual(top_color, pixel(image, x + 16 * scale, 0));
+    if (!h.a.view.full_screen) {
+        // The one-point rule below the project and title is part of the bar.
+        try testing.expectEqual(page, pixel(image, x + 16 * scale, top - scale - 1));
+        try testing.expect(!std.meta.eql(page, pixel(image, x + 16 * scale, top - 1)));
+    }
+    // The toolbar, navigation and footer occupy one borderless column.
+    for ([_]usize{ 0, top / 2, top - 1, top, top + 1, image.height / 2, image.height - 1 }) |y| {
+        try testing.expectEqual(sidebar, pixel(image, 0, y));
+        try testing.expectEqual(sidebar, pixel(image, 3 * scale, y));
+    }
+    for (0..x - scale) |i| try testing.expectEqual(sidebar, pixel(image, i, image.height - 1));
+    for (x + 20 * scale..image.width) |i| try testing.expectEqual(page, pixel(image, i, image.height - 1));
+    try testing.expectEqual(page, pixel(image, image.width - 1, top + 2 * scale));
+    try testing.expectEqual(page, pixel(image, image.width - 1, image.height / 2));
+    // The 12pt curve starts at the top of the windowed title bar and
+    // below the black toolbar in fullscreen. Only sidebar color can show
+    // outside either arc. A shell-colored notch would split the surfaces.
+    const start = if (h.a.view.full_screen) top else 0;
+    for ([_]bool{ false, true }) |lower| {
+        const y = if (lower) bottom - 1 else start;
+        const inside = if (lower) y - 3 * scale else y + 3 * scale;
+        for (x - scale..x + 2 * scale) |i| try testing.expectEqual(sidebar, pixel(image, i, y));
+        try testing.expectEqual(page, pixel(image, x + 16 * scale, y));
+        try testing.expectEqual(page, pixel(image, x + 10 * scale, inside));
+        // The divider turns with the corner instead of stopping short.
+        var has_stroke = false;
+        for (x - scale..x + 8 * scale) |i| {
+            const color = pixel(image, i, inside);
+            if (!std.meta.eql(color, page) and !std.meta.eql(color, sidebar)) has_stroke = true;
+        }
+        try testing.expect(has_stroke);
+    }
+    for ([_]usize{ start + 20 * scale, image.height / 2, bottom - 20 * scale }) |y| {
+        for (x - 6 * scale..x - scale) |i| try testing.expectEqual(sidebar, pixel(image, i, y));
+        for (x - scale..x) |i| try testing.expectEqual(seam, pixel(image, i, y));
+        for (x..x + 6 * scale) |i| try testing.expectEqual(page, pixel(image, i, y));
+    }
+}
+
+test "joined sidebar meets both rounded chat corners without a gap in a window and fullscreen" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.zen);
+        h.a.settings.setText("surface", "opaque");
+        h.t.settle(1);
+        try testing.expect(h.a.view.strip.active_tab_anchor == null);
+        try expectJoinedEdge(&h);
+
+        h.a.setFullScreen(true);
+        h.t.settle(1);
+        try testing.expectEqual(chrome.zen_gutter, h.a.view.chrome.x);
+        h.press(.{ .key = 'b', .cmd = true });
+        try testing.expect(h.a.view.sidebar_open);
+        try expectJoinedEdge(&h);
+    }
+}
+
+test "joined sidebar follows width changes but leaves a gutter between split chats" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    for ([_]@import("motion_rules.zig").UiMode{ .zen, .design, .developer }, [_]u16{ 224, 300, 400 }) |mode, width| {
+        h.a.settings.applyUiMode(mode);
+        h.a.settings.setNumber("sidebarWidth", @floatFromInt(width));
+        h.t.resize(960 + @as(f32, @floatFromInt(width)), 720);
+        h.t.settle(1);
+        try testing.expectEqual(@as(f32, @floatFromInt(width)), h.a.view.chrome.x);
+        try testing.expectEqual(@as(f32, 960), h.a.view.chrome.width);
+        try testing.expectEqual(@as(f32, 720 - 42), h.a.view.chrome.height);
+    }
+
+    h.a.splitPane(.horizontal);
+    h.a.openChat("rowan", null);
+    h.t.settle(1);
+    var panes: [2]ui.Rect = undefined;
+    var count: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (node.style.background == null or node.style.radius != chrome.zen_radius or !node.style.clip or r.y != h.a.view.chrome.y or r.h != h.a.view.chrome.height or r.x < h.a.view.sidebar_width) continue;
+        try testing.expect(count < panes.len);
+        try testing.expectEqual(if (count == 0) @as(u4, 0b1001) else 0b0110, node.style.clip_corners);
+        panes[count] = r;
+        count += 1;
+    }
+    try testing.expectEqual(panes.len, count);
+    try testing.expectEqual(h.a.view.sidebar_width, panes[0].x);
+    try testing.expectEqual(chrome.zen_gutter, panes[1].x - panes[0].x - panes[0].w);
+    try testing.expectEqual(@as(f32, 1360), panes[1].x + panes[1].w);
+}
+
 test "minimal fullscreen paints pure #000000 canvas, removes the top bar, and restores windowed chrome on exit" {
     for ([_]bool{ false, true }) |dark| {
         for ([_]bool{ false, true }) |frosted| {
@@ -96,8 +210,12 @@ test "minimal fullscreen paints pure #000000 canvas, removes the top bar, and re
             h.a.settings.setText("surface", if (frosted) "frosted" else "opaque");
             h.a.openChatInTab("rowan");
             h.t.settle(1);
+            // The new tab's anchor comes from the preceding layout pass.
+            // A settled frame with no animations may be the first one.
+            h.t.frame();
 
             // Windowed baseline shows top bar & sidebar toggle at y < 42.
+            try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
             try testing.expect(!h.a.view.full_screen);
             try testing.expect(h.a.view.sidebar_open);
             try testing.expectEqual(@as(f32, chrome.header_height), h.a.view.chrome.y);
@@ -134,6 +252,7 @@ test "minimal fullscreen paints pure #000000 canvas, removes the top bar, and re
             // Exit fullscreen restores prior sidebar state and 42pt header geometry.
             h.a.setFullScreen(false);
             h.t.settle(1);
+            h.t.frame();
             try testing.expect(!h.a.view.full_screen);
             try testing.expect(h.a.view.sidebar_open);
             try testing.expectEqual(@as(f32, chrome.header_height), h.a.view.chrome.y);
@@ -216,13 +335,13 @@ test "⌘K drives fullscreen entry, open tab switching, sidebar peeking, top han
     try testing.expectEqualStrings("rowan", h.a.selected.?);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
 
-    // Toggle sidebar inside fullscreen via ⌘K: borderless sidebar melts into pure #000000 black bezel while only the chat card floats.
+    // Toggle the docked sidebar in fullscreen through ⌘K.
     h.press(.{ .key = 'k', .cmd = true });
     h.t.typeText("toggle sidebar");
     h.t.settle(1);
     h.press(.{ .key = S.enter });
     try testing.expect(h.a.view.sidebar_open);
-    try testing.expectEqual(@as(usize, 1), countCardRects(&h, chrome.fs_top_inset, 780 - chrome.fs_top_inset - chrome.zen_gutter, ui.Color.white.alpha(0.095)));
+    _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, h.a.view.sidebar_width, chrome.fs_top_inset);
     h.snap("browse-fs-cmdb");
 
     // Exit full screen via ⌘K (Cmd+Ctrl+F shortcut also toggles cleanly in headless mode).
@@ -240,7 +359,7 @@ test "⌘K drives fullscreen entry, open tab switching, sidebar peeking, top han
     try testing.expect(!h.a.view.full_screen);
 }
 
-fn expectSidebarBorderlessOnBlack(h: *Harness, side_w: f32) !void {
+fn expectSidebarBorderless(h: *Harness, side_w: f32) !void {
     for (h.t.ctx.nodes.items) |node| {
         if (node.rect.y < chrome.fs_top_inset - 1 or node.rect.x + node.rect.w > side_w + 1) continue;
         if (node.style.radius >= 8 and node.rect.w > 180 and node.rect.h > 400) {
@@ -254,13 +373,15 @@ fn expectSidebarBorderlessOnBlack(h: *Harness, side_w: f32) !void {
     }
 }
 
-fn expectLightTextOnBlack(h: *Harness, label: []const u8, max_x: f32) !ui.Rect {
+fn expectSidebarText(h: *Harness, label: []const u8, max_x: f32, dark: bool) !ui.Rect {
     for (h.t.ctx.nodes.items) |node| {
         if (node.content != .text) continue;
         if (!std.mem.eql(u8, node.content.text.str, label)) continue;
         if (node.rect.x > max_x) continue;
         const fg = node.content.text.style.color orelse return error.MissingTextColor;
-        if (fg.r < 0.55 or fg.g < 0.55 or fg.b < 0.55) return error.SidebarTextNotLightOnBlack;
+        if (dark) {
+            if (fg.r < 0.55 or fg.g < 0.55 or fg.b < 0.55) return error.SidebarTextNotLightOnDark;
+        } else if (fg.r > 0.55 or fg.g > 0.55 or fg.b > 0.55) return error.SidebarTextNotDarkOnLight;
         return node.rect;
     }
     return error.MissingSidebarText;
@@ -281,7 +402,7 @@ fn findFooterThemeGlyph(h: *Harness, max_x: f32) ![]const u8 {
     return error.MissingThemeGlyph;
 }
 
-test "fullscreen docked sidebar and peek melt into the pure #000000 bezel without a floating card in Light and Dark" {
+test "fullscreen docked sidebar follows the theme and peek uses the black bezel in Light and Dark" {
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init(dark);
@@ -292,34 +413,19 @@ test "fullscreen docked sidebar and peek melt into the pure #000000 bezel withou
         try seedTranscript(&h);
         h.t.settle(1);
 
-        // Windowed mode keeps its Zen floating sidebar card.
-        const win_card_y = chrome.header_height;
-        const win_card_h = 780 - win_card_y - chrome.zen_gutter;
-        var has_windowed_sidebar_card = false;
-        for (h.t.ctx.nodes.items) |node| {
-            if (@abs(node.style.radius - chrome.zen_radius) < 0.1 and
-                @abs(node.rect.y - win_card_y) < 0.5 and
-                @abs(node.rect.h - win_card_h) < 0.5 and
-                node.rect.x < h.a.view.sidebar_width)
-            {
-                has_windowed_sidebar_card = true;
-                break;
-            }
-        }
-        try testing.expect(has_windowed_sidebar_card);
-
-        // Fullscreen + docked sidebar: pure black bezel, only the chat card floats as a rounded card.
+        // In both modes only the chat corners turn into the sidebar.
+        _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, h.a.view.sidebar_width, chrome.header_height);
         h.a.setFullScreen(true);
         h.a.view.sidebar_open = true;
         h.t.settle(1);
         const side_w = h.a.view.sidebar_width;
         try testing.expect(side_w > 200);
-        try testing.expectEqual(@as(usize, 1), countCardRects(&h, chrome.fs_top_inset, 780 - chrome.fs_top_inset - chrome.zen_gutter, ui.Color.white.alpha(0.095)));
-        try expectSidebarBorderlessOnBlack(&h, side_w);
+        _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, side_w, chrome.fs_top_inset);
+        try expectSidebarBorderless(&h, side_w);
 
-        const nav_row_rect = try expectLightTextOnBlack(&h, "New chat", side_w);
+        const nav_row_rect = try expectSidebarText(&h, "New chat", side_w, dark);
         try testing.expect(nav_row_rect.x >= 10 and nav_row_rect.x <= 44);
-        _ = try expectLightTextOnBlack(&h, "All projects", side_w);
+        _ = try expectSidebarText(&h, "All projects", side_w, dark);
         try testing.expectEqualStrings(if (dark) "moon" else "sun", try findFooterThemeGlyph(&h, side_w));
 
         // Collapse docked sidebar and trigger left-edge peek: also borderless on #000000 black.
@@ -331,12 +437,12 @@ test "fullscreen docked sidebar and peek melt into the pure #000000 bezel withou
         try testing.expect(h.a.view.fs_left_peek);
         const peek_w = h.a.view.fs_left_peek_w;
         try testing.expect(peek_w > 200);
-        try expectSidebarBorderlessOnBlack(&h, peek_w);
-        _ = try expectLightTextOnBlack(&h, "New chat", peek_w);
+        try expectSidebarBorderless(&h, peek_w);
+        _ = try expectSidebarText(&h, "New chat", peek_w, true);
     }
 }
 
-test "fullscreen Settings navigation attaches borderless to the pure #000000 bezel while keeping the Settings page card" {
+test "fullscreen Settings navigation joins the page and keeps its themed Back control" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -349,8 +455,7 @@ test "fullscreen Settings navigation attaches borderless to the pure #000000 bez
 
     const side_w = h.a.view.sidebar_width;
     try testing.expect(side_w > 200);
-    // Only the Settings page card carries the floating rounded card rect.
-    try testing.expectEqual(@as(usize, 1), countCardRects(&h, chrome.fs_top_inset, 780 - chrome.fs_top_inset - chrome.zen_gutter, ui.Color.white.alpha(0.095)));
-    try expectSidebarBorderlessOnBlack(&h, side_w);
-    _ = try expectLightTextOnBlack(&h, "Back to chats", side_w);
+    _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, side_w, chrome.fs_top_inset);
+    try expectSidebarBorderless(&h, side_w);
+    _ = try expectSidebarText(&h, "Back to chats", side_w, false);
 }

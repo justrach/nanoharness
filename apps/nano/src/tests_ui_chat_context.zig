@@ -34,7 +34,8 @@ const Harness = struct {
             \\ {"id":"maple","deviceId":"studio","title":"Maple composer alignment","spaceId":"fieldnotes","cwd":"/work/fieldnotes","branch":"feat/composer","archived":false,"lastMessageAt":"2026-11-24T05:30:00Z"},
             \\ {"id":"alder","deviceId":"studio","title":"Alder scroll follow-up","spaceId":"harbor","cwd":"/work/harbor","branch":"feat/scroll","archived":false,"lastMessageAt":"2026-11-24T05:20:00Z"},
             \\ {"id":"willow","deviceId":"studio","title":"Willow attachment strip","spaceId":"fieldnotes","cwd":"/work/fieldnotes","branch":"feat/attachments","archived":false,"lastMessageAt":"2026-11-24T05:10:00Z"},
-            \\ {"id":"note","deviceId":"studio","title":"Plain studio sketch","spaceId":"sketches","cwd":"/work/sketches","branch":"main","archived":false,"lastMessageAt":"2026-11-24T05:00:00Z"}]
+            \\ {"id":"note","deviceId":"studio","title":"Plain studio sketch","spaceId":"sketches","cwd":"/work/sketches","branch":"main","archived":false,"lastMessageAt":"2026-11-24T05:00:00Z"},
+            \\ {"id":"reading","deviceId":"builder","title":"Reading lists","spaceId":"harbor","cwd":"/work/harbor","branch":"main","archived":false,"lastMessageAt":"2026-11-24T04:55:00Z"}]
         );
         h.a.openChat("cedar", null);
         try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = dark });
@@ -69,6 +70,55 @@ fn seedTranscript(h: *Harness) !void {
     , .{});
     defer parsed.deinit();
     try h.a.transcript.apply(parsed.value);
+}
+
+test "Zen active tab shows a fitting chat title once and keeps project branch and host context" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.a.newWorkspaceSession();
+    h.a.openChat("reading", null);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    h.t.settle(1);
+
+    // The second tab has room for its name. The first needs the full title
+    // in the header. Switching in either direction must work on frame one.
+    for ([_]usize{ 1, 0, 1 }) |ix| {
+        h.a.showTab(ix);
+        h.t.frame();
+        const title = if (ix == 1) "Reading lists" else "Cedar layout audit for desktop shell";
+        const top = h.a.view.chrome.y;
+        var tab_titles: usize = 0;
+        var header_titles: usize = 0;
+        var slash = false;
+        var project = false;
+        var branch = false;
+        var host = false;
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or node.rect.x < h.a.view.chrome.x) continue;
+            const label = node.content.text.str;
+            if (node.rect.y < top) {
+                if (std.mem.eql(u8, label, title)) tab_titles += 1;
+            } else if (node.rect.y + node.rect.h <= top + 32) {
+                if (std.mem.eql(u8, label, title)) header_titles += 1;
+                if (std.mem.eql(u8, label, "/")) slash = true;
+                if (std.mem.eql(u8, label, "harbor")) project = true;
+                if (std.mem.eql(u8, label, "main")) branch = true;
+                if (std.mem.eql(u8, label, "Build box")) host = true;
+            }
+        }
+        if (ix == 1) {
+            try testing.expect(project and branch and host);
+            try testing.expectEqual(@as(usize, 1), tab_titles);
+            try testing.expectEqual(@as(usize, 0), header_titles);
+            try testing.expect(!slash);
+        } else {
+            try testing.expectEqual(@as(usize, 0), tab_titles);
+            try testing.expectEqual(@as(usize, 1), header_titles);
+            try testing.expect(slash);
+        }
+    }
 }
 
 test "Zen mode shows full project, chat title, and git branch inside the card and footer with 6 collapsed-sidebar tabs" {

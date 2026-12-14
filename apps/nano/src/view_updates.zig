@@ -50,6 +50,8 @@ const AppInstallResult = struct {
 };
 
 pub const State = struct {
+    /// Native --nanoui-snapshot can still use a live engine and scripted UI.
+    snapshot: bool = false,
     lock: std.atomic.Value(bool) = .init(false),
     dirty: bool = false,
     graff_kind: GraffKind = .none,
@@ -461,7 +463,7 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
 /// install by default unless disabled; they never restart the app.
 /// Returns seconds until another tick is needed, or null for fixtures/tests.
 pub fn tick(a: *App) ?f32 {
-    if (a.offscreen or builtin.is_test) return null;
+    if (a.offscreen or a.updates.snapshot or builtin.is_test) return null;
     if (!@import("privacy.zig").backgroundNetworkAllowed(a.env)) return null;
     initialize(a);
     if (a.release.startIfDue()) {

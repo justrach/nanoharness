@@ -106,6 +106,19 @@ enum RestartNotice: String, Equatable {
 }
 
 enum RunErrors {
+    /// Match Nano's connectionClosed. Mentioning a connection in a longer
+    /// diagnostic doesn't establish that the connection itself failed.
+    static func connectionClosed(_ message: String) -> Bool {
+        let text = message.prefix("The connection was closed unexpectedly".count).lowercased()[...]
+        let report = text.hasPrefix("the ") ? text.dropFirst(4) : text
+        for phrase in ["connection closed", "connection was closed"] where report.hasPrefix(phrase) {
+            let tail = report.dropFirst(phrase.count)
+            return tail.isEmpty || tail.hasPrefix(".") || tail.hasPrefix(":")
+                || tail.hasPrefix(" before ") || tail.hasPrefix(" by ") || tail.hasPrefix(" unexpectedly")
+        }
+        return false
+    }
+
     static func restartNotice(_ message: String) -> RestartNotice? {
         for product in ["CodeGraff", "Harness"] {
             if message == "\(product) restarted — picking this run back up"

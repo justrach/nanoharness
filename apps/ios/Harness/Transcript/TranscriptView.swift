@@ -147,37 +147,26 @@ struct TranscriptView: View {
     }
 
     @ViewBuilder
-    private func reauthControls(_ reauth: AgentReauthProvider, isHostTyped: Bool = true,
-                                row: TranscriptRow, earlier: Bool) -> some View {
+    private func reauthCard(_ reauth: AgentReauthProvider, problem: ProviderProblem?,
+                            message: String, row: TranscriptRow, earlier: Bool) -> some View {
         let key = ReauthOutcomes.key(chatId: chatId, rowId: row.id)
         let outcomes = ReauthOutcomes.shared
         if outcomes.resolved.contains(key) {
-            Label("\(reauth.providerDisplayName) reconnected on \(hostName)", systemImage: "checkmark.circle")
-                .font(Theme.sans(14, weight: .medium))
-                .foregroundStyle(Theme.textMuted)
-            if !earlier, !outcomes.resumed.contains(key), canResume {
-                Button("Resume conversation") { _ = resume(key, provider: reauth) }
-                    .font(Theme.sans(14, weight: .medium))
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("agent-reauth-resume")
-            }
-        } else if !earlier {
-            let buttonLabel = isHostTyped
-                ? (reauth == .chatGPTNew ? "Continue with ChatGPT" : "Reconnect ChatGPT")
-                : "Re-authenticate"
-            Button {
-                reauthRequest = AgentReauthRequest(provider: reauth, hostName: hostName,
-                                                  relay: store.hostRelayClient(), key: key)
-            } label: {
-                if isHostTyped {
-                    Text(buttonLabel)
-                } else {
-                    Label(buttonLabel, systemImage: "arrow.triangle.2.circlepath")
+            RecoveryCard(heading: "\(reauth.providerDisplayName) reconnected on \(hostName)",
+                         mark: .reconnected, copyText: message) {
+                if !earlier, !outcomes.resumed.contains(key), canResume {
+                    Button("Resume conversation") { _ = resume(key, provider: reauth) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("agent-reauth-resume")
                 }
             }
-            .font(Theme.sans(14, weight: .medium))
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("agent-reauth-sign-in")
+        } else {
+            ErrorChipView(message: message, problem: problem, hostName: hostName,
+                          allowNotice: false, provider: reauth, signIn: earlier ? nil : {
+                reauthRequest = AgentReauthRequest(provider: reauth, hostName: hostName,
+                                                  relay: store.hostRelayClient(), key: key)
+            })
         }
     }
 
@@ -204,7 +193,16 @@ struct TranscriptView: View {
                 })
             case .generatedImage(let owner, let reference):
                 GeneratedImageView(owner: owner, host: store.hostDeviceId ?? "", reference: reference,
-                                   onResize: { scroll.refreshLayout?() })
+                                   siblings: {
+                    // Resolve only on tap so an image row does no transcript scan while scrolling.
+                    guard let entry = store.entries.first(where: { $0.id == row.entryId && $0.deviceId == owner })
+                    else { return nil }
+                    return AttachmentPreview.generatedGroup(entryID: entry.id, rowID: row.id,
+                                                            images: entry.parts.compactMap {
+                        if case .image(let id, let picture) = $0 { return (id, picture) }
+                        return nil
+                    })
+                }, onResize: { scroll.refreshLayout?() })
             case .visual(let title, let script):
                 VisualCardView(partKey: row.id, title: title, script: script, cache: visualCache)
             case .artifact(let artifactId, let title, let format, let visibility, let url):
@@ -237,13 +235,10 @@ struct TranscriptView: View {
                 let inferredReauth = (reauth == nil && problem == .signedOut)
                     ? AgentReauthProvider.forSignedOutSession(harness: chat?.config?.harness, model: chat?.config?.model)
                     : nil
-                VStack(alignment: .leading, spacing: 8) {
-                    ErrorChipView(message: message, problem: problem, hostName: hostName, allowNotice: reauth == nil)
-                    if let reauth {
-                        reauthControls(reauth, isHostTyped: true, row: row, earlier: earlier)
-                    } else if let inferredReauth {
-                        reauthControls(inferredReauth, isHostTyped: false, row: row, earlier: earlier)
-                    }
+                if let provider = reauth ?? inferredReauth {
+                    reauthCard(provider, problem: problem, message: message, row: row, earlier: earlier)
+                } else {
+                    ErrorChipView(message: message, problem: problem, hostName: hostName)
                 }
             }
             if let timestamp = row.timestamp {
@@ -886,64 +881,147 @@ private struct ThoughtDetail: View {
 
 // MARK: - Chips (transcript.rs ErrorChip / InputChip)
 
-/// Restacked like the desktop chip: the message wraps below the header
-/// instead of truncating, since the useful part of a provider or adapter
-/// error is rarely in its first few words.
-///
-/// A refusal the provider account fixes (signed out, a usage limit, a
-/// rejected API key) is labelled so, like the desktop card, with where to fix
-/// it below the message.
+/// Like Nano's notice, keep the explanation and its actions together. The
+/// illustration only shares the heading's line so a narrow phone pane can
+/// still use the whole card for the diagnostic and larger Dynamic Type.
+private enum RecoveryMark: View {
+    case connection, key, restart, limit, warning, reconnected
+
+    var body: some View {
+        switch self {
+        case .connection: illustration("recovery-connection", width: 56)
+        case .key: illustration("recovery-key", width: 44)
+        case .restart: illustration("recovery-restart", width: 44)
+        case .limit: symbol("clock", tone: Theme.danger)
+        case .warning: symbol("exclamationmark.triangle", tone: Theme.danger)
+        case .reconnected: symbol("checkmark.circle", tone: Theme.statusCompleted)
+        }
+    }
+
+    private func illustration(_ name: String, width: CGFloat) -> some View {
+        Image(decorative: name)
+            .resizable()
+            .scaledToFit()
+            .frame(width: width, height: 44)
+    }
+
+    private func symbol(_ name: String, tone: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 16, weight: .medium))
+            .frame(width: 30, height: 30)
+            .tintedChip(tone, in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+private struct RecoveryCard<Content: View>: View {
+    let heading: String
+    let mark: RecoveryMark
+    let copyText: String
+    @ViewBuilder let content: Content
+    @State private var copied = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                mark.accessibilityHidden(true)
+                Text(heading)
+                    .font(Theme.sans(15, weight: .semibold, relativeTo: .headline))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("error-chip-label")
+                if !copyText.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = copyText
+                        copied = true
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "square.on.square")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Theme.textMuted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(copied ? "Copied" : "Copy diagnostic")
+                    .accessibilityIdentifier("error-chip-copy")
+                    .task(id: copied) {
+                        guard copied else { return }
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        copied = false
+                    }
+                }
+            }
+            content
+        }
+        .font(Theme.sans(14, relativeTo: .subheadline))
+        .foregroundStyle(Theme.text)
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceRaised.opacity(0.65), in: shape)
+        .overlay { shape.strokeBorder(Theme.border, lineWidth: 1).allowsHitTesting(false) }
+    }
+}
+
 struct ErrorChipView: View {
     let message: String
     var problem: ProviderProblem? = nil
     var hostName = "the execution device"
     var allowNotice = true
+    var provider: AgentReauthProvider? = nil
+    var signIn: (() -> Void)? = nil
 
     var notice: RestartNotice? { allowNotice && problem == nil ? RunErrors.restartNotice(message) : nil }
     var isNotice: Bool { notice != nil }
-    var label: String { notice?.label ?? problem?.label ?? "Error" }
-    private var tone: Color { isNotice ? Theme.textMuted : Theme.danger }
+
+    private var presentation: (label: String, mark: RecoveryMark) {
+        if let notice { return (notice.label, .restart) }
+        if let problem { return (problem.label, problem == .limitReached ? .limit : .key) }
+        if let provider { return ("\(provider.providerDisplayName) sign-in required", .key) }
+        if allowNotice, RunErrors.connectionClosed(message) { return ("Connection closed", .connection) }
+        return ("Error", .warning)
+    }
+
+    var label: String { presentation.label }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: isNotice ? "info.circle" : "exclamationmark.triangle")
-                    .font(.system(size: 10))
-                    .frame(width: 20, height: 20)
-                    .tintedChip(tone, in: RoundedRectangle(cornerRadius: 6))
-                Text(label)
-                    .font(Theme.sans(12, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                    .accessibilityIdentifier("error-chip-label")
-                Spacer(minLength: 0)
-            }
+        let shown = presentation
+        RecoveryCard(heading: shown.label, mark: shown.mark, copyText: message) {
             Text(message)
-                .font(Theme.sans(12))
-                .foregroundStyle(Theme.text.opacity(0.8))
-                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .padding(.leading, 28)
             if let problem {
                 Text(problem.hint(hostName: hostName))
-                    .font(Theme.sans(12))
-                    .foregroundStyle(Theme.dangerSoft.opacity(0.9))
-                    .multilineTextAlignment(.leading)
+                    .font(Theme.sans(13, relativeTo: .footnote))
+                    .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 28)
+                    .textSelection(.enabled)
                     .accessibilityIdentifier("error-chip-hint")
             }
+            if let signIn, let provider {
+                Button(action: signIn) {
+                    if problem == .signedOut {
+                        Label("Re-authenticate", systemImage: "arrow.triangle.2.circlepath")
+                    } else {
+                        Text(provider == .chatGPTNew ? "Continue with ChatGPT" : "Reconnect ChatGPT")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("agent-reauth-sign-in")
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-        .background(tone.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
-/// A run error the agent typed (`RunErrorClass`), as the desktop draws it: the class's label and
-/// plain summary in the calm chip (the turn's finished work is kept and retrying can succeed, so it
-/// isn't drawn as a failure), Retry where it applies, and the agent's own text folded behind Details.
+/// The class and its remedy come from the host. Copy includes the summary
+/// and the original diagnostic even when Details is folded.
 struct RunErrorClassCard: View {
     let errorClass: RunErrorClass
     let detail: String
@@ -952,64 +1030,48 @@ struct RunErrorClassCard: View {
     @State private var showsDetail = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 10))
-                    .frame(width: 20, height: 20)
-                    .tintedChip(Theme.textMuted, in: RoundedRectangle(cornerRadius: 6))
-                Text(errorClass.label)
-                    .font(Theme.sans(12, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                    .accessibilityIdentifier("error-chip-label")
-                Spacer(minLength: 0)
-            }
+        RecoveryCard(heading: errorClass.label, mark: .connection,
+                     copyText: "\(errorClass.summary)\n\n\(detail)") {
             Text(errorClass.summary)
-                .font(Theme.sans(12))
-                .foregroundStyle(Theme.text.opacity(0.8))
-                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .padding(.leading, 28)
-            HStack(spacing: 12) {
-                if canRetry {
-                    Button(errorClass.actionLabel, action: onRetry)
-                        .font(Theme.sans(12, weight: .medium))
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("run-error-retry")
-                }
-                Button {
-                    showsDetail.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(errorClass.detailsLabel)
-                        Image(systemName: showsDetail ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(Theme.sans(12))
-                    .foregroundStyle(Theme.textMuted)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("run-error-details")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { actions }
+                VStack(alignment: .leading, spacing: 4) { actions }
             }
-            .padding(.leading, 28)
             if showsDetail {
                 Text(detail)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(.footnote, design: .monospaced))
                     .foregroundStyle(Theme.textMuted)
-                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                    .padding(.leading, 28)
                     .accessibilityIdentifier("run-error-detail")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-        .background(Theme.textMuted.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @ViewBuilder private var actions: some View {
+        if canRetry {
+            Button(errorClass.actionLabel, action: onRetry)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("run-error-retry")
+        }
+        Button {
+            showsDetail.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text(errorClass.detailsLabel)
+                Image(systemName: showsDetail ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(Theme.textMuted)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(showsDetail ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("run-error-details")
     }
 }
 

@@ -10,6 +10,20 @@
     "limitReached": "Log in",
     "keyRejected": "Update key"
   },
+  "connectionClosed": [
+    { "message": "CONNECTION CLOSED", "expect": true },
+    { "message": "Connection closed.", "expect": true },
+    { "message": "Connection was closed: stream ended", "expect": true },
+    { "message": "The connection closed before the response finished.", "expect": true },
+    { "message": "The connection was closed by the service.", "expect": true },
+    { "message": "THE CONNECTION WAS CLOSED UNEXPECTEDLY.", "expect": true },
+    { "message": "", "expect": false },
+    { "message": "Connection closedown failed.", "expect": false },
+    { "message": "Connection closed bystander window", "expect": false },
+    { "message": "Log entry missing: Connection closed", "expect": false },
+    { "message": "Failed to find ‘Connection closed’ in the document.", "expect": false },
+    { "message": "خطأ في الملف “connection closed”.", "expect": false }
+  ],
   "cases": [
     { "message": "Claude Code isn't signed in. Use Settings → Agents → Sign in.", "expect": "signedOut" },
     { "message": "Codex isn’t signed in on this computer.", "expect": "signedOut" },

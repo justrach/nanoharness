@@ -165,7 +165,7 @@ pub fn zenGithubFrame(width: f32, height: f32, sidebar: f32, expanded_sidebar: f
     var f = zenFrameWithTop(width, height, sidebar, expanded_sidebar, top_inset, chat_panels, horizontal, true, files, preferred);
     const chats = if (horizontal) @max(chat_panels, 1) else 1;
     const count = chats + 1 + @intFromBool(files);
-    const room = @max(0, width - sidebar - f.leading - zen_gutter);
+    const room = @max(0, width - sidebar - 2 * f.leading);
     const available = @max(0, room - zen_gutter * @as(f32, @floatFromInt(count - 1)));
     const row = githubRow(available, chats, @intFromBool(files), if (horizontal) parent else 0, if (horizontal) focus else 0, f.host_width, preferred);
     if (row.outlet) {
@@ -257,18 +257,18 @@ pub fn frameWithSide(width: f32, height: f32, sidebar: f32, expanded_sidebar: f3
     };
 }
 
-/// Zen inset-card workspace geometry: keeps a symmetric `6pt` outer margin and
-/// `6pt` inter-card gap (`3pt` on the sidebar card + `3pt` leading here when open).
+/// The docked workspace fills the window. As the sidebar slides away the
+/// page regains its outer insets. Split panes keep their own gutters.
 pub fn zenFrameWithSide(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, chat_panels: usize, horizontal: bool, host: bool, files: bool, preferred: f32) Frame {
     return zenFrameWithTop(width, height, sidebar, expanded_sidebar, header_height, chat_panels, horizontal, host, files, preferred);
 }
 
 pub fn zenFrameWithTop(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, top_inset: f32, chat_panels: usize, horizontal: bool, host: bool, files: bool, preferred: f32) Frame {
     const t = std.math.clamp(sidebar / @max(1, expanded_sidebar), 0, 1);
-    const leading: f32 = zen_gutter - (zen_gutter / 2.0) * t;
+    const leading = zen_gutter * (1 - t);
     const chats = if (horizontal) @max(chat_panels, 1) else 1;
     const count = chats + @intFromBool(host) + @intFromBool(files);
-    const room = @max(0, width - sidebar - leading - zen_gutter);
+    const room = @max(0, width - sidebar - 2 * leading);
     const gaps = zen_gutter * @as(f32, @floatFromInt(count - 1));
     const available = @max(0, room - gaps);
     const host_width: f32 = if (host and horizontal)
@@ -286,7 +286,7 @@ pub fn zenFrameWithTop(width: f32, height: f32, sidebar: f32, expanded_sidebar: 
         .x = sidebar + leading,
         .y = top_inset,
         .width = @min(room, each * @as(f32, @floatFromInt(chats + @intFromBool(files))) + host_width + gaps),
-        .height = @max(0, height - top_inset - zen_gutter),
+        .height = @max(0, height - top_inset - leading),
         .chat_width = chat_width,
         .host_width = host_width,
         .files_width = files_width,
@@ -371,15 +371,20 @@ test "a side panel gets the old width when the others can spare it" {
     try std.testing.expectEqual(@as(f32, 0.25), sidePanelShare(600, 3, 520));
 }
 
-test "zen frame geometry aligns cards below 42pt header with symmetric 6pt gutters" {
+test "zen frame geometry: joined sidebar fills the window below the 42pt header" {
     const open = zenFrameWithSide(1200, 780, 256, 256, 1, true, false, false, right_pane_default);
+    const half = zenFrameWithSide(1200, 780, 128, 256, 1, true, false, false, right_pane_default);
     const closed = zenFrameWithSide(1200, 780, 0, 256, 1, true, false, false, right_pane_default);
     const fullscreen = zenFrameWithTop(1200, 780, 0, 256, zen_gutter, 1, true, false, false, right_pane_default);
     try std.testing.expectEqual(@as(f32, 42), open.y);
-    try std.testing.expectEqual(@as(f32, 780 - 42 - 6), open.height);
-    try std.testing.expectEqual(@as(f32, 3), open.leading);
-    try std.testing.expectEqual(@as(f32, 259), open.x);
-    try std.testing.expectEqual(@as(f32, 1200 - 256 - 3 - 6), open.width);
+    try std.testing.expectEqual(@as(f32, 780 - 42), open.height);
+    try std.testing.expectEqual(@as(f32, 0), open.leading);
+    try std.testing.expectEqual(@as(f32, 256), open.x);
+    try std.testing.expectEqual(@as(f32, 1200 - 256), open.width);
+    try std.testing.expectEqual(@as(f32, 3), half.leading);
+    try std.testing.expectEqual(@as(f32, 131), half.x);
+    try std.testing.expectEqual(@as(f32, 780 - 42 - 3), half.height);
+    try std.testing.expectEqual(@as(f32, 1200 - 131 - 3), half.width);
     try std.testing.expectEqual(@as(f32, 6), closed.leading);
     try std.testing.expectEqual(@as(f32, 6), closed.x);
     try std.testing.expectEqual(@as(f32, 1200 - 12), closed.width);

@@ -6,12 +6,13 @@ own test against the same file, read from the repository at test time, so no sid
 
 | File | What it pins | iOS runs it in | Desktop and engine run it in |
 | --- | --- | --- | --- |
+| `vectors/image-gallery.json` | neighbours within one image group and the bounds for zoom, actual size and fit | `ParityTests+ImageGallery.swift` | `apps/nano/src/tests_image_zoom.zig` |
 | `vectors/message-queue.json` | queue labels, one-line text, moves, host-action results, edit leases | `ParityTests.swift` | |
 | `vectors/account-deletion.json` | every answer the edge can give and the exact message shown | `ParityTests.swift` | |
 | `vectors/home-grouping.json` | project and device sections, the Pinned section | `ParityTests.swift` | |
 | `ux-contract.json` | user-visible strings and the queue panel's layout numbers | `ParityTests.swift` | |
 | `vectors/agent-readiness.json` | when an agent counts as brought in (Graff, Claude Code, OpenAI Codex on an online computer), and the download link | `ParityTests.swift` | |
-| `vectors/run-errors.json` | which run errors read as signed out, limit reached or a rejected API key, and their labels and buttons; which typed agent attempts make a run error class (a stalled response whose automatic retry was refused), and each class's label, summary, Retry and the prompt Retry sends | `ParityTests.swift` | `crates/proto/src/run_errors.rs`, `apps/nano/src/run_errors.zig` |
+| `vectors/run-errors.json` | provider problems, labels and buttons, the connection closure reports that iOS and desktop recognize, and the typed error classes with each label, summary and retry prompt | `ParityTests.swift` | `crates/proto/src/run_errors.rs` (provider problems and typed errors), `apps/nano/src/run_errors.zig` |
 | `vectors/restart-notices.json` | which historical error parts are neutral update/restart recovery notices rather than failures | `TranscriptPresentationTests.swift` | `crates/doc/src/restart_note.rs`, `apps/nano/src/run_errors.zig` |
 | `vectors/registry-projection.json` | which registry rows become devices, projects, sessions and pins, with their defaults and order | `ParityTests.swift` (through `WorkspaceStore`) | |
 | `vectors/transcript-decode.json` | how a session doc's messages, parts and queue rows decode, and which ones are dropped | `ParityTests.swift` (through `SessionStore`) | |

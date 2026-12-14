@@ -86,7 +86,8 @@ struct SessionCompanionsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        // Keep the shell expanded across keyboard transitions and tab changes.
+        .presentationDetents(section == .terminals ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .harnessAppearance()
     }
@@ -414,6 +415,12 @@ struct SessionCompanionsSheet: View {
         return VStack(spacing: 0) {
             if !sessions.isEmpty {
                 terminalTabBar(sessions: sessions, activeId: activeId, isOpening: isOpening)
+                if let error = terminalStore.lastErrorByChat[chat.id] {
+                    Text(error)
+                        .font(Theme.sans(12.5))
+                        .foregroundStyle(Theme.danger)
+                        .padding(.horizontal, 16)
+                }
             }
 
             if let activeId {
@@ -461,7 +468,7 @@ struct SessionCompanionsSheet: View {
                                     }
                                     .foregroundStyle(Theme.onAccent)
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 42)
+                                    .frame(height: Theme.hitTarget)
                                     .background(Theme.accent, in: Capsule())
                                 }
                                 .buttonStyle(PressScaleButtonStyle())
@@ -477,75 +484,107 @@ struct SessionCompanionsSheet: View {
         }
     }
 
+    // Let the full tab strip receive taps. A sheet can scale down while presented.
+    private var terminalTabTarget: CGFloat { Theme.hitTarget + 4 }
+
     private func terminalTabBar(
         sessions: [HostTerminalSessionInfo],
         activeId: String?,
         isOpening: Bool
     ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(sessions) { session in
-                    let selected = session.id == activeId
+        HStack(spacing: 4) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Button {
-                            terminalStore.setActiveTerminal(session.id, for: chat.id)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(session.isLive ? Theme.statusCompleted : Theme.textFaint.opacity(0.5))
-                                    .frame(width: 6, height: 6)
-                                Text(session.shell)
-                                    .font(Theme.mono(12, weight: selected ? .semibold : .regular))
-                                    .foregroundStyle(selected ? Theme.text : Theme.textMuted)
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            Task {
-                                await terminalStore.closeTerminal(id: session.id, for: chat.id, model: model)
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Theme.textFaint)
-                                .frame(width: 18, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Close terminal")
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(selected ? Theme.surfaceRaised : ink(0.03), in: Capsule())
-                    .overlay(Capsule().strokeBorder(selected ? Theme.borderStrong : Theme.border, lineWidth: 1))
-                }
-
-                Button {
-                    Task { _ = await terminalStore.openTerminal(chat: chat, model: model) }
-                } label: {
-                    Group {
-                        if isOpening {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "plus")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.textMuted)
+                        ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
+                            terminalTab(session, number: index + 1, numbered: sessions.count > 1,
+                                        selected: session.id == activeId)
+                                .id(session.id)
                         }
                     }
-                    .frame(width: 30, height: 30)
-                    .background(ink(0.04), in: Circle())
+                    .padding(.horizontal, 12)
                 }
-                .buttonStyle(PressScaleButtonStyle())
-                .disabled(isOpening)
-                .accessibilityIdentifier("new-terminal-tab-button")
+                .onChange(of: activeId, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+
+            Button {
+                Task { _ = await terminalStore.openTerminal(chat: chat, model: model) }
+            } label: {
+                Group {
+                    if isOpening {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                    }
+                }
+                .frame(width: Theme.chipHeight, height: Theme.chipHeight)
+                .background(ink(0.05), in: Circle())
+                .frame(width: terminalTabTarget, height: terminalTabTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isOpening)
+            .accessibilityLabel(isOpening ? "Opening terminal" : "New terminal")
+            .accessibilityIdentifier("new-terminal-tab-button")
         }
+        .padding(.trailing, 6)
         .background(Theme.surface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.border).frame(height: 1)
+        }
+    }
+
+    private func terminalTab(
+        _ session: HostTerminalSessionInfo, number: Int, numbered: Bool, selected: Bool
+    ) -> some View {
+        let shell = (session.shell as NSString).lastPathComponent
+        let title = numbered ? "\(shell) \(number)" : shell
+        return HStack(spacing: 0) {
+            Button {
+                terminalStore.setActiveTerminal(session.id, for: chat.id)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: session.isLive ? "circle.fill" : "circle")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(session.isLive ? Theme.statusCompleted : Theme.textMuted)
+                    Text(title)
+                        .font(Theme.mono(13, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Theme.text : Theme.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 160)
+                }
+                .padding(.leading, 14)
+                .frame(minWidth: terminalTabTarget, minHeight: terminalTabTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(session.exitLabel ?? "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("terminal-tab-\(number)")
+
+            Button {
+                Task { await terminalStore.closeTerminal(id: session.id, for: chat.id, model: model) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(width: terminalTabTarget, height: terminalTabTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close \(title) terminal")
+            .accessibilityIdentifier("close-terminal-tab-\(number)")
+        }
+        .background {
+            Capsule()
+                .fill(selected ? Theme.accent.opacity(0.12) : ink(0.035))
+                .frame(height: Theme.chipHeight)
         }
     }
 

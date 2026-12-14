@@ -72,18 +72,6 @@ fn seedTranscript(h: *Harness) !void {
     try h.a.transcript.apply(parsed.value);
 }
 
-fn countCardRects(h: *Harness, y: f32, want_h: f32, border: ui.Color) usize {
-    var n: usize = 0;
-    for (h.t.ctx.nodes.items) |node| {
-        if (@abs(node.style.radius - chrome.zen_radius) > 0.1) continue;
-        if (@abs(node.rect.y - y) > 0.5 or @abs(node.rect.h - want_h) > 0.5) continue;
-        if (node.style.border) |b| if (std.meta.eql(b, border)) {
-            n += 1;
-        };
-    }
-    return n;
-}
-
 test "⌃Tab and ⌃⇧Tab display browse-style TabCycleHUD, switch via card click, hide on Esc, and auto-dismiss" {
     var h: Harness = undefined;
     try h.init(true);
@@ -147,7 +135,7 @@ test "fullscreen left-edge bezel handle opens aligned ⌘B sidebar when clicked"
     h.t.click(5, 390);
     h.t.settle(1);
     try testing.expect(h.a.view.sidebar_open);
-    try testing.expectEqual(@as(usize, 1), countCardRects(&h, chrome.fs_top_inset, 780 - chrome.fs_top_inset - chrome.zen_gutter, ui.Color.white.alpha(0.095)));
+    _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, h.a.view.sidebar_width, chrome.fs_top_inset);
 }
 
 test "fullscreen left-edge hover dwell reveals slide-over sidebar without reflowing canvas, docks on toggle, and hides after leave grace" {

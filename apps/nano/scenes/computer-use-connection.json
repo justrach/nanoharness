@@ -1,0 +1,28 @@
+{
+  "width": 960, "height": 780, "surface": "opaque", "dark": false,
+  "harness": "graff", "harnesses": [{"id":"graff","name":"Graff","installed":true,"enabled":true}],
+  "devices": [{"id":"local","name":"Studio","platform":"macos"}],
+  "spaces": [{"id":"sample","deviceId":"local","path":"/synthetic/Sketchbook"}],
+  "replies": {
+    "ListMcpServers": {"$seq": [[], [
+      {"name":"nanocua","source":"shipped","transport":"stdio","origin":"harness","enabled":true,"state":"unknown"}
+    ]]},
+    "McpServerAction": [
+      {"name":"nanocua","source":"shipped","transport":"stdio","origin":"harness","enabled":true,"state":"ready","toolCount":1,"tools":[{"name":"list_apps"}]}
+    ]
+  },
+  "steps": [
+    {"click":"Computer Use"},
+    {"snap":"controls"},
+    {"click":"Test connection"},
+    {"wait":0.25},
+    {"expect":"Update Graff"},
+    {"snap":"missing"},
+    {"click":"Test connection"},
+    {"wait":0.25},
+    {"expect":"Graff can reach Computer Use"},
+    {"expectNot":"Update Graff"},
+    {"expect":"Use example"},
+    {"snap":"ready"}
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "width": 1160, "height": 786, "dark": true, "surface": "opaque",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "harnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/work/Bookends"}],
+  "selectedSpace": "s",
+  "chats": [{"id": "a", "deviceId": "local", "title": "Reading lists", "spaceId": "s", "harness": "graff", "model": "auto"}],
+  "replies": {
+    "ListModels": {"models": [{"id": "auto", "label": "Auto"}]},
+    "FocusChat": {}, "MarkChatSeen": {}, "WatchDocMessages": {}, "WatchQueue": {}, "WatchToolProgress": {},
+    "ListProjectActions": [], "Mutate": {}
+  },
+  "open": "a",
+  "transcripts": {
+    "a": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Where does this project save the reading list?"}]},
+      {"id": "a", "role": "assistant", "status": "complete", "durationMs": 12300, "parts": [
+        {"id": "n", "kind": "text", "text": "I’ll check how the list is saved and restored."},
+        {"id": "r", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "src/library.ts"}},
+        {"id": "answer", "kind": "text", "text": "The reading list is saved in **this browser**.\n\nThe app writes it to `localStorage` under `reading-list` in `src/library.ts`. It loads that list when you reopen the page."}
+      ]}
+    ]
+  },
+  "steps": [
+    {"expect": "Ask a follow-up…"}, {"expect": "Copy answer"}, {"snap": "answer"},
+    {"click": "Copy answer"}, {"snap": "copied"},
+    {"click": "Ask a follow-up…"}, {"type": "Does that sync across devices?"},
+    {"expect": "Does that sync across devices?"}, {"snap": "follow-up"}
+  ]
+}

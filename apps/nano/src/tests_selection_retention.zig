@@ -742,14 +742,13 @@ test "retention gesture first-click peer Copy runs before pane activation" {
     const message = h.t.findText("Second synthetic paragraph.") orelse return error.TextMissing;
     h.t.moveTo(message.x + 8, message.y + message.h / 2);
     h.t.settle(0.1);
-    var button: ?ui.Rect = null;
-    for (h.t.ctx.nodes.items) |n| {
-        if (n.content == .image and @abs(n.rect.w - 14) < 0.1 and n.rect.y > message.y + message.h and n.rect.y < message.y + message.h + 60) {
-            button = n.rect;
-            break;
-        }
-    }
-    const r = button orelse return error.CopyIconMissing;
+    // The peer now has a persistent Copy answer action. Several unrelated
+    // icons in the other pane are also 14pt and share this vertical band.
+    const r = for (h.t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, "Copy answer")) continue;
+        const rect = h.t.ctx.node(item.node_index).rect;
+        if (rect.y > message.y and rect.y < message.y + message.h + 60 and rect.x < h.t.ctx.size.w / 2) break rect;
+    } else return error.CopyIconMissing;
     h.t.click(r.x + r.w / 2, r.y + r.h / 2);
     h.t.settle(0.1);
     try testing.expectEqualStrings("First synthetic paragraph.\n\nSecond synthetic paragraph.", h.t.clipboard.items);

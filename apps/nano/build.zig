@@ -402,6 +402,22 @@ pub fn build(b: *std.Build) void {
             for ([_][]const u8{ "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp" }) |library| artifact.root_module.linkSystemLibrary(library, .{});
         }
     }
+    if (target.result.os.tag == .macos) {
+        const mac_sdk = if (!target.query.isNative()) std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result) else null;
+        // Embedded NanoCUA frameworks (Accessibility, CGEvent/CGWindowList,
+        // ImageIO, Carbon global stop hotkey, AppKit, weak ScreenCaptureKit so
+        // macOS 12.0 stays runnable). Never linked onto `cli_exe`.
+        inline for (.{ exe, tests, snap, profile }) |artifact| {
+            if (mac_sdk) |sdk| {
+                artifact.root_module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+                artifact.root_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+            }
+            for ([_][]const u8{ "ApplicationServices", "CoreGraphics", "ImageIO", "Carbon", "AppKit" }) |fw| {
+                artifact.root_module.linkFramework(fw, .{});
+            }
+            artifact.root_module.linkFramework("ScreenCaptureKit", .{ .needed = false, .weak = true });
+        }
+    }
 }
 
 fn rustTarget(target: std.Target) []const u8 {

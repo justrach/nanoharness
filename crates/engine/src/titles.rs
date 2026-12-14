@@ -1,6 +1,6 @@
 //! Automatic session titles from the first user prompt. Device preferences select
 //! the harness and model; restricted title drivers run outside the repository.
-//! Failures fall back to the prompt's first words. A user rename always wins.
+//! Failures fall back to the opening task. A user rename always wins.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -87,17 +87,14 @@ impl TitleGenerator {
             return Ok(()); // already named
         }
 
-        let generated = self.run_title_model(harness_id, prompt, cwd).await;
-        // Fallback so a chat is always named even if the model run produced nothing.
-        let fallback: String = prompt
-            .split_whitespace()
-            .take(7)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(48)
-            .collect();
-        let title = generated.unwrap_or(fallback);
+        let subject = title_subject(prompt);
+        if subject.is_empty() {
+            return Ok(());
+        }
+        let title = self
+            .run_title_model(harness_id, subject, cwd)
+            .await
+            .unwrap_or_else(|| fallback_title(subject));
         if title.is_empty() {
             return Ok(());
         }
@@ -229,15 +226,116 @@ pub(crate) fn cheapest_model(models: &[Model]) -> Option<String> {
     small.or(models.last()).map(|m| m.id.clone())
 }
 
-/// First line, stripped of quote/heading dressing, capped at 60 chars.
+/// Drop attachment listings only for the desktop's explicit request envelope.
+/// Both the model and the offline path should see what the person asked for.
+fn title_subject(prompt: &str) -> &str {
+    let prompt = prompt.trim();
+    if prompt.starts_with("# Files mentioned by the user:")
+        && let Some((_, request)) = prompt.split_once("\n## My request:")
+    {
+        return request.trim();
+    }
+    prompt
+}
+
+/// Keep complete words where possible. A single long identifier or a language
+/// without spaces can still be shortened at a Unicode scalar boundary.
+fn bounded_title(text: &str, limit: usize) -> String {
+    let Some((end, next)) = text.char_indices().nth(limit) else {
+        return text.to_owned();
+    };
+    let prefix = &text[..end];
+    if !next.is_whitespace()
+        && let Some((words, _)) = prefix.rsplit_once(char::is_whitespace)
+    {
+        return words.trim_end().to_owned();
+    }
+    prefix.trim_end().to_owned()
+}
+
+/// Remove conversational openings at word boundaries, keeping the first
+/// concrete phrase, including identifiers and their original capitalization.
+fn fallback_title(prompt: &str) -> String {
+    let first = prompt
+        .split_whitespace()
+        .take(24)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut task = first.as_str();
+    for prefixes in [
+        &["hey", "hi", "hello"][..],
+        &["please"],
+        &["can we", "could we", "can you", "could you", "would you"],
+        &["please", "actually"],
+        &["help me", "help us"],
+    ] {
+        for &prefix in prefixes {
+            if task
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+                && let Some(rest) = task[prefix.len()..].strip_prefix([',', '!', ' '])
+                && !rest.trim().is_empty()
+            {
+                task = rest.trim_start();
+                break;
+            }
+        }
+    }
+    let task = task.trim_end_matches(['?', '!', '.']).trim();
+    // Capitalize ordinary English words without turning iOS into IOS or
+    // changing the spelling of a filename at the start of the prompt.
+    let word = task.split_whitespace().next().unwrap_or_default();
+    let mut title = bounded_title(task, 48);
+    if word.bytes().all(|b| b.is_ascii_lowercase())
+        && let Some(initial) = title.get_mut(..1)
+    {
+        initial.make_ascii_uppercase();
+    }
+    title
+}
+
+/// Strip model formatting without eating issue numbers or technical names.
 fn clean_title(raw: &str) -> String {
-    let first = raw.trim().lines().next().unwrap_or("");
-    first
-        .trim_start_matches(['"', '\'', '#', ' ', '\t'])
-        .trim_end_matches(['"', '\'', ' ', '\t'])
-        .chars()
-        .take(60)
-        .collect()
+    let mut text = raw.trim().lines().next().unwrap_or("").trim();
+    loop {
+        let before = text;
+        let heading = text.trim_start_matches('#');
+        if heading.starts_with(char::is_whitespace) {
+            text = heading.trim_start();
+        }
+        for label in ["**title:**", "**title**:", "title:"] {
+            if text
+                .get(..label.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(label))
+            {
+                text = text[label.len()..].trim_start();
+                break;
+            }
+        }
+        for (left, right) in [
+            ("**", "**"),
+            ("\"", "\""),
+            ("'", "'"),
+            ("“", "”"),
+            ("‘", "’"),
+            ("`", "`"),
+        ] {
+            if let Some(inner) = text.strip_prefix(left).and_then(|s| s.strip_suffix(right)) {
+                text = inner.trim();
+            }
+        }
+        if before == text {
+            break;
+        }
+    }
+    if !text.chars().any(char::is_alphanumeric)
+        || ["new chat", "new session", "untitled", "untitled chat"]
+            .iter()
+            .any(|s| text.eq_ignore_ascii_case(s))
+    {
+        return String::new();
+    }
+    bounded_title(text, 60)
 }
 
 /// Drive one titling run through the harness: no steering, questions resolved
@@ -368,7 +466,11 @@ mod tests {
         );
     }
 
-    struct RecordingTitleHarness(std::sync::Mutex<Vec<RunRequest>>);
+    #[derive(Default)]
+    struct RecordingTitleHarness {
+        requests: Mutex<Vec<RunRequest>>,
+        before_reply: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
 
     #[async_trait::async_trait]
     impl harness_adapters::Harness for RecordingTitleHarness {
@@ -409,7 +511,10 @@ mod tests {
             harness_adapters::HarnessError,
         > {
             assert!(std::path::Path::new(&request.cwd).is_dir());
-            self.0.lock().unwrap().push(request);
+            self.requests.lock().unwrap().push(request);
+            if let Some(action) = self.before_reply.lock().unwrap().take() {
+                action();
+            }
             Ok(futures::stream::iter(vec![
                 Ok(AgentEvent::TextDelta {
                     text: "Fix Login Flow".into(),
@@ -429,7 +534,7 @@ mod tests {
     async fn configured_title_harness_and_model_run_outside_the_project() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Arc::new(HarnessRegistry::new());
-        let recorder = Arc::new(RecordingTitleHarness(Default::default()));
+        let recorder = Arc::new(RecordingTitleHarness::default());
         registry.register(recorder.clone());
         let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
             .unwrap();
@@ -449,7 +554,7 @@ mod tests {
             Some("Fix Login Flow")
         );
         {
-            let requests = recorder.0.lock().unwrap();
+            let requests = recorder.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             let request = &requests[0];
             assert_eq!(request.harness, Some(HarnessId::ClaudeCode));
@@ -522,5 +627,136 @@ printf '%s\n' '{"type":"title_result","title":"Diagnose calendar sync stalls"}'
         assert_eq!(clean_title("\"Fix Login Flow\"\nextra"), "Fix Login Flow");
         assert_eq!(clean_title("# Add Dark Mode  "), "Add Dark Mode");
         assert_eq!(clean_title("   "), "");
+    }
+
+    #[test]
+    fn title_cleanup_keeps_the_subject_and_technical_spelling() {
+        for (raw, expected) in [
+            (
+                "Title: **Fix iOS sign-in**\nExplanation follows",
+                "Fix iOS sign-in",
+            ),
+            ("#264 C++ import bug", "#264 C++ import bug"),
+            ("“Đồng bộ hóa lịch”", "Đồng bộ hóa lịch"),
+        ] {
+            assert_eq!(clean_title(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn title_cleanup_rejects_placeholders_and_empty_wrappers() {
+        for raw in ["New chat", "Untitled", "Title:", "```", "** **"] {
+            assert!(clean_title(raw).is_empty(), "{raw:?} cannot name a chat");
+        }
+    }
+
+    #[test]
+    fn title_cleanup_ends_at_a_word_boundary() {
+        let short = "Investigate duplicate calendar invites in the shared";
+        let raw = format!("{short} notifications panel");
+        assert_eq!(clean_title(&raw), short);
+    }
+
+    #[tokio::test]
+    async fn unavailable_title_provider_keeps_the_task_in_the_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        // No registered providers. The fallback must work offline.
+        let registry = Arc::new(HarnessRegistry::new());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+            .unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry);
+        for (id, prompt, expected) in [
+            (
+                "polite",
+                "Hey, could you please help me fix iOS calendar sync?",
+                "Fix iOS calendar sync",
+            ),
+            (
+                "request",
+                "# Files mentioned by the user:\n\n- sample.png: /synthetic/screenshot.png\n\n## My request:\nCan we simplify the chat sidebar?",
+                "Simplify the chat sidebar",
+            ),
+            ("localized", "修复日历同步问题", "修复日历同步问题"),
+        ] {
+            core.workspace
+                .create_chat(id, None, Some(&core.device_id), None, None)
+                .unwrap();
+            generator
+                .generate(id, HarnessId::Graff, prompt, &dir.path().to_string_lossy())
+                .await
+                .unwrap();
+            let chat = core.workspace.chat(id).unwrap().unwrap();
+            assert_eq!(chat.title.as_deref(), Some(expected), "{id}");
+        }
+        let named = "#321: My C++ notes";
+        core.workspace.rename_chat("polite", named).unwrap();
+        generator
+            .generate("polite", HarnessId::Graff, "Review the sidebar", "")
+            .await
+            .unwrap();
+        let chat = core.workspace.chat("polite").unwrap().unwrap();
+        assert_eq!(chat.title.as_deref(), Some(named));
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn titles_preserve_exact_limits_and_technical_words_in_any_script() {
+        let exact = "界".repeat(60);
+        assert_eq!(clean_title(&exact), exact);
+        assert_eq!(clean_title(&format!("{exact}次")), exact);
+        assert_eq!(clean_title("“إصلاح مزامنة التقويم”"), "إصلاح مزامنة التقويم");
+        assert_eq!(
+            fallback_title("Could you check C++ and iOS?"),
+            "Check C++ and iOS"
+        );
+        assert_eq!(fallback_title("iOS 27 and OAuth2"), "iOS 27 and OAuth2");
+        assert_eq!(fallback_title("foo.rs fails on CI"), "foo.rs fails on CI");
+        assert_eq!(
+            fallback_title("HELLO, 修复日历同步问题"),
+            "修复日历同步问题"
+        );
+        assert_eq!(fallback_title(&"試".repeat(53)), "試".repeat(48));
+        let normal = "Discuss the draft\n## My request:\nKeep all of this.";
+        assert_eq!(title_subject(normal), normal);
+    }
+
+    #[tokio::test]
+    async fn user_rename_during_the_title_request_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let harness = Arc::new(RecordingTitleHarness::default());
+        registry.register(harness.clone());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None)
+            .unwrap();
+        registry
+            .set_title_settings(crate::registry::TitleSettings {
+                harness: Some(HarnessId::ClaudeCode),
+                model: Some("title-only".into()),
+            })
+            .unwrap();
+        let workspace = core.workspace.clone();
+        workspace
+            .create_chat("draft", None, Some(&core.device_id), None, None)
+            .unwrap();
+        // Simulate the user's rename before the pending model returns.
+        const NAME: &str = "My C++ notes · #212";
+        *harness.before_reply.lock().unwrap() = Some(Box::new(move || {
+            workspace.rename_chat("draft", NAME).unwrap();
+        }));
+        let generator = TitleGenerator::new(core.workspace.clone(), registry);
+        generator
+            .generate("draft", HarnessId::ClaudeCode, "Fix login", "")
+            .await
+            .unwrap();
+        assert_eq!(harness.requests.lock().unwrap().len(), 1);
+        let saved = core.workspace.chat("draft").unwrap().unwrap();
+        assert_eq!(saved.title.as_deref(), Some(NAME));
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn bold_title_label_preserves_issue_and_identifier() {
+        assert_eq!(clean_title("**Title:** #264 C++ login"), "#264 C++ login");
+        assert!(clean_title("**Title:** Untitled").is_empty());
     }
 }

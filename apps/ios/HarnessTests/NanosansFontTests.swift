@@ -4,7 +4,7 @@ import UIKit
 import XCTest
 @testable import Harness
 
-/// Verifies that the iOS bundle ships and resolves Nanosans 0.0.3 across
+/// Verifies that the iOS bundle ships and resolves Nanosans 0.0.4 across
 /// weights and italics as the interface typeface, and Nanosans Mono for code.
 final class NanosansFontTests: XCTestCase {
     func testDefaultInterfaceFamilyIsNanosansAndMonoIsNanosansMono() {
@@ -26,11 +26,11 @@ final class NanosansFontTests: XCTestCase {
         XCTAssertEqual(Theme.sansUI(12).familyName, Theme.face(.interface).family)
     }
 
-    func testBundledNanosansAndNanosansMonoAreVersion003() {
+    func testBundledNanosansAndNanosansMonoMatchDesktopVersions() {
         for name in ["Nanosans-Regular", "Nanosans-BoldItalic", "NanosansMono-Regular", "NanosansMono-BoldItalic"] {
             guard let font = UIFont(name: name, size: 12) else { return XCTFail("\(name) is not bundled") }
             let version = CTFontCopyName(font as CTFont, kCTFontVersionNameKey) as String?
-            XCTAssertEqual(version, "Version 0.0.3", name)
+            XCTAssertEqual(version, name.hasPrefix("NanosansMono-") ? "Version 0.0.3" : "Version 0.0.4", name)
         }
         // Nothing selects Geist Mono any more, so it isn't bundled.
         XCTAssertNil(UIFont(name: "GeistMono-Regular", size: 12))

@@ -53,6 +53,11 @@ struct ThemeVariant: Decodable, Identifiable, Equatable {
     let colors: Colors
     let accent: Accent
     let syntax: [String: HexColor]
+    let terminal: Terminal
+
+    struct Terminal: Decodable, Equatable {
+        let ansi: [HexColor]
+    }
 
     struct Colors: Decodable, Equatable {
         let background, shell, raised, card, dialog, hover, active: HexColor

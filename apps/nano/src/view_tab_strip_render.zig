@@ -267,7 +267,9 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
 
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths: *const [tabs.max_panes]?f32) void {
     if (a.view.settings_open) {
-        if (a.settings.uiMode() == .zen) single(c, a, k, lane.left);
+        // A lone chat is already reachable through Back to chats. A strip
+        // here is useful only when there is another tab to switch to.
+        if (a.settings.uiMode() == .zen and singleSpec(a).n > 1) single(c, a, k, lane.left);
         return;
     }
     if (!strip.hasHost(a)) a.view.strip.host_tab_rect = null;
@@ -1510,11 +1512,30 @@ pub fn usesWindowedChatCaption(a: *const App) bool {
         a.selected != null and strip.count(a) == 1 and singleSpec(a).n == 1;
 }
 
+/// Keep the same project, title and branch in a single row. On a narrow
+/// window the in-pane header gets the full width below the window controls.
+pub fn chatTitleSlot(a: *const App) ?ui.Rect {
+    if (!usesWindowedChatCaption(a) or a.view.write_open or a.bots.page != .none) return null;
+    const frame = a.view.chrome;
+    const x = @max(frame.x, caption.leading);
+    const device: f32 = if (showDevicePicker(a)) chrome.device_room else 0;
+    const w = frame.x + frame.width - x - caption.trailing - trailingReserve(a) - device - 12;
+    if (w < 240) return null;
+    return .{ .x = x, .y = 0, .w = w, .h = chrome.header_height };
+}
+
 pub fn singleItemChat(a: *const App, spec: SingleSpec, ix: usize) ?[]const u8 {
     return switch (spec.itemAt(ix)) {
         .global => |ws| workspaceChatId(a, ws),
         .panel => |pt| if (ix == spec.selected) a.selected else a.tabs.layout().?.groups[pt.pane].items.items[pt.tab].chat,
     };
+}
+
+// A sole blank tab is a caption. Keep the add button beside the label
+// and use the same geometry for the drawn tab and its menu anchor.
+fn visibleTabs(a: *const App, available: f32, spec: SingleSpec, add_room: f32) TabWindow {
+    const width = if (a.isOnlyNewChat()) @min(available, 96 + add_room) else available;
+    return singleWindow(width, spec.n, spec.selected, add_room);
 }
 
 pub fn selectedBounds(a: *const App) ?Selected {
@@ -1524,12 +1545,11 @@ pub fn selectedBounds(a: *const App) ?Selected {
     const spec = singleSpec(a);
     const n = spec.n;
     if (n == 0) return null;
-    const selected = spec.selected;
     const left = @max(strip.leftInset(a), a.view.chrome.leading);
     const dev_room: f32 = if (showDevicePicker(a)) chrome.device_room else 0;
     const right_extra = trailingReserve(a);
     const available = @max(0, a.view.chrome.width - left - dev_room - caption.trailing - right_extra - 4);
-    const win = singleWindow(available, n, selected, 27);
+    const win = visibleTabs(a, available, spec, 27);
     const lane_offset = left - a.view.chrome.leading;
     const start = lane_offset + win.selected_left;
     const end = lane_offset + win.selected_right;
@@ -1537,7 +1557,7 @@ pub fn selectedBounds(a: *const App) ?Selected {
 }
 
 fn zenTabStartX(a: *const App) f32 {
-    const open_x = @max(a.settings.sidebarWidth() + chrome.zen_gutter / 2.0, caption.leading + 24 + 14);
+    const open_x = @max(@max(a.settings.sidebarWidth(), a.view.sidebar_width) + chrome.zen_gutter, caption.leading + 24 + 14);
     const updates: f32 = if (!a.view.settings_open and @import("view_updates.zig").titlebarVisible(a)) 26 else 0;
     const closed_x = caption.leading + 24 + (if (a.view.settings_open) @as(f32, 0) else 56) + updates + 14;
     const t = std.math.clamp(a.view.sidebar_width / @max(1, a.settings.sidebarWidth()), 0, 1);
@@ -1564,6 +1584,42 @@ pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane
     return .{ .x = x, .available = available, .add_room = if (show_add) 27 else 0 };
 }
 
+const max_single_slots = 64;
+
+fn singlePillSize(c: *ui.Context, a: *App, item: SingleItem, w: f32, zen: bool) PillSize {
+    const key_ix = switch (item) {
+        .global => |ws| ws,
+        .panel => |pt| 1000 + pt.tab,
+    };
+    return pillSize(c, a, key_ix, w, if (zen) 28 else 30);
+}
+
+fn zenLabelStyle(vis: TabVisual) ui.TextStyle {
+    return .{ .size = 12.5, .line_height = 16, .weight = vis.weight, .color = vis.fg };
+}
+
+fn singleParts(c: *ui.Context, w: f32, h: f32, lead: ?Lead, trailing: bool) tab_parts.Parts {
+    const spec: tab_parts.Spec = .{ .width = w, .height = h, .agents = 1, .close_w = if (trailing) 16 else 0 };
+    return if (lead) |l| leadParts(c, l, spec) else tab_parts.layout(spec);
+}
+
+/// The card draws before the tab strip. Measure its selected tab in this
+/// frame, including any reveal, rather than reading last frame's anchor.
+pub fn activeTabNamesChat(c: *ui.Context, a: *App, k: theme.Colors, chat: workspace.Chat) bool {
+    if (a.settings.uiMode() != .zen or a.view.full_screen or a.view.settings_open or strip.count(a) != 1) return false;
+    const spec = singleSpec(a);
+    const ix = spec.selected;
+    if (spec.n < 2 or ix >= spec.n or !std.mem.eql(u8, singleItemChat(a, spec, ix) orelse return false, chat.id)) return false;
+    const lane = topRowLane(c, a, 0, spec.n);
+    const win = visibleTabs(a, lane.available, spec, lane.add_room);
+    if (ix < win.win_start or ix >= win.win_end or ix - win.win_start >= max_single_slots or win.selected_right > lane.available) return false;
+    // One pane has one agent and no stack count. Its active tab always
+    // reserves the close. Both the full text and the reveal must fit.
+    const size = singlePillSize(c, a, spec.itemAt(ix), win.slot_w, true);
+    const parts = singleParts(c, @min(size.w, size.target_w), size.h, null, true);
+    return c.text.width(chatTitle(chat).?, zenLabelStyle(tabStyle(k, true, false))) <= parts.title.w;
+}
+
 fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const zen = a.settings.uiMode() == .zen;
     const settings_open = a.view.settings_open;
@@ -1585,7 +1641,8 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         row_lane.available;
     const add_room = row_lane.add_room;
     const show_add = add_room > 0;
-    const win = singleWindow(available, n, selected, add_room);
+    const blank_caption = a.isOnlyNewChat();
+    const win = visibleTabs(a, available, spec, add_room);
     a.view.strip.top_hidden = win.hidden_count;
     const win_start = win.win_start;
     const win_end = win.win_end;
@@ -1593,7 +1650,16 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     const slot_w = win.slot_w;
     if (zen and n == 1) {
         const only_chat = singleItemChat(a, spec, 0);
-        if (only_chat == null) {
+        if (only_chat == null or (lone_caption and !a.view.write_open and a.bots.page == .none and a.findChat(only_chat.?) != null)) {
+            if (chatTitleSlot(a)) |area| {
+                const header = @import("view_chat_header.zig");
+                const title_area = ui.div(c).fixed().offset(area.x, area.y).size(area.w, area.h).column().justifyCenter().clip().layer(2);
+                header.drawTitlebar(c, a, k, a.selected.?, area.w);
+                title_area.end();
+                if (a.view.chrome.leading == 0) {
+                    ui.div(c).fixed().offset(area.x, area.h - 1).size(a.view.chrome.width, 1).bg(k.border.alpha(0.45)).end();
+                }
+            }
             if (show_dev) devicePicker(c, a, k);
             return;
         }
@@ -1607,7 +1673,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
     // Sizes first (`pillSize`, one key per top-row tab, shared with the split
     // row): while any tab's width eases, its neighbours follow the layout and
     // don't also slide.
-    var sizes: [64]PillSize = undefined;
+    var sizes: [max_single_slots]PillSize = undefined;
     var any_moving = false;
     const shown_n = @min(win_end - win_start, sizes.len);
     for (0..shown_n) |i| {
@@ -1627,11 +1693,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             };
             break :blk @min(slot_w, @max(140, c.text.width(label, .{ .size = 12.5, .weight = .medium }) + 16 + lead_w + 2 * tab_parts.title_space + 16));
         } else slot_w;
-        const key_ix = switch (spec.itemAt(ix)) {
-            .global => |ws| ws,
-            .panel => |pt| 1000 + pt.tab,
-        };
-        sizes[i] = pillSize(c, a, key_ix, w, if (zen) 28 else 30);
+        sizes[i] = singlePillSize(c, a, spec.itemAt(ix), w, zen);
         any_moving = any_moving or sizes[i].moving;
     }
     a.view.strip.top_row_frame = c.frame;
@@ -1656,19 +1718,19 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         // The lone caption keeps its own spacing; a tab's parts are 4 px
         // apart from the title (`tab_parts.title_space`).
         var cap = ui.div(c).row().size(pill_w, size.h).px(8).gap(if (lone_caption) 6 else tab_parts.title_space).itemsCenter().rounded(radius).clip().control().motion(slide);
-        if (!lone_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
+        if (!lone_caption and !blank_caption) cap = applyTabBox(cap, k, tabStyle(k, active, false), active);
         defer cap.end();
         if (active) {
             if (c.rects.get(c.node(cap.index).id)) |r| a.view.strip.active_tab_anchor = r;
         }
         const hot = cap.hovered();
-        const vis = tabStyle(k, active, hot);
+        const vis = tabStyle(k, active and !blank_caption, hot);
         const state: status_view.Loudest = switch (item) {
             .global => |ws| workspaceState(a, ws),
             .panel => .one(a, chat),
         };
-        const show_close = !settings_open and (hot or (n > 1 and active));
-        const show_spacer = !show_close and (!zen or lone_caption);
+        const show_close = !blank_caption and !settings_open and (hot or (n > 1 and active));
+        const show_spacer = !blank_caption and !show_close and (!zen or lone_caption);
         const has_trailing = show_close or show_spacer;
         const chord = switch (item) {
             .global => |ws| tabChord(ws),
@@ -1692,7 +1754,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             .ground = tabGround(a.view.full_screen, k, track != null, tabFill(k, vis, active, hot)),
         };
         // Cut to the width the tab is headed for, not each width on the way.
-        const parts = leadParts(c, lead, .{ .width = size.target_w, .height = size.h, .agents = 1, .close_w = if (has_trailing) 16 else 0 });
+        const parts = singleParts(c, size.target_w, size.h, lead, has_trailing);
         const label_w: f32 = if (lone_caption)
             @max(0, size.target_w - (16 + caption_dot_w + 6 + 14 + 6 + (if (has_trailing) @as(f32, 22) else 0)))
         else
@@ -1713,7 +1775,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             if (lone_caption) {
                 kit.ellipsisText(c, label, caption_text, label_w);
             } else if (zen) {
-                kit.ellipsisText(c, label, .{ .size = 12.5, .line_height = 16, .weight = vis.weight, .color = vis.fg }, label_w);
+                kit.ellipsisText(c, label, zenLabelStyle(vis), label_w);
             } else {
                 kit.ellipsisText(c, label, .{ .size = 12, .line_height = 14, .weight = vis.weight, .color = vis.fg }, label_w);
                 // The second line, fading in as a split pill turns back into

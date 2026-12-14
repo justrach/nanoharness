@@ -279,6 +279,10 @@ test "reply images actual native and Markdown pictures open the enlarged viewer"
         try clickPicture(&tester);
         try t.expect(zv.visible(&a));
         try t.expect(!tester.hasText("Image preview"));
+        for (tester.ctx.a11y_items.items) |item| {
+            try t.expect(!std.mem.eql(u8, item.label, "Previous image"));
+            try t.expect(!std.mem.eql(u8, item.label, "Next image"));
+        }
         try t.expectEqualStrings("reply-owner", a.attachments.images.preview_chat.?);
         const fit = (try shown(&a)).w;
         try pressControl(&tester, "Zoom in");
@@ -589,6 +593,19 @@ test "reply images multi-image runs group into a gallery card with switching and
     try t.expect(tester.hasText("1 of 3"));
     try clickPicture(&tester);
     try t.expect(zv.visible(&a));
+    try t.expectStringEndsWith(a.attachments.images.preview.?.path, "dir-a.png");
+    try pressControl(&tester, "Next image");
+    tester.settle(1);
+    try t.expectStringEndsWith(a.attachments.images.preview.?.path, "dir-b.png");
+    try t.expect((try control(&tester, "Previous image")).enabled);
+    try t.expect((try control(&tester, "Next image")).enabled);
+    try pressControl(&tester, "Previous image");
+    tester.settle(1);
+    try t.expectStringEndsWith(a.attachments.images.preview.?.path, "dir-a.png");
+    try t.expectEqualStrings("reply-owner", a.attachments.images.preview_chat.?);
+    tester.key(.escape);
+    tester.settle(1);
+    try t.expect(!zv.visible(&a));
 }
 
 test "image viewer Annotate mode drops numbered pins and attaches feedback to composer" {

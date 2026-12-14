@@ -159,7 +159,7 @@ fn replaySession(transcript: *const @import("transcript.zig").Transcript, now: i
 }
 
 fn sessionView(a: *App, c: *ui.Context) void {
-    @import("view_working.zig").trailer(c, a, theme.colors(true), "profile", &a.transcript);
+    @import("view_working.zig").trailer(c, a, theme.colors(true), "profile", &a.transcript, c.size.w);
 }
 
 test "resource replay includes GPUI's working animation and stops it when settled" {

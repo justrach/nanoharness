@@ -320,6 +320,7 @@ test "deep shortcuts child tabs stay between their workspace parent and the next
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
+    @import("tests_ui_tab_strip.zig").optInWorkspaceTree(&h.a);
     h.a.splitPane(.horizontal);
     h.a.openChat("b", null);
     h.a.newTab();

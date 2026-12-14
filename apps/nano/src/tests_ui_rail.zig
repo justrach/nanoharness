@@ -92,7 +92,8 @@ test "the rail: a tick per prompt, 12 points wide, the last lit while the transc
     // Ticks 13 points apart, centered in the panel below the 42-point strip.
     try testing.expectEqual(@as(f32, 13), ticks[1].rect.y - ticks[0].rect.y);
     const mid = (ticks[0].rect.y + ticks[2].rect.y + 2) / 2;
-    try testing.expect(@abs(mid - 408) < 1);
+    const panel_mid = (@as(f32, 42) + h.t.ctx.size.h) / 2;
+    try testing.expect(@abs(mid - panel_mid) < 1);
     try testing.expectEqual(@as(?usize, 2), h.lit());
 }
 

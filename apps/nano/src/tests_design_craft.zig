@@ -614,6 +614,16 @@ test "design craft: unified activity pills and Zen view-menu subtraction" {
     try testing.expect(h.t.hasText("Compact"));
     try testing.expect(h.t.hasText("Agent icon"));
     try testing.expect(h.t.hasText("Archived"));
+    inline for (.{
+        .{ "Agent icon", .sidebar_show_harness },
+        .{ "Project icon", .sidebar_show_project_icon },
+        .{ "Last updated", .sidebar_show_updated },
+    }) |field| {
+        const was_on = h.a.settings.get(field[1]);
+        try h.t.clickText(field[0]);
+        h.t.settle(0.3);
+        try testing.expectEqual(!was_on, h.a.settings.get(field[1]));
+    }
     menus.close(&h.a);
 
     // 3. Zen view menu subtracts Compact and non-functional Developer row toggles while keeping Archived.
@@ -725,7 +735,10 @@ test "design craft: zen sidebar controls meet 32px hit targets and activate via 
 
     const labels = [_][]const u8{ "New chat", "Search", "Pull requests", "Archived", "Sign in" };
     for (labels) |label| {
-        const item = findA11yItem(&h.t.ctx, label) orelse return error.MissingSidebarA11yControl;
+        const item = findA11yItem(&h.t.ctx, label) orelse {
+            std.debug.print("Missing sidebar control {s}\n", .{label});
+            return error.MissingSidebarA11yControl;
+        };
         const rect = h.t.ctx.rects.get(item.id) orelse return error.MissingControlRect;
         try testing.expect(rect.h >= 32);
     }

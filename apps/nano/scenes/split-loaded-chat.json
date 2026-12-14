@@ -22,7 +22,7 @@
   {"snap": "focused-chat"},
   {"press": "cmd+w"},
   {"expectNot": "The synthetic conversation stays visible."},
-  {"expect": "New session in"},
+  {"expect": "What should Graff do?"},
   {"snap": "closed-pane"}
  ]
 }

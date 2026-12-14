@@ -46,8 +46,7 @@ test "Frosted glass changes the shell live but keeps the writing plane opaque" {
     t.theme = t.ctx.theme;
     const p = try t.render(testing.allocator);
     defer p.deinit(testing.allocator);
-    // Probe the actual shell in the outer left gutter outside the inset
-    // rounded sidebar card, not the card or panel over that material.
+    // Probe the frosted sidebar at its left edge, clear of row controls.
     const x: usize = @intFromFloat(3 * t.scale);
     const y: usize = @intFromFloat(200 * t.scale);
     const alpha = p.bytes[(y * p.width + x) * 4 + 3];

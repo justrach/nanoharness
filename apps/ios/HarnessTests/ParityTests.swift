@@ -499,6 +499,13 @@ final class ParityTests: XCTestCase {
 
     func testRunErrorsReadTheSameAsTheDesktop() throws {
         let v = try load("vectors/run-errors.json")
+        let closures = try rows(v, "connectionClosed")
+        XCTAssertFalse(closures.isEmpty)
+        for row in closures {
+            let message = try XCTUnwrap(row["message"] as? String)
+            let expected = try XCTUnwrap(row["expect"] as? Bool)
+            XCTAssertEqual(RunErrors.connectionClosed(message), expected, message)
+        }
         let labels = try XCTUnwrap(v["labels"] as? [String: String])
         let actionLabels = try XCTUnwrap(v["actionLabels"] as? [String: String])
         let cases = try rows(v, "cases")

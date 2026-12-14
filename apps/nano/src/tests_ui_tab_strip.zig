@@ -7,6 +7,22 @@ const strip = @import("view_tab_strip.zig");
 const chrome = @import("panel_chrome.zig");
 const testing = std.testing;
 
+/// Return the writing plane so callers can check the alignment of its tabs.
+/// The docked sidebar fill can include the toolbar or start just below it.
+pub fn expectDocked(ctx: *const ui.Context, width: f32, top: f32) !ui.Rect {
+    var sidebar = false;
+    var page: ?ui.Rect = null;
+    for (ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (node.style.background == null or node.style.radius != 0 or node.style.border != null or node.style.shadows.len != 0) continue;
+        if (@abs(r.y + r.h - ctx.size.h) > 0.5) continue;
+        if (r.x == 0 and @abs(r.w - width) < 0.5 and (r.y == 0 or @abs(r.y - top) < 0.5)) sidebar = true;
+        if (@abs(r.x - width) < 0.5 and @abs(r.y - top) < 0.5 and @abs(r.x + r.w - ctx.size.w) < 0.5) page = r;
+    }
+    if (!sidebar) return error.MissingDockedSidebar;
+    return page orelse error.MissingDockedPage;
+}
+
 pub const Harness = struct {
     a: App,
     t: ui.Tester,
@@ -105,29 +121,75 @@ fn replace(list: anytype, text: []const u8) !void {
     try list.replace(parsed.value);
 }
 
-test "single Zen chat ends beside the device and controls with or without its sidebar" {
+/// Count only the workspace header. The matching sidebar entry is navigation.
+fn workspaceTitleCount(h: *Harness, label: []const u8) usize {
+    var count: usize = 0;
+    for (h.t.ctx.nodes.items) |n| {
+        if (n.content != .text or n.rect.x < h.a.view.sidebar_width or
+            n.rect.y >= chrome.header_height + @import("view_chat_header.zig").bar_height) continue;
+        if (std.mem.eql(u8, n.content.text.str, label)) count += 1;
+    }
+    return count;
+}
+
+test "single Zen chat places project and title in the top bar when they fit" {
+    const native = @import("window_chrome.zig");
+    const header = @import("view_chat_header.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    for ([_]bool{ true, false }) |sidebar_open| {
+        h.a.view.sidebar_open = sidebar_open;
+        h.t.settle(1);
+        const project = h.topText("fieldnotes") orelse return error.MissingTitlebarProject;
+        const title = h.topText("Alpha") orelse return error.MissingTitlebarChat;
+        const device = h.a.view.strip.device_anchor orelse return error.MissingDeviceAnchor;
+        const start = @max(native.leading, h.a.view.sidebar_width);
+        try testing.expect(project.x >= start and project.x < start + 90);
+        if (sidebar_open) {
+            const more = h.a.view.more_anchor orelse return error.MissingMoreAnchor;
+            try testing.expect(more.x + more.w + 8 <= project.x);
+        }
+        try testing.expect(project.x + project.w < title.x);
+        try testing.expect(title.x + title.w + 8 <= device.x);
+        for ([_]ui.Rect{ project, title }) |r|
+            try testing.expectApproxEqAbs(chrome.header_height / 2, r.y + r.h / 2, 3);
+        try testing.expectEqual(@as(usize, 1), workspaceTitleCount(&h, "Alpha"));
+        try testing.expectEqual(@as(f32, 0), header.height(&h.a));
+        const viewport = h.t.ctx.rects.get(h.a.view.jump_box) orelse return error.MissingTranscript;
+        try testing.expectApproxEqAbs(h.a.view.chrome.y, viewport.y, 2);
+    }
+
+    // The title stays readable under the controls if the utility lane consumes the bar.
+    h.a.view.sidebar_open = true;
+    h.t.resize(490 + native.trailing, 640);
+    h.t.settle(1);
+    try testing.expect(h.topText("Alpha") == null);
+    try testing.expectEqual(@as(usize, 1), workspaceTitleCount(&h, "Alpha"));
+    try testing.expectEqual(header.bar_height, header.height(&h.a));
+    const viewport = h.t.ctx.rects.get(h.a.view.jump_box) orelse return error.MissingTranscript;
+    try testing.expectApproxEqAbs(h.a.view.chrome.y + header.bar_height, viewport.y, 2);
+}
+
+test "single Zen chat shows its title once and keeps device and sidebar controls aligned" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
     h.a.settings.applyUiMode(.zen);
     try testing.expectEqual(@as(usize, 1), h.a.tabs.items.items.len);
 
-    var flat = true;
     var sidebar_x: ?f32 = null;
     for ([_]bool{ true, false }) |sidebar_open| {
         h.a.view.sidebar_open = sidebar_open;
         h.t.settle(1);
         h.snap(if (sidebar_open) "caption-sidebar-open" else "caption-sidebar-closed");
-        const cap = h.t.ctx.nodes.items[try h.captionControl()];
-        flat = flat and (if (cap.style.background) |bg| bg.a == 0 else true) and
-            cap.style.border == null and cap.style.shadows.len == 0;
-
-        const native_caption = @import("window_chrome.zig");
-        const utilities = strip.rendering.utilityWidth(&h.a);
-        const expected_end = h.t.ctx.size.w - native_caption.trailing - utilities - 10 - chrome.device_room - 12;
-        try testing.expectApproxEqAbs(expected_end, cap.rect.x + cap.rect.w, 1);
+        try testing.expectEqual(@as(usize, 1), workspaceTitleCount(&h, "Alpha"));
+        try testing.expectError(error.MissingChatCaptionControl, h.captionControl());
+        const device = h.topText(@import("strip_device.zig").localLabel()) orelse return error.MissingDeviceLabel;
         const sidebar = try h.button("sidebar-minimalistic-left");
-        try testing.expectApproxEqAbs(h.t.ctx.size.w - native_caption.trailing - 10, sidebar.x + sidebar.w, 1);
+        try testing.expect(device.x + device.w < sidebar.x);
+        try testing.expectApproxEqAbs(h.t.ctx.size.w - @import("window_chrome.zig").trailing - 10, sidebar.x + sidebar.w, 1);
         try testing.expectApproxEqAbs(@as(f32, 21), sidebar.y + sidebar.h / 2, 0.01);
         if (sidebar_x) |x| try testing.expectApproxEqAbs(x, sidebar.x, 1) else sidebar_x = sidebar.x;
         if (sidebar_open) {
@@ -136,16 +198,51 @@ test "single Zen chat ends beside the device and controls with or without its si
             const history = try h.button("list");
             const mode = try h.button("magic-stick-3");
             try testing.expect(history.x < mode.x and mode.x < sidebar.x);
-            try testing.expect(history.x >= cap.rect.x + cap.rect.w);
+            try testing.expect(history.x >= device.x + device.w);
             try testing.expectApproxEqAbs(@as(f32, 21), history.y + history.h / 2, 0.01);
             try testing.expectApproxEqAbs(@as(f32, 21), mode.y + mode.h / 2, 0.01);
         }
     }
+    h.t.resize(520 + @import("window_chrome.zig").trailing, 640);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 1), workspaceTitleCount(&h, "Alpha"));
     h.a.view.full_screen = true;
     h.t.settle(1);
     h.snap("caption-fullscreen");
-    try testing.expect(flat);
+    try testing.expectEqual(@as(usize, 1), workspaceTitleCount(&h, "Alpha"));
     try testing.expectEqualStrings("a", h.a.selected.?);
+}
+
+test "single Zen chat leaves no orphan tab in settings and restores its draft" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.zen);
+        h.a.composer.set("Keep this draft");
+        h.press(.{ .key = ',', .cmd = true });
+        try testing.expect(h.a.view.settings_open);
+        h.snap(if (dark) "settings-single-dark" else "settings-single-light");
+        try testing.expect(h.t.hasText("Back to chats"));
+        try testing.expect(h.topText("Alpha") == null);
+        try testing.expect(h.a.view.strip.active_tab_anchor == null);
+        h.press(.{ .key = ui.Shortcut.escape });
+        try testing.expect(!h.a.view.settings_open);
+        try testing.expectEqualStrings("a", h.a.selected.?);
+        try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+        try testing.expectEqual(@as(usize, 1), workspaceTitleCount(&h, "Alpha"));
+
+        h.a.newWorkspaceSession();
+        h.a.openChat("b", "remote-project");
+        h.t.settle(1);
+        try testing.expect(h.topText("Alpha") != null);
+        try testing.expect(h.topText("Beta") != null);
+        const alpha = h.topText("Alpha").?;
+        h.t.click(alpha.x + 2, alpha.y + alpha.h / 2);
+        h.t.settle(1);
+        try testing.expectEqualStrings("a", h.a.selected.?);
+        try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+    }
 }
 
 test "session navigation parity opens archived history outside a blank split pane" {
@@ -555,16 +652,12 @@ test "unified strip: one panel has top folder tabs and a 42px content boundary" 
         const title = h.topText("Alpha") orelse return error.MissingTopTab;
         try testing.expect(title.y >= 5 and title.y + title.h <= 37);
         try testing.expectEqual(@as(f32, 42), h.a.view.chrome.y);
-        try testing.expectEqual(@as(f32, 732), h.a.view.chrome.height);
+        try testing.expectEqual(@as(f32, 780 - 42), h.a.view.chrome.height);
         try testing.expect(!h.a.view.chrome.strip);
         const computer = h.topText(@import("strip_device.zig").localLabel()) orelse return error.MissingDeviceLabel;
         try testing.expect(computer.x > 1000 - @import("window_chrome.zig").trailing);
         try testing.expect(computer.x + computer.w <= 1200 - @import("window_chrome.zig").trailing);
-        var surface = false;
-        for (h.t.ctx.nodes.items) |node| {
-            if (node.style.radius == chrome.zen_radius and @abs(node.rect.y - 42) < 0.1 and node.rect.x >= h.a.view.sidebar_width) surface = true;
-        }
-        try testing.expect(surface);
+        _ = try expectDocked(&h.t.ctx, h.a.view.sidebar_width, 42);
     }
 }
 
@@ -856,6 +949,11 @@ test "queued chip: a narrow row keeps its title and steps the chip down, a wide 
     );
     h.a.settings.applyUiMode(.developer);
     h.a.settings.set(.sidebar_compact, true);
+    // A chat without an activity timestamp has more room. Include the
+    // project and a real age so the narrow case exercises the count chip.
+    h.a.settings.set(.sidebar_show_project_icon, true);
+    h.a.settings.set(.sidebar_show_updated, true);
+    h.a.chats.items[0].last_message_ms = h.a.nowMs() - 18 * 60 * 1000;
     try replace(&h.a.queue,
         \\[{"id":"q1","text":"first synthetic follow-up"},{"id":"q2","text":"second synthetic follow-up"}]
     );
@@ -869,7 +967,14 @@ test "queued chip: a narrow row keeps its title and steps the chip down, a wide 
     try testing.expect(narrow.title_rect.x + narrow.title_rect.w <= narrow.title_box.x + narrow.title_box.w + 0.5);
     // The head may be just one word; navigation titles preserve a short tail.
     try testing.expect(std.mem.endsWith(u8, narrow.title, "… notes"));
-    for (narrow.after[0..narrow.after_len]) |s| try testing.expect(!std.mem.eql(u8, s, "2 queued"));
+    var has_count = false;
+    var has_age = false;
+    for (narrow.after[0..narrow.after_len]) |s| {
+        try testing.expect(!std.mem.eql(u8, s, "2 queued"));
+        if (std.mem.eql(u8, s, "2")) has_count = true;
+        if (std.mem.eql(u8, s, "18m")) has_age = true;
+    }
+    try testing.expect(has_count and has_age);
     // Its words stay on the row's tooltip.
     h.t.moveTo(1, 700);
     h.t.advance(0.1);
@@ -1170,10 +1275,23 @@ test "streaming turn with detail lines and mermaid diagram stays visible and upd
     ));
 }
 
+/// Exercise the complete tree even when the top strip shows ordinary tabs.
+pub fn optInWorkspaceTree(a: *App) void {
+    a.settings.setText(@import("motion_rules.zig").MovingPart.open_workspaces_tree.key(), "on");
+}
+
+pub fn workspaceTreeBounds(t: *ui.Tester, sidebar_width: f32) !ui.Rect {
+    for (t.ctx.nodes.items) |node| {
+        if (node.style.scroll and node.style.max_height == 260 and node.rect.x < sidebar_width) return node.rect;
+    }
+    return error.MissingWorkspaceScroller;
+}
+
 test "session hierarchy nests all tabs under the session in sidebar and shows side-by-side tab pills in top strip" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
+    optInWorkspaceTree(&h.a);
     // Split the first session ("Alpha" | "Beta"), then press Cmd+T to open a brand new canvas ("New tab").
     h.a.splitPane(.horizontal);
     h.a.openChat("b", null);
@@ -1191,8 +1309,9 @@ test "session hierarchy nests all tabs under the session in sidebar and shows si
     var side_alpha = false;
     var side_beta = false;
     var side_new = false;
+    const bounds = try workspaceTreeBounds(&h.t, h.a.view.sidebar_width);
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |tx| if (node.rect.x < h.a.view.sidebar_width and node.rect.y < 260) {
+        .text => |tx| if (node.rect.x < h.a.view.sidebar_width and node.rect.y >= bounds.y and node.rect.y < bounds.y + bounds.h) {
             if (std.mem.eql(u8, tx.str, "Alpha")) side_alpha = true;
             if (std.mem.eql(u8, tx.str, "Beta")) side_beta = true;
             if (std.mem.eql(u8, tx.str, "New session")) side_new = true;
@@ -1942,7 +2061,7 @@ fn expectSplitTabsAligned(h: *Harness) !void {
     }
 }
 
-test "developer mode uses the same inset rounded-12 card chrome as zen while keeping developer hierarchy" {
+test "developer mode uses the same joined sidebar as zen while keeping developer hierarchy" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -1966,19 +2085,76 @@ test "developer mode uses the same inset rounded-12 card chrome as zen while kee
         try h.t.screenshot(path);
     }
 
-    var sidebar_card = false;
-    var main_card = false;
-    for (h.t.ctx.nodes.items) |n| {
-        if (@abs(n.style.radius - chrome.zen_radius) < 0.1 and n.rect.h > 400 and n.style.border != null and n.style.shadows.len == 0) {
-            if (n.rect.x < h.a.view.sidebar_width and n.rect.w > 180) sidebar_card = true;
-            if (n.rect.x >= h.a.view.sidebar_width and n.rect.w > 400) main_card = true;
-        }
-    }
-    try testing.expect(sidebar_card);
-    try testing.expect(main_card);
+    _ = try expectDocked(&h.t.ctx, h.a.view.sidebar_width, 42);
     // Developer hierarchy controls remain present.
     try testing.expect(h.t.hasText("Local checkout"));
     try testing.expect(h.t.hasText("Dev"));
+}
+
+test "joined sidebar gives a lone New tab a plain caption and insets the first selected tab" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.a.closeTab(0);
+        h.t.settle(1);
+        h.t.frame();
+        const lone = h.a.view.strip.active_tab_anchor orelse return error.MissingNewTab;
+        const title = h.topText("New tab") orelse return error.MissingNewTabTitle;
+        try testing.expect(lone.x >= h.a.view.sidebar_width + 6);
+        try testing.expect(lone.w <= 112);
+        for (h.t.ctx.nodes.items) |node| {
+            if (!std.meta.eql(node.rect, lone)) continue;
+            try testing.expect(node.style.border == null);
+            try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
+        }
+        var add: ?ui.Rect = null;
+        for (h.t.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, "New tab")) continue;
+            const r = h.t.ctx.rects.get(item.id) orelse continue;
+            if (r.x >= lone.x + lone.w and r.y < chrome.header_height) add = r;
+        }
+        const plus = add orelse return error.MissingNewTabButton;
+        try testing.expect(plus.x - (title.x + title.w) <= 36);
+        h.t.click(plus.x + plus.w / 2, plus.y + plus.h / 2);
+        h.t.settle(1);
+        try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+        h.a.showTab(0);
+        h.t.settle(1);
+        h.t.frame();
+        const first = h.a.view.strip.active_tab_anchor orelse return error.MissingFirstTab;
+        try testing.expectApproxEqAbs(lone.x, first.x, 0.5);
+        try testing.expect(first.w > lone.w);
+    }
+}
+
+test "joined sidebar keeps the New tab corner rounded after reopening" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.a.settings.setText("surface", "opaque");
+        h.a.closeTab(0);
+        h.press(.{ .key = 't', .cmd = true });
+        h.press(.{ .key = 'b', .cmd = true });
+        try testing.expect(!h.a.view.sidebar_open);
+        h.press(.{ .key = 'b', .cmd = true });
+        try testing.expect(h.a.view.sidebar_open);
+        try testing.expectEqual(@as(usize, 2), workspaceTitleCount(&h, "New tab"));
+
+        // The strip paints above the page. Its first tab must leave the
+        // sidebar tint visible outside the curve, even after the slide.
+        const image = try h.t.render(testing.allocator);
+        defer image.deinit(testing.allocator);
+        const pixels = std.mem.bytesAsSlice([4]u8, image.bytes);
+        const x: usize = @intFromFloat(h.a.view.sidebar_width * h.t.scale);
+        const reach: usize = @intFromFloat((chrome.zen_radius + 4) * h.t.scale);
+        try testing.expect(!std.meta.eql(pixels[x - reach], pixels[x + reach]));
+        try testing.expectEqual(pixels[x - reach], pixels[x]);
+        try testing.expectEqual(pixels[x + reach], pixels[reach * image.width + x]);
+    }
 }
 
 test "tabStyle gives only active tabs an elevated surface and keeps inactive tabs transparent" {
@@ -3010,4 +3186,128 @@ test "workspace agent logo stack shows the aggregate tooltip over the rear logo 
     h.t.advance(0.8);
     const rear_tip = h.t.tooltipText() orelse return error.MissingRearTileTooltip;
     try testing.expect(std.mem.startsWith(u8, rear_tip, "Juniper · Needs you"));
+}
+
+fn workspaceSidebarFixture(h: *Harness) !void {
+    h.a.settings.applyUiMode(.developer);
+    h.a.settings.setText("sidebarLastActivity", "all");
+    h.a.view.sidebar_open = true;
+    h.a.view.sidebar_width = h.a.settings.sidebarWidth();
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false}]
+    );
+    h.a.openChat("a", "local-project");
+}
+
+fn workspaceSidebarText(h: *Harness, label: []const u8) struct { count: usize, first: ?ui.Rect } {
+    var count: usize = 0;
+    var first: ?ui.Rect = null;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.rect.x >= h.a.view.sidebar_width or node.content != .text or !std.mem.eql(u8, node.content.text.str, label)) continue;
+        count += 1;
+        if (first == null or first.?.y > node.rect.y) first = node.rect;
+    }
+    return .{ .count = count, .first = first };
+}
+
+fn openSidebarHeading(h: *Harness) ?ui.Rect {
+    return workspaceSidebarText(h, "Open workspaces").first orelse workspaceSidebarText(h, "Open tabs").first;
+}
+
+test "sidebar workspace tree leaves ordinary tabs in the strip and preserves drafts" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        try workspaceSidebarFixture(&h);
+        h.a.newWorkspaceSession();
+        h.a.openChat("b", "local-project");
+        h.a.newWorkspaceSession();
+        h.a.composer.set("Review the field notes");
+        h.t.settle(1);
+        h.snap(if (dark) "ordinary-tabs-dark-window" else "ordinary-tabs-light-window");
+        try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+        const alpha = h.topText("Alpha") orelse return error.MissingFirstTab;
+        try testing.expect(h.topText("Beta") != null);
+        try testing.expect(h.topText("New tab") != null);
+        try testing.expectEqual(@as(usize, 1), workspaceSidebarText(&h, "Alpha").count);
+        try testing.expectEqual(@as(usize, 1), workspaceSidebarText(&h, "Beta").count);
+        try testing.expectEqual(@as(usize, 0), workspaceSidebarText(&h, "New session").count);
+        try testing.expect(openSidebarHeading(&h) == null);
+        h.t.click(alpha.x + 3, alpha.y + alpha.h / 2);
+        h.t.settle(1);
+        try testing.expectEqualStrings("a", h.a.selected orelse return error.MissingSelection);
+        const draft = h.topText("New tab") orelse return error.MissingDraftTab;
+        h.t.click(draft.x + 3, draft.y + draft.h / 2);
+        h.t.settle(1);
+        try testing.expectEqualStrings("Review the field notes", h.a.composer.text());
+    }
+}
+
+test "sidebar workspace tree labels split panes without copying ordinary tabs" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try workspaceSidebarFixture(&h);
+    h.a.splitPane(.horizontal);
+    h.a.openChat("b", "local-project");
+    h.a.newWorkspaceSession();
+    h.t.settle(1);
+    h.snap("open-workspaces-split");
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+    const heading = workspaceSidebarText(&h, "Open workspaces").first orelse return error.MissingWorkspaceHeading;
+    try testing.expectEqual(@as(usize, 0), workspaceSidebarText(&h, "New session").count);
+    for ([_][]const u8{ "Alpha", "Beta" }) |label| {
+        const rows = workspaceSidebarText(&h, label);
+        try testing.expect(rows.count >= 2);
+        try testing.expect(heading.y + heading.h <= rows.first.?.y);
+    }
+}
+
+test "sidebar workspace tree labels fullscreen navigation and respects opt-out" {
+    for ([_]bool{ true, false }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        try workspaceSidebarFixture(&h);
+        h.a.newWorkspaceSession();
+        h.a.openChat("b", "local-project");
+        h.a.newWorkspaceSession();
+        h.a.view.full_screen = true;
+        h.t.settle(1);
+        h.snap(if (dark) "ordinary-tabs-dark-full" else "ordinary-tabs-light-full");
+        const heading = openSidebarHeading(&h) orelse return error.MissingOpenTabsHeading;
+        const alpha = workspaceSidebarText(&h, "Alpha");
+        try testing.expectEqual(@as(usize, 2), alpha.count);
+        try testing.expect(heading.y + heading.h <= alpha.first.?.y);
+        h.t.click(alpha.first.?.x + 3, alpha.first.?.y + alpha.first.?.h / 2);
+        h.t.settle(1);
+        try testing.expectEqualStrings("a", h.a.selected orelse return error.MissingSelection);
+        h.a.settings.toggleMovingPart(.open_workspaces_tree);
+        h.t.settle(1);
+        try testing.expect(openSidebarHeading(&h) == null);
+        try testing.expectEqual(@as(usize, 1), workspaceSidebarText(&h, "Alpha").count);
+    }
+}
+
+test "sidebar workspace tree honors explicit opt-in without changing Zen defaults" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try workspaceSidebarFixture(&h);
+    h.a.newWorkspaceSession();
+    h.a.openChat("b", "local-project");
+    h.a.settings.applyUiMode(.zen);
+    h.t.settle(1);
+    try testing.expect(openSidebarHeading(&h) == null);
+    try testing.expectEqual(@as(usize, 1), workspaceSidebarText(&h, "Beta").count);
+    h.a.settings.toggleMovingPart(.open_workspaces_tree);
+    h.t.settle(1);
+    try testing.expect(openSidebarHeading(&h) != null);
+    try testing.expectEqual(@as(usize, 2), workspaceSidebarText(&h, "Beta").count);
+    h.a.settings.toggleMovingPart(.open_workspaces_tree);
+    h.t.settle(1);
+    try testing.expect(openSidebarHeading(&h) == null);
+    try testing.expectEqual(@as(usize, 1), workspaceSidebarText(&h, "Beta").count);
 }

@@ -5,9 +5,8 @@
 //! the rect it sits in, over a dimmed scrim, to the largest size that fits
 //! the window with a margin; every way out shrinks it back into that rect,
 //! or fades it where it is when the rect has gone. The picture is the
-//! surface: a close control in the top right corner and one quiet bar of
-//! icon controls (zoom, fit or actual size, copy, annotate, open in the side
-//! panel) are all the chrome there is. Rules: `image_zoom.zig`.
+//! surface. A close control, gallery arrows when there are neighbours,
+//! and one bar of icon controls sit in the margins. Rules: `image_zoom.zig`.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
@@ -45,8 +44,8 @@ pub const Drawn = struct {
 };
 
 /// A picture Left and Right can step to, as drawn this frame.
-const Sibling = struct { group: u64, id: u64, anchor: u64, radius: f32, image: *images.Image, chat: []const u8 };
-const max_siblings = 48;
+const Sibling = struct { id: u64, anchor: u64, radius: f32, image: *images.Image };
+pub const max_siblings = 48;
 
 const Drag = struct { last: ui.Point, moved: f32 };
 
@@ -103,7 +102,7 @@ pub const Palette = struct {
 pub fn palette(k: theme.Colors) Palette {
     const fill = solid(if (k.dark) k.raised else k.background);
     return .{
-        .scrim = if (k.dark) ui.Color.hex(0x000000).alpha(0.86) else solid(k.text).alpha(0.58),
+        .scrim = ui.Color.hex(0x000000).alpha(0.90),
         .close_fill = fill,
         // Dark's disc is near the scrim's black: a muted ring draws its edge.
         // Light's paper disc stands off the dimmed ground by itself.
@@ -169,8 +168,10 @@ pub fn canOpen(c: *ui.Context, image: ?*images.Image) bool {
 /// Records a picture drawn this frame that Left and Right can step to.
 pub fn observe(c: *ui.Context, a: *App, chat_id: ?[]const u8, image: *images.Image, origin: Origin) void {
     const s = &a.view.image_zoom;
-    if (s.motion.phase == .closed or origin.group == 0) return;
+    // Unrelated cards must never consume the active group's slots.
+    if (!s.motion.interactive() or origin.group == 0 or origin.group != s.group) return;
     const chat = chat_id orelse return;
+    if (!std.mem.eql(u8, chat, a.attachments.images.preview_chat orelse return)) return;
     if (s.sibling_frame != c.frame) {
         s.sibling_frame = c.frame;
         s.sibling_count = 0;
@@ -178,7 +179,7 @@ pub fn observe(c: *ui.Context, a: *App, chat_id: ?[]const u8, image: *images.Ima
     if (s.sibling_count >= max_siblings or !canOpen(c, image)) return;
     const id = c.node(origin.node).id;
     for (s.siblings[0..s.sibling_count]) |sib| if (sib.id == id) return;
-    s.siblings[s.sibling_count] = .{ .group = origin.group, .id = id, .anchor = c.node(origin.control orelse origin.node).id, .radius = origin.radius, .image = image, .chat = c.alloc().dupe(u8, chat) catch return };
+    s.siblings[s.sibling_count] = .{ .id = id, .anchor = c.node(origin.control orelse origin.node).id, .radius = origin.radius, .image = image };
     s.sibling_count += 1;
 }
 
@@ -205,6 +206,7 @@ fn unpin(a: *App) void {
 }
 
 fn resetView(s: *State) void {
+    s.step_request = null;
     s.scale = 0;
     s.center = .{ .x = 0.5, .y = 0.5 };
     s.drag = null;
@@ -343,6 +345,7 @@ fn shown(c: *ui.Context, a: *App) ?Shown {
 /// Gone at once, no animation: the app is quitting, or the picture is.
 pub fn closeNow(a: *App) void {
     const s = &a.view.image_zoom;
+    s.step_request = null;
     s.motion = .{};
     s.drawn = .{};
     s.focus = .{};
@@ -356,6 +359,7 @@ pub fn closeNow(a: *App) void {
 fn startClose(c: *ui.Context, a: *App) void {
     const s = &a.view.image_zoom;
     if (!s.motion.interactive()) return;
+    s.step_request = null;
     const to = zoom.closeTo(fullRect(c, s.source), visibleRect(c, s.source, s.anchor));
     s.focus.restore(c);
     s.drag = null;
@@ -447,23 +451,25 @@ pub fn keys(c: *ui.Context, a: *App) bool {
     return true;
 }
 
-/// Steps to the card's previous or next picture, as drawn this frame.
+/// The keyboard and the side buttons see the same order, limits and
+/// availability. Never follow a thumbnail pointer from a previous frame.
+fn neighbour(c: *const ui.Context, s: *const State, dir: zoom.Direction) ?Sibling {
+    if (s.kind != .attachment or s.group == 0 or s.sibling_frame != c.frame) return null;
+    const group = s.siblings[0..s.sibling_count];
+    for (group, 0..) |sib, at| {
+        if (sib.id == s.source) return group[zoom.step(group.len, at, dir) orelse return null];
+    }
+    return null;
+}
+
 fn stepTo(c: *ui.Context, a: *App, dir: zoom.Direction) void {
     const s = &a.view.image_zoom;
-    if (s.group == 0 or s.sibling_frame != c.frame) return;
-    var list: [max_siblings]Sibling = undefined;
-    var n: usize = 0;
-    var at: ?usize = null;
-    for (s.siblings[0..s.sibling_count]) |sib| if (sib.group == s.group) {
-        if (sib.id == s.source) at = n;
-        list[n] = sib;
-        n += 1;
-    };
-    const i = zoom.step(n, at orelse return, dir) orelse return;
-    const next = list[i];
-    if (s.kind != .attachment) return;
-    if (!pin(a, next.chat, next.image)) return;
+    const next = neighbour(c, s, dir) orelse return;
     const cache = &a.attachments.images;
+    // observe accepts only this pinned chat. A button press can rebuild
+    // the frame and reset its arena, so never borrow a row's chat slice.
+    if (cache.preview_chat == null) return;
+    cache.preview = next.image;
     cache.annotate.reset();
     cache.copy_status = .none;
     resetView(s);
@@ -477,6 +483,9 @@ fn stepTo(c: *ui.Context, a: *App, dir: zoom.Direction) void {
 
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.view.image_zoom;
+    // NanoUI can rebuild the tree several times with one frame number.
+    // Consume only the pictures actually present in each build pass.
+    defer s.sibling_frame = std.math.maxInt(u64);
     if (s.motion.phase == .closed) {
         s.drawn = .{};
         return;
@@ -591,10 +600,44 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         // The chrome comes in with the scrim, never ahead of it.
         const chrome = std.math.clamp(ps.scrim, 0, 1);
         closeControl(c, a, k, pal, window, chrome);
+        galleryControls(c, a, k, pal, bounds, chrome);
         bar(c, a, k, pal, window, pic, scale, fit, v, chrome);
         if (annotating) if (pic.attachment) |image| annotatePanel(c, a, k, pal, window, image);
     }
     if (scrim_clicked and s.motion.interactive()) startClose(c, a);
+}
+
+/// Place the arrows entirely in the 64 pt viewing margins, even while
+/// zoomed or annotating. Changing pictures never moves the pointer target.
+fn galleryControls(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, bounds: ui.Rect, alpha: f32) void {
+    const s = &a.view.image_zoom;
+    const side: f32 = 40;
+    const inset = (zoom.margin - side) / 2;
+    const y = bounds.y + (bounds.h - side) / 2;
+    if (bounds.w < 2 * zoom.margin or y < bounds.y + bar_h) return;
+    for ([_]zoom.Direction{ .previous, .next }) |dir| {
+        if (neighbour(c, s, dir) == null) continue;
+        const back = dir == .previous;
+        const x = bounds.x + if (back) inset else bounds.w - side - inset;
+        const close = closeRect(a, bounds);
+        if (!back and y < close.y + close.h + 4) continue;
+        const label = if (back) "Previous image" else "Next image";
+        ui.key(c, label);
+        var b = ui.div(c).fixed().offset(x, y).size(side, side).center().roundedFull()
+            .bg(pal.close_fill).border(pal.close_edge).borderW(1).layer(8);
+        if (alpha < 0.999) b = b.opacity(alpha);
+        b = b.hover(pal.close_fill.mix(pal.close_glyph, 0.1));
+        b = tooltip.on(b, k, .{ .text = if (back) "Previous image (←)" else "Next image (→)", .delay = tooltip.frequent });
+        b = kit.pressFeedback(b.control());
+        const clicked = activate(c, b, k, label, true, false);
+        s.focus.adopt(c, c.node(b.index).id);
+        icons.icon(c, if (back) .@"arrow-left" else .@"arrow-right", 19, pal.close_glyph, 0);
+        b.end();
+        if (clicked) {
+            s.step_request = dir;
+            a.redraw();
+        }
+    }
 }
 
 /// The close control: a 32 px disc in the window's top right corner, on
@@ -631,8 +674,9 @@ const caption_band: f32 = 38;
 fn barButton(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, name: icons.Name, label: []const u8, enabled: bool, on: bool) bool {
     const s = &a.view.image_zoom;
     ui.key(c, label);
-    var b = ui.div(c).row().size(button, button).center().rounded(8);
-    if (on) b = b.bg(k.hover) else if (enabled) b = b.hover(k.hover);
+    var b = ui.div(c).row().size(button, button).center().roundedFull();
+    if (name == .plus or name == .minus) b = b.bg(k.ink(if (k.dark) 0.09 else 0.055));
+    if (on) b = b.bg(k.hover) else if (enabled) b = b.hover(pal.bar_fill.mix(pal.bar_text, 0.13));
     b = tooltip.on(b, k, .{ .text = label });
     if (enabled) b = kit.pressFeedback(b.control());
     const clicked = activate(c, b, k, label, enabled, on);
@@ -652,28 +696,38 @@ fn bar(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, window: ui.Rect, 
     const s = &a.view.image_zoom;
     const cache = &a.attachments.images;
     const row_y = window.h - bar_inset - bar_h;
+    // Reserve the controls first. Compact windows give up the size and
+    // then the name before they clip a button, including while copying.
+    const name_st = kit.style(c, kit.type_body, 16, .{ .color = pal.bar_text });
+    const cap_st = kit.tabular(kit.style(c, kit.type_caption, 16, .{ .color = pal.bar_muted }));
+    var buf: [96]u8 = undefined;
+    const caption = c.print("{s}", .{card.previewCaption(&buf, @intFromFloat(nat.w), @intFromFloat(nat.h), pic.original.len)});
+    const caption_width = c.text.width(caption, cap_st) + 20;
+    const spare = window.w - 280 - @as(f32, if (cache.copy_status == .none) 0 else 96);
+    const show_size = spare >= caption_width + 120;
+    const show_name = spare >= 60;
     ui.key(c, "image-zoom-bar-row");
     var row = ui.div(c).fixed().offset(0, row_y).size(window.w, bar_h).row().center().layer(8);
     if (alpha < 0.999) row = row.opacity(alpha);
     defer row.end();
     ui.key(c, "image-zoom-bar");
-    const pill = ui.div(c).row().h(bar_h).pl(12).pr(4).gap(2).itemsCenter().rounded(12).bg(pal.bar_fill).border(pal.bar_edge).borderW(1).control();
+    const pill = ui.div(c).row().h(bar_h).pl(if (show_name) 16 else 0).pr(4).gap(2).itemsCenter().roundedFull().bg(pal.bar_fill).border(pal.bar_edge).borderW(1).control();
     defer pill.end();
     // It takes the pointer between its controls: a click there is no
     // click on the scrim.
     _ = pill.interaction();
     if (c.rects.get(c.node(pill.index).id)) |r| s.drawn.bar = r else s.drawn.bar = .{ .x = 0, .y = row_y, .w = window.w, .h = bar_h };
-    const name_st = kit.style(c, kit.type_body, 16, .{ .color = pal.bar_text });
-    const cap_st = kit.tabular(kit.style(c, kit.type_caption, 16, .{ .color = pal.bar_muted }));
-    const name = @import("view_tool_rows.zig").middleEllipsized(c, pic.name, name_st, @max(80, @min(260, window.w * 0.22)));
-    ui.text(c, name, name_st);
-    {
+    if (show_name) {
+        const width = @min(260, spare - if (show_size) caption_width else 0);
+        const name = @import("view_tool_rows.zig").middleEllipsized(c, pic.name, name_st, width);
+        ui.text(c, name, name_st);
+    }
+    if (show_size) {
         const gap = ui.div(c).row().pl(8).pr(10).itemsCenter();
         defer gap.end();
-        var buf: [96]u8 = undefined;
-        ui.text(c, c.print("{s}", .{card.previewCaption(&buf, @intFromFloat(nat.w), @intFromFloat(nat.h), pic.original.len)}), cap_st);
+        ui.text(c, caption, cap_st);
     }
-    divider(c, pal);
+    if (show_name) divider(c, pal);
     const room = ui.div(c).row().pl(4).gap(2).itemsCenter();
     defer room.end();
     const center_pt: ui.Point = .{ .x = v.rect.x + v.rect.w / 2, .y = v.rect.y + v.rect.h / 2 };
@@ -689,7 +743,7 @@ fn bar(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, window: ui.Rect, 
         const label = zoom.toggleLabel(scale, fit);
         const enabled = @abs(zoom.toggleScale(scale, fit) - scale) > 1e-4;
         ui.key(c, "image-zoom-percent");
-        var b = ui.div(c).row().minW(52).h(button).px(6).center().rounded(8);
+        var b = ui.div(c).row().minW(52).h(button).px(6).center().roundedFull();
         if (enabled) b = kit.pressFeedback(b.hover(k.hover).control());
         b = tooltip.on(b, k, .{ .text = label });
         const clicked = activate(c, b, k, label, enabled, false);
@@ -707,6 +761,7 @@ fn bar(c: *ui.Context, a: *App, k: theme.Colors, pal: Palette, window: ui.Rect, 
         s.center = zoom.zoomAt(nat, v.rect, scale, v.center, to, center_pt);
         s.scale = to;
     }
+    divider(c, pal);
     if (barButton(c, a, k, pal, .copy, "Copy image", true, false)) {
         if (c.clipboard.write_image(c.clipboard.ctx, pic.original)) {
             cache.copy_status = .copied;

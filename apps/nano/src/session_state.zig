@@ -33,14 +33,14 @@ pub const State = enum {
 
 /// What a state looks like wherever it is drawn: the sidebar's rows, the
 /// tab strip and the fullscreen pane captions all read this one table.
-pub const Glyph = enum { none, spinner, square, dot, ring, check };
+pub const Glyph = enum { none, spinner, square, dot, question, warning, ring, check };
 pub const Role = enum { none, accent, danger, success, muted };
 pub const Look = struct { glyph: Glyph, role: Role, label: ?[]const u8 };
 
 pub fn look(s: State) Look {
     return switch (s) {
-        .needs_you => .{ .glyph = .dot, .role = .accent, .label = "Needs you" },
-        .failed => .{ .glyph = .dot, .role = .danger, .label = "Failed" },
+        .needs_you => .{ .glyph = .question, .role = .accent, .label = "Needs you" },
+        .failed => .{ .glyph = .warning, .role = .danger, .label = "Failed" },
         .working => .{ .glyph = .spinner, .role = .muted, .label = "Working" },
         // The composer's Stopping badge draws the same small square.
         .stopping => .{ .glyph = .square, .role = .muted, .label = "Stopping" },
@@ -339,8 +339,8 @@ test "session state: a queued follow-up that is stopped undoes the earlier succe
 
 test "session state: one table maps each state to its glyph, colour and words" {
     const want = [_]struct { State, Glyph, Role, ?[]const u8 }{
-        .{ .needs_you, .dot, .accent, "Needs you" },
-        .{ .failed, .dot, .danger, "Failed" },
+        .{ .needs_you, .question, .accent, "Needs you" },
+        .{ .failed, .warning, .danger, "Failed" },
         .{ .working, .spinner, .muted, "Working" },
         .{ .stopping, .square, .muted, "Stopping" },
         .{ .stale, .dot, .muted, "No update" },
