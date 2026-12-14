@@ -189,10 +189,10 @@ final class MobilePolishTests: XCTestCase {
         composer.tap()
         composer.typeText("Check keyboard and navigation transitions.")
         app.buttons["composer-send"].tap()
-        let reply = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Here’s how")).firstMatch
+        let reply = app.textViews.containing(NSPredicate(format: "label CONTAINS %@", "streamed reply renders on this device")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 8))
         func visibleReply() -> XCUIElement? {
-            app.otherElements["transcript"].staticTexts.allElementsBoundByIndex.last {
+            app.otherElements["transcript"].textViews.allElementsBoundByIndex.last {
                 $0.label != "Check keyboard and navigation transitions." && $0.isHittable
             }
         }
@@ -250,7 +250,7 @@ final class MobilePolishTests: XCTestCase {
     }
 
     func testGlassProjectSelectorSelectionAndDismissal() {
-        launch()
+        launch(["-homeUiMode", "developer", "-homeUiPartOverrides", "", "-sethomefilter", ""])
         let filter = app.buttons["space-filter"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         for (index, project) in ["harness", "edge", "All projects", "harness", "All projects"].enumerated() {
@@ -364,7 +364,7 @@ final class MobilePolishTests: XCTestCase {
 
     func testToolGroupRepeatedOpenAndClose() {
         launch(["-route", "chat:chat-tabs"])
-        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ran 1 command")).firstMatch
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ran 2 commands")).firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 5))
         let detail = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "cargo test")).firstMatch
         for cycle in 0..<3 {
@@ -383,7 +383,7 @@ final class MobilePolishTests: XCTestCase {
 
     func testToolRailAndComposerPicker() {
         launch(["-route", "chat:chat-tabs"])
-        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ran 1 command")).firstMatch
+        let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ran 2 commands")).firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 5))
         group.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "cargo test")).firstMatch.exists)
@@ -419,15 +419,15 @@ final class MobilePolishTests: XCTestCase {
     }
 
     func testLocalSendRunwayAndLandscape() {
-        launch(["-route", "chat:chat-tabs"])
+        launch(["-route", "chat:chat-tabs", "-homeUiMode", "developer", "-homeUiPartOverrides", ""])
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         composer.tap()
         composer.typeText("Please verify the mobile layout.")
         app.buttons["composer-send"].tap()
-        let reply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Here’s how the streamed reply")).firstMatch
+        let reply = app.textViews.containing(NSPredicate(format: "label CONTAINS %@", "streamed reply renders on this device")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 8))
         capture("runway-streaming")
-        let completedTail = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "When the turn settles")).firstMatch
+        let completedTail = app.textViews.containing(NSPredicate(format: "label CONTAINS %@", "When the turn settles")).firstMatch
         XCTAssertTrue(completedTail.waitForExistence(timeout: 10))
         XCUIDevice.shared.orientation = .landscapeLeft
         let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -439,10 +439,14 @@ final class MobilePolishTests: XCTestCase {
         let send = app.buttons["composer-send"]
         waitUntilHittable(send)
         XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 2)
-        XCTAssertGreaterThan(app.otherElements["transcript"].frame.height, 20)
-        XCTAssertGreaterThan(completedTail.frame.maxY, app.otherElements["transcript"].frame.minY)
-        XCTAssertLessThanOrEqual(completedTail.frame.maxY, app.otherElements["transcript"].frame.maxY + 2)
+        XCTAssertFalse(app.buttons["chip-new-terminal"].exists)
         capture("landscape-streaming")
+        XCTAssertTrue(app.buttons["session-back"].isHittable)
+        XCTAssertTrue(app.buttons["session-ui-mode"].isHittable)
+        let viewport = app.otherElements["transcript"].frame
+        XCTAssertGreaterThan(viewport.height, 20)
+        XCTAssertGreaterThanOrEqual(viewport.intersection(completedTail.frame).height, 14)
+        XCTAssertLessThanOrEqual(completedTail.frame.maxY, viewport.maxY + 2)
         XCUIDevice.shared.orientation = .portrait
         let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             self.app.frame.height > self.app.frame.width

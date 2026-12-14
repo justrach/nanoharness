@@ -300,15 +300,15 @@ test "menu craft: a second click on a session row's menu button closes its menu"
     const row = lastText(&h.t, "Beta") orelse return error.TextNotFound;
     h.t.moveTo(row.x + 4, row.y + row.h / 2);
     h.t.settle(0.3);
-    // The menu button: the rightmost 18-point box across the hovered row.
-    var button: ?ui.Rect = null;
-    for (h.t.ctx.nodes.items) |n| {
-        const r = n.rect;
-        if (@abs(r.w - 18) > 0.5 or @abs(r.h - 18) > 0.5) continue;
-        if (r.y > row.y + row.h + 4 or r.y + r.h < row.y - 4 or r.x > 400) continue;
-        if (button == null or r.x > button.?.x) button = r;
-    }
-    const b = button orelse return error.NoMenuButton;
+    // Target the hovered row's actual button, independent of glyph size.
+    const b = for (h.t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, "Chat options")) continue;
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (@abs((r.y + r.h / 2) - (row.y + row.h / 2)) > 2) continue;
+        try testing.expect(item.role == .button and item.enabled and !item.hidden);
+        try testing.expect(r.x >= row.x + row.w and r.x + r.w <= h.a.view.sidebar_width);
+        break r;
+    } else return error.NoMenuButton;
     h.t.click(b.x + b.w / 2, b.y + b.h / 2);
     h.t.settle(0.3);
     try testing.expect(h.a.view.chat_menu.open);

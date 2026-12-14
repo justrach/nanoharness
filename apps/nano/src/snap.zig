@@ -14,6 +14,7 @@
 //!      "env": {"DO_NOT_TRACK": "1"},            // optional; the app's environment
 //!      "workspaceScope": "local", "auth": {...}, "codegraff": {...},
 //!      "settings": {"mcpAppTabs": "[...]"},    // optional; text settings as saved
+//!      "setupStep": 0, // optional, zero-based setup screen (voice step on supported Macs)
 //!      "transcripts": {"chat id": [entry, ...]},  // as a doc reset's
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},

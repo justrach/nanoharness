@@ -93,6 +93,19 @@ pub(crate) fn find_on_paths(exe: &str, extra: Vec<PathBuf>) -> Option<PathBuf> {
             false
         },
     );
+    // The app can ship embedded Computer Use ahead of the standalone CLI.
+    // Keep version ordering among builds that can still find this app.
+    #[cfg(target_os = "macos")]
+    if exe == "graff"
+        && candidates.len() > 1
+        && let Some(bundle) = crate::graff_bundle::bundled()
+        && candidates.contains(&bundle)
+        && let Some(app) = bundle.ancestors().nth(4)
+        && app.join("Contents/MacOS/harness").is_file()
+        && supports_embedded_graff(&bundle, app)
+    {
+        candidates.retain(|path| path == &bundle || supports_embedded_graff(path, app));
+    }
     newest_candidate(exe, candidates)
 }
 
@@ -192,9 +205,108 @@ static VERSION_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<VersionKey, VersionEntry>>,
 > = std::sync::OnceLock::new();
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum ComputerUseHost {
+    Native,
+    Alias,
+    Missing,
+}
+
+#[cfg(target_os = "macos")]
+impl ComputerUseHost {
+    fn available(self, path: &Path) -> bool {
+        match self {
+            Self::Native => true,
+            Self::Alias => crate::graff_bundle::computer_use_alias(path).is_some(),
+            Self::Missing => false,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+static EMBEDDED_GRAFF_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<VersionKey, ComputerUseHost>>,
+> = std::sync::OnceLock::new();
+
+/// Check discovery only. Real launches still see the user's MCP settings and
+/// approvals. No GUI, plugin, connection to a server or model call is needed.
+#[cfg(target_os = "macos")]
+fn supports_embedded_graff(path: &Path, app: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    let key = (
+        path.canonicalize().unwrap_or_else(|_| path.to_owned()),
+        metadata.modified().ok(),
+        metadata.len(),
+    );
+    let mut cache = EMBEDDED_GRAFF_CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(&supported) = cache.get(&key) {
+        return supported.available(path);
+    }
+    let Ok(home) = tempfile::tempdir() else {
+        return false;
+    };
+    let apps = home.path().join("Applications");
+    if std::fs::create_dir(&apps)
+        .and_then(|_| std::os::unix::fs::symlink(app, apps.join("Harness.app")))
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(Some(output)) = bounded_probe(
+        std::process::Command::new(&key.0)
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("GRAFF_NO_UPDATE_CHECK", "1")
+            .env("GRAFF_NO_TELEMETRY", "1")
+            .env("GRAFF_NO_PLUGINS", "1")
+            .env("GRAFF_NO_ADOPT", "1")
+            .env("HARNESS_CUA_NO_LAUNCH", "1")
+            .env("NANOCUA_SOCKET", home.path().join("unused.sock"))
+            .args(["mcp", "status", "nanocua", "--json"]),
+    ) else {
+        return false;
+    };
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return false;
+    };
+    let supported = report["servers"]
+        .as_array()
+        .and_then(|servers| {
+            servers.iter().find(|s| {
+                s["name"] == "nanocua"
+                    && s["source"] == "shipped"
+                    && s["transport"] == "stdio"
+                    && s["enabled"] == true
+            })
+        })
+        .map(|s| match s["origin"].as_str() {
+            Some("harness") => ComputerUseHost::Native,
+            Some("nanocua") => ComputerUseHost::Alias,
+            _ => ComputerUseHost::Missing,
+        })
+        .unwrap_or(ComputerUseHost::Missing);
+    cache.retain(|(p, _, _), _| p != &key.0);
+    cache.insert(key, supported);
+    supported.available(path)
+}
+
 /// An explicit install may replace wrappers without changing their metadata.
 /// Clear all candidates, including canonical paths behind vendor symlinks.
 pub(crate) fn invalidate_versions(names: &[&str]) {
+    #[cfg(target_os = "macos")]
+    if names.contains(&"graff")
+        && let Some(cache) = EMBEDDED_GRAFF_CACHE.get()
+    {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
     if let Some(cache) = VERSION_CACHE.get() {
         cache
             .lock()
@@ -214,6 +326,7 @@ struct ProbeTimedOut;
 /// is retried on the next call: a first run after an update can be slow.
 /// Keep the lock during the short probe so concurrent descriptor requests coalesce.
 fn probe_binary_version(path: &Path) -> Result<Option<semver::Version>, ProbeTimedOut> {
+    #[cfg(windows)]
     use std::time::Duration;
     let Ok(canonical) = path.canonicalize() else {
         return Ok(None);
@@ -237,74 +350,12 @@ fn probe_binary_version(path: &Path) -> Result<Option<semver::Version>, ProbeTim
     }
     #[cfg(not(windows))]
     let probe = || -> Result<Option<semver::Version>, ProbeTimedOut> {
-        use std::io::Read;
-        use std::process::{Command, Stdio};
-        let mut command = Command::new(path);
-        command
-            .env_remove("HARNESS_BUILD_WAIT_DIR")
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let Ok(mut child) = command.spawn() else {
-            return Ok(None);
-        };
-        fn reader(pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = pipe.take(65536).read_to_end(&mut bytes);
-                bytes
-            })
-        }
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            return Ok(None);
-        };
-        let readers = [reader(stdout), reader(stderr)];
-        let start = std::time::Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status.success()),
-                Ok(None) if start.elapsed() < Duration::from_secs(2) => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                waited => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break if waited.is_ok() {
-                        Err(ProbeTimedOut)
-                    } else {
-                        Ok(false)
-                    };
-                }
-            }
-        };
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
-        }
-        if !status? {
-            return Ok(None);
-        }
-        let mut bytes = Vec::new();
-        for reader in readers {
-            while !reader.is_finished() && start.elapsed() < Duration::from_secs(2) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if !reader.is_finished() {
-                return Err(ProbeTimedOut);
-            }
-            let Ok(output) = reader.join() else {
-                return Ok(None);
-            };
-            bytes.extend(output);
-            bytes.push(b' ');
-        }
-        Ok(parse_version(&bytes))
+        let output = bounded_probe(
+            std::process::Command::new(path)
+                .env_remove("HARNESS_BUILD_WAIT_DIR")
+                .arg("--version"),
+        )?;
+        Ok(output.and_then(|o| parse_version(&o.stdout).or_else(|| parse_version(&o.stderr))))
     };
     #[cfg(windows)]
     let probe = || -> Result<Option<semver::Version>, ProbeTimedOut> {
@@ -346,6 +397,82 @@ fn probe_binary_version(path: &Path) -> Result<Option<semver::Version>, ProbeTim
     cache.retain(|(p, _, _), _| p != &key.0);
     cache.insert(key, (version.clone(), [alias].into_iter().collect()));
     Ok(version)
+}
+
+#[cfg(not(windows))]
+fn bounded_probe(
+    command: &mut std::process::Command,
+) -> Result<Option<std::process::Output>, ProbeTimedOut> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::Duration;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return Ok(None);
+    };
+    fn reader(pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.take(65536).read_to_end(&mut bytes);
+            bytes
+        })
+    }
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Ok(None);
+    };
+    let readers = [reader(stdout), reader(stderr)];
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            waited => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break if waited.is_ok() {
+                    Err(ProbeTimedOut)
+                } else {
+                    Ok(None)
+                };
+            }
+        }
+    };
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let Some(status) = status?.filter(|s| s.success()) else {
+        return Ok(None);
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for (reader, stream) in readers.into_iter().zip([&mut stdout, &mut stderr]) {
+        while !reader.is_finished() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !reader.is_finished() {
+            return Err(ProbeTimedOut);
+        }
+        let Ok(output) = reader.join() else {
+            return Ok(None);
+        };
+        *stream = output;
+    }
+    Ok(Some(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 fn parse_version(bytes: &[u8]) -> Option<semver::Version> {
@@ -713,6 +840,130 @@ mod tests {
             Some(stable)
         );
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn embedded_graff_prefers_compatible_binary() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const EXPECTED: &str = "HARNESS_TEST_EMBEDDED_GRAFF_EXPECTED";
+        const ALIAS: &str = "nanocua.app/Contents/MacOS/nanocua";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            let bundled = crate::graff_bundle::bundled().unwrap();
+            let managed = crate::graff_bundle::managed_path().unwrap();
+            let mut extra = Vec::new();
+            if managed.exists() {
+                extra.push(managed.clone());
+            }
+            extra.push(bundled.clone());
+            assert_eq!(find_on_paths("graff", extra), Some(PathBuf::from(expected)));
+            if managed.exists() {
+                let app = bundled.ancestors().nth(4).unwrap();
+                let alias = bundled.parent().unwrap().join(ALIAS);
+                assert!(supports_embedded_graff(&bundled, app));
+                assert!(!supports_embedded_graff(&managed, app));
+                // Changing the link leaves the Graff executable and its cache key intact.
+                std::fs::remove_file(&alias).unwrap();
+                assert!(!supports_embedded_graff(&bundled, app));
+                std::os::unix::fs::symlink(&managed, &alias).unwrap();
+                assert!(!supports_embedded_graff(&bundled, app));
+            }
+            return;
+        }
+
+        // Run the real resolver from a synthetic bundle without changing this
+        // test process's HOME, PATH or cached login shell.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let contents = root.join("Harness Preview.app/Contents");
+        let engine = contents.join("MacOS/harness-engine");
+        let host = contents.join("MacOS/harness");
+        let bundled = contents.join("Resources/bin/graff");
+        let external = root.join("opt/homebrew/bin/graff");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        let current = std::env::current_exe().unwrap();
+        if std::fs::hard_link(&current, &engine).is_err() {
+            std::fs::copy(&current, &engine).unwrap();
+        }
+        std::fs::write(&host, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        const EMBEDDED: &str = r#"{"version":1,"servers":[{"name":"nanocua","source":"shipped","transport":"stdio","origin":"harness","enabled":true,"state":"unknown","auth":"none","toolCount":0,"tools":[]}]}"#;
+        const LEGACY: &str = r#"{"version":1,"servers":[]}"#;
+        let fake = |path: &Path, version: &str, report: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo "graff {version}"; exit 0; fi
+[ "$#" = 4 ] && [ "$*" = "mcp status nanocua --json" ] || exit 2
+[ -z "${{GRAFF_MCP_CONFIG+x}}" ] || exit 3
+[ "$HOME/Applications/Harness.app/Contents/MacOS/harness" -ef "$0.host" ] || exit 4
+[ "$HARNESS_CUA_NO_LAUNCH" = 1 ] && [ "${{NANOCUA_SOCKET%/*}}" = "$HOME" ] || exit 5
+[ "$PWD" -ef "$HOME" ] || exit 6
+: > "$0.probed"
+echo '{report}'
+"#
+            );
+            std::fs::write(path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if !path.with_extension("host").exists() {
+                std::fs::hard_link(&host, path.with_extension("host")).unwrap();
+            }
+        };
+        let check = |report: &str, expected: &Path| {
+            let output = std::process::Command::new(&engine)
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", external.parent().unwrap())
+                .env("HARNESS_NO_LOGIN_SHELL", "1")
+                .env("GRAFF_MCP_CONFIG", home.join("custom.json"))
+                .env(EXPECTED, expected)
+                .args([
+                    "--exact",
+                    "executable::tests::embedded_graff_prefers_compatible_binary",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "fixture failed for {report:?}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            std::fs::remove_file(external.with_extension("probed"))
+                .expect("Graff must see the bundled host through an isolated status probe");
+        };
+        fake(&bundled, "0.302.74.84-dirty", EMBEDDED);
+        for (report, expected) in [
+            (LEGACY.to_owned(), &bundled),
+            (EMBEDDED.to_owned(), &external),
+            (EMBEDDED.replace("harness", "standalone"), &bundled),
+            (EMBEDDED.replace("harness", "nanocua"), &bundled),
+            (EMBEDDED.replace("true", "false"), &bundled),
+            (EMBEDDED.replace("shipped", "custom"), &bundled),
+            (EMBEDDED.replace("stdio", "http"), &bundled),
+            (EMBEDDED.replace("nanocua", "other"), &bundled),
+            (String::new(), &bundled),
+            ("{".to_owned(), &bundled),
+        ] {
+            fake(&external, "0.302.74.102", &report);
+            check(&report, expected);
+        }
+
+        // Only the copy next to the private alias can use this bundle's CLI.
+        let release = EMBEDDED.replace("harness", "nanocua");
+        let alias = bundled.parent().unwrap().join(ALIAS);
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../../../../MacOS/harness", &alias).unwrap();
+        fake(&bundled, "0.302.74.104", &release);
+        fake(&home.join(".harness/bin/graff"), "0.302.74.104", &release);
+        fake(&external, "0.302.74.105", &release);
+        check(&release, &bundled);
+    }
+
     #[cfg(windows)]
     #[test]
     fn npm_shim_versions_are_probed_through_native_launcher() {

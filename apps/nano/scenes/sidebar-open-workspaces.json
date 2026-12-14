@@ -1,0 +1,22 @@
+{
+  "width": 1200, "height": 780, "scale": 2, "surface": "opaque", "uiMode": "developer",
+  "harness": "graff", "workspaceScope": "local",
+  "devices": [{"id":"local","name":"Studio","platform":"macos"}],
+  "spaces": [{"id":"books","deviceId":"local","path":"/synthetic/Bookends"}],
+  "chats": [
+    {"id":"a","spaceId":"books","deviceId":"local","title":"Reading list","lastMessageAt":"2026-12-14T05:30:00Z","config":{"harness":"graff"}},
+    {"id":"b","spaceId":"books","deviceId":"local","title":"Cover design","lastMessageAt":"2026-12-14T05:00:00Z","config":{"harness":"codex"}}
+  ],
+  "open":"a",
+  "replies":{"ListProjectActions":[],"FocusChat":{},"WatchQueue":{},"WatchDocMessages":{},"MarkChatSeen":{},"WatchToolProgress":{},"Mutate":{}},
+  "steps":[
+    {"press":"cmd+t"},{"click":"Cover design"},{"press":"cmd+t"},
+    {"hover":[520,270]},{"composer":"Collect examples for the new cover."},{"wait":0.5},
+    {"expect":"Reading list"},{"expect":"Cover design"},{"expect":"New tab"},
+    {"snap":"workspace-tabs"},{"expectNot":"New session"},{"expectNot":"Open tabs"},
+    {"press":"ctrl+cmd+f"},{"wait":0.5},{"press":"cmd+b"},{"wait":0.5},{"snap":"workspace-tabs-fullscreen"},
+    {"expect":"Open tabs"},{"press":"cmd+b"},{"wait":0.5},{"press":"cmd+b"},{"wait":0.5},{"expect":"Open tabs"},
+    {"press":"ctrl+cmd+f"},{"wait":0.5},{"expectNot":"Open tabs"},{"expectNot":"New session"},
+    {"expect":"Collect examples for the new cover."}
+  ]
+}

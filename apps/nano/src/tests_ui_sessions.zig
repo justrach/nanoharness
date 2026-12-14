@@ -111,11 +111,15 @@ test "project header creates an independent session in that project" {
     };
     const parent = header_parent orelse return error.NoProjectGroup;
     var add_rect: ?ui.Rect = null;
-    for (h.t.ctx.nodes.items) |node| {
-        if (node.parent == parent and node.rect.w == 20 and node.rect.h == 20) {
-            add_rect = node.rect;
-            break;
-        }
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, "New session in this project")) continue;
+        const node = h.t.ctx.nodes.items[item.node_index];
+        if (node.parent != parent) continue;
+        try testing.expect(item.enabled and item.role == .button);
+        try testing.expectEqual(@as(f32, 32), node.rect.w);
+        try testing.expectEqual(@as(f32, 32), node.rect.h);
+        add_rect = node.rect;
+        break;
     }
     const add = add_rect orelse return error.NoProjectAddButton;
     h.t.click(add.x + add.w / 2, add.y + add.h / 2);

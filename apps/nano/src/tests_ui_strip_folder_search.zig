@@ -202,25 +202,24 @@ test "release folder menu: no folders means a split goes straight to typing" {
     try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
 }
 
-test "release footer project menu: shared search is280px above its trigger with New project first" {
+test "release footer project menu: shared search is 280px wide above its trigger with New project first" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
     h.a.newTab();
-    h.a.view.space_anchor = .{ .x = 350, .y = 740, .w = 100, .h = 20 };
-    h.a.view.space_menu = true;
     h.t.settle(2);
+    const chip = h.a.view.space_anchor orelse return error.MissingFooterChip;
+    clickRect(&h, chip);
     try testing.expect(!h.a.view.space_menu);
     try testing.expect(h.a.view.strip.footer_folder);
     try testing.expect(h.t.hasText("Search projects…"));
     const create = h.t.findText("New project…") orelse return error.MissingCreate;
     const none = h.t.findText("Don't work in a project") orelse return error.MissingProjectless;
-    try testing.expect(create.y < none.y and none.y + none.h < 740);
-    var wide_card = false;
-    for (h.t.ctx.nodes.items) |node| {
-        if (node.rect.w == 280 and node.style.radius == @import("menu_surface.zig").outer_radius and node.rect.y + node.rect.h <= 740) wide_card = true;
-    }
-    try testing.expect(wide_card);
+    try testing.expect(create.y < none.y and none.y + none.h < chip.y);
+    const card = try pickerCard(&h);
+    try testing.expectEqual(@as(f32, 280), card.w);
+    try testing.expect(card.y + card.h <= chip.y);
+    try expectBeside(&h, chip);
     // Other-device project headers remain visible in the sidebar; only
     // the open project menu must exclude those destinations.
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
@@ -456,6 +455,9 @@ fn slotRect(h: *Harness, pane: usize) !ui.Rect {
     var rects: [tabs.max_panes + 2]ui.Rect = undefined;
     var n: usize = 0;
     for (h.t.ctx.nodes.items) |node| {
+        // All projects is also a clipped 32pt control in the header band.
+        // Count only the controls over the workspace, in visual pane order.
+        if (node.rect.x < h.a.view.sidebar_width) continue;
         if (@abs(node.rect.h - chrome.tab_height) > 0.1 or !node.style.clip or !node.style.control) continue;
         if (node.rect.y >= chrome.header_height + chrome.tab_height or node.rect.w < 20) continue;
         if (n == rects.len) return error.TooManySlots;
@@ -471,13 +473,13 @@ fn slotRect(h: *Harness, pane: usize) !ui.Rect {
     return rects[pane];
 }
 
-/// The folder chip inside a slot: the last of its 14pt chips.
+/// The folder chip is the rightmost picker in either header layout.
 fn slotFolderChip(h: *Harness, pane: usize) !ui.Rect {
     const slot = try slotRect(h, pane);
     var found: ?ui.Rect = null;
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
-        if (@abs(r.h - 14) > 0.1 or node.style.radius != 3 or r.w < 8) continue;
+        if ((@abs(r.h - 14) > 0.1 and @abs(r.h - 26) > 0.1) or node.style.radius != 3 or r.w < 8) continue;
         if (r.x < slot.x or r.x + r.w > slot.x + slot.w + 0.5 or r.y < slot.y or r.y + r.h > slot.y + slot.h + 0.5) continue;
         if (found == null or r.x > found.?.x) found = r;
     }

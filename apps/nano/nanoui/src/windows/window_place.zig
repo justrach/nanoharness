@@ -99,12 +99,28 @@ pub fn setPosition(self: *Window, x: f64, y: f64) void {
     _ = w.SetWindowPos(h, null, @intFromFloat(x * s), @intFromFloat(y * s), 0, 0, 0x0001 | 0x0004 | w.SWP_NOACTIVATE); // no size, no z-order
 }
 
+/// Fit the measured outer frame, including the DPI-scaled resize borders.
+fn centeredFrame(r: w.RECT, area: w.RECT, fit: bool) w.RECT {
+    const width = if (fit) @min(r.right - r.left, area.right - area.left) else r.right - r.left;
+    const height = if (fit) @min(r.bottom - r.top, area.bottom - area.top) else r.bottom - r.top;
+    const left = area.left + @divTrunc(area.right - area.left - width, 2);
+    const top = area.top + @divTrunc(area.bottom - area.top - height, 2);
+    return .{ .left = left, .top = top, .right = left + width, .bottom = top + height };
+}
+
 pub fn center(self: *Window) void {
+    centerWindow(self, false);
+}
+
+pub fn centerWindow(self: *Window, fit: bool) void {
     const h = self.hwnd orelse return;
     var r: w.RECT = .{};
-    _ = w.GetWindowRect(h, &r);
+    if (w.GetWindowRect(h, &r) == 0) return;
     const area = workArea(self) orelse w.RECT{ .right = w.GetSystemMetrics(0), .bottom = w.GetSystemMetrics(1) };
-    _ = w.SetWindowPos(h, null, area.left + @divTrunc(area.right - area.left - (r.right - r.left), 2), area.top + @divTrunc(area.bottom - area.top - (r.bottom - r.top), 2), 0, 0, 0x0001 | 0x0004 | w.SWP_NOACTIVATE);
+    if (area.right <= area.left or area.bottom <= area.top) return;
+    const dest = centeredFrame(r, area, fit);
+    const flags = w.SWP_NOZORDER | w.SWP_NOACTIVATE | (if (fit) @as(u32, 0) else w.SWP_NOSIZE);
+    _ = w.SetWindowPos(h, null, dest.left, dest.top, dest.right - dest.left, dest.bottom - dest.top, flags);
 }
 
 /// A placement as the file keeps it: one line, `show left top right bottom`.
@@ -187,6 +203,22 @@ fn onAMonitor(normal: w.RECT) bool {
     if (w.GetMonitorInfoW(near, &info) == 0) return MonitorFromRect(&normal, 0) != null;
     const screen = workspaceToScreen(normal, info.rc_monitor, info.rc_work);
     return MonitorFromRect(&screen, 0) != null; // MONITOR_DEFAULTTONULL
+}
+
+test "centered window fits the work area above the taskbar on a small desktop" {
+    const work: w.RECT = .{ .right = 1024, .bottom = 720 };
+    // A 1320 by 880 client with the app-drawn title bar and 8 px resize borders.
+    const outer: w.RECT = .{ .right = 1336, .bottom = 888 };
+    try std.testing.expectEqual(work, centeredFrame(outer, work, true));
+    // An explicit center() or a hidden capture still asks for the full size.
+    try std.testing.expectEqual(w.RECT{ .left = -156, .top = -84, .right = 1180, .bottom = 804 }, centeredFrame(outer, work, false));
+}
+
+test "centered window keeps fitting dimensions and respects the monitor origin" {
+    const work: w.RECT = .{ .left = -1280, .top = 48, .right = 0, .bottom = 768 };
+    const tall: w.RECT = .{ .left = 20, .top = 30, .right = 1020, .bottom = 818 };
+    try std.testing.expectEqual(w.RECT{ .left = -1140, .top = 48, .right = -140, .bottom = 768 }, centeredFrame(tall, work, true));
+    try std.testing.expectEqual(w.RECT{ .left = -1040, .top = 108, .right = -240, .bottom = 708 }, centeredFrame(.{ .right = 800, .bottom = 600 }, work, true));
 }
 
 test "a taskbar on the left moves a workspace rect right into screen coordinates" {

@@ -8,6 +8,7 @@ const kit = @import("view_kit.zig");
 const images = @import("app_attachment_images.zig");
 const panel_chrome = @import("view_panel_chrome.zig");
 const reply_images = @import("view_reply_images.zig");
+const viewer = @import("view_image_zoom.zig");
 
 pub const Side = enum { before, after };
 pub const Mode = enum { side_by_side, split };
@@ -200,8 +201,9 @@ fn drawSideBySide(
     const pane_w = @max(100, (card_w - 26 - 10) / 2);
     const row = ui.div(c).row().wFull().gap(10);
     defer row.end();
-    drawPane(c, a, k, chat_id, "Before", false, before_img, before_alt, pane_w);
-    drawPane(c, a, k, chat_id, "After", true, after_img, after_alt, pane_w);
+    const group = c.node(row.index).id;
+    drawPane(c, a, k, chat_id, group, "Before", false, before_img, before_alt, pane_w);
+    drawPane(c, a, k, chat_id, group, "After", true, after_img, after_alt, pane_w);
 }
 
 fn drawPane(
@@ -209,6 +211,7 @@ fn drawPane(
     a: *App,
     k: theme.Colors,
     chat_id: ?[]const u8,
+    group: u64,
     badge: []const u8,
     accent: bool,
     loaded: ?*images.Image,
@@ -245,7 +248,9 @@ fn drawPane(
             })) {
                 const leaf: u32 = @intCast(c.nodes.items.len - 1);
                 const pic = c.interact(leaf, .{ .focusable = true });
-                if (pic.clicked or frame.clicked()) @import("view_image_zoom.zig").open(c, a, chat_id, image, .{ .node = leaf, .radius = 6 });
+                const origin: viewer.Origin = .{ .node = leaf, .radius = 6, .group = group };
+                viewer.observe(c, a, chat_id, image, origin);
+                if (pic.clicked or frame.clicked()) viewer.open(c, a, chat_id, image, origin);
                 return;
             }
         } else if (image.status == .loading) {

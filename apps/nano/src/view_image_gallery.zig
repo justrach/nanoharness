@@ -11,8 +11,9 @@ const images = @import("app_attachment_images.zig");
 const panel_chrome = @import("view_panel_chrome.zig");
 const reply_images = @import("view_reply_images.zig");
 const attachments = @import("app_attachments.zig");
+const viewer = @import("view_image_zoom.zig");
 
-pub const max_items = 16;
+pub const max_items = viewer.max_siblings;
 
 pub const Item = struct {
     path: []const u8,
@@ -90,6 +91,8 @@ pub fn draw(
         .bg(if (k.dark) k.ink(0.03) else ui.Color.white.alpha(0.62))
         .border(panel_chrome.zenEdge(k)).borderW(1).clip();
     defer card.end();
+    const group = c.node(card.index).id;
+    var stage: ?u32 = null;
 
     // Header: caption on left, "1 of N" + Prev / Next controls on right.
     {
@@ -134,8 +137,9 @@ pub fn draw(
                     .radius = 6,
                 })) {
                     const idx: u32 = @intCast(c.nodes.items.len - 1);
+                    stage = idx;
                     const activated = @import("preview_focus.zig").action(c, idx, k, c.print("Enlarge {s}", .{labelOf(active)}));
-                    if (activated or frame.clicked()) @import("view_image_zoom.zig").open(c, a, chat_id, image, .{ .node = idx, .radius = 6 });
+                    if (activated or frame.clicked()) viewer.open(c, a, chat_id, image, .{ .node = idx, .radius = 6, .group = group });
                 } else {
                     stageFallback(c, k, active);
                 }
@@ -191,7 +195,19 @@ pub fn draw(
                 if (!drawn) {
                     ui.text(c, c.print("{d}", .{idx + 1}), kit.style(c, 11, 14, .{ .color = if (selected) k.accent else k.muted }));
                 }
-                if (tile.clicked()) {
+                // Register exactly one source per picture in strip order.
+                // Return to the stage for the enlarged picture, or to the
+                // matching thumbnail when the viewer has moved on.
+                if (loaded) |img| {
+                    const use_stage = selected and stage != null;
+                    viewer.observe(c, a, chat_id, img, .{
+                        .node = if (use_stage) stage.? else tile.index,
+                        .radius = if (use_stage) 6 else 7,
+                        .group = group,
+                    });
+                }
+                const choose = @import("control_behavior.zig").activate(c, tile, k, c.print("Show {s}", .{labelOf(item)}), true, selected);
+                if (choose) {
                     entry.index = idx;
                     a.redraw();
                 }

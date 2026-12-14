@@ -203,7 +203,7 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     const items = [_]struct { part: motion.MovingPart, icon: icons.Name, title: []const u8, desc: []const u8 }{
-        .{ .part = .open_workspaces_tree, .icon = .@"split-columns", .title = "Open workspaces tree", .desc = "Show open workspace sessions and nested split panes above the session list." },
+        .{ .part = .open_workspaces_tree, .icon = .@"split-columns", .title = "Open workspaces", .desc = "Show open tabs and split panes above chat history. Developer mode hides tabs already visible in the title bar by default." },
         .{ .part = .git_checkout_chrome, .icon = .@"git-branch", .title = "Git & branch controls", .desc = "Show local/worktree checkout pickers, branch selectors, and pull request footer chips." },
         .{ .part = .prompt_rail, .icon = .list, .title = "Prompt rail", .desc = "Show the right-margin jump rail for navigating long conversations by prompt." },
         .{ .part = .action_toolbar, .icon = .@"action-play", .title = "Actions toolbar", .desc = "Show project build, test, and run buttons in the session header." },
@@ -357,7 +357,7 @@ fn themeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         const r = set.row(c, k, true, false);
         defer r.end();
         set.tile(c, k, .monitor);
-        words(c, k, "Default system theme", "Follow macOS Light and Dark automatically with CodeGraff's built-in desktop palette.", 124);
+        words(c, k, "Default system theme", "Follow your system’s light or dark appearance with CodeGraff’s built-in colors.", 124);
         ui.spacer(c);
         ui.key(c, "settings-default-system-theme");
         if (isSystemDefault(a)) {

@@ -1,0 +1,36 @@
+{
+  "width": 1000, "height": 652, "scale": 2, "surface": "opaque", "uiMode": "zen",
+  "harness": "graff", "workspaceScope": "local",
+  "devices": [{"id":"local","name":"Studio","platform":"macos"}],
+  "spaces": [
+    {"id":"books","deviceId":"local","path":"/synthetic/Bookends"},
+    {"id":"trails","deviceId":"local","path":"/synthetic/Atlas"}
+  ],
+  "harnesses": [
+    {"id":"graff","name":"Graff","installed":true,"enabled":true},
+    {"id":"claude-code","name":"Claude Code","installed":true,"enabled":true},
+    {"id":"codex","name":"Codex","installed":true,"enabled":true}
+  ],
+  "chats": [
+    {"id":"launch","spaceId":"books","deviceId":"local","title":"Launch checklist","lastMessageAt":"2026-08-12T12:00:00Z","config":{"harness":"graff"}},
+    {"id":"read","spaceId":"books","deviceId":"local","title":"Reading lists","lastMessageAt":"2026-08-11T12:00:00Z","config":{"harness":"graff"}},
+    {"id":"sync","spaceId":"books","deviceId":"local","title":"Sync bookmarks","lastMessageAt":"2026-08-10T12:00:00Z","config":{"harness":"claude-code"}},
+    {"id":"notes","spaceId":"trails","deviceId":"local","title":"Field notes","lastMessageAt":"2026-08-09T12:00:00Z","config":{"harness":"codex"}},
+    {"id":"import","spaceId":"books","deviceId":"local","title":"Import reading notes from Kindle","lastMessageAt":"2026-08-08T12:00:00Z","config":{"harness":"codex"}}
+  ],
+  "open":"read","selectedSpace":"books",
+  "transcripts": {
+    "read":[{"id":"one","role":"user","parts":[{"id":"q1","kind":"text","text":"Where are my reading lists stored?"}]}],
+    "notes":[{"id":"two","role":"user","parts":[{"id":"q2","kind":"text","text":"Which trails did we visit?"}]}]
+  },
+  "replies":{"ListProjectActions":[],"FocusChat":{},"WatchQueue":{},"WatchDocMessages":{},"MarkChatSeen":{},"WatchToolProgress":{},"Mutate":{}},
+  "steps":[
+    {"expect":"New chat"},{"expect":"All projects"},{"expect":"Reading lists"},
+    {"drag":[91,243,87,209]},{"wait":0.5},{"expect":"Pinned"},
+    {"hover":[620,280]},{"wait":0.3},{"snap":"zen"},
+    {"hover":[80,384]},{"wait":0.7},{"snap":"details"},
+    {"hover":[30,384]},{"wait":0.7},{"snap":"harness"},
+    {"clickAt":[30,384]},{"wait":0.4},{"expect":"Which trails did we visit?"},
+    {"click":"Search"},{"type":"notes"},{"wait":0.3},{"expect":"2 results"},{"snap":"search"}
+  ]
+}

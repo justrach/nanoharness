@@ -10,6 +10,7 @@ import SwiftUI
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// Called once the setup is done or skipped.
     let onFinish: () -> Void
 
@@ -17,7 +18,20 @@ struct OnboardingView: View {
     @AppStorage("newSessionModel") private var storedModel = ""
     @AppStorage("newSessionReasoning") private var storedReasoning = ""
 
-    enum Step: Int, CaseIterable { case agent, effort, autonomy, notify, keyboard, ready }
+    enum Step: Int, CaseIterable {
+        case agent, effort, autonomy, notify, keyboard, ready
+
+        var artwork: WelcomeArt {
+            switch self {
+            case .agent: .crane
+            case .effort: .fox
+            case .autonomy: .bridge
+            case .notify: .bell
+            case .keyboard: .key
+            case .ready: .boat
+            }
+        }
+    }
 
     /// Screenshot rig: `-setup-step N` opens on step N (0 to 5) in demo mode.
     @State private var step: Step = {
@@ -77,7 +91,7 @@ struct OnboardingView: View {
                                 ScrollView {
                                     VStack(alignment: .leading, spacing: 0) {
                                         Spacer(minLength: 16)
-                                        titleBlock(alignment: .leading)
+                                        titleBlock(alignment: .leading, height: leftGeo.size.height)
                                         if step == .effort { modelToggle.padding(.top, 24) }
                                         if step == .keyboard {
                                             KeyboardVoicePreview(
@@ -117,9 +131,10 @@ struct OnboardingView: View {
                     if step != .ready { header.padding(.horizontal, 20) }
                     ScrollView {
                         VStack(spacing: 0) {
-                            titleBlock(alignment: .center).padding(.top, step == .keyboard ? 8 : 20)
-                            if step == .effort { modelToggle.padding(.top, 24) }
-                            control(wide: false).padding(.top, step == .keyboard ? 12 : 24)
+                            titleBlock(alignment: .center, height: geo.size.height)
+                                .padding(.top, step == .ready ? 24 : 8)
+                            if step == .effort { modelToggle.padding(.top, 16) }
+                            control(wide: false).padding(.top, step == .keyboard ? 12 : 18)
                         }
                         .padding(.horizontal, 20)
                         .padding(.bottom, step == .keyboard ? 8 : 16)
@@ -197,22 +212,21 @@ struct OnboardingView: View {
         .padding(.top, 8)
     }
 
-    @ViewBuilder
-    private func titleBlock(alignment: HorizontalAlignment) -> some View {
+    private func titleBlock(alignment: HorizontalAlignment, height: CGFloat) -> some View {
         let textAlign: TextAlignment = alignment == .center ? .center : .leading
-        VStack(alignment: alignment, spacing: step == .keyboard ? 6 : 10) {
-            if step == .ready {
-                Image(systemName: "macmini.fill")
-                    .font(.system(size: 88, weight: .thin))
-                    .foregroundStyle(Theme.textFaint)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: alignment == .center ? .infinity : nil)
-            }
+        // A separate title column has room for a scene. On a phone, keep
+        // the options in view and leave the keyboard preview centre stage.
+        let roomy = alignment == .leading || step == .ready
+        let sceneHeight = min(roomy ? 180 : 112, max(56, height * (roomy ? 0.23 : 0.125)))
+        let cap: CGFloat = step == .keyboard ? 48 : (typeSize.isAccessibilitySize ? 64 : 180)
+        return VStack(alignment: alignment, spacing: 8) {
+            step.artwork.image(height: min(sceneHeight, cap))
             Text(title)
-                .font(Theme.sans(alignment == .center ? 28 : 34, weight: .semibold))
+                .font(Theme.sans(alignment == .center ? 26 : 32, weight: .semibold, relativeTo: .title))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(textAlign)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             if let subtitle {
                 Text(subtitle)
                     .font(Theme.sans(14.5))

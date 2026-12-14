@@ -38,7 +38,21 @@ pub fn open(a: *App) void {
     a.redraw();
 }
 
+pub fn openComputerUse(a: *App) void {
+    show(a, .harnesses);
+    a.view.agents.computer_use = .reveal;
+    open(a);
+}
+
+/// Leave room for 288 points of controls plus the card and page insets.
+/// Only the direct Computer Use destination can replace the settings rail.
+pub fn compactComputerUse(a: *const App, width: f32) bool {
+    return a.settings.section == .harnesses and a.view.agents.computer_use != .normal and
+        width - sidebar.widthOf(a) < 384;
+}
+
 pub fn close(a: *App) void {
+    a.view.agents.computer_use = .normal;
     a.view.settings_open = false;
     a.view.settings_search_focus = false;
     a.view.settings_search.clear();
@@ -48,6 +62,7 @@ pub fn close(a: *App) void {
 
 fn show(a: *App, s: Section) void {
     if (s == .devices and a.settings.section != .devices) a.view.devices.review();
+    a.view.agents.computer_use = .normal;
     a.settings.setSection(s);
     a.view.settings_search.clear();
     a.redraw();
@@ -70,31 +85,34 @@ pub fn space(c: *ui.Context, h: f32) void {
     _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = h } }, .none, null);
 }
 
-/// In the sidebar's place: Back, the search, and the sections under their
-/// groups. The top Back is Settings' one close control in every mode and
-/// width (Settings always shows this sidebar); Escape closes it too.
-pub fn nav(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const fs = a.view.full_screen;
-    const chrome = @import("panel_chrome.zig");
-    const panel_chrome = @import("view_panel_chrome.zig");
-    const sk = if (fs) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k;
-    const side = if (fs)
-        ui.div(c).column().w(sidebar.widthOf(a)).hFull()
-            .pt(chrome.fs_top_inset).pl(2).pr(2).pb(chrome.zen_gutter)
-    else
-        ui.div(c).column().w(sidebar.widthOf(a)).hFull()
-            .pt(chrome.header_height).pl(chrome.zen_gutter).pr(chrome.zen_gutter / 2.0).pb(chrome.zen_gutter);
-    defer side.end();
-    ui.key(c, "zen-settings-nav-card");
-    const nav_card = if (fs)
-        ui.div(c).column().wFull().grow().h(0).pt(4).clip()
-    else
-        panel_chrome.zenSidebarOn(c, k, false).wFull().grow().h(0).pt(4).clip();
-    defer nav_card.end();
-    navBody(c, a, sk, a.settings.uiMode() == .zen);
+/// The same exit stays above the scroll view when the rail doesn't fit.
+fn backButton(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const label = if (a.settings.uiMode() == .zen) "Back to chats" else "Back";
+    ui.key(c, "settings-top-back");
+    const button = kit.pressFeedback(ui.div(c).row().wFull().h(32).px(8).gap(7).itemsCenter().rounded(7).hover(k.hover).control());
+    defer button.end();
+    const color = if (button.hovered()) k.text else k.muted;
+    icons.icon(c, .@"arrow-left", 14, color, 0);
+    ui.text(c, label, st(c, 13, .{ .weight = .medium, .color = color }));
+    ui.spacer(c);
+    kit.kbdHint(c, k, "esc");
+    if (@import("control_behavior.zig").activate(c, button, k, label, true, false)) close(a);
 }
 
-fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
+/// In the sidebar's place: Back, search, and the sections under their groups.
+pub fn nav(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const chrome = @import("panel_chrome.zig");
+    const top_inset: f32 = if (a.view.full_screen) chrome.fs_top_inset else chrome.header_height;
+    const side = ui.div(c).column().w(sidebar.widthOf(a)).hFull()
+        .pt(top_inset).pb(chrome.zen_gutter);
+    defer side.end();
+    ui.key(c, "zen-settings-nav-card");
+    const nav_card = ui.div(c).column().wFull().grow().h(0).pt(4).clip();
+    defer nav_card.end();
+    navBody(c, a, k);
+}
+
+fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
     const panel_chrome = @import("view_panel_chrome.zig");
     const nav_w = sidebar.cardInnerW(a);
     {
@@ -103,15 +121,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
         {
             const h = ui.div(c).row().wFull().pt(4).pb(8).itemsCenter();
             defer h.end();
-            ui.key(c, "settings-top-back");
-            const top_back = kit.pressFeedback(ui.div(c).row().wFull().h(32).px(8).gap(7).itemsCenter().rounded(7).hover(k.hover).control());
-            const top_hot = top_back.hovered();
-            icons.icon(c, .@"arrow-left", 14, if (top_hot) k.text else k.muted, 0);
-            ui.text(c, if (zen) "Back to chats" else "Back", st(c, 13, .{ .weight = .medium, .color = if (top_hot) k.text else k.muted }));
-            ui.spacer(c);
-            kit.kbdHint(c, k, "esc");
-            if (top_back.clicked()) close(a);
-            top_back.end();
+            backButton(c, a, k);
         }
         {
             // 33 tall: GPUI's search is a composer input, 5 above and below.
@@ -161,7 +171,13 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
                     a.redraw();
                 }
             }
-            for (found) |s| if (navRow(c, k, s, s == a.settings.section, true, nav_w)) show(a, s);
+            const direct = @import("builtin").os.tag == .macos and catalog.matchesComputerUse(query);
+            for (found) |s| {
+                const cua = direct and s == .harnesses;
+                if (navRow(c, k, s, s == a.settings.section, if (cua) .computer_use else .result, nav_w)) {
+                    if (cua) openComputerUse(a) else show(a, s);
+                }
+            }
         } else {
             var group: []const u8 = "";
             for (Section.all) |s| {
@@ -171,7 +187,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
                     defer h.end();
                     ui.text(c, group, st(c, 11, .{ .weight = .medium, .color = k.metadata(0.6) }));
                 }
-                if (navRow(c, k, s, s == a.settings.section, false, nav_w)) show(a, s);
+                if (navRow(c, k, s, s == a.settings.section, .section, nav_w)) show(a, s);
             }
         }
     }
@@ -179,7 +195,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors, zen: bool) void {
     if (!a.offscreen) @import("view_sandbox_strip.zig").strip(c, a, k, 4);
 }
 
-fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching: bool, width: f32) bool {
+fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, kind: enum { section, result, computer_use }, width: f32) bool {
     ui.key(c, s.key());
     var r = ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8);
     if (selected) {
@@ -190,7 +206,9 @@ fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching
     r = kit.pressFeedback(r.control());
     c.node(r.index).style.min_height = 32;
     defer r.end();
-    const activated = @import("control_behavior.zig").activate(c, r, k, s.label(), true, selected);
+    const cua = kind == .computer_use;
+    const label = if (cua) "Computer Use" else s.label();
+    const activated = @import("control_behavior.zig").activate(c, r, k, label, true, selected);
     // The keyboard's ring, 2 points: `activate` already put the row on the
     // Tab path once. A second focusable registration (`kit.focusRing`) listed
     // it twice, and Tab stopped on it for good.
@@ -200,13 +218,13 @@ fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, searching
         _ = c.leaf(.{ .width = .{ .px = 2.5 }, .height = .{ .px = bar_h }, .radius = 1.25, .background = k.accent.alpha(@min(bar_h / 14.0, 1.0)) }, .none, null);
     }
     const hot = r.hovered();
-    icons.icon(c, s.icon(), 16, if (selected) k.text else k.muted, 0);
+    icons.icon(c, if (cua) .monitor else s.icon(), 16, if (selected) k.text else k.muted, 0);
     // Give wrapped descriptions their actual width before intrinsic height
     // measurement; a zero-width grow column overestimates the scroll row.
     const text = ui.div(c).column().w(@max(80, width - 64)).gap(2).pt(kit.capNudge(13));
     defer text.end();
-    ui.text(c, s.label(), st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = if (selected or hot) k.text else k.muted }));
-    if (searching) ui.text(c, catalog.description(s), st(c, 11, .{ .color = k.muted, .wrap = true }));
+    ui.text(c, label, st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = if (selected or hot) k.text else k.muted }));
+    if (kind != .section) ui.text(c, if (cua) "Mac permissions and agent input" else catalog.description(s), st(c, 11, .{ .color = k.muted, .wrap = true }));
     return activated;
 }
 
@@ -220,23 +238,38 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     } else if (comptime @hasField(ui.Context, "virtual_list")) {
         c.virtual_list = true;
     }
+    const compact = a.view.sidebar_width == 0;
+    const inset: f32 = if (compact) 12 else 24;
+    if (compact) {
+        const top = ui.div(c).row().wFull().px(inset).py(8);
+        defer top.end();
+        backButton(c, a, k);
+        if (!a.view.settings_open) return;
+    }
     {
         // GPUI's settings rail: shown while the page scrolls (`popover::rail`).
         const page_style: ui.Style = .{ .grow = 1, .width = .fill, .align_items = .center, .scrollbar = .{ .overlay = k.faint.alpha(0.5) } };
+        if (a.settings.section == .harnesses and a.view.agents.computer_use != .normal) {
+            ui.key(c, "settings-computer-use");
+            if (a.view.agents.computer_use == .reveal) {
+                _ = c.scroll.remove(c.peekId(null));
+                a.view.agents.computer_use = .first;
+            }
+        }
         ui.scroll(c, page_style);
         defer ui.end(c);
-        // `page_column`: 768 wide at most, centred, 24 either side, 32 above.
+        // Keep the 768pt cap. The pinned Back row supplies the top inset in compact mode.
         ui.key(c, c.print("settings-page-{s}", .{@tagName(a.settings.section)}));
         const enter = ui.motion.springFrame(c, .fast, .{
             .initial = .{ .opacity = 0, .y = 4 },
             .target = .{ .opacity = 1, .y = 0 },
         });
-        const col = ui.div(c).column().wFull().maxW(768).px(24).pt(32).pb(64).motion(enter);
+        const col = ui.div(c).column().wFull().maxW(768).px(inset).pt(if (compact) 0 else 32).pb(64).motion(enter);
         defer col.end();
         // The column's inside: wrapped text needs its width up front.
-        const main_w = c.size.w - sidebar.widthOf(a);
-        inner_w = @min(main_w, 768) - 2 * 24;
-        {
+        const main_w = if (compact) a.view.chrome.width - 2 else c.size.w - a.view.sidebar_width;
+        inner_w = @min(main_w, 768) - 2 * inset;
+        if (!compact) {
             // Where this page sits. Closing is the sidebar's Back (or
             // Escape) and searching its field (or ⌘F), not repeated here.
             const context = ui.div(c).row().wFull().pb(16).gap(6).itemsCenter();

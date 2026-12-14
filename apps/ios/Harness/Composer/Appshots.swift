@@ -81,14 +81,15 @@ struct AppshotCardView: View {
     let deviceId: String
     let attachment: UserImageAttachment
     let source: AppshotPresentation
+    let paths: [String]
+    let index: Int
     private let cache = AttachmentImageCache.shared
     @State private var preview: AttachmentPreview?
 
     var body: some View {
         Button {
-            if case .loaded(let name, let image) = cache.snapshot(deviceId: deviceId, path: attachment.path) {
-                preview = AttachmentPreview(name: name, image: image)
-            } else { cache.load(deviceId: deviceId, path: attachment.path) }
+            preview = AttachmentPreview(deviceId: deviceId, paths: paths, at: index)
+            if preview == nil { cache.load(deviceId: deviceId, path: attachment.path) }
         } label: {
             VStack(spacing: 6) {
                 Group {

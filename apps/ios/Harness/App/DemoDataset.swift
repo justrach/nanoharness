@@ -385,9 +385,10 @@ final class DemoDataset {
         let names = ["Safari", "Notes", "Finder"]
         let titles = ["Fieldnotes · Product planning", "Design review · Notes", "Workspace ideas"]
         let sizes = [CGSize(width: 960, height: 540), CGSize(width: 400, height: 800), CGSize(width: 600, height: 600)]
-        let paths = ["/demo/appshot-wide.png", "/demo/appshot-tall.png", "/demo/appshot-square.png"]
+        let allPaths = ["/demo/appshot-wide.png", "/demo/appshot-tall.png", "/demo/appshot-square.png"]
+        let paths = ProcessInfo.processInfo.arguments.contains("-single-appshot") ? Array(allPaths.prefix(1)) : allPaths
         var context = AppshotContext.marker + "\n"
-        for index in names.indices {
+        for index in paths.indices {
             let size = sizes[index]
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
             let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in

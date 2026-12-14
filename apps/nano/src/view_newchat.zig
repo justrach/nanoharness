@@ -2,6 +2,7 @@
 //! conversations. Suggestions are separate conversation content, not a
 //! heading or cards attached to a floating expanded composer (shell.rs).
 const std = @import("std");
+const welcome = @import("welcome.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
@@ -16,7 +17,8 @@ const Starter = struct {
     title: []const u8,
     /// One line on its tile saying what you get.
     blurb: []const u8,
-    prompt: []const u8,
+    /// Computer Use opens its permissions and example before filling a draft.
+    prompt: ?[]const u8 = null,
     needs_project: bool = false,
     fresh_folder: bool = false,
 };
@@ -25,11 +27,12 @@ const starters = [_]Starter{
     .{ .icon = .@"magic-stick-3", .fresh_folder = true, .title = "Build something new", .blurb = "Describe an idea. The agent makes a folder, writes the code, and runs it.", .prompt = "Build something new from scratch. Create a new folder for it under ~/Projects, set it up, and get a first working version running. Ask me anything you need to know before you start.\n\nMy idea: " },
     .{ .icon = .magnifer, .title = "Research a topic", .blurb = "Get a sourced write-up on anything, with the key takeaways up front.", .prompt = "Research the topic below and give me a concise, well-sourced write-up: key takeaways first, then the details, with links to your sources.\n\nTopic: " },
     .{ .icon = .global, .title = "Plan a launch", .blurb = "Positioning, a go-to-market plan, and landing page copy for your product.", .prompt = "Help me take my product to market. Ask me about the product, who it's for, and my goals, then draft positioning, a go-to-market plan, and landing page copy.\n\nThe product: " },
+    .{ .icon = .monitor, .title = "Computer Use", .blurb = "Review Mac permissions and try a read-only example." },
     .{ .icon = .@"file-code", .title = "Tour this project", .blurb = "Learn what the code does, how it's organized, and where to start.", .prompt = "Give me a tour of this project: what it does, how it's organized, how to run it, and where I'd start making changes.", .needs_project = true },
 };
 
 pub const suggestion_gap: f32 = 14;
-pub const chip_h: f32 = 28;
+pub const chip_h: f32 = 32;
 pub const chip_gap: f32 = 6;
 
 /// How long, from launch, the pane waits for saved tabs before the new-chat
@@ -64,7 +67,10 @@ test "perceived speed: the new-chat screen waits only for saved tabs, and not fo
 /// should Graff do?", by the first name only and never by an email; else
 /// just the question.
 pub fn greeting(buf: []u8, name: ?[]const u8) []const u8 {
-    const question = "What should Graff do?";
+    return personalized(buf, name, "What should Graff do?");
+}
+
+fn personalized(buf: []u8, name: ?[]const u8, question: []const u8) []const u8 {
     const n = std.mem.trim(u8, name orelse return question, " \t\n");
     var words = std.mem.tokenizeAny(u8, n, " \t\n");
     const first = words.next() orelse return question;
@@ -121,8 +127,10 @@ pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     });
     const box = ui.div(c).column().w(w).itemsCenter().gap(suggestion_gap).motion(enter);
     defer box.end();
-    // Centered agent emblem tile above the greeting for visual balance.
-    {
+    // Short and expanded panes keep the small mark and the same dock.
+    const pane_h = transcript_view.paneHeight(c, a) orelse c.size.h;
+    const roomy = !a.view.composer_expanded and pane_h >= 610 and w >= 380;
+    if (!roomy or !welcome.illustration(c, .plane, .small)) {
         const mark = icons.harnessMark(a.new_harness);
         const badge = ui.div(c).row().size(40, 40).center().rounded(12).bg(k.ink(if (k.dark) 0.06 else 0.035)).border(k.border).borderW(1);
         defer badge.end();
@@ -130,7 +138,16 @@ pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     }
     const buf = c.alloc().alloc(u8, 128) catch return;
     const name = if (a.account.user) |u| u.name else null;
-    kit.ellipsisText(c, if (a.new_chat_mode) chat_mode.heading_title else greeting(buf, name), .{ .size = 24, .line_height = 24 * phi, .weight = .semibold, .color = k.text }, w);
+    const heading = if (a.new_chat_mode)
+        chat_mode.heading_title
+    else if (a.new_harness.len == 0 or std.mem.eql(u8, a.new_harness, "graff"))
+        greeting(buf, name)
+    else
+        personalized(buf, name, c.print("What should {s} do?", .{agent.harnessName(a, a.new_harness)}));
+    // Keep the question intact in split panes. Longer names can wrap
+    // instead of pushing the agent's name out of the greeting.
+    const size: f32 = if (w < 260) 16 else 24;
+    ui.text(c, heading, .{ .size = size, .line_height = size * phi, .weight = .semibold, .color = k.text, .wrap = true });
     starterChips(c, a, k, w);
 }
 
@@ -417,14 +434,14 @@ fn footerChipAt(c: *ui.Context, k: theme.Colors, key: []const u8, icon: icons.Na
     return b.clicked();
 }
 
-/// The same 28px outlined chips as starters::chip, flex-wrapped with
-/// measured titles. A narrow panel never gets two clipped fixed cards.
+/// Flex-wrap the native starter controls using measured titles.
 fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     var shown: [starters.len]Starter = undefined;
     var widths: [starters.len]f32 = undefined;
     var n: usize = 0;
     for (starters) |s| {
         if (s.needs_project and a.newChatSpace() == null) continue;
+        if (s.prompt == null and !@import("view_cua_chip.zig").showDraftStarter(a)) continue;
         shown[n] = s;
         // GPUI's text element rounds its intrinsic width up to a point.
         widths[n] = @min(w, @ceil(c.text.width(s.title, .{ .size = 12 })) + 20 + 2 + 13 + 6);
@@ -434,7 +451,9 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     defer box.end();
     var start: usize = 0;
     while (start < n) {
-        const end = chipRowEnd(widths[0..n], start, w);
+        var end = chipRowEnd(widths[0..n], start, w);
+        // Avoid a single orphaned suggestion when the last two fit together.
+        if (end + 1 == n and end - start >= 3 and widths[end - 1] + chip_gap + widths[end] <= w) end -= 1;
         const row = ui.div(c).row().gap(chip_gap).itemsCenter();
         defer row.end();
         for (shown[start..end], widths[start..end], 0..) |s, cw, chip_ix| {
@@ -444,14 +463,22 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
                 .target = .{ .opacity = 1, .y = 0, .scale = 1 },
                 .delay = ui.motion.stagger(start + chip_ix, 0.022),
             });
-            const b = ui.div(c).row().h(chip_h).w(cw).px(11).gap(6).itemsCenter().rounded(14).bg(k.ink(if (k.dark) 0.04 else 0.022)).border(k.border).borderW(1).hover(k.hover).motion(chip_enter);
+            // Computer Use opens settings without replacing a draft.
+            const enabled = s.prompt == null or welcome.canStartDraft(a);
+            var b = ui.div(c).row().h(chip_h).w(cw).px(11).gap(6).itemsCenter().roundedFull().bg(k.ink(if (k.dark) 0.04 else 0.022)).border(k.border).borderW(1).motion(chip_enter);
+            if (enabled) b = kit.pressFeedback(b.hover(k.hover).control());
+            b = tip.on(b, k, .{ .text = if (enabled) s.blurb else "Clear your draft or open a new chat to use this starter.", .delay = tip.delayFor(.content) });
             defer b.end();
-            const ink = if (b.hovered()) k.text else k.muted;
+            const ink = if (!enabled) k.faint else if (b.hovered()) k.text else k.muted;
             icons.icon(c, s.icon, 13, ink, 0);
             kit.ellipsisText(c, s.title, .{ .size = 12, .line_height = 12 * phi, .color = ink }, @max(0, cw - 22 - 13 - 6));
-            if (b.clicked()) {
+            if (@import("control_behavior.zig").activate(c, b, k, s.title, enabled, false)) {
+                const prompt = s.prompt orelse {
+                    @import("view_settings.zig").openComputerUse(a);
+                    continue;
+                };
                 if (s.fresh_folder) a.new_no_project = true;
-                a.composer.set(s.prompt);
+                a.composer.set(prompt);
                 a.view.focus_composer = true;
                 a.redraw();
             }

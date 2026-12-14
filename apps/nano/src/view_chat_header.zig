@@ -31,7 +31,8 @@ pub fn shownInMode(a: *const App) bool {
 }
 
 pub fn height(a: *const App) f32 {
-    return if (a.selected != null and shownInMode(a)) bar_height else 0;
+    if (a.selected == null or !shownInMode(a)) return 0;
+    return if (@import("view_tab_strip_render.zig").chatTitleSlot(a) != null) 0 else bar_height;
 }
 
 pub const HeaderLayout = struct {
@@ -95,7 +96,15 @@ fn knownDevice(a: *const App, id: ?[]const u8) ?[]const u8 {
 }
 
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_w: f32, focused_pane: bool) void {
-    if (!shownInMode(a)) return;
+    if (!shownInMode(a) or (focused_pane and height(a) == 0)) return;
+    drawRow(c, a, k, chat_id, pane_w, focused_pane, true);
+}
+
+pub fn drawTitlebar(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_w: f32) void {
+    drawRow(c, a, k, chat_id, pane_w, true, false);
+}
+
+fn drawRow(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_w: f32, focused_pane: bool, divider: bool) void {
     const chat = a.findChat(chat_id) orelse return;
     const space = a.findSpace(chat.space_id);
 
@@ -127,7 +136,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_
     const device_text_w: f32 = if (device_name) |dn| c.text.width(dn, meta_style) else 0;
 
     const lay = headerLayout(pane_w, proj_text_w, branch_text_w, device_text_w, a.view.full_screen, focused_pane);
-    const title = sidebar.chatLabel(chat);
+    const named_above = divider and focused_pane and lay.project_max > 0 and
+        @import("view_tab_strip_render.zig").activeTabNamesChat(c, a, k, chat);
     const px_val: f32 = if (pane_w < 340) 10 else 16;
 
     ui.key(c, "chat-context-header");
@@ -147,19 +157,22 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_
                     icons.icon(c, proj_icon, 12, k.muted, 0);
                     kit.ellipsisText(c, pn, .{ .size = 12, .line_height = 15, .weight = theme.ui_medium_weight, .color = k.text.alpha(0.88) }, lay.project_max);
                 }
-                ui.text(c, "/", .{ .size = 12, .line_height = 15, .color = k.muted.alpha(0.45) });
+                if (!named_above) ui.text(c, "/", .{ .size = 12, .line_height = 15, .color = k.muted.alpha(0.45) });
             };
-            const title_style: ui.TextStyle = .{
-                .size = 12.5,
-                .line_height = 16,
-                .weight = .medium,
-                .color = if (focused_pane) k.text else k.text.alpha(0.75),
-            };
-            const truncated = c.text.width(title, title_style) > lay.title_max;
-            var title_box = ui.div(c).row().grow().w(0).itemsCenter().clip();
-            if (truncated) title_box = tip.on(title_box, k, .{ .text = title, .look = .tab });
-            defer title_box.end();
-            kit.ellipsisText(c, title, title_style, lay.title_max);
+            if (!named_above) {
+                const title = sidebar.chatLabel(chat);
+                const title_style: ui.TextStyle = .{
+                    .size = 12.5,
+                    .line_height = 16,
+                    .weight = .medium,
+                    .color = if (focused_pane) k.text else k.text.alpha(0.75),
+                };
+                const truncated = c.text.width(title, title_style) > lay.title_max;
+                var title_box = ui.div(c).row().grow().w(0).itemsCenter().clip();
+                if (truncated) title_box = tip.on(title_box, k, .{ .text = title, .look = .tab });
+                defer title_box.end();
+                kit.ellipsisText(c, title, title_style, lay.title_max);
+            }
         }
         if ((lay.show_branch and branch != null) or (lay.show_device and device_name != null) or lay.show_palette_hint) {
             const trailing = ui.div(c).row().gap(6).itemsCenter();
@@ -192,7 +205,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_
             }
         }
     }
-    ui.div(c).wFull().h(1).bg(k.border.alpha(0.45)).end();
+    if (divider) ui.div(c).wFull().h(1).bg(k.border.alpha(0.45)).end();
 }
 
 const testing = std.testing;

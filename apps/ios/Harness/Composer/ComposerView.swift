@@ -243,7 +243,7 @@ struct ComposerShell<Chips: View>: View {
             }
         }
         .padding(.horizontal, expanded && !singleLine ? 12 : 5)
-        .padding(.vertical, expanded && !singleLine ? 12 : 5)
+        .padding(.vertical, expanded && !singleLine && !compact ? 12 : 5)
         // Pure native Liquid Glass (`FrameSchedule.lean`:
         // `native_glass_preserves_specular_refraction`): no interior opaque fill
         // and no stroke over the glass rim.

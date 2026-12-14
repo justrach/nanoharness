@@ -8,6 +8,22 @@
 //! apps agree on live in apps/parity/vectors/run-errors.json.
 const std = @import("std");
 
+/// Only promote a closure reported as the failure itself. A reference to
+/// connection settings or a quoted diagnostic can't establish what failed.
+pub fn connectionClosed(message: []const u8) bool {
+    const prefix = "The ";
+    const report = if (std.ascii.startsWithIgnoreCase(message, prefix)) message[prefix.len..] else message;
+    for ([_][]const u8{ "connection closed", "connection was closed" }) |phrase| {
+        if (!std.ascii.startsWithIgnoreCase(report, phrase)) continue;
+        const tail = report[phrase.len..];
+        return tail.len == 0 or tail[0] == '.' or tail[0] == ':' or
+            std.ascii.startsWithIgnoreCase(tail, " before ") or
+            std.ascii.startsWithIgnoreCase(tail, " by ") or
+            std.ascii.startsWithIgnoreCase(tail, " unexpectedly");
+    }
+    return false;
+}
+
 /// Restart recovery notes retain their historical `error` wire kind. Only
 /// these exact successful/answerable recovery messages get a neutral chip.
 /// Rust and iOS run the same restart-notices.json vector.
@@ -316,6 +332,12 @@ test "run errors: the shared parity vector" {
     const path = try std.fs.path.join(ar.allocator(), &.{ dir, "run-errors.json" });
     const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, ar.allocator(), .limited(1 << 20));
     const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), text, .{});
+    const closures = v.object.get("connectionClosed").?.array.items;
+    try testing.expect(closures.len > 0);
+    for (closures) |c| {
+        const message = c.object.get("message").?.string;
+        try testing.expectEqual(c.object.get("expect").?.bool, connectionClosed(message));
+    }
     const cases = v.object.get("cases").?.array.items;
     try testing.expect(cases.len > 0);
     const labels = v.object.get("labels").?.object;

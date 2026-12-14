@@ -672,7 +672,9 @@ test "top bar density TBD-26: an unfocused title sits centred on its mark and ri
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
-    // Both panes on one computer: the unfocused pane's chip row is empty.
+    // Narrow panes put the pickers below the title. Both are on one
+    // computer, so the unfocused pane's chip row is empty.
+    h.t.resize(700, 780);
     try replace(&h.a.chats,
         \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
         \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false}]

@@ -102,6 +102,9 @@ else
   rm -rf "$GRAFF_TMP"
 fi
 echo "bundled $("$APP/Contents/Resources/bin/graff" --version | head -1)"
+# Validate the actual pair before signing. A Graff release can run normally
+# yet still look exclusively for the retired standalone nanocua.app.
+python3 "$ROOT/scripts/check-graff-computer-use.py" --stage "$APP"
 # codedb ships beside it (Contents/Resources/bin/codedb): the app seeds
 # ~/.harness/tools/bin/codedb from it for the agents, then keeps that copy
 # current from codedb's releases. CODEDB_BINARY overrides; otherwise the

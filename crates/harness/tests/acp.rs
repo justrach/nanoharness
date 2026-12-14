@@ -2540,6 +2540,41 @@ fn lifecycle_fixture_for(harness: AcpHarness) -> AcpHarness {
 }
 
 #[tokio::test]
+async fn acp_keeps_a_decoded_error_when_stdout_closes_before_the_turn_is_polled() {
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("acp-requests.jsonl"), "").unwrap();
+    let closed = workspace.path().join("acp-requests.jsonl.closed");
+    let (ctl, _steer, _) = controls();
+    let mut req = request("error-before-eof");
+    req.cwd = workspace.path().display().to_string();
+    req.model = None;
+    let stream = lifecycle_fixture_for(AcpHarness::graff())
+        .run(req, ctl)
+        .await
+        .unwrap();
+    // Keep the 256-event session channel full while the reader resolves
+    // the final RPC and observes EOF. No reliance on which select arm wins.
+    let events = tokio::time::timeout(Duration::from_secs(10), async {
+        while !closed.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        stream.map(|r| r.unwrap()).collect::<Vec<_>>().await
+    })
+    .await
+    .expect("fixture closed and the turn finished");
+    let done = dones(&events);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].0, DoneStatus::Errored);
+    assert!(
+        done[0]
+            .1
+            .as_deref()
+            .is_some_and(|e| e.contains("Rejected final request (code -32603)")),
+        "{done:?}"
+    );
+}
+
+#[tokio::test]
 async fn acp_crash_reports_status_and_stderr_once() {
     for (prompt, status, tail) in [
         ("crash", "exit code 23", "last stderr context"),

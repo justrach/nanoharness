@@ -81,15 +81,23 @@ pub fn updatePeek(c: *ui.Context, a: *App) void {
     // After the shortcuts have read it, before this frame's headers are built.
     a.view.strip.pane_header_anchor = null;
     if (!a.view.full_screen) return;
+    if (!a.view.fs_top_peek) {
+        a.view.strip.workspace_left_at = null;
+    } else if (strip.rendering.workspacePeekExpired(c, a, chrome.header_height)) {
+        a.view.fs_top_peek = false;
+        a.redraw();
+    }
     if (a.view.fs_left_need_exit and (c.input.mouse.x > left_edge_px + 4 or a.view.sidebar_open)) {
         a.view.fs_left_need_exit = false;
     }
-    if (!a.view.fs_top_peek and
+    // Escape must remain effective even with the pointer still on the edge.
+    const at_edge = strip.rendering.atWorkspaceEdge(c, a, c.size.w);
+    const entered = at_edge and !a.view.strip.workspace_edge_inside;
+    a.view.strip.workspace_edge_inside = at_edge;
+    if (entered and !a.view.fs_top_peek and
+        c.input.window_active and !c.input.down and
         !c.input.pressed and
         !c.input.released and
-        c.input.mouse.x >= a.view.sidebar_width and
-        c.input.mouse.y > 0 and
-        c.input.mouse.y <= 2.5 and
         !a.view.palette.open and
         !a.view.settings_open and
         a.view.strip.menu == null)
@@ -181,12 +189,12 @@ fn drawBezelPill(c: *ui.Context, dk: theme.Colors, key_str: []const u8, tip_text
         .{ .text = tip_text, .look = .tab, .delay = tip.delayFor(.full_screen), .beside = vertical },
     );
     defer hit.end();
-    const hot = hit.hovered();
-    const long: f32 = if (hot) 58 else 44;
-    const short: f32 = if (hot) 3 else 2.5;
+    const emphasis = std.math.clamp(ui.motion.springNumber(c, "bezel-emphasis", if (hit.hovered()) 1 else 0, .spatial, .fast), 0, 1);
+    const long = 44 + 14 * emphasis;
+    const short = 2.5 + 0.5 * emphasis;
     ui.div(c).size(if (vertical) short else long, if (vertical) long else short)
-        .rounded(if (hot) @as(f32, 1.5) else 1.25)
-        .bg(ui.Color.white.alpha(if (hot) 0.55 else 0.24))
+        .rounded(short / 2)
+        .bg(ui.Color.white.alpha(0.24 + 0.31 * emphasis))
         .end();
     return hit.clicked();
 }

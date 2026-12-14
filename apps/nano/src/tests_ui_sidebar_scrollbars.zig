@@ -89,8 +89,9 @@ test "Cmd+B sidebar scrollbars hide after three idle seconds independently of ho
     defer parsed.deinit();
     try scene.a.chats.replace(parsed.value);
 
-    // Developer mode renders both openWorkspaces and lists rails.
+    // Explicitly show ordinary tabs so both the open list and history overflow.
     scene.a.settings.applyUiMode(.developer);
+    @import("tests_ui_tab_strip.zig").optInWorkspaceTree(&scene.a);
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 310, .height = 720, .theme = theme.ui(false) });
     defer t.deinit();

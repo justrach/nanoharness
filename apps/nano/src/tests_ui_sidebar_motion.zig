@@ -85,6 +85,7 @@ const Harness = struct {
     fn geometry(h: *Harness) !void {
         const x = h.origin();
         const panel_x = h.a.view.chrome.x;
+        const radius = chrome.zen_radius * h.a.view.chrome.leading / chrome.zen_gutter;
         var main = false;
         var side = false;
         var header = false;
@@ -97,7 +98,7 @@ const Harness = struct {
                 try testing.expectApproxEqAbs(x - sidebar_width, r.x, 1);
                 side = true;
             }
-            if (node.style.radius == chrome.zen_radius and @abs(r.x - panel_x) < 1 and @abs(r.y - chrome.header_height) < 1 and @abs(r.h - h.a.view.chrome.height) < 1) body = true;
+            if (node.style.background != null and @abs(node.style.radius - radius) < 0.1 and @abs(r.x - panel_x) < 1 and @abs(r.y - chrome.header_height) < 1 and @abs(r.h - h.a.view.chrome.height) < 1) body = true;
             // The panel's own one-point border, then the rail's16px inset.
             if (r.h == 2 and r.w == 12 and @abs(r.x - (panel_x + 1 + 16)) < 1) rail_ticks += 1;
             switch (node.content) {

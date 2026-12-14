@@ -8,7 +8,8 @@ final class SessionSwitcherUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-demo", "-sethomefilter", "", "-homeGroupBy", "none", "-phoneSplit", "off"]
+        app.launchArguments = ["-demo", "-sethomefilter", "", "-homeGroupBy", "none", "-phoneSplit", "off",
+                               "-header-status-count", "4", "-homeUiMode", "developer", "-homeUiPartOverrides", ""]
         app.launch()
     }
 
@@ -16,13 +17,14 @@ final class SessionSwitcherUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
-    /// The demo has sessions running and waiting on you. Home shows them as the
-    /// Now strip; in a session the header's arrows step through them in one
+    /// The optional pager is available in the header-status fixture. Open its first session from Home.
+    /// In a session the header's arrows step through sessions in one
     /// fixed order (#430: the status marks beside them are display-only, so the
     /// floating pill and its list are gone). Stepping swaps the open session in
     /// place rather than pushing another screen.
     func testHeaderArrowsJumpBetweenSessionsInPlace() {
-        let card = app.buttons["now-card-chat-veil"]
+        let card = app.buttons.containing(NSPredicate(format: "label CONTAINS %@",
+                                                    "Session 1 — A long planning conversation")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         card.tap()
 

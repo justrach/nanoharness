@@ -1,0 +1,40 @@
+{
+  "width": 1160, "height": 786, "surface": "opaque", "uiMode": "zen",
+  "harness": "graff", "workspaceScope": "local",
+  "harnesses": [{"id":"graff","name":"Graff","installed":true,"enabled":true}],
+  "devices": [{"id":"local","name":"Studio","platform":"macos"}],
+  "spaces": [{"id":"sample","deviceId":"local","path":"/synthetic/Bookends"}],
+  "chats": [{"id":"lists","spaceId":"sample","deviceId":"local","title":"Reading lists","config":{"harness":"graff"}}],
+  "open": "lists",
+  "transcripts": {"lists":[
+    {"id":"question","role":"user","parts":[{"kind":"text","id":"q","text":"How many books are in my sample list?"}]},
+    {"id":"answer","role":"assistant","status":"complete","parts":[{"kind":"text","id":"a","text":"The sample list has three books."}]}
+  ]},
+  "replies": {
+    "ListModels":{"models":[{"id":"auto","label":"Auto"}]},
+    "ListHarnesses":[{"id":"graff","name":"Graff","installed":true,"enabled":true}],
+    "GetTitleSettings":{}, "GetGraffDraftSubagents":false, "GetGraffCompactAt":80,
+    "GetNativeFlintStatus":{"state":"stopped","platformSupported":true,"ramSupported":true,"totalRamGb":64},
+    "GetAutonomy":{"autonomy":"workspace","chosen":true},
+    "FocusChat":{}, "MarkChatSeen":{}, "WatchDocMessages":{}, "WatchQueue":{},
+    "WatchToolProgress":{}, "ListProjectActions":[], "Mutate":{}
+  },
+  "steps": [
+    {"composer":"Check the reading list in the sample window."},
+    {"expect":"Computer Use"},
+    {"expectNot":"isn't in this scene"},
+    {"snap":"session"},
+    {"click":"Computer Use"},
+    {"expect":"Test connection"},
+    {"expect":"Accessibility"},
+    {"expectNot":"in this scene"},
+    {"snap":"access"},
+    {"expect":"Allow clicking and typing"},
+    {"expect":"multiple actions across apps"},
+    {"expectNot":"Input armed"},
+    {"expectNot":"Reading lists"},
+    {"press":"escape"},
+    {"expect":"Reading lists"},
+    {"expectNot":"Test connection"}
+  ]
+}

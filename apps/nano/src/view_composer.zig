@@ -56,6 +56,18 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
+    // The session footer clips to its own budget. Reserve the full Stop
+    // target outside it, and keep the draft's project pickers intact.
+    const computer = @import("view_cua_chip.zig").measure(c, a, k, w);
+    // Budget 320 points each for the regular footer and the longest status.
+    // Choosing a row from the live label would move Stop as a call begins.
+    const stacked = a.selected == null or a.wizard != null or w < 640;
+    if (computer != null and stacked) {
+        ui.key(c, "cua-dock-row");
+        const row = ui.div(c).row().w(w).justifyEnd();
+        defer row.end();
+        computer.?.draw(c, a, k);
+    }
     ui.key(c, "composer");
     if (a.wizard != null) {
         const q = ui.div(c).column();
@@ -92,7 +104,19 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer anchor.end();
         const f = ui.div(c).row().absolute().offset(0, footer_view.gap);
         defer f.end();
-        if (a.selected == null) @import("view_newchat.zig").footer(c, a, k, w) else footer_view.footer(c, a, k, w);
+        if (a.selected == null) {
+            @import("view_newchat.zig").footer(c, a, k, w);
+        } else if (computer != null and !stacked) {
+            _ = f.h(footer_view.height).itemsCenter();
+            footer_view.footer(c, a, k, w - computer.?.width);
+            computer.?.draw(c, a, k);
+        } else if (@import("view_cua_chip.zig").sessionShortcut(a, w)) |shortcut| {
+            _ = f.h(footer_view.height).itemsCenter();
+            footer_view.footer(c, a, k, w - shortcut.width(c));
+            shortcut.draw(c, a, k);
+        } else {
+            footer_view.footer(c, a, k, w);
+        }
     }
 }
 
@@ -558,6 +582,8 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
         @import("engine_start.zig").waiting(a)
     else if (a.queue_edit != null)
         "Edit queued message…"
+    else if (transcript_view.canFollowUp(a))
+        "Ask a follow-up…"
     else
         "Do anything…";
     const placeholder = promptHint(c, a, full_hint, text_w);
@@ -941,19 +967,50 @@ test "the send button says Send, or Stop running session mid-run" {
 /// Send (or queue, while a run goes); Stop with nothing typed mid-run.
 fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
-    const state = sendButton(.{
+    const facts: SendFacts = .{
         .empty = empty,
         .running = a.selectedStatus() == .working,
         .stopping = a.optimistic.isStopping(a.selected),
         .chat_blocked = @import("app_agent.zig").chatSendBlocked(a),
         .uploads_ready = attachments.ready(a),
         .connected = a.engine.state == .connected,
-    });
+    };
+    var state = sendButton(facts);
     const stop = state.stop;
+    const saving = !stop and a.queue_edit != null and a.queue_edit.?.saving;
+    if (saving) {
+        state.dimmed = true;
+        state.acts = false;
+    }
+    const label: []const u8 = if (state.stopping)
+        "Stopping…"
+    else if (stop)
+        "Stop turn"
+    else if (a.queue_edit != null)
+        "Save changes"
+    else if (!a.queues())
+        "Send message"
+    else if (@import("app_queue.zig").followUpBehavior(a) == .steer)
+        "Steer turn"
+    else
+        "Queue message";
+    const hint = if (stop)
+        label
+    else if (saving)
+        "Saving changes…"
+    else if (!facts.connected)
+        "Waiting for the engine to reconnect"
+    else if (facts.chat_blocked)
+        @import("app_agent.zig").chatNote(a) orelse "Waiting for an Auto model"
+    else if (!facts.uploads_ready)
+        "Finish or remove the pending attachments"
+    else
+        label;
     const pad = ui.div(c).row().pl(pad_left);
     defer pad.end();
-    const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";
-    if (sendCircle(c, k, state, sendTip(stop), label)) {
+    // A release meant for Send must never activate a newly appeared Stop.
+    ui.key(c, label);
+    if (sendCircle(c, k, state, hint, label)) {
         if (stop) a.interrupt() else a.send();
     }
 }

@@ -49,8 +49,11 @@ type StdoutObserver = Box<dyn Fn(&str) + Send>;
 
 type Pending = Arc<Mutex<HashMap<i64, PendingResponse>>>;
 
+/// A decoded response from the agent, including an explicit error frame.
+pub(crate) type RpcReply = Result<Value, HarnessError>;
+
 enum PendingResponse {
-    Direct(oneshot::Sender<Result<Value, HarnessError>>),
+    Direct(oneshot::Sender<RpcReply>),
     Ordered,
 }
 
@@ -103,6 +106,16 @@ impl RpcClient {
 
     /// Send a request and await its response (resolved by the reader task).
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, HarnessError> {
+        self.request_reply(method, params).await?
+    }
+
+    /// Keep a reply separate from a transport failure. The reader may
+    /// observe EOF after delivering a reply but before this caller wakes.
+    pub(crate) async fn request_reply(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<RpcReply, HarnessError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
         {
@@ -124,11 +137,10 @@ impl RpcClient {
             )));
         }
         match rx.await {
-            Ok(Ok(result)) => Ok(result),
             Ok(Err(HarnessError::Protocol(message))) => {
-                Err(HarnessError::Protocol(format!("{method}: {message}")))
+                Ok(Err(HarnessError::Protocol(format!("{method}: {message}"))))
             }
-            Ok(Err(error)) => Err(error),
+            Ok(reply) => Ok(reply),
             // Sender dropped: the reader hit EOF and failed all pending.
             Err(_) => Err(HarnessError::Protocol(format!(
                 "{method}: app-server exited before responding"

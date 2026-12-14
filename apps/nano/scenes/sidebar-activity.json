@@ -1,0 +1,37 @@
+{
+  "width": 960, "height": 780, "surface": "opaque", "dark": false,
+  "uiMode": "developer",
+  "devices": [{"id":"local","name":"Studio","platform":"macos"}],
+  "spaces": [{"id":"sample","deviceId":"local","path":"/synthetic/Sketchbook"}],
+  "chats": [
+    {"id":"guide","spaceId":"sample","deviceId":"local","title":"Field guide","archived":false,"lastMessageAt":"2023-01-10T12:00:00Z"},
+    {"id":"route","spaceId":"sample","deviceId":"local","title":"Walking route","archived":false,"lastMessageAt":"2023-01-09T12:00:00Z"}
+  ],
+  "replies": {},
+  "steps": [
+    {"expect":"All projects"},
+    {"expect":"Field guide"},
+    {"snap":"sessions"},
+    {"expect":"Last active"},
+    {"click":"7d"},
+    {"expectNot":"Field guide"},
+    {"expectNot":"No sessions yet"},
+    {"expect":"No recent sessions"},
+    {"snap":"filtered"},
+    {"clickAt":[198,66]},
+    {"expect":"Include archived sessions"},
+    {"type":"Walking"},
+    {"expect":"Searching all dates"},
+    {"expectNot":"Last active"},
+    {"expect":"1 result"},
+    {"snap":"search"},
+    {"press":"escape"},
+    {"expect":"No recent sessions"},
+    {"expect":"7d"},
+    {"press":"escape"},
+    {"expectNot":"Include archived sessions"},
+    {"click":"All"},
+    {"expect":"Walking route"},
+    {"snap":"restored"}
+  ]
+}

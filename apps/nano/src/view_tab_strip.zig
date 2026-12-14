@@ -55,6 +55,9 @@ pub const State = struct {
     /// The windowed side-by-side split whose workspace tabs are revealed.
     workspace_peek: ?usize = null,
     workspace_edge_inside: bool = false,
+    /// A keyboard or assistive press need not move the pointer to the bar.
+    workspace_wait_for_hover: bool = false,
+    workspace_left_at: ?f64 = null,
     /// The computer chip's own anchor, so a folder menu or the footer cannot
     /// move the device popover while it is open.
     device_anchor: ?ui.Rect = null,
@@ -755,12 +758,14 @@ pub fn tabCount(a: *const App, panel: Panel) usize {
 /// flipping on `sidebar_open` at the ⌘B press, so opening the sidebar can
 /// never teleport the lane backwards before the first tween frame.
 pub fn leftInset(a: *const App) f32 {
-    return @import("motion_rules.zig").stripLeftInset(
+    const controls = @import("motion_rules.zig").stripLeftInset(
         a.view.sidebar_width,
         a.settings.sidebarWidth(),
         a.view.settings_open,
-        @import("view_updates.zig").titlebarVisible(a),
+        false, // Updates use the trailing toolbar, never the navigation cluster.
     );
+    // Match the clearance above the selected tab at the rounded sidebar edge.
+    return @max(chrome.zen_gutter, controls);
 }
 
 pub const rendering = @import("view_tab_strip_render.zig");

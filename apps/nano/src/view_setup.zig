@@ -1,5 +1,5 @@
-//! First-run setup, as the GPUI app's (crates/ui/src/setup.rs): four
-//! questions, then a ready page, over the whole window. Graff comes first
+//! First-run setup includes an optional dictation step on supported Macs
+//! and a final review page. Graff comes first
 //! and picked (it signs in with CodeGraff); Claude Code and Codex are
 //! extras. Each answer sets the real setting: the extras through
 //! `SetHarnessEnabled`, the default effort as the new chat's model and
@@ -9,6 +9,7 @@
 //! folder with no settings yet is a first run. Settings › Agents' Replay
 //! setup opens it again; `HARNESS_SETUP_STEP=n` opens it at question n.
 const std = @import("std");
+const welcome = @import("welcome.zig");
 const json = std.json;
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -26,14 +27,13 @@ const local = @import("dictation_local.zig");
 const dictate = @import("app_dictation.zig");
 const global = @import("app_dictation_global.zig");
 const system_mac = if (local.supported) @import("dictation_system_mac.zig") else struct {};
+const account = @import("app_account.zig");
+const controls = @import("control_behavior.zig");
 const App = @import("app.zig").App;
 
 pub const questions: usize = if (local.supported) 5 else 4;
 
-/// Off until GPUI's desktop onboarding (`feat/desktop-onboarding`) is on
-/// main: Nano matches main's GPUI, which neither runs first-run setup at
-/// launch nor shows Settings › Agents' Autonomy card. `HARNESS_SETUP_STEP`
-/// still opens it, for working on it.
+/// Setup is available at first launch and from Settings › Agents.
 pub const enabled = true;
 
 /// What agents on a device may do without asking (`harness_proto::Autonomy`).
@@ -130,6 +130,8 @@ const capabilities = [_][]const u8{ "Read files and run searches", "Edit files i
 pub const Setup = struct {
     step: usize = 0,
     engine_seeded: bool = false,
+    opening_sign_in: bool = false,
+    sign_in_error: ?[]const u8 = null,
     /// The extras switched on, and as the engine last had them.
     extras_on: [2]bool = .{ false, false },
     extras_was: [2]bool = .{ false, false },
@@ -197,6 +199,7 @@ fn check(a: *App) void {
 fn syncEngine(a: *App, s: *Setup) void {
     if (s.engine_seeded or !a.engine.up()) return;
     s.engine_seeded = true;
+    account.refresh(a);
     if (a.engine.call("GetAutonomy", .{}, .of(App, a, onAutonomy))) |id| s.autonomy_call = id;
     agent.ensureModels(a, "graff");
     a.redraw();
@@ -485,7 +488,7 @@ fn back(a: *App) void {
     a.redraw();
 }
 
-/// ←/→: adjust effort, autonomy, notification choice, or starter chip.
+/// ←/→: adjust effort, autonomy, notification choice, dictation style or starter.
 fn nudge(a: *App, by: i32) void {
     const s = if (a.view.setup) |*x| x else return;
     switch (s.step) {
@@ -498,18 +501,13 @@ fn nudge(a: *App, by: i32) void {
             s.autonomy = @fromBackingInt(@intCast(@as(u2, @intCast(std.math.clamp(at + by, 0, 2)))));
         },
         3 => s.notify = by < 0,
-        4 => if (comptime local.supported) {
-            const cur: i32 = @intCast(s.voice_style);
-            s.voice_style = @intCast(std.math.clamp(cur + by, 0, 2));
-        } else {
-            if (by > 0) {
-                s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else 0;
-            } else {
-                s.starter = if (s.starter) |idx| (if (idx > 0) idx - 1 else null) else starters.len - 1;
-            }
-        },
-        5 => if (comptime local.supported) {
-            if (by > 0) {
+        4, 5 => {
+            if (local.supported and s.step == 4) {
+                const cur: i32 = @intCast(s.voice_style);
+                s.voice_style = @intCast(std.math.clamp(cur + by, 0, 2));
+            } else if (!welcome.canStartDraft(a)) {
+                return;
+            } else if (by > 0) {
                 s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else 0;
             } else {
                 s.starter = if (s.starter) |idx| (if (idx > 0) idx - 1 else null) else starters.len - 1;
@@ -557,7 +555,7 @@ pub fn finish(a: *App, skipped: bool) void {
             }
             global.reconcile(a);
         }
-        if (s.starter) |i| a.composer.set(starters[i]);
+        if (s.starter) |i| if (welcome.canStartDraft(a)) a.composer.set(starters[i]);
     }
     a.view.setup = null;
     a.view.focus_composer = true;
@@ -671,21 +669,28 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn copy(a: *const App, s: *const Setup) [2][]const u8 {
+    const cg = a.account.codegraff;
     return switch (s.step) {
-        0 => if (allExtrasMissing(a, s))
-            .{ "Set up your coding CLIs", "Graff works right away. Neither Claude Code nor ChatGPT (Codex CLI) was found on this computer — install either below or use Graff first." }
+        0 => .{ "Start with Graff", if (cg.signed_in)
+            "Graff is included with CodeGraff. You can add other agents now or later in Settings."
+        else if (cg.pending)
+            "Return to your browser to finish signing in. You can continue setup while you wait."
+        else if (!a.engine.up())
+            "You can continue setup now. Once connected, choose Sign in with Codegraff from the account menu."
         else
-            .{ "Start with Graff", "Graff is already connected through your CodeGraff sign-in. Add Claude Code or ChatGPT (Codex CLI) below, or install any missing CLI right here." },
-        1 => .{ "How hard should it think?", "Your default for new Graff sessions. Change it per message from the composer." },
-        2 => .{ "How much can it do without asking?", "Applies to every agent on this computer. Change it any time in Settings > Agents." },
-        3 => .{ "Ping you when it needs you?", "A desktop banner when a session waits on you or finishes while CodeGraff is in the background." },
-        else => if (comptime local.supported)
-            if (s.step == 4)
-                .{ "Voice dictation on your Mac", "Dictate or translate anywhere with Option, using Cohere Transcribe on device." }
+            "Graff comes with CodeGraff. Sign in to use CodeGraff models, or continue and choose a provider later." },
+        1 => .{ "How hard should it think?", "Set a default for new Graff sessions. You can change it before sending any message." },
+        2 => .{ "How much can it do without asking?", "This applies to every agent on this computer. You can change it in Settings › Agents." },
+        3 => .{ "Ping you when it needs you?", "Get a desktop notification when a session needs your input or finishes while CodeGraff is in the background." },
+        else => if (local.supported and s.step == 4)
+            .{ "Voice dictation on your Mac", "Dictate or translate anywhere with Option, using Cohere Transcribe on device." }
+        else
+            .{ "Your first session", if (cg.signed_in)
+                "Review your choices, then start a conversation. You can change these defaults in Settings."
+            else if (cg.pending)
+                "Return to your browser to finish signing in before using CodeGraff models."
             else
-                .{ "Your first agent is ready", "Graff is live on this computer." }
-        else
-            .{ "Your first agent is ready", "Graff is live on this computer." },
+                "To use CodeGraff models, choose Sign in with Codegraff from the account menu in the sidebar." },
     };
 }
 
@@ -694,22 +699,42 @@ fn questionPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, pane_w: f32
     const col = if (stacked)
         ui.div(c).column().w(pane_w).gap(12)
     else
-        ui.div(c).column().w(pane_w).hFull().px(40).pt(72).pb(32).gap(14);
+        ui.div(c).column().w(pane_w).hFull().px(40).pt(if (c.size.h >= 680) 52 else 24).pb(28).gap(14);
     defer col.end();
-    if (s.step < questions) {
-        const prog = ui.div(c).row().gap(10).itemsCenter();
-        defer prog.end();
-        {
-            const bars = ui.div(c).row().gap(4);
-            defer bars.end();
-            for (0..questions) |i| ui.div(c).w(28).h(4).roundedFull().bg(if (i <= s.step) k.text else k.ink(0.12)).end();
+    const scenes = if (local.supported)
+        [_]welcome.Motif{ .crane, .fox, .bridge, .bell, .voice, .boat }
+    else
+        [_]welcome.Motif{ .crane, .fox, .bridge, .bell, .boat };
+    const roomy = !stacked and c.size.h >= 680;
+    if (roomy) {
+        ui.spacer(c);
+        const art = ui.div(c).column().w(text_w).itemsCenter();
+        defer art.end();
+        _ = welcome.illustration(c, scenes[s.step], if (text_w >= 300 and c.size.h >= 750) .large else .medium);
+    }
+    {
+        const progress = ui.div(c).row().w(text_w).itemsCenter();
+        defer progress.end();
+        if (s.step < questions) {
+            const prog = ui.div(c).row().gap(10).itemsCenter();
+            defer prog.end();
+            {
+                const bars = ui.div(c).row().gap(4);
+                defer bars.end();
+                const bar_w: f32 = if (stacked and text_w < 310) 20 else 28;
+                for (0..questions) |i| ui.div(c).w(bar_w).h(4).roundedFull().bg(if (i <= s.step) k.accent else k.ink(0.12)).end();
+            }
+            ui.text(c, c.print("{d} of {d}", .{ s.step + 1, questions }), set.st(c, 12, .{ .tabular = true, .color = k.muted }));
+        } else {
+            const done = ui.div(c).row().gap(6).itemsCenter();
+            defer done.end();
+            icons.icon(c, .check, 14, k.success, 0);
+            ui.text(c, "Review your choices", set.st(c, 12, .{ .weight = .medium, .color = k.success_muted }));
         }
-        ui.text(c, c.print("{d} of {d}", .{ s.step + 1, questions }), set.st(c, 12, .{ .tabular = true, .color = k.muted }));
-    } else {
-        const done = ui.div(c).row().gap(6).itemsCenter();
-        defer done.end();
-        icons.icon(c, .check, 14, k.success, 0);
-        ui.text(c, "All set", set.st(c, 12, .{ .weight = .medium, .color = k.success }));
+        if (stacked and c.size.h >= 600) {
+            ui.spacer(c);
+            _ = welcome.illustration(c, scenes[s.step], .thumbnail);
+        }
     }
     const words = copy(a, s);
     {
@@ -797,21 +822,41 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
                 defer b.end();
                 ui.text(c, "Recommended", set.st(c, 10.5, .{ .weight = .medium, .color = k.success_muted }));
             }
-            if (a.harnesses.items.len == 0)
-                status(c, k, false, "Checking this computer…")
-            else if (a.account.user != null)
-                status(c, k, true, "Connected with CodeGraff — no extra CLI needed")
-            else
-                status(c, k, true, "Ready locally — sign in to CodeGraff anytime in Settings");
+            const cg = a.account.codegraff;
+            if (cg.signed_in) {
+                status(c, k, true, "Signed in with Codegraff");
+            } else if (s.opening_sign_in or cg.pending) {
+                status(c, k, false, if (s.opening_sign_in) "Opening browser…" else if (right_w < 300) "Waiting for browser…" else "Waiting for browser approval…");
+            } else if (!a.engine.up()) {
+                status(c, k, false, "Waiting for the engine…");
+            } else {
+                set.space(c, 5);
+                const label = "Sign in with Codegraff";
+                ui.key(c, "setup-codegraff-sign-in");
+                const login = kit.pressFeedback(ui.div(c).row().h(32).px(12).itemsCenter().rounded(8).bg(k.solid).hover(k.solid.alpha(0.88)).control());
+                defer login.end();
+                ui.text(c, label, set.st(c, 12, .{ .weight = .medium, .color = k.on_solid }));
+                if (controls.activate(c, login, k, label, true, false)) {
+                    s.sign_in_error = null;
+                    s.opening_sign_in = true;
+                    account.signIn(a);
+                }
+            }
+            if (s.sign_in_error) |msg| if (!cg.signed_in) {
+                ui.text(c, msg, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted }));
+            };
         }
         checkCircle(c, k, true);
     }
     set.space(c, 4);
     {
-        const hdr = ui.div(c).row().wFull().gap(8).itemsCenter();
+        const narrow = right_w < 390;
+        const hdr = if (narrow) ui.div(c).column().wFull().gap(8).itemsStart() else ui.div(c).row().wFull().gap(8).itemsCenter();
         defer hdr.end();
-        ui.text(c, "C\u{200A}L\u{200A}A\u{200A}U\u{200A}D\u{200A}E\u{2002}C\u{200A}O\u{200A}D\u{200A}E\u{2002}&\u{2002}C\u{200A}H\u{200A}A\u{200A}T\u{200A}G\u{200A}P\u{200A}T\u{2002}C\u{200A}L\u{200A}I\u{200A}S", set.st(c, 10.5, .{ .weight = .medium, .color = k.muted }));
-        ui.spacer(c);
+        ui.text(c, if (allExtrasMissing(a, s)) "Set up your coding CLIs" else "Optional agents", set.st(c, 13, .{ .weight = .semibold, .color = k.text }));
+        if (!narrow) ui.spacer(c);
+        const actions = ui.div(c).row().gap(8).itemsCenter();
+        defer actions.end();
         if (installableMissingCount(a, s) >= 2 and s.installing == null) {
             ui.key(c, "setup-install-both");
             const both = ui.div(c).row().px(10).py(4).roundedFull().gap(5).itemsCenter().bg(k.text).hover(k.text.alpha(0.88));
@@ -845,38 +890,46 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
         const card_box = ui.div(c).column().wFull().px(16).py(12).gap(10).rounded(12).border(border_c).borderW(1).bg(k.card);
         defer card_box.end();
         {
-            const top = ui.div(c).row().wFull().gap(12).itemsCenter();
+            // At small widths a second row leaves room for the full agent name.
+            const stack_actions = right_w < 428 and !installed and (busy or (s.extras_seen and can_install));
+            const top = if (stack_actions) ui.div(c).column().wFull().gap(10).itemsStart() else ui.div(c).row().wFull().gap(12).itemsCenter();
             defer top.end();
             {
-                const mark = icons.harnessMark(ex.id);
-                const tile = ui.div(c).row().w(34).h(34).rounded(8).bg(k.ink(0.04)).center();
-                defer tile.end();
-                icons.icon(c, mark.name, 20, mark.brand orelse k.text, 0);
-            }
-            {
-                const t = ui.div(c).column().grow().w(0).gap(3);
-                defer t.end();
+                const identity = if (stack_actions) ui.div(c).row().wFull().gap(12).itemsCenter() else ui.div(c).row().grow().w(0).gap(12).itemsCenter();
+                defer identity.end();
                 {
-                    const title_row = ui.div(c).row().gap(6).itemsCenter();
-                    defer title_row.end();
-                    ui.text(c, ex.name, set.st(c, 14, .{ .weight = .medium, .color = k.text }));
-                    const badge = ui.div(c).row().px(6).py(2).roundedFull().bg(k.ink(0.06));
-                    defer badge.end();
-                    ui.text(c, ex.cli, set.st(c, 10, .{ .mono = true, .color = k.muted }));
+                    const mark = icons.harnessMark(ex.id);
+                    const tile = ui.div(c).row().w(34).h(34).rounded(8).bg(k.ink(0.04)).center();
+                    defer tile.end();
+                    icons.icon(c, mark.name, 20, mark.brand orelse k.text, 0);
                 }
-                if (!s.extras_seen)
-                    status(c, k, false, "Checking this computer…")
-                else if (busy) {
-                    const sr = ui.div(c).row().gap(6).itemsCenter();
-                    defer sr.end();
-                    kit.miniSpinner(c, k.muted);
-                    ui.text(c, "Installing CLI on this computer…", set.st(c, 12, .{ .color = k.muted }));
-                } else if (installed and picked)
-                    status(c, k, true, "Optional, on")
-                else if (installed)
-                    status(c, k, true, "Optional, ready")
-                else
-                    status(c, k, false, "Not installed on this computer");
+                {
+                    const t = ui.div(c).column().grow().w(0).gap(3);
+                    defer t.end();
+                    {
+                        const title_row = ui.div(c).row().gap(6).itemsCenter();
+                        defer title_row.end();
+                        ui.text(c, ex.name, set.st(c, 14, .{ .weight = .medium, .color = k.text }));
+                        if (right_w >= 344) {
+                            const badge = ui.div(c).row().px(6).py(2).roundedFull().bg(k.ink(0.06));
+                            defer badge.end();
+                            ui.text(c, ex.cli, set.st(c, 10, .{ .mono = true, .color = k.muted }));
+                        }
+                    }
+                    if (!s.extras_seen)
+                        status(c, k, false, "Checking this computer…")
+                    else if (busy) {
+                        const sr = ui.div(c).row().gap(6).itemsCenter();
+                        defer sr.end();
+                        kit.miniSpinner(c, k.muted);
+                        ui.text(c, if (right_w < 320) "Installing CLI…" else "Installing CLI on this computer…", set.st(c, 12, .{ .color = k.muted }));
+                    } else if (installed and picked)
+                        status(c, k, true, "Optional, on")
+                    else if (installed)
+                        status(c, k, true, "Optional, ready")
+                    else
+                        status(c, k, false, "Not installed on this computer");
+                }
             }
             if (busy) {
                 ui.key(c, c.print("setup-cancel-{s}", .{ex.id}));
@@ -923,7 +976,7 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
     }
     const note = ui.div(c).column().w(right_w).pt(2);
     defer note.end();
-    ui.text(c, "Built-in Graff works without installing anything. Or install either CLI above and click Check again once it finishes.", set.st(c, 12, .{ .wrap = true, .color = k.faint }));
+    ui.text(c, "These agents are optional. If you install one in Terminal, choose Check again.", set.st(c, 12, .{ .wrap = true, .color = k.muted }));
 }
 
 fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) void {
@@ -1039,10 +1092,11 @@ fn notifyPane(c: *ui.Context, k: theme.Colors, s: *Setup, right_w: f32) void {
         defer d.end();
         icons.icon(c, ch.icon, 20, k.text, 0);
         {
-            const t = ui.div(c).column().grow().w(0).gap(2);
+            // Keep both lines inside the card, between the two 20pt icons.
+            const t = ui.div(c).column().w(right_w - 2 * (16 + 20 + 12)).gap(2);
             defer t.end();
             ui.text(c, ch.title, set.st(c, 15, .{ .weight = .semibold, .color = k.text }));
-            ui.text(c, ch.body, set.st(c, 12, .{ .color = k.muted }));
+            ui.text(c, ch.body, set.st(c, 12, .{ .color = k.muted, .wrap = true }));
         }
         checkCircle(c, k, picked);
         if (d.clicked()) s.notify = ch.on;
@@ -1209,11 +1263,12 @@ fn voicePane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
     }
 }
 
-fn summary(c: *ui.Context, k: theme.Colors, key: []const u8, value: []const u8, right_w: f32) void {
-    const r = ui.div(c).column().grow().w(0).gap(2);
+fn summary(c: *ui.Context, k: theme.Colors, key: []const u8, value: []const u8, available: f32) void {
+    const r = ui.div(c).column().w(available).gap(2);
     defer r.end();
     ui.text(c, key, set.st(c, 11, .{ .color = k.muted }));
-    kit.ellipsisText(c, value, set.st(c, 14, .{ .weight = .medium, .color = k.text }), @max(80, (right_w - 40) / 2 - 8));
+    // Keep the actual choice visible when Voice shares the Notifications row.
+    ui.text(c, value, set.st(c, 14, .{ .weight = .medium, .color = k.text, .wrap = true }));
 }
 
 fn readyPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) void {
@@ -1244,22 +1299,32 @@ fn readyPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
         for (rows) |row| {
             const r = ui.div(c).row().wFull().gap(16);
             defer r.end();
-            summary(c, k, row[0], row[1], right_w);
-            if (row[2].len > 0) summary(c, k, row[2], row[3], right_w) else ui.spacer(c);
+            const available = right_w - 40;
+            const cell = if (row[2].len == 0) available else (available - 16) / 2;
+            summary(c, k, row[0], row[1], cell);
+            if (row[2].len > 0) summary(c, k, row[2], row[3], cell);
         }
     }
-    ui.text(c, "Start with a prompt, or open an empty session", set.st(c, 12, .{ .color = k.muted }));
+    const can_fill = welcome.canStartDraft(a);
+    const hint = if (!can_fill)
+        "Your current draft will be preserved. Start a new chat to use these prompts."
+    else if (a.newChatSpace() == null)
+        "Start with an editable draft or a blank message. For project tasks, choose a folder from “No project” before sending."
+    else
+        "Choose a prompt to draft, or start with a blank message. You can edit it before sending.";
+    ui.text(c, hint, set.st(c, 13, .{ .wrap = true, .color = k.muted }));
     {
-        const chips = ui.div(c).row().gap(8);
+        const chips = if (right_w < 300) ui.div(c).column().itemsStart().gap(8) else ui.div(c).row().gap(8);
         defer chips.end();
         for (starter_labels, 0..) |label, i| {
-            const on = s.starter == i;
+            const on = can_fill and s.starter == i;
             ui.key(c, c.print("setup-starter-{d}", .{i}));
             var ch = ui.div(c).row().px(14).py(8).roundedFull().borderW(1);
-            ch = if (on) ch.border(k.text).bg(k.selected) else ch.border(k.border).bg(k.card).hover(k.ink(0.04));
+            ch = if (on) ch.border(k.text).bg(k.selected) else ch.border(k.border).bg(k.card);
+            if (can_fill) ch = ch.hover(k.ink(0.04)).control() else ch = ch.opacity(0.52);
             defer ch.end();
             ui.text(c, label, set.st(c, 13, .{ .color = k.text }));
-            if (ch.clicked()) {
+            if (controls.activate(c, ch, k, label, can_fill, on)) {
                 s.starter = if (on) null else i;
                 a.redraw();
             }

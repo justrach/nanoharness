@@ -67,6 +67,15 @@ class CiChangedScopesTests(unittest.TestCase):
             with self.subTest(stale=stale):
                 self.assertNotIn(stale, action)
 
+    def test_windows_gui_artifact_uses_the_packagers_staging_directory(self) -> None:
+        package = (self.repo_root / "scripts/package-windows.ps1").read_text(encoding="utf-8-sig")
+        workflow = (self.repo_root / ".github/workflows/windows.yml").read_text(encoding="utf-8")
+        # The directory, zip and launcher share a basename. A second lookup
+        # after packaging can fail or select a stale build on a reused runner.
+        self.assertIn('"portable_path=$stage" >> $env:GITHUB_OUTPUT', package)
+        self.assertIn("path: ${{ steps.portable.outputs.portable_path }}", workflow)
+        self.assertNotIn("Get-Item 'target/package/harness-*", workflow)
+
     def test_pure_nano_pr_skips_rust_and_runs_windows_ui_and_app(self) -> None:
         s = mod.classify_scopes(["apps/nano/src/member_card.zig", "apps/nano/assets/cards/daruma-zen/near.png"], False)
         self.assertTrue(s["win_ui"])

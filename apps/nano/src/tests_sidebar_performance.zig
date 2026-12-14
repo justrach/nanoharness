@@ -556,10 +556,12 @@ test "Cmd+B Expressive overshoot still breaks split-pane text into lines once a 
 
 test "fullscreen Cmd+B slide end stays near the viewport in split panes" {
     for (2..4) |panes| {
-        // Long enough that the text caches can't hold the whole history,
-        // which is what the former path wraps again in one frame.
-        const now = try measure(.{ .full_screen = true, .panes = panes, .turns = 240 }, 1, false);
-        const former = try measure(.{ .full_screen = true, .panes = panes, .turns = 240 }, 1, true);
+        // Force a real reflow in both paths. Otherwise the 656pt cap lets
+        // both columns keep their old heights, even on the former path.
+        // 240 turns exceed the text cache, so remounting must wrap them again.
+        const split: Split = .{ .full_screen = true, .panes = panes, .width = reflow_width, .turns = 240 };
+        const now = try measure(split, 1, false);
+        const former = try measure(split, 1, true);
         for ([_][2]Phase{ .{ now.first_open, former.first_open }, .{ now.first_close, former.first_close } }) |p| {
             std.debug.print("\nSynthetic Cmd+B slide end, {d} panes: remount all={d:.2}ms/{d} nodes, now={d:.2}ms/{d} nodes\n", .{ panes, p[1].settle_ms, p[1].settle_nodes, p[0].settle_ms, p[0].settle_nodes });
             // The frame the slide ends on is one more frame, not the history.
@@ -592,7 +594,7 @@ test "Cmd+B rows measured after the slide never move what a scrolled-up reader s
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var h: Shell = undefined;
-    try h.init(arena.allocator(), .{ .full_screen = true, .panes = 2 });
+    try h.init(arena.allocator(), .{ .full_screen = true, .panes = 2, .width = reflow_width });
     defer h.deinit();
     const box = transcriptBox(h.a.selected.?);
     const view = h.t.ctx.rects.get(box).?;
@@ -693,7 +695,7 @@ test "Cmd+B rows measured after the slide leave a chat at its end" {
 /// says how far that moved the line; after it the line must stay.
 fn selectInPane(alloc: std.mem.Allocator, pane: usize, slide: bool) !f32 {
     var h: Shell = undefined;
-    try h.init(alloc, .{ .full_screen = true, .panes = 2 });
+    try h.init(alloc, .{ .full_screen = true, .panes = 2, .width = reflow_width });
     defer h.deinit();
     const id = try std.fmt.allocPrint(alloc, "chat-{d}", .{pane});
     const box = transcriptBox(id);

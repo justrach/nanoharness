@@ -728,6 +728,8 @@ pub const App = struct {
     preview_consumers: @import("preview_consumers_file.zig").Sink = .{},
     /// Live local dev-server previews streamed by `WatchPreviews` for the active chat.
     previews: @import("app_previews.zig").State = .{},
+    /// Embedded NanoCUA in-process server, policy, gate, and permissions.
+    cua: @import("cua_host.zig").Host,
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16) App {
         return .{
@@ -753,6 +755,7 @@ pub const App = struct {
             .run_retry = .init(gpa),
             .change_requests = .init(gpa),
             .agent_updates = .init(gpa),
+            .cua = .init(gpa),
         };
     }
 
@@ -871,6 +874,7 @@ pub const App = struct {
         a.graff_worktree.deinit(a.gpa);
         a.change_requests.deinit();
         a.agent_updates.deinit();
+        a.cua.deinit();
         for (a.nav_history.items) |entry| if (entry) |s| a.gpa.free(s);
         a.nav_history.deinit(a.gpa);
     }

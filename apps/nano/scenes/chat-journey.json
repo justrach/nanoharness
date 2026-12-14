@@ -1,0 +1,31 @@
+{
+  "width": 1160, "height": 786, "scale": 1, "dark": false, "surface": "opaque",
+  "workspaceScope": "local", "harness": "graff", "model": "auto", "setupStep": 0,
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "harnesses": [
+    {"id": "graff", "name": "Graff", "installed": true, "enabled": true, "reasoningLevels": ["low", "medium", "high"]},
+    {"id": "claude-code", "name": "Claude Code", "installed": false, "enabled": false, "canInstall": true},
+    {"id": "codex", "name": "Codex", "installed": false, "enabled": false, "canInstall": true}
+  ],
+  "replies": {
+    "ListModels": {"models": [{"id": "auto", "label": "Auto", "reasoningLevels": ["low", "medium", "high"]}]},
+    "GetAutonomy": {"autonomy": "workspace", "chosen": false},
+    "SetAutonomy": {"autonomy": "workspace", "chosen": true},
+    "CodegraffAuthStatus": {"signedIn": false, "pending": false}
+  },
+  "steps": [
+    {"expect": "Sign in with Codegraff"}, {"snap": "welcome"},
+    {"resize": [390, 684]}, {"expect": "Check again"}, {"snap": "compact"},
+    {"resize": [1160, 786]},
+    {"click": "Next"}, {"expect": "How hard should it think?"},
+    {"click": "Next"}, {"expect": "How much can it do without asking?"},
+    {"click": "Next"}, {"expect": "Ping you when it needs you?"},
+    {"resize": [320, 812]}, {"click": "Yes, ping me"}, {"snap": "compact-notifications"},
+    {"click": "Next"}, {"expect": "Voice dictation on your Mac"}, {"snap": "compact-voice"},
+    {"click": "Next"}, {"expect": "Your first session"}, {"expect": "Desktop banners on"}, {"snap": "compact-review"},
+    {"resize": [1160, 786]}, {"expect": "No project"}, {"snap": "review"},
+    {"click": "Start a session"}, {"expect": "What should Graff do?"}, {"snap": "new-chat"},
+    {"type": "Where is the reading list saved?"},
+    {"click": "Build something new"}, {"expect": "Where is the reading list saved?"}, {"snap": "draft"}
+  ]
+}

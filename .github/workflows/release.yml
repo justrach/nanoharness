@@ -4,7 +4,7 @@ name: release
 #   - Linux headless tarballs (x86_64 + aarch64) via scripts/package-linux.sh
 #   - Arch Linux packages (.pkg.tar.zst, x86_64 + aarch64) via scripts/package-arch.sh
 #   - macOS dmg (Apple silicon) via scripts/package-macos.sh
-#   - Windows portable zip (x86_64) via scripts/package-windows.ps1
+#   - Windows per-user installer and portable ZIP (x86_64) via scripts/package-windows.ps1
 # then create a GitHub Release AND upload everything to the
 # `harness-releases` R2 bucket (served at edge.codegraff.com/releases/* for
 # `curl -fsSL https://edge.codegraff.com/install.sh | sh`), bumping latest.txt.
@@ -294,8 +294,12 @@ jobs:
           endpoint: ${{ secrets.KACHE_S3_ENDPOINT }}
           manifest-key: ${{ github.job }}-${{ strategy.job-index }}
       # Regression coverage runs in Windows PR CI; releases verify the shipped package.
-      - name: package portable app
-        run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download"
+      - name: Package installer and portable ZIP
+        id: portable
+        run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/justrach/nanoharness/releases/latest/download"
+      - name: Verify standalone setup, update layout and uninstall
+        timeout-minutes: 5
+        run: ./scripts/test-windows-installer.ps1 -PortablePath "${{ steps.portable.outputs.portable_path }}"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ runner.arch }}
@@ -344,7 +348,8 @@ jobs:
           # the macOS job. The stable download link does not change per tag.
           cp "dist/harness-$ver-macos-arm64.dmg" dist/Harness-macos-arm64.dmg
           cp "dist/harness-$ver-macos-arm64.dmg" dist/CodeGraff-macos-arm64.dmg
-          # The stable Windows link the site and the Windows updater use.
+          # The installer is for first installs. Settings fetches the versioned ZIP.
+          cp "dist/harness-$ver-windows-x86_64.exe" dist/CodeGraff-windows-x86_64.exe
           cp "dist/harness-$ver-windows-x86_64.zip" dist/Harness-windows-x86_64.zip
           cp "dist/harness-$ver-windows-x86_64.zip" dist/CodeGraff-windows-x86_64.zip
           test -f "docs/releases/v$ver.md" \

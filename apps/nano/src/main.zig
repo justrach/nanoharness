@@ -17,6 +17,12 @@ pub const std_options: std.Options = .{ .log_level = .warn, .enable_segfault_han
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     for (args[1..]) |arg| {
+        if (@import("cua/control.zig").devFlagRefused(@import("builtin").mode, arg)) {
+            std.log.err("harness-nano: {s} is only for debug builds", .{arg});
+            std.process.exit(2);
+        }
+    }
+    for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--parakeet-worker")) {
             return @import("parakeet_worker.zig").run(init);
         }
@@ -34,6 +40,9 @@ pub fn main(init: std.process.Init) !void {
     const app = try nanoui.App.create(init, lifecycle.options());
     defer app.destroy();
     lifecycle.native = app;
+    // Opening the native window can synchronously paint and tick updates.
+    // A one-shot capture exits before asynchronous replies can be delivered.
+    a.updates.snapshot = app.flags.snapshot != null;
     defer lifecycle.detach();
     defer a.stopWorkers();
     const harness_override = init.environ_map.get("HARNESS_NANO_HARNESS");
@@ -50,6 +59,20 @@ pub fn main(init: std.process.Init) !void {
     // consumers. Hidden, scripted and replayed runs leave the file alone.
     if (!@import("builtin").is_test and !app.flags.hidden and app.flags.play == null and app.flags.script.len == 0 and gui) {
         if (init.environ_map.get("HOME")) |home| a.preview_consumers.enable(init.gpa, init.io, home);
+        const CuaBridge = struct {
+            fn redraw(ctx: *anyopaque) void {
+                const state: *App = @ptrCast(@alignCast(ctx));
+                state.redraw();
+            }
+            fn getWindow(ctx: *anyopaque) ?*nanoui.Window {
+                const state: *App = @ptrCast(@alignCast(ctx));
+                return state.window;
+            }
+        };
+        // Don't accept approval requests or show input controls on a platform
+        // whose backend cannot perform any Computer Use actions.
+        if (comptime @import("builtin").os.tag == .macos)
+            a.cua.startLive(init.environ_map, app.flags.hidden, .{ .ptr = &a, .func = CuaBridge.redraw }, &a, CuaBridge.getWindow);
     }
     @import("frame_profile.zig").start(&a);
     // Panics, fatal signals and hangs leave their stacks in ~/.harness/logs.
@@ -93,8 +116,10 @@ pub fn main(init: std.process.Init) !void {
     if (immediate_probes) {
         if (!need_sync_themes) if (a.settings.dataDir()) |dir| themes_mod.loadLibrary(init.io, dir);
         @import("app_dictation.zig").probe(&a);
-        @import("view_updates.zig").checkForUpdates(&a);
-        @import("graff_update.zig").start(&a);
+        if (!a.updates.snapshot) {
+            @import("view_updates.zig").checkForUpdates(&a);
+            @import("graff_update.zig").start(&a);
+        }
     } else {
         nanoui.App.after(120, &a, deferredStartup);
     }
@@ -111,6 +136,8 @@ fn deferredStartup(ctx: ?*anyopaque) callconv(.c) void {
     }
     @import("app_dictation.zig").probe(a);
     if (!a.offscreen) @import("app_dictation_global.zig").start(a);
-    @import("view_updates.zig").checkForUpdates(a);
-    @import("graff_update.zig").start(a);
+    if (!a.updates.snapshot) {
+        @import("view_updates.zig").checkForUpdates(a);
+        @import("graff_update.zig").start(a);
+    }
 }

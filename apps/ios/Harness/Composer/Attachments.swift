@@ -657,9 +657,9 @@ struct AttachmentStripView: View {
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 56, maximum: 56), spacing: 8)],
                   alignment: .leading, spacing: 8) {
-            ForEach(attachments) { att in
+            ForEach(Array(attachments.enumerated()), id: \.element.id) { index, att in
                 Button {
-                    preview = AttachmentPreview(name: att.name, image: att.image)
+                    preview = AttachmentPreview(attachments, at: index) { ($0.name, $0.image) }
                 } label: {
                     Image(uiImage: att.image)
                         .resizable()
@@ -758,18 +758,20 @@ struct UserAttachmentsStrip: View {
     let attachments: [UserImageAttachment]
 
     var body: some View {
+        let paths = attachments.map(\.path)
         if attachments.contains(where: { $0.appshot != nil }) {
             // Each capture remains reachable on a phone, including mixed
             // ordinary images. Fixed card width avoids squeezing three into
             // one clipped row; scrolling does not alter transcript height.
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 8) {
-                    ForEach(attachments) { att in
+                    ForEach(Array(attachments.enumerated()), id: \.element.id) { index, att in
                         if let source = att.appshot {
-                            AppshotCardView(deviceId: deviceId, attachment: att, source: source)
+                            AppshotCardView(deviceId: deviceId, attachment: att, source: source,
+                                            paths: paths, index: index)
                                 .frame(width: 220)
                         } else {
-                            AttachmentThumbView(deviceId: deviceId, path: att.path)
+                            AttachmentThumbView(deviceId: deviceId, paths: paths, index: index)
                         }
                     }
                 }
@@ -779,15 +781,16 @@ struct UserAttachmentsStrip: View {
             .accessibilityLabel("Appshots and images")
             .accessibilityIdentifier("appshot-attachments")
         } else {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                ForEach(attachments) { att in
-                    AttachmentThumbView(deviceId: deviceId, path: att.path)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(attachments.enumerated()), id: \.element.id) { index, _ in
+                        AttachmentThumbView(deviceId: deviceId, paths: paths, index: index)
+                    }
                 }
             }
+            .defaultScrollAnchor(.trailing)
+            .scrollBounceBehavior(.basedOnSize)
             .frame(height: 80)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .clipped()
         }
     }
 }
@@ -837,7 +840,9 @@ struct UserFileAttachmentsList: View {
 
 struct AttachmentThumbView: View {
     let deviceId: String
-    let path: String
+    let paths: [String]
+    let index: Int
+    private var path: String { paths[index] }
 
     private let cache = AttachmentImageCache.shared
     @State private var preview: AttachmentPreview?
@@ -847,7 +852,7 @@ struct AttachmentThumbView: View {
             switch cache.snapshot(deviceId: deviceId, path: path) {
             case .loaded(let name, let image):
                 Button {
-                    preview = AttachmentPreview(name: name, image: image)
+                    preview = AttachmentPreview(deviceId: deviceId, paths: paths, at: index)
                 } label: {
                     Image(uiImage: image)
                         .resizable()
@@ -857,6 +862,7 @@ struct AttachmentThumbView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu { ImageActionsMenu(name: name, image: image) }
+                .accessibilityLabel("Preview \(name)")
             case .loading:
                 ProgressView()
                     .controlSize(.small)
@@ -893,6 +899,7 @@ struct GeneratedImageView: View {
     let owner: String
     let host: String
     let reference: GeneratedImageReference
+    var siblings: () -> (references: [GeneratedImageReference], index: Int)? = { nil }
     var onResize: () -> Void = {}
 
     private let cache = AttachmentImageCache.shared
@@ -936,7 +943,21 @@ struct GeneratedImageView: View {
             switch source?.snapshot ?? .error {
             case .loaded(_, let image):
                 Button {
-                    preview = AttachmentPreview(name: reference.name, image: image)
+                    // Keep the generated-image MIME policy and the same owner/host lookup
+                    // as the thumbnail. Only include images this message already loaded.
+                    if let group = siblings(), group.references.indices.contains(group.index),
+                       group.references[group.index] == reference {
+                        preview = AttachmentPreview(group.references, at: group.index) { ref in
+                            for device in devices {
+                                if case .loaded(_, let picture) = cache.snapshot(
+                                    deviceId: device, path: ref.path, expectedMimeType: ref.mimeType
+                                ) { return (ref.name, picture) }
+                            }
+                            return nil
+                        }
+                    } else {
+                        preview = AttachmentPreview(name: reference.name, image: image)
+                    }
                 } label: {
                     Image(uiImage: image)
                         .resizable()
@@ -1054,96 +1075,5 @@ struct ImageActionsMenu: View {
         } label: {
             Label("Copy", systemImage: "doc.on.doc")
         }
-    }
-}
-
-// MARK: - Lightbox (attachments.rs lightbox: dim scrim, image ≤85vh/90vw,
-// name under it, any tap closes)
-
-struct AttachmentPreview: Identifiable {
-    var id: String { name }
-    let name: String
-    let image: UIImage
-}
-
-struct AttachmentLightbox: View {
-    let preview: AttachmentPreview
-    @Environment(\.dismiss) private var dismiss
-    @State private var saveOutcome: ImageSaveOutcome?
-    @State private var saving = false
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black.opacity(0.9).ignoresSafeArea()
-                VStack(spacing: 12) {
-                    Image(uiImage: preview.image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: geo.size.width * 0.9, maxHeight: geo.size.height * 0.85)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    Text(preview.name)
-                        .font(Theme.sans(11))
-                        .foregroundStyle(Theme.textMuted)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { dismiss() }
-            .overlay(alignment: .topTrailing) {
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.white).frame(width: 44, height: 44)
-                        .background(.black.opacity(0.6), in: Circle())
-                }
-                .accessibilityLabel("Close image preview")
-                .padding(12)
-            }
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 10) {
-                    if let saveOutcome {
-                        Text(saveOutcome.message)
-                            .font(Theme.sans(13))
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(.black.opacity(0.7), in: Capsule())
-                            .accessibilityIdentifier("image-save-outcome")
-                    }
-                    HStack(spacing: 12) {
-                        Button {
-                            saving = true
-                            Task {
-                                saveOutcome = await saveImageToPhotos(preview.image)
-                                saving = false
-                            }
-                        } label: {
-                            lightboxAction(saving ? "Saving…" : "Save", systemImage: "square.and.arrow.down")
-                        }
-                        .disabled(saving)
-                        .accessibilityIdentifier("image-save")
-                        ShareLink(item: Image(uiImage: preview.image),
-                                  preview: SharePreview(preview.name, image: Image(uiImage: preview.image))) {
-                            lightboxAction("Share", systemImage: "square.and.arrow.up")
-                        }
-                        .accessibilityIdentifier("image-share")
-                    }
-                }
-                .padding(.bottom, 20)
-            }
-        }
-        .presentationBackground(.clear)
-    }
-
-    private func lightboxAction(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(Theme.sans(15, weight: .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .frame(height: 44)
-            .background(.black.opacity(0.6), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.15), lineWidth: 1))
     }
 }

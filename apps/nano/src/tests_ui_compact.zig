@@ -170,3 +170,105 @@ test "compact mode keeps a completed work-only turn open instead of hiding it be
     h.t.advance(0.5);
     try testing.expect(!h.t.containsText("Ran 1 command"));
 }
+
+const interrupted =
+    \\{"reset":[{"id":"a","role":"assistant","status":"aborted","parts":[
+    \\ {"id":"t","kind":"text","text":"I checked the first two fixtures."}]}]}
+;
+
+const interrupted_with_error =
+    \\{"reset":[{"id":"a","role":"assistant","status":"aborted","parts":[
+    \\ {"id":"e","kind":"error","message":"The test connection closed."}]}]}
+;
+
+fn buttons(t: *ui.Tester, label: []const u8) usize {
+    var count: usize = 0;
+    for (t.ctx.a11y_items.items) |item| count += @intFromBool(std.mem.eql(u8, label, item.label));
+    return count;
+}
+
+test "journey: an interrupted reply keeps partial text and explains an empty response without duplicating errors" {
+    for ([_]bool{ true, false }) |compact| {
+        var h: Harness = undefined;
+        try h.init(compact);
+        defer h.deinit();
+        try h.apply(interrupted);
+        try testing.expect(h.t.containsText("I checked the first two fixtures."));
+        try testing.expect(h.t.hasText("Response interrupted"));
+        try testing.expect(!h.t.hasText("Final answer"));
+        try testing.expectEqual(0, buttons(&h.t, "Copy answer"));
+        try h.apply(
+            \\{"reset":[{"id":"a","role":"assistant","status":"aborted","parts":[]}]}
+        );
+        try testing.expect(h.t.hasText("Response interrupted"));
+        try h.apply(interrupted_with_error);
+        try testing.expect(h.t.containsText("The test connection closed."));
+        try testing.expect(!h.t.hasText("Response interrupted"));
+        try h.apply(turn);
+        try testing.expect(!h.t.hasText("Response interrupted"));
+    }
+}
+
+test "journey: hovering a tool or error never offers to copy an empty response" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try h.apply(work_only_turn);
+    try h.t.hoverText("Worked for 3m 58s");
+    h.t.settle(0.1);
+    try testing.expectEqual(0, buttons(&h.t, "Copy"));
+    try testing.expectEqual(0, buttons(&h.t, "Copy answer"));
+    try h.apply(interrupted_with_error);
+    try h.t.hoverText("Error");
+    h.t.settle(0.1);
+    // The error chip still has its own action for the diagnostic.
+    try testing.expectEqual(1, buttons(&h.t, "Copy"));
+    try testing.expectEqual(0, buttons(&h.t, "Copy answer"));
+}
+
+test "journey: Copy answer is reachable without hovering and excludes pre-tool narration" {
+    for ([_]bool{ true, false }) |compact| {
+        var h: Harness = undefined;
+        try h.init(compact);
+        defer h.deinit();
+        h.t.moveTo(0, 0);
+        h.t.settle(0.1);
+        try testing.expectEqual(1, buttons(&h.t, "Copy answer"));
+        const rect = for (h.t.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, "Copy answer", item.label)) break h.t.ctx.nodes.items[item.node_index].rect;
+        } else return error.MissingCopyAnswer;
+        try testing.expect(rect.w > 0 and rect.h > 0 and rect.x >= 0 and rect.y >= 0);
+        try testing.expect(rect.x + rect.w <= h.t.size.w and rect.y + rect.h <= h.t.size.h);
+        h.t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        try testing.expectEqualStrings("The synthetic fixtures are tidy now.", h.t.clipboard.items);
+        try h.apply(live_turn);
+        try testing.expectEqual(0, buttons(&h.t, "Copy answer"));
+    }
+}
+
+test "journey: invite a follow-up only for a connected chat with a completed answer" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const hint = "Ask a follow-up…";
+    try testing.expect(h.t.hasText("Waiting for the engine…"));
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
+    h.a.engine.state = .connected;
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText(hint));
+    for ([_][]const u8{ live_turn, interrupted, interrupted_with_error, work_only_turn }) |frame| {
+        try h.apply(frame);
+        try testing.expect(!h.t.hasText(hint));
+    }
+    try h.apply(
+        \\{"reset":[]}
+    );
+    try testing.expect(h.t.hasText("Do anything…"));
+    try h.apply(turn);
+    try testing.expect(h.t.hasText(hint));
+    h.a.queue_edit = .{ .row = &.{}, .lease = &.{}, .base_hash = &.{}, .renew_at = 1e6 };
+    defer h.a.queue_edit = null;
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Edit queued message…"));
+    try testing.expect(!h.t.hasText(hint));
+}

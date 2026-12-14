@@ -53,6 +53,31 @@ test "windowed chrome WC-2: a Zen split names each pane once, in its pane header
     try splitNamesOnce();
 }
 
+test "windowed chrome: a wide split aligns its title and pickers on one line" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        h.t.resize(1440, 860);
+        h.a.splitOpening(.horizontal, "b");
+        h.t.settle(1);
+        const pane = h.a.view.strip.panes[1].slot_rect orelse return error.MissingPaneHeader;
+        var count: usize = 0;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| {
+                const r = node.rect;
+                if (r.x < pane.x or r.x >= pane.x + pane.w or r.y < pane.y or r.y >= pane.y + pane.h) continue;
+                if (!std.mem.eql(u8, tx.str, "Beta") and !std.mem.eql(u8, tx.str, "Build box") and
+                    !std.mem.eql(u8, tx.str, "remote-project")) continue;
+                try testing.expectApproxEqAbs(pane.y + pane.h / 2, r.y + r.h / 2, 1.0);
+                count += 1;
+            },
+            else => {},
+        };
+        try testing.expectEqual(@as(usize, 3), count);
+    }
+}
+
 test "windowed chrome WC-2w: with Windows caption buttons too, a Zen split names each pane once" {
     const caption = @import("window_chrome.zig");
     caption.useMetricsOf(.windows);
@@ -200,6 +225,44 @@ test "windowed workspace peek WWP-3: Escape tucks edge-revealed tabs away until 
     try testing.expect(h.a.view.strip.active_tab_anchor != null);
 }
 
+test "windowed workspace peek: fullscreen Escape stays dismissed until the pointer returns" {
+    var h: Harness = undefined;
+    try initSplit(&h, .horizontal);
+    defer h.deinit();
+    h.a.setFullScreen(true);
+    h.t.settle(1);
+    const x = h.t.ctx.size.w / 2;
+    h.t.moveTo(x, 1);
+    h.t.settle(1);
+    try testing.expect(h.a.view.fs_top_peek);
+    h.press(.{ .key = ui.Shortcut.escape });
+    h.t.advance(0.5);
+    try testing.expect(!h.a.view.fs_top_peek);
+    h.t.moveTo(x, 90);
+    h.t.moveTo(x, 1);
+    h.t.settle(1);
+    try testing.expect(h.a.view.fs_top_peek);
+}
+
+test "windowed workspace peek: an assistive press works with the pointer resting in a pane" {
+    var h: Harness = undefined;
+    try initSplit(&h, .horizontal);
+    defer h.deinit();
+    h.t.moveTo(620, 210);
+    const handle = for (h.t.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Show workspace tabs")) break item.id;
+    } else return error.MissingWorkspaceHandle;
+    h.t.ctx.a11yPress(handle);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+    h.t.advance(0.8);
+    try testing.expect(h.a.view.strip.active_tab_anchor != null);
+    h.t.moveTo(620, 54);
+    h.t.moveTo(620, 210);
+    h.t.advance(0.8);
+    try testing.expect(h.a.view.strip.active_tab_anchor == null);
+}
+
 test "windowed workspace peek WWP-4: only a windowed side-by-side split uses the workspace handle" {
     for ([_]@import("tabs.zig").Axis{ .horizontal, .vertical }) |axis| {
         var h: Harness = undefined;
@@ -263,6 +326,39 @@ test "windowed workspace peek WWP-6: the opaque strip slides into the pane headi
     try testing.expectEqual(@as(f32, 1), open.alpha);
 }
 
+test "windowed workspace peek: tab labels and selection travel with the drawer in both directions" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.newTab();
+    h.a.splitOpening(.horizontal, "b");
+    h.t.settle(1);
+    const x = (h.t.ctx.size.w + h.a.view.sidebar_width) / 2;
+    for ([_]f32{ 1, 220 }) |y| {
+        h.t.moveTo(x, y);
+        var samples: usize = 0;
+        for (0..40) |_| {
+            h.t.frame();
+            const drawer = workspaceDrawer(&h) orelse continue;
+            if (drawer.y >= chrome.header_height - 0.5) continue;
+            var tabs_seen: usize = 0;
+            for (h.t.ctx.nodes.items) |node| {
+                if (!node.style.control or node.rect.h != 28 or node.rect.w < 100) continue;
+                if (@abs(node.rect.y + 14 - (drawer.y + chrome.tab_height / 2)) > 0.5) continue;
+                // Layout motion is applied after clipping, at paint time.
+                // An extra vertical glide can put a tab outside its track.
+                if (h.t.ctx.motion_store.layouts.get(node.style.layout_motion)) |move| {
+                    try testing.expectApproxEqAbs(@as(f64, 0), move.ch[1].value, 0.5);
+                }
+                tabs_seen += 1;
+            }
+            try testing.expectEqual(@as(usize, 2), tabs_seen);
+            samples += 1;
+        }
+        try testing.expect(samples >= 2);
+    }
+}
+
 test "windowed workspace peek WWP-7: typing after an edge reveal dismisses it and keeps the text" {
     var h: Harness = undefined;
     try initSplit(&h, .horizontal);
@@ -283,4 +379,83 @@ test "windowed workspace peek WWP-7: typing after an edge reveal dismisses it an
     try testing.expect(h.a.view.strip.active_tab_anchor == null);
     try testing.expectEqualStrings("Draft 日本語", h.a.composer.text());
     try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+}
+
+test "windowed chrome WC-8: available updates do not add a second control next to Back" {
+    const updates = @import("view_updates.zig");
+    const strip = @import("view_tab_strip.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    const next = "99.99.99";
+    @memcpy(h.a.release.latest[0..next.len], next);
+    h.a.release.latest_len = next.len;
+    h.a.release.succeeded = true;
+    for ([_]bool{ true, false }) |open| {
+        h.a.view.sidebar_open = open;
+        h.t.settle(1);
+        try testing.expect(updates.topbarUpdatesWidth(&h.a) > 0);
+        // A duplicate left-hand control collides with sidebar history
+        // when open and wastes room before the first tab when collapsed.
+        const baseline = strip.leftInset(&h.a);
+        h.a.release.succeeded = false;
+        h.a.release.latest_len = 0;
+        h.t.settle(1);
+        try testing.expectEqual(strip.leftInset(&h.a), baseline);
+        h.a.release.latest_len = next.len;
+        h.a.release.succeeded = true;
+    }
+}
+
+test "windowed workspace peek: the first pixel opens tabs but an uninitialized pointer does not" {
+    for ([_]bool{ false, true }) |fs| {
+        var h: Harness = undefined;
+        try initSplit(&h, .horizontal);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.a.view.sidebar_open = false;
+        h.a.setFullScreen(fs);
+        h.t.moveTo(0, 0);
+        h.t.settle(1);
+        try testing.expect(!h.a.view.fs_top_peek and h.a.view.strip.workspace_peek == null);
+        const x = h.t.ctx.size.w / 2;
+        h.t.moveTo(x, 0);
+        h.t.settle(1);
+        try testing.expect(if (fs) h.a.view.fs_top_peek else h.a.view.strip.workspace_peek != null);
+        try testing.expect(h.t.ctx.wants_moves);
+        h.t.moveTo(x, 210);
+        h.t.advance(0.4);
+        h.t.settle(1);
+        try testing.expect(!h.a.view.fs_top_peek and h.a.view.strip.workspace_peek == null);
+    }
+}
+
+test "windowed workspace peek WWP-8: moving away tucks tabs without shifting a split, returning cancels it" {
+    for ([_]bool{ false, true }) |fs| {
+        var h: Harness = undefined;
+        try initSplit(&h, .horizontal);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.a.view.sidebar_open = false;
+        h.a.setFullScreen(fs);
+        h.t.settle(1);
+        const frame = h.a.view.chrome;
+        const x = h.t.ctx.size.w / 2;
+        h.t.moveTo(x, 1);
+        h.t.settle(1);
+        try testing.expect(if (fs) h.a.view.fs_top_peek else h.a.view.strip.workspace_peek != null);
+        h.t.moveTo(x, 210);
+        h.t.advance(0.08);
+        h.t.moveTo(x, 15);
+        h.t.settle(1);
+        try testing.expect(if (fs) h.a.view.fs_top_peek else h.a.view.strip.workspace_peek != null);
+        h.t.moveTo(x, 210);
+        // A delayed frame is scheduled for the end of the grace period.
+        // settle() alone only drives immediate animation frames.
+        h.t.advance(0.4);
+        h.t.settle(1);
+        try testing.expect(!h.a.view.fs_top_peek and h.a.view.strip.workspace_peek == null);
+        try testing.expectEqual(frame, h.a.view.chrome);
+    }
 }

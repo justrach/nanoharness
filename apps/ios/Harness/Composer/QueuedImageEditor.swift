@@ -246,8 +246,8 @@ struct QueuedImageEditor: View {
         let failed = loaded == nil && phase(item) == .failed
         let shape = RoundedRectangle(cornerRadius: 12)
         return Button {
-            if let loaded {
-                preview = AttachmentPreview(name: loaded.name, image: loaded.image)
+            if loaded != nil {
+                preview = AttachmentPreview(draft.items, at: index, picture: image(for:))
             } else if failed, let path = item.path {
                 retryPreview(path)
             }
@@ -289,9 +289,9 @@ struct QueuedImageEditor: View {
             : (item.locked ? "Preview Appshot \(index + 1)" : "Preview attachment \(index + 1)"))
         .accessibilityIdentifier("queued-attachment-\(index)")
         .contextMenu {
-            if let loaded {
+            if loaded != nil {
                 Button("Preview", systemImage: "eye") {
-                    preview = AttachmentPreview(name: loaded.name, image: loaded.image)
+                    preview = AttachmentPreview(draft.items, at: index, picture: image(for:))
                 }
             } else if failed, let path = item.path {
                 Button("Retry preview", systemImage: "arrow.clockwise") {

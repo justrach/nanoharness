@@ -3,8 +3,7 @@
 //! `render_graff_notice`):
 //! - `#sidebar-graff-update-row` and `#sidebar-update-row` in the sidebar
 //!   footer above the account avatar (bottom-left).
-//! - `#titlebar-update` in the titlebar's left cluster when the sidebar is
-//!   collapsed or in Settings.
+//! - One Updates menu in the trailing toolbar, including when the sidebar is hidden.
 //! - `#app-updated` and `#graff-notice` floating cards at the bottom-right.
 //! - `olderEngineNotice` (`crates/ui/src/state.rs`) when attaching to an
 //!   older background engine daemon.
@@ -50,6 +49,8 @@ const AppInstallResult = struct {
 };
 
 pub const State = struct {
+    /// Native --nanoui-snapshot can still use a live engine and scripted UI.
+    snapshot: bool = false,
     lock: std.atomic.Value(bool) = .init(false),
     dirty: bool = false,
     graff_kind: GraffKind = .none,
@@ -66,8 +67,6 @@ pub const State = struct {
 
     restart_dismissed: [32]u8 = undefined,
     restart_dismissed_len: usize = 0,
-    titlebar_dismissed: [32]u8 = undefined,
-    titlebar_dismissed_len: usize = 0,
     /// True in the desktop app and unit tests; false only in legacy GPUI
     /// parity scenes recorded against an unmanaged binary.
     desktop_update: bool = true,
@@ -84,6 +83,8 @@ pub const State = struct {
     app_installed_len: usize = 0,
     app_downloading: bool = false,
     restart_after_verify: bool = false,
+    test_windows_ui: bool = false,
+    test_viewed_release: bool = false,
     test_relaunch_count: u32 = 0,
     test_relaunch_version: [32]u8 = undefined,
     test_relaunch_version_len: usize = 0,
@@ -95,6 +96,10 @@ pub const State = struct {
     app_updated_len: usize = 0,
     app_updated_until: f64 = 0,
     test_opened_terminal_count: u32 = 0,
+
+    pub fn windowsUI(s: *const State) bool {
+        return builtin.os.tag == .windows or (builtin.is_test and s.test_windows_ui);
+    }
 
     pub fn setAppInstalled(s: *State, version: []const u8) void {
         s.app_installed_len = 0;
@@ -124,10 +129,6 @@ pub const State = struct {
 
     pub fn restartDismissed(s: *const State) ?[]const u8 {
         return if (s.restart_dismissed_len == 0) null else s.restart_dismissed[0..s.restart_dismissed_len];
-    }
-
-    pub fn titlebarDismissed(s: *const State) ?[]const u8 {
-        return if (s.titlebar_dismissed_len == 0) null else s.titlebar_dismissed[0..s.titlebar_dismissed_len];
     }
 
     fn acquire(s: *State) void {
@@ -357,6 +358,7 @@ pub fn dismissGraff(a: *App) void {
 pub const UpdateAction = union(enum) {
     none,
     check,
+    view_release: []const u8,
     downloading,
     update: []const u8,
     restart: []const u8,
@@ -392,6 +394,12 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
         return .{ .line = "Couldn't check for updates. Will retry automatically; check your connection.", .action = .check };
     }
     if (a.updates.app_install_checked and !a.updates.app_can_install) {
+        if (a.updates.windowsUI()) {
+            if (latest) |ver| return .{
+                .line = std.fmt.bufPrint(buf, "CodeGraff v{s} is available. Download it from GitHub to update this copy.", .{ver}) catch "An update is available on GitHub.",
+                .action = .{ .view_release = ver },
+            };
+        }
         return .{
             .line = if (latest) |ver|
                 std.fmt.bufPrint(buf, "v{s} is available. Update this installation manually; checks run hourly.", .{ver}) catch "Update available; install manually."
@@ -401,7 +409,7 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
         };
     }
     if (restart_ver) |ver| {
-        const line = if (a.updates.appFailed()) |failure| failure else if (builtin.os.tag == .windows)
+        const line = if (a.updates.appFailed()) |failure| failure else if (a.updates.windowsUI())
             std.fmt.bufPrint(buf, "CodeGraff v{s} is ready. Restart to update.", .{ver}) catch "Restart to update."
         else
             std.fmt.bufPrint(buf, "CodeGraff v{s} is installed. Restart when you're ready to use it.", .{ver}) catch "Update installed. Restart when ready.";
@@ -461,7 +469,7 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
 /// install by default unless disabled; they never restart the app.
 /// Returns seconds until another tick is needed, or null for fixtures/tests.
 pub fn tick(a: *App) ?f32 {
-    if (a.offscreen or builtin.is_test) return null;
+    if (a.offscreen or a.updates.snapshot or builtin.is_test) return null;
     if (!@import("privacy.zig").backgroundNetworkAllowed(a.env)) return null;
     initialize(a);
     if (a.release.startIfDue()) {
@@ -524,6 +532,7 @@ pub fn triggerAppUpdate(a: *App, ver: []const u8) void {
     if (std.mem.eql(u8, ver, "preview")) return;
     initialize(a);
     if (!a.updates.app_can_install) {
+        if (builtin.is_test) a.updates.test_viewed_release = true;
         openExternalUrl("https://github.com/justrach/nanoharness/releases/latest");
         return;
     }
@@ -1106,37 +1115,6 @@ fn sidebarAppUpdateRow(c: *ui.Context, a: *App, k: theme.Colors, ver: []const u8
             a.redraw();
         }
     }
-}
-
-pub fn titlebarVisible(a: *const App) bool {
-    if (a.settings.uiMode() == .zen) return false;
-    const ver = appUpdateVersion(a) orelse return false;
-    if (appRestartVersion(a)) |rver| {
-        if (restartPlace(rver, sidebarFits(a), a.updates.restartDismissed()) != .titlebar) return false;
-    }
-    if (a.updates.titlebarDismissed()) |d| if (std.mem.eql(u8, d, ver)) return false;
-    return true;
-}
-
-/// The update button in the titlebar's left cluster when the sidebar is
-/// collapsed (`render_update_control` in `crates/ui/src/shell/app_update.rs`).
-pub fn titlebarControl(c: *ui.Context, a: *App, k: theme.Colors) void {
-    if (!titlebarVisible(a)) return;
-    const ver = appUpdateVersion(a).?;
-    ui.div(c).w(4).end();
-    ui.key(c, "titlebar-update");
-    const ready = appRestartVersion(a) != null;
-    const label = if (ready)
-        c.print("v{s} is ready — click to restart now.", .{ver})
-    else
-        c.print("CodeGraff v{s} is available. {s}", .{ ver, if (a.updates.app_install_checked and !a.updates.app_can_install) "Click to view the release; install manually." else "Click to update." });
-    const b = tip.on(ui.div(c).row().size(24, 24).center().rounded(6).hover(k.hover).control(), k, .{ .text = label, .delay = tip.delayFor(.title_bar) });
-    defer b.end();
-    icons.icon(c, .refresh, 15, k.accent, 0);
-    if (ready) {
-        ui.div(c).absolute().offset(24 - 3 - 6, 3).size(6, 6).roundedFull().bg(k.accent).end();
-    }
-    if (b.clicked()) triggerAppUpdate(a, ver);
 }
 
 /// Confirmation for stopping the shared local engine. It is intentionally
@@ -2108,9 +2086,31 @@ test "native updater release completion with installation disabled never install
     var buf: [200]u8 = undefined;
     try std.testing.expect(updateSummary(&buf, &a, a.nowMs()).action == .update);
     a.updates.app_can_install = false;
-    try std.testing.expect(updateSummary(&buf, &a, a.nowMs()).action == .check);
+    if (builtin.os.tag == .windows) {
+        try std.testing.expectEqualStrings(ver, updateSummary(&buf, &a, a.nowMs()).action.view_release);
+    } else {
+        try std.testing.expect(updateSummary(&buf, &a, a.nowMs()).action == .check);
+    }
     a.release.schedule.failures = 1;
     try std.testing.expect(std.mem.startsWith(u8, updateSummary(&buf, &a, a.nowMs()).line, "Couldn't check"));
+}
+
+test "native updater offers the release for a newer portable Windows version" {
+    var a: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer a.deinit();
+    a.updates.test_windows_ui = true;
+    a.updates.app_install_checked = true;
+    a.updates.app_can_install = false;
+    var buf: [200]u8 = undefined;
+    const now = a.nowMs();
+    try std.testing.expect(updateSummary(&buf, &a, now).action == .check);
+    const ver = "99.0.0";
+    @memcpy(a.release.latest[0..ver.len], ver);
+    a.release.latest_len = ver.len;
+    a.release.succeeded = true;
+    try std.testing.expectEqualStrings(ver, updateSummary(&buf, &a, now).action.view_release);
+    a.release.schedule.failures = 1;
+    try std.testing.expect(updateSummary(&buf, &a, now).action == .check);
 }
 
 test "native updater default automatic installation requires fresh success and install capability" {

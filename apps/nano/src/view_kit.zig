@@ -436,6 +436,11 @@ pub fn highlightText(c: *ui.Context, k: theme.Colors, s: []const u8, st: ui.Text
     if (max_w <= 0) return;
     if (std.mem.trim(u8, query, " \t").len == 0) return fadeText(c, s, st, max_w);
     const ranges = @import("palette.zig").matchRanges(c.alloc(), s, query) catch &.{};
+    highlightRanges(c, k, s, st, max_w, ranges);
+}
+
+/// Render precomputed byte ranges, including ranges rebased to a title excerpt.
+pub fn highlightRanges(c: *ui.Context, k: theme.Colors, s: []const u8, st: ui.TextStyle, max_w: f32, ranges: []const @import("palette.zig").Range) void {
     if (ranges.len == 0) return fadeText(c, s, st, max_w);
     const base = st.color orelse c.theme.text;
     const wash = if (k.selection.a > 0) k.selection else k.accent_wash;
