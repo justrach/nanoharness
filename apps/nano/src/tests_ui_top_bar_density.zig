@@ -316,7 +316,7 @@ fn initSplit(h: *Harness) !void {
     h.t.settle(1);
 }
 
-test "top bar density: split header uses the chat surface and a single focus underline" {
+test "top bar density: split header uses the chat surface and a single 24pt focus underline" {
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init(dark);
@@ -339,7 +339,9 @@ test "top bar density: split header uses the chat surface and a single focus und
                     found = true;
                 }
                 try testing.expect(found);
-                try testing.expectEqual(@as(usize, @intFromBool(i == focus)), underlineCount(&h, slot, k.accent));
+                try testing.expectEqual(@as(usize, @intFromBool(i == focus)), try underlineCount(&h, slot, k.accent));
+                const title = try headerLabel(&h, slot, if (i == 0) "Alpha" else "Beta");
+                try testing.expect(title.y + title.h <= slot.y + slot.h - 2);
             }
         }
     }
@@ -354,7 +356,11 @@ test "top bar density: split header keeps a narrow chat title whole and reveals 
         \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
         \\ {"id":"b","deviceId":"remote","title":"Review onboarding and empty states","spaceId":"remote-project","archived":false}]
     );
-    h.t.resize(h.a.view.sidebar_width + 2 * 360 + chrome.zen_gutter, 780);
+    // Size the title slot to 360pt after reserving the trailing toolbar.
+    h.t.resize(1520, 780);
+    h.t.settle(1);
+    const current = h.a.view.strip.panes[1].slot_rect orelse return error.MissingPaneHeader;
+    h.t.resize(1520 - 2 * (current.w - 360), 780);
     h.t.settle(1);
     const pane = &h.a.view.strip.panes[1];
     const slot = pane.slot_rect orelse return error.MissingPaneHeader;
@@ -505,7 +511,7 @@ test "top bar density TBD-14: only the focused pane shows its chevron and close;
     const x1 = strip.panes[1].title_x;
     try testing.expect(x0 > 0 and w0 > 0);
     // Hover the unfocused pane's header: its controls fade in, its title stays.
-    h.t.moveTo(x0 + 4, chrome.header_height + chrome.tab_height / 2);
+    h.t.moveTo(x0 + 4, strip.panes[0].slot_rect.?.y + chrome.tab_height / 2);
     h.t.settle(1);
     try testing.expect(strip.panes[0].controls);
     try testing.expectEqual(@as(f32, 1), strip.panes[0].controls_opacity);
@@ -530,6 +536,9 @@ test "top bar density TBD-15: a pane shows its computer only where it differs fr
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
+    // Give both slots room for inline labels after Windows caption controls.
+    h.t.resize(1600, 840);
+    h.t.settle(1);
     const strip = &h.a.view.strip;
     // Focused: Beta on the remote computer. Alpha's local one differs.
     try testing.expect(strip.panes[1].computer);
@@ -680,7 +689,7 @@ test "top bar density TBD-20: under reduced motion controls appear at once; on f
     try testing.expectEqual(@as(f32, 1), strip.panes[1].controls_opacity);
     h.a.settings.setText("reduceMotion", "on");
     h.t.settle(1);
-    h.t.moveTo(strip.panes[0].title_x + 4, chrome.header_height + chrome.tab_height / 2);
+    h.t.moveTo(strip.panes[0].title_x + 4, strip.panes[0].slot_rect.?.y + chrome.tab_height / 2);
     try testing.expectEqual(@as(f32, 1), strip.panes[0].controls_opacity);
     h.a.settings.setText("reduceMotion", "off");
     h.t.frame();
@@ -745,7 +754,7 @@ test "top bar density TBD-25: focus slides one highlight from pane to pane and r
     const mid = strip.glide orelse return error.FocusDidNotGlide;
     try testing.expect(mid.x < from.x and mid.x > to.x);
     const k = @import("view_settings_appearance.zig").withAccent(@import("theme.zig").colors(true), &h.a);
-    try testing.expectEqual(@as(usize, 1), underlineCount(&h, mid, k.accent));
+    try testing.expectEqual(@as(usize, 1), try underlineCount(&h, mid, k.accent));
     // Back before it lands: it turns from where it is (it is still on its
     // way left in the frame focus returns), never from either end.
     h.a.focusPane(1);
@@ -753,6 +762,7 @@ test "top bar density TBD-25: focus slides one highlight from pane to pane and r
     const turn = strip.glide orelse return error.FocusDidNotGlide;
     h.t.frame();
     const back = strip.glide orelse return error.FocusDidNotGlide;
+    try testing.expectEqual(@as(usize, 1), try underlineCount(&h, back, k.accent));
     try testing.expect(turn.x < mid.x and turn.x > to.x);
     try testing.expect(back.x > turn.x and back.x < from.x);
     h.t.settle(1);
@@ -775,7 +785,7 @@ test "top bar density TBD-26: a narrow title sits centred on its mark and rises 
     try testing.expectEqual(@as(f32, 7), strip.panes[0].title_dy);
     try testing.expectEqual(@as(f32, 7), strip.panes[1].title_dy);
     const x0 = strip.panes[0].title_x;
-    h.t.moveTo(x0 + 4, chrome.header_height + chrome.tab_height / 2);
+    h.t.moveTo(x0 + 4, strip.panes[0].slot_rect.?.y + chrome.tab_height / 2);
     h.t.frame();
     h.t.frame();
     try testing.expect(strip.panes[0].title_dy > 0 and strip.panes[0].title_dy < 7);

@@ -74,7 +74,7 @@ pub const Harness = struct {
         var at: usize = ix;
         while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
             const node = nodes[at];
-            if (node.style.fixed and node.style.clip and node.style.layer == 3 and node.rect.y == chrome.header_height) return true;
+            if (node.style.fixed and node.style.clip and node.style.layer == 3 and node.rect.h == chrome.tab_height and (node.rect.y == chrome.header_height or node.rect.y == chrome.tab_top)) return true;
         }
         return false;
     }
@@ -674,15 +674,14 @@ test "unified strip: split slots own both titles without a second peer header" {
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| {
             if (node.rect.x < h.a.view.sidebar_width) continue;
-            // The top row's split tab keeps Alpha's name while the focused
-            // pane is a new chat (`top_bar_rules.splitTabTitle`): not a header.
-            if (node.rect.y < chrome.header_height) continue;
+            // With the tabs tucked away, these two pane headings own the title bar.
+            if (node.rect.y >= h.a.view.chrome.y) continue;
             if (std.mem.eql(u8, tx.str, "Alpha")) {
                 try testing.expect(alpha == null);
-                try testing.expect(node.rect.y >= chrome.header_height and node.rect.y < h.a.view.chrome.y);
+                try testing.expect(node.rect.y >= chrome.tab_top and node.rect.y + node.rect.h <= chrome.header_height);
                 alpha = node.rect;
             }
-            if (std.mem.eql(u8, tx.str, "New tab") and node.rect.y >= chrome.header_height and node.rect.y < h.a.view.chrome.y) draft = node.rect;
+            if (std.mem.eql(u8, tx.str, "New tab") and node.rect.y >= chrome.tab_top and node.rect.y + node.rect.h <= chrome.header_height) draft = node.rect;
         },
         else => {},
     };
@@ -1162,7 +1161,7 @@ test "strip slot close button closes a tab and then its panel" {
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.groups[1].count());
     for (0..2) |closed| {
         const slot = h.a.view.strip.pane_header_anchor orelse return error.MissingRightSlot;
-        try testing.expect(slot.y >= chrome.header_height and slot.y + slot.h <= h.a.view.chrome.y);
+        try testing.expect(slot.y == chrome.tab_top and slot.y + slot.h <= chrome.header_height);
         h.t.moveTo(slot.x + slot.w / 2, slot.y + slot.h / 2);
         h.t.settle(1);
         var close_rect: ?ui.Rect = null;
@@ -2204,14 +2203,18 @@ test "browse-style top tab bar keeps its order and highlight with Windows captio
     try browseTabBar();
 }
 
-pub fn underlineCount(h: *Harness, slot: ui.Rect, accent: ui.Color) usize {
+pub fn underlineCount(h: *Harness, slot: ui.Rect, accent: ui.Color) !usize {
     var count: usize = 0;
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
-        if (r.h < 1 or r.h > 2 or r.w < slot.w / 2 or @abs(r.y + r.h - slot.y - slot.h) > 0.5) continue;
+        if (r.h < 1 or r.h > 2 or @abs(r.y + r.h - slot.y - slot.h) > 0.5) continue;
         if (@abs(r.x + r.w / 2 - slot.x - slot.w / 2) > 1) continue;
         const fill = node.style.background orelse continue;
-        if (fill.r == accent.r and fill.g == accent.g and fill.b == accent.b and fill.a > 0) count += 1;
+        if (fill.r != accent.r or fill.g != accent.g or fill.b != accent.b or fill.a == 0) continue;
+        try testing.expectEqual(@as(f32, 24), r.w);
+        try testing.expectEqual(@as(f32, 2), r.h);
+        try testing.expectEqual(@as(f32, 1), node.style.radius);
+        count += 1;
     }
     return count;
 }
@@ -2279,13 +2282,13 @@ fn browseTabBar() !void {
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
         if (!node.style.control) continue;
-        if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
+        if (@abs(r.y - chrome.tab_top) < 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
             const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
             try testing.expectEqual(@import("view_panel_chrome.zig").zenPageBg(k), bg);
             try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
             try testing.expect(node.style.border == null);
             try testing.expect(r.x > last_x);
-            try testing.expectEqual(@as(usize, @intFromBool(pane_count == 1)), underlineCount(&h, r, k.accent));
+            try testing.expectEqual(@as(usize, @intFromBool(pane_count == 1)), try underlineCount(&h, r, k.accent));
             last_x = r.x;
             pane_count += 1;
         }

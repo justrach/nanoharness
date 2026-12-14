@@ -80,7 +80,23 @@ pub const Layout = struct {
     right: f32 = 0,
     columns: bool = false,
     pane_row: bool = false,
+    inline_headers: ?HeaderBand = null,
 };
+
+// Keep a draggable gap before the workspace switcher. The other end of
+// the band starts after the platform caption and navigation buttons.
+const HeaderBand = struct { x: f32, width: f32 };
+const switcher_gap: f32 = 24;
+const switcher_size: f32 = 32;
+
+fn inlineBand(frame: chrome.Frame, widths: []const f32, left: f32, right: f32) ?HeaderBand {
+    if (widths.len < 2) return null;
+    const start = left - frame.leading;
+    const end = right + switcher_size + switcher_gap + 8;
+    const min_width: f32 = @floatFromInt(bar.min_pane_w);
+    if (widths[0] - start < min_width or widths[widths.len - 1] - end < min_width) return null;
+    return .{ .x = frame.x + start, .width = frame.width - start - end };
+}
 
 pub fn showSidePanelToggle(a: *const App) bool {
     return !a.view.settings_open and (strip.hasHost(a) or a.panels.tabs.items.len > 0);
@@ -131,8 +147,8 @@ fn trailingReserve(a: *const App) f32 {
     return (if (width > 0) width + 10 else 0) + exit;
 }
 
-/// A side-by-side split, not zoomed, draws a row of pane headers under the
-/// title bar (`slot`), one per pane: in a window, the panes' own headers.
+/// A side-by-side split shows one heading per pane. They share the
+/// window's title bar when its controls leave room at both ends.
 pub fn paneRowShown(a: *const App) bool {
     if (a.view.settings_open) return false;
     const s = a.tabs.layout() orelse return false;
@@ -212,8 +228,9 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
     if (windowedPeekOpen(a)) {
         // An editing event or press still reaches the underlying pane.
         const typing = c.focus != 0 and c.focus == a.view.composer_id and (c.input.chars.len > 0 or c.input.ops.len > 0);
-        const pane_press = c.input.pressed and (mouse.y >= chrome.header_height + chrome.tab_height or mouse.x < a.view.sidebar_width);
-        if (typing or pane_press or workspacePeekExpired(c, a, chrome.header_height + chrome.tab_height)) {
+        const bottom = a.view.chrome.y;
+        const pane_press = c.input.pressed and (mouse.y >= bottom or mouse.x < a.view.sidebar_width);
+        if (typing or pane_press or workspacePeekExpired(c, a, bottom)) {
             dismissWindowedPeek(a);
             a.redraw();
         }
@@ -223,13 +240,13 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
     }
 }
 
-fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
+fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band: ?HeaderBand) void {
     const begin = a.view.sidebar_width + @max(strip.leftInset(a), a.view.chrome.leading);
     const end = c.size.w - caption.trailing - trailingReserve(a);
-    const w = @min(96, end - begin);
+    const w = if (band != null) switcher_size else @min(96, end - begin);
     if (w < 20) return;
     const centered = (c.size.w + a.view.sidebar_width - w) / 2;
-    const x = std.math.clamp(centered, begin, end - w);
+    const x = if (band) |b| b.x + b.width + switcher_gap else std.math.clamp(centered, begin, end - w);
     const label = if (open) "Hide workspace tabs" else "Show workspace tabs";
     const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, 0, 0).state;
     const needs_attention = session_state.wantsYou(state);
@@ -248,6 +265,13 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void
         a.redraw();
     }
     const hot = hit.hovered();
+    if (band != null) {
+        if (hot or open) _ = hit.bg(k.hover);
+        icons.icon(c, .widget, 15, if (open) k.accent else k.muted, 0);
+        if (needs_attention) ui.div(c).absolute().offset(w - 8, 3).size(6, 6).rounded(3)
+            .bg(status_view.color(k, session_state.look(state).role)).end();
+        return;
+    }
     const emphasis = std.math.clamp(ui.motion.springNumber(c, "workspace-handle-emphasis", if (hot or open) 1 else 0, .spatial, .fast), 0, 1);
     const long = 44 + 14 * emphasis;
     ui.div(c).size(@min(w - 4, long), 2.5 + emphasis * 0.5).rounded(2)
@@ -303,9 +327,8 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
         .left = left,
         .right = right,
         .columns = columns,
-        // Horizontal splits always have a pane row, even on wide windows.
-        // Opening a utility must not move the pane headers between rows.
         .pane_row = paneRowShown(a),
+        .inline_headers = if (!a.view.full_screen and paneRowShown(a)) inlineBand(a.view.chrome, widths[0..n], left, right) else null,
     };
 }
 
@@ -345,22 +368,28 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
         } else {
             const peek = windowedPeekOpen(a);
             const progress = std.math.clamp(ui.motion.springNumber(c, "windowed-workspace-peek", if (peek) 1 else 0, .spatial, .fast), 0, 1);
-            if (progress < 1) paneHeaderRow(c, a, k, lane, widths[0..n]);
-            windowedPeekHandle(c, a, k, peek);
+            const frame = a.view.chrome;
+            const band = lane.inline_headers orelse HeaderBand{ .x = frame.x, .width = frame.width };
+            const y = if (lane.inline_headers != null) chrome.tab_top else chrome.header_height;
+            if (progress < 1) {
+                widths[0] -= band.x - frame.x;
+                widths[n - 1] -= (frame.x + frame.width) - (band.x + band.width);
+                paneHeaderRow(c, a, k, lane, widths[0..n], band, y);
+            }
+            windowedPeekHandle(c, a, k, peek, lane.inline_headers);
             if (progress > 0) {
-                const frame = a.view.chrome;
                 ui.key(c, "windowed-workspace-peek-frame");
-                const clip = ui.div(c).fixed().offset(frame.x, chrome.header_height)
-                    .size(frame.width, chrome.tab_height).clip().layer(3);
+                const clip = ui.div(c).fixed().offset(band.x, y)
+                    .size(band.width, chrome.tab_height).clip().layer(3);
                 defer clip.end();
                 var fill = k.shell;
                 // The overlay covers the heading even on a frosted window.
                 fill.a = 1;
                 const drawer = ui.div(c).absolute().offset(0, chrome.tab_height * (progress - 1))
-                    .size(frame.width, chrome.tab_height).bg(fill).control();
+                    .size(band.width, chrome.tab_height).bg(fill).control();
                 defer drawer.end();
                 _ = drawer.interaction();
-                splitWorkspaceRow(c, a, k, left, .{ .x = frame.x, .moving = progress < 1 });
+                splitWorkspaceRow(c, a, k, left, .{ .band = band, .moving = progress < 1 });
             } else if (a.selected != null) {
                 // Keep the last titled pane current while its tab is tucked.
                 _ = workspaceTitleChat(a, a.tabs.active);
@@ -387,7 +416,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths:
     newTab(c, a, k);
 }
 
-const Drawer = struct { x: f32, moving: bool };
+const Drawer = struct { band: HeaderBand, moving: bool };
 
 fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, drawer: ?Drawer) void {
     ui.key(c, "instrument-workspaces");
@@ -396,11 +425,11 @@ fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, drawer
     // The single row's lane and window (`topRowLane`): opening or
     // closing a split moves no tab and changes no "+N".
     const row_lane = topRowLane(c, a, left, ws_n);
-    const ws_avail = row_lane.available;
+    const ws_avail = if (drawer) |d| @min(row_lane.available, @max(0, d.band.x + d.band.width - row_lane.x)) else row_lane.available;
     const ws_win = singleWindow(ws_avail, ws_n, active_ws, row_lane.add_room);
     a.view.strip.top_hidden = ws_win.hidden_count;
     const actions = if (drawer) |d|
-        ui.div(c).absolute().offset(row_lane.x - d.x, 0).size(ws_avail, chrome.tab_height).row().gap(tab_gap).itemsCenter()
+        ui.div(c).absolute().offset(row_lane.x - d.band.x, 0).size(ws_avail, chrome.tab_height).row().gap(tab_gap).itemsCenter()
     else
         ui.div(c).fixed().offset(row_lane.x, 0).size(ws_avail, chrome.tab_height + chrome.tab_top)
             .pt(chrome.top_pad).row().gap(tab_gap).itemsCenter().layer(2);
@@ -443,14 +472,14 @@ fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, drawer
 }
 
 fn paneUnderline(line: ui.Div, k: theme.Colors, x: f32, y: f32, width: f32) void {
-    const inset = @min(8, width / 4);
-    const height: f32 = 1.5;
-    line.offset(x + inset, y + chrome.tab_height - height).size(width - 2 * inset, height)
-        .rounded(height / 2).bg(k.accent.alpha(0.78)).end();
+    const length = @min(24, width);
+    const height: f32 = 2;
+    line.offset(x + (width - length) / 2, y + chrome.tab_height - height).size(length, height)
+        .rounded(height / 2).circular().bg(k.accent.alpha(0.78)).end();
 }
 
-/// A windowed side-by-side split's row of pane headers, under the title bar.
-fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths: []const f32) void {
+/// A windowed side-by-side split's row of pane headers.
+fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths: []const f32, band: HeaderBand, y: f32) void {
     // Draw the moving underline after the opaque headers. At rest the
     // focused slot draws its own, following its layout during resizes.
     const focus = strip.active(a);
@@ -462,8 +491,8 @@ fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths:
         }
     }
     ui.key(c, "instrument-strip");
-    const row = ui.div(c).fixed().offset(a.view.chrome.x, chrome.header_height)
-        .size(a.view.chrome.width, chrome.tab_height).row().gap(chrome.zen_gutter).itemsCenter().layer(2);
+    const row = ui.div(c).fixed().offset(band.x, y)
+        .size(band.width, chrome.tab_height).row().gap(chrome.zen_gutter).itemsCenter().layer(2);
     for (lane.targets[0..widths.len], widths, 0..) |target, width, ix| slot(c, a, k, target, ix, width);
     row.end();
     if (a.view.strip.glide) |g| {

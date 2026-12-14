@@ -80,6 +80,53 @@ test "splitting and focusing keep the loaded transcript without another engine r
     try testing.expectEqual(entries, h.a.peer("a").?.transcript.entries.items.ptr);
 }
 
+test "split divider paints one centered hairline and keeps the full drag target" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.settings.setText("surface", "opaque");
+        h.a.splitOpening(.horizontal, "b");
+        try Harness.load(&h.a.transcript);
+        for ([_]enum { docked, collapsed, fullscreen }{ .docked, .collapsed, .fullscreen }) |layout| {
+            h.a.setFullScreen(layout == .fullscreen);
+            h.a.view.sidebar_open = layout == .docked;
+            h.t.settle(1);
+            const left = h.a.view.strip.panes[0].body_rect orelse return error.MissingPane;
+            const right = h.a.view.strip.panes[1].body_rect orelse return error.MissingPane;
+            const gap = right.x - (left.x + left.w);
+            try testing.expectEqual(@as(f32, 6), gap);
+            const center = right.x - gap / 2;
+            const y = left.y + left.h / 2;
+            const image = try h.t.render(testing.allocator);
+            defer image.deinit(testing.allocator);
+            const mid: usize = @intFromFloat(center * h.t.scale);
+            const row: usize = @intFromFloat(y * h.t.scale);
+            const pixels = std.mem.bytesAsSlice([4]u8, image.bytes)[row * image.width ..][0..image.width];
+            if (layout == .fullscreen) {
+                for (pixels[mid - 6 .. mid + 6]) |pixel| try testing.expectEqual([4]u8{ 0, 0, 0, 255 }, pixel);
+                continue;
+            }
+            // At 2x, only the middle two pixels differ from the page,
+            // including when the collapsed sidebar exposes the pane borders.
+            const page = pixels[mid - 12];
+            for (mid - 8..mid + 8) |x| {
+                if (x == mid - 1 or x == mid) {
+                    try testing.expect(!std.meta.eql(page, pixels[x]));
+                } else try testing.expectEqual(page, pixels[x]);
+            }
+            for ([_]f32{ -2.5, 2.5 }) |offset| {
+                h.t.down(center + offset, y);
+                try testing.expect(h.a.pane_drag != null);
+                h.t.up();
+                try testing.expect(h.a.pane_drag == null);
+            }
+            h.t.moveTo(0, 0);
+        }
+    }
+}
+
 test "split transcript: short chats start together across focus changes and fullscreen" {
     var h: Harness = undefined;
     try h.init();

@@ -276,7 +276,8 @@ pub fn view(a: *App, c: *ui.Context) void {
         else
             null;
         strip_layout = strip.rendering.layout(c, a);
-        if (!fs and strip_layout.pane_row) {
+        const separate_headers = strip_layout.pane_row and strip_layout.inline_headers == null;
+        if (!fs and separate_headers) {
             // Give the split a single continuous header with a hairline
             // below the controls. The column gutter only separates panes.
             const extra = chrome.tab_height + 1;
@@ -291,9 +292,12 @@ pub fn view(a: *App, c: *ui.Context) void {
         if (!fs) {
             // Let the windowed title bar share the page surface. Fullscreen
             // keeps its black handle and pane headers above the page.
+            // Inline headings share one surface even with the sidebar
+            // closed. Fading it would expose separate boxes under each title.
+            const opacity = if (strip_layout.inline_headers != null) 1 else 1 - inset / ws_gutter;
             ui.key(c, "workspace-titlebar-fill");
-            ui.div(c).absolute().wFull().h(if (strip_layout.pane_row) top_inset + chrome.tab_height else top_inset)
-                .bg(panel_chrome.zenPageBg(k).alpha(1 - inset / ws_gutter)).end();
+            ui.div(c).absolute().wFull().h(if (separate_headers) top_inset + chrome.tab_height else top_inset)
+                .bg(panel_chrome.zenPageBg(k).alpha(opacity)).end();
         }
         if (a.view.settings_open) {
             const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
@@ -857,7 +861,9 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
     {
         const dragging = if (a.pane_drag) |d| d.divider == ix else false;
         const gap = if (across) across_gap else chrome.tab_top;
+        const hairline = across and !a.view.full_screen;
         var line = ui.div(c).center();
+        if (hairline) line = line.bg(panel_chrome.zenPageBg(k));
         if (dragging) line = line.bg(k.accent.alpha(0.2));
         line = if (across) line.w(gap).hFull() else line.h(gap).wFull();
         defer line.end();
@@ -902,6 +908,14 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
                 a.pane_drag = null;
                 a.rememberTabs();
             }
+        }
+        if (hairline) {
+            ui.div(c).absolute().offset((gap - 1) / 2, 0).w(1).hFull().bg(panel_chrome.zenEdge(k)).end();
+            // When the sidebar retracts, both cards gain a border. Cover
+            // only their facing edges so the divider stays a single line.
+            if (a.view.chrome.outer > 0) for ([_]f32{ -1, gap }) |x| {
+                ui.div(c).absolute().offset(x, 0).w(1).hFull().bg(panel_chrome.zenPageBg(k)).layer(1).end();
+            };
         }
         if (show_pill) {
             const pill_c = if (dragging_now or dragging) k.accent.alpha(0.9) else if (a.view.full_screen) ui.Color.white.alpha(0.38) else k.muted.alpha(0.42);

@@ -21,11 +21,10 @@ fn initSplit(h: *Harness, axis: @import("tabs.zig").Axis) !void {
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
 }
 
-/// How often `text` is drawn over the panes: right of the sidebar and below
-/// the window's top row (the title bar's tabs in a window; nothing in
-/// fullscreen, whose top row only shows in its peek).
+/// Count pane titles including those sharing the title bar. Stacked
+/// chats still have a separate workspace tab above their own captions.
 fn paneTexts(h: *Harness, text: []const u8) usize {
-    const top: f32 = if (h.a.view.full_screen) 0 else chrome.header_height;
+    const top: f32 = if (h.a.view.full_screen or @import("view_tab_strip_render.zig").paneRowShown(&h.a)) 0 else chrome.header_height;
     var n: usize = 0;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y >= top and
@@ -89,6 +88,10 @@ fn splitNamesOnce() !void {
     var h: Harness = undefined;
     try initSplit(&h, .horizontal);
     defer h.deinit();
+    // Compare the layout with room for the inline project on both platforms.
+    // Narrow panes reveal the same information on hover.
+    h.t.resize(1600, 840);
+    h.t.settle(1);
     const window = names(&h);
     // Each pane's title once, in the pane row: not again inside its card.
     try testing.expectEqual(@as(usize, 1), window.alpha);
@@ -180,6 +183,48 @@ test "windowed workspace peek WWP-1: the side-by-side split starts with one row 
         try testing.expect(h.t.hasText("Beta"));
         try testing.expect(buttonNamed(&h, "Show workspace tabs") != null);
         try testing.expect(buttonNamed(&h, "Show sidebar") != null);
+        // Closing the sidebar must not expose a strip of shell between
+        // the two titles. Sample beside the first one, then at the seam.
+        if (h.a.view.chrome.y == chrome.header_height) {
+            const left = h.a.view.strip.panes[0].slot_rect orelse return error.MissingFirstTitle;
+            const image = try h.t.render(testing.allocator);
+            defer image.deinit(testing.allocator);
+            const row: usize = @intFromFloat(chrome.header_height / 2 * h.t.scale);
+            const pixels = std.mem.bytesAsSlice([4]u8, image.bytes)[row * image.width ..][0..image.width];
+            const edge = left.x + left.w;
+            try testing.expectEqual(pixels[@intFromFloat((edge - 3) * h.t.scale)], pixels[@intFromFloat((edge + 3) * h.t.scale)]);
+        }
+    }
+}
+
+test "windowed split fits both titles and workspace switcher in the title bar" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux }) |platform| {
+        caption.useMetricsOf(platform);
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.t.resize(if (platform == .windows) 1360 else 960, 836);
+        h.a.splitOpening(.horizontal, "b");
+        h.t.settle(1);
+        try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+        const left = h.a.view.strip.panes[0].slot_rect orelse return error.MissingFirstTitle;
+        const right = h.a.view.strip.panes[1].slot_rect orelse return error.MissingSecondTitle;
+        const tabs = buttonNamed(&h, "Show workspace tabs") orelse return error.NoWorkspaceHandle;
+        for ([_]ui.Rect{ left, right, tabs }) |r| {
+            try testing.expectApproxEqAbs(chrome.header_height / 2, r.y + r.h / 2, 0.5);
+        }
+        try testing.expect(left.x >= h.a.view.sidebar_width and left.x + left.w <= right.x);
+        try testing.expect(right.x + right.w <= tabs.x);
+        try testing.expect(tabs.x + tabs.w <= h.t.ctx.size.w - caption.trailing - @import("view_tab_strip_render.zig").utilityWidth(&h.a));
+        clickRect(&h, tabs);
+        const hide = buttonNamed(&h, "Hide workspace tabs") orelse return error.NoWorkspaceHandle;
+        try testing.expectEqual(tabs, hide);
+        try testing.expect(h.a.view.strip.active_tab_anchor != null);
+        clickRect(&h, hide);
+        try testing.expect(h.a.view.strip.active_tab_anchor == null);
     }
 }
 
@@ -257,7 +302,8 @@ test "windowed workspace peek: an assistive press works with the pointer resting
     try testing.expect(h.a.view.strip.active_tab_anchor != null);
     h.t.advance(0.8);
     try testing.expect(h.a.view.strip.active_tab_anchor != null);
-    h.t.moveTo(620, 54);
+    const anchor = h.a.view.strip.active_tab_anchor.?;
+    h.t.moveTo(anchor.x + anchor.w / 2, anchor.y + anchor.h / 2);
     h.t.moveTo(620, 210);
     h.t.advance(0.8);
     try testing.expect(h.a.view.strip.active_tab_anchor == null);
@@ -296,8 +342,10 @@ fn workspaceDrawer(h: *Harness) ?WorkspaceDrawer {
     const nodes = h.t.ctx.nodes.items;
     for (nodes) |node| {
         const rect = node.rect;
-        if (!node.style.control or rect.x != frame.x or rect.w != frame.width or rect.h != chrome.tab_height) continue;
-        if (node.parent == std.math.maxInt(u32) or !nodes[node.parent].style.clip) continue;
+        if (!node.style.control or rect.x < frame.x or rect.w < frame.width / 2 or rect.h != chrome.tab_height) continue;
+        if (node.parent == std.math.maxInt(u32)) continue;
+        const clip = nodes[node.parent];
+        if (!clip.style.fixed or !clip.style.clip or clip.style.layer != 3 or rect.w != clip.rect.w or rect.x != clip.rect.x) continue;
         const fill = node.style.background orelse continue;
         return .{ .y = rect.y, .alpha = fill.a };
     }
@@ -316,13 +364,13 @@ test "windowed workspace peek WWP-6: the opaque strip slides into the pane headi
     h.t.moveTo(x, 1);
     h.t.advance(0.032);
     const entering = workspaceDrawer(&h) orelse return error.MissingSlidingWorkspaceStrip;
-    try testing.expect(entering.y < chrome.header_height);
-    try testing.expect(entering.y > chrome.header_height - chrome.tab_height);
+    try testing.expect(entering.y < chrome.tab_top);
+    try testing.expect(entering.y > chrome.tab_top - chrome.tab_height);
     try testing.expectEqual(@as(f32, 1), entering.alpha);
 
     h.t.settle(1);
     const open = workspaceDrawer(&h) orelse return error.MissingOpenWorkspaceStrip;
-    try testing.expectApproxEqAbs(@as(f32, chrome.header_height), open.y, 0.05);
+    try testing.expectApproxEqAbs(@as(f32, chrome.tab_top), open.y, 0.05);
     try testing.expectEqual(@as(f32, 1), open.alpha);
 }
 
@@ -340,7 +388,7 @@ test "windowed workspace peek: tab labels and selection travel with the drawer i
         for (0..40) |_| {
             h.t.frame();
             const drawer = workspaceDrawer(&h) orelse continue;
-            if (drawer.y >= chrome.header_height - 0.5) continue;
+            if (drawer.y >= chrome.tab_top - 0.5) continue;
             var tabs_seen: usize = 0;
             for (h.t.ctx.nodes.items) |node| {
                 if (!node.style.control or node.rect.h != 28 or node.rect.w < 100) continue;
