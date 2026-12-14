@@ -902,9 +902,7 @@ private enum RecoveryMark: View {
     }
 
     private func illustration(_ name: String, width: CGFloat) -> some View {
-        Image(decorative: name)
-            .resizable()
-            .scaledToFit()
+        PaperIllustration(name: name)
             .frame(width: width, height: 44)
     }
 

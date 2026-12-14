@@ -1,0 +1,11 @@
+{
+  "width": 1200, "height": 780, "scale": 2, "surface": "opaque", "record": true,
+  "setupStep": 0,
+  "harnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+  "steps": [
+    {"wait": 1.3}, {"expect": "Start with Graff"},
+    {"click": "Next"}, {"wait": 0.4}, {"expect": "How hard should it think?"},
+    {"snap": "glint"}, {"wait": 1.25}, {"snap": "settled"},
+    {"click": "Back"}, {"wait": 0.35}, {"expect": "Start with Graff"}, {"snap": "back"}
+  ]
+}

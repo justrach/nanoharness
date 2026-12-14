@@ -1,6 +1,8 @@
 """Validate the local illustration compositions without needing a renderer."""
 
 import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -24,6 +26,9 @@ def animations(node):
 
 
 class IllustrationMotionTests(unittest.TestCase):
+    def test_native_tracks_match_lottie_sources(self):
+        subprocess.run([sys.executable, Path(__file__).with_name("compile-art-motion.py"), "--check"], check=True)
+
     def test_local_vector_compositions(self):
         seen = set()
         for name in ("flight", "welcome", "recovery"):

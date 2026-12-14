@@ -18,7 +18,7 @@ fn picture(c: *ui.Context, art: Art, side: f32) bool {
     switch (art) {
         inline else => |tag| {
             const name = "recovery-" ++ @tagName(tag);
-            return ui.image(c, .{
+            return @import("art_motion.zig").picture(c, .recovery, .{
                 .key = name,
                 .source = .{ .encoded = @embedFile("art/" ++ name ++ ".png") },
                 .max_width = side,

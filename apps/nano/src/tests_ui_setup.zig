@@ -334,6 +334,57 @@ test "journey: each setup step and new chat have distinct illustrations stable a
     try testing.expectEqual(chat, try illustrationAbove(&h.t, "What should Graff do?", "Build something new"));
 }
 
+fn activeArt(t: *ui.Tester) !bool {
+    for (t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .canvas or n.content.canvas.shapes.items.len == 0 or i == 0) continue;
+        const previous = t.ctx.nodes.items[i - 1];
+        if (previous.content != .image or previous.rect.w < 100) continue;
+        try testing.expectEqual(previous.rect, n.rect);
+        return true;
+    }
+    return false;
+}
+
+test "art motion overlays setup without shifting actions and respects reduced motion" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    h.t.advance(0.42);
+    try testing.expect(try activeArt(&h.t));
+    const action = h.t.findText("Next") orelse return error.NoNext;
+    h.t.advance(1.1);
+    try testing.expect(!try activeArt(&h.t));
+    try testing.expectEqual(action, h.t.findText("Next").?);
+    try h.t.clickText("Next");
+    h.t.advance(0.36);
+    try testing.expect(try activeArt(&h.t));
+    h.t.ctx.reduce_motion = true;
+    h.t.frame();
+    try testing.expect(!try activeArt(&h.t));
+    try h.t.clickText("Back");
+    h.t.advance(0.36);
+    try testing.expect(!try activeArt(&h.t));
+    _ = try illustrationAbove(&h.t, headings[0], "Next");
+}
+
+test "art motion flight keeps the new chat composer stationary" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    setup.finish(&h.a, false);
+    h.t.frame();
+    h.t.advance(0.45);
+    try testing.expect(try activeArt(&h.t));
+    const composer = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    h.t.advance(1.0);
+    try testing.expect(!try activeArt(&h.t));
+    try testing.expectEqual(composer, h.a.view.composer_anchor.?);
+}
+
 test "journey: narrow setup pairs each progress label with its own thumbnail when height permits" {
     var h: Harness = undefined;
     try h.init();
