@@ -20,6 +20,27 @@ pub fn openFolderMenu(h: *Harness) !void {
     return error.MissingFolderChip;
 }
 
+test "split draft keeps the full project name when the destination needs the second line" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux }) |platform| {
+        caption.useMetricsOf(platform);
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.t.resize(1200 + caption.trailing, 780);
+        h.press(.{ .key = 'd', .cmd = true });
+        const slot = try slotRect(&h, 1);
+        try testing.expectEqual(chrome.tab_top, slot.y);
+        try testing.expectEqual(chrome.tab_height, slot.h);
+        const name = try headerProject(&h, slot, "fieldnotes");
+        try testing.expect(name.x + name.w <= slot.x + slot.w);
+        clickRect(&h, name);
+        try testing.expect(h.a.view.strip.menu == .folder);
+    }
+}
+
 test "release folder menu: clicking the folder chip opens a focused searchable menu under its slot" {
     var h: Harness = undefined;
     try h.init(true);
@@ -33,7 +54,8 @@ test "release folder menu: clicking the folder chip opens a focused searchable m
     try testing.expect(search_field.x >= right_pane_x);
     try testing.expectEqual(@as(usize, 1), h.a.view.strip.target.chat);
     const anchor = h.a.view.strip.anchor orelse return error.MissingFolderAnchor;
-    try testing.expect(anchor.y >= @import("panel_chrome.zig").header_height and anchor.y + anchor.h <= h.a.view.chrome.y);
+    const slot = try slotRect(&h, 1);
+    try testing.expect(anchor.y >= slot.y and anchor.y + anchor.h <= slot.y + slot.h);
     try testing.expect(h.t.hasText("Search folders…"));
     h.t.typeText("field notes");
     h.t.settle(1);

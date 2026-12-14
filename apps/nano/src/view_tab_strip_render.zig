@@ -1184,10 +1184,10 @@ fn inlinePickerWidth(room: f32, computer: f32, project: ?f32) f32 {
     const chip_min: f32 = @floatFromInt(bar.chip_min_w);
     const gap: f32 = @floatFromInt(bar.chip_gap);
     const limit = room - @as(f32, @floatFromInt(bar.tab_min_w)) - picker_gap;
-    const needed = if (project != null) 2 * chip_min + gap else chip_min;
-    if (limit < needed) return 0;
     const desired = @max(chip_min, computer) + if (project) |width| gap + @max(chip_min, width) else 0;
-    return @min(limit, desired);
+    // If squeezing the pickers onto the title line would truncate the
+    // destination, use the full row beneath it in the same 32pt header.
+    return if (desired <= limit) desired else 0;
 }
 
 const picker_gap: f32 = 8;
