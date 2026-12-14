@@ -34,6 +34,76 @@ final class MobilePolishTests: XCTestCase {
         app.otherElements["transcript"].cells["a599#t1.0"].staticTexts.firstMatch
     }
 
+    private func assertTapTarget(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(control.waitForExistence(timeout: 5), file: file, line: line)
+        // Converting screen coordinates can return 43.999999999999986 for 44pt.
+        let frame = control.frame
+        XCTAssertGreaterThanOrEqual(min(frame.width, frame.height) + 0.0001, 44, control.label, file: file, line: line)
+    }
+
+    func testSessionAndComposerControlsHaveRoomToTap() {
+        launch(["-route", "chat:chat-tabs", "-homeUiMode", "zen", "-demo-draft", "Show the changes and run the tests."])
+        let mode = app.buttons["session-ui-mode"]
+        let expand = app.buttons["composer-expand"]
+        let model = app.buttons["GPT-5.6-Terra"]
+        waitUntilHittable(expand)
+        capture("conversation-draft")
+        for control in [mode, expand, model, app.buttons["High"], app.buttons["composer-send"]] {
+            assertTapTarget(control)
+        }
+        XCTAssertLessThanOrEqual(app.buttons["session-header"].frame.maxX, mode.frame.minX)
+        XCTAssertLessThanOrEqual(composer.frame.maxX, expand.frame.minX)
+        mode.tap()
+        waitUntilHittable(model)
+        XCTAssertEqual(composer.value as? String, "Show the changes and run the tests.")
+    }
+
+    func testLargeTextKeepsTheReasoningTierAndAnswerFieldClearOfActions() {
+        let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        launch(large + ["-route", "chat:chat-tabs", "-demo-draft", "Show the changes and run the tests."])
+        let tier = app.buttons["High"]
+        let mic = app.descendants(matching: .any)["composer-voice"].firstMatch
+        waitUntilHittable(mic)
+        assertTapTarget(tier)
+        XCTAssertTrue(tier.frame.maxX <= mic.frame.minX || tier.frame.maxY <= mic.frame.minY)
+        tier.tap()
+        XCTAssertTrue(app.buttons["reasoning-picker-confirm"].waitForExistence(timeout: 5))
+
+        launch(large + ["-route", "chat:chat-picker"])
+        let answer = app.textFields["Or type your own answer"]
+        waitUntilHittable(answer)
+        XCTAssertLessThanOrEqual(answer.frame.maxY, app.buttons["Submit"].frame.minY)
+    }
+
+    func testQuestionControlsHaveRoomToTap() {
+        launch(["-route", "chat:chat-picker"])
+        let option = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Local device")).firstMatch
+        waitUntilHittable(option)
+        capture("question-controls")
+        for control in [app.buttons["question-dismiss"], option, app.buttons["Submit"]] {
+            assertTapTarget(control)
+        }
+    }
+
+    func testHomeHeadingSharesToolbarAndListControlsHaveRoomToTap() {
+        launch(["-homeUiMode", "zen", "-sethomefilter", "", "-archivedHidden.v1", "<array/>"])
+        let newSession = app.buttons["new-session"]
+        XCTAssertTrue(newSession.waitForExistence(timeout: 10))
+        let heading = app.staticTexts["Sessions"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        // The toolbar can otherwise compress the heading into one icon slot ("Se…").
+        XCTAssertGreaterThan(heading.frame.width, 80)
+        XCTAssertEqual(heading.frame.midY, newSession.frame.midY, accuracy: 4)
+        XCTAssertLessThan(heading.frame.maxX, newSession.frame.minX)
+
+        for id in ["home-customize-parts", "Collapse archived"] {
+            assertTapTarget(app.buttons[id])
+        }
+        capture("home-sessions")
+        app.buttons["Collapse archived"].tap()
+        XCTAssertTrue(app.buttons["Expand archived, 2 sessions"].waitForExistence(timeout: 5))
+    }
+
     func testImmediateScrollAfterRepeatedSessionOpens() {
         launch(["-route", "chat:chat-tabs", "-huge"])
         let transcript = app.otherElements["transcript"]

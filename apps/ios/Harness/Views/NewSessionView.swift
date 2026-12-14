@@ -646,7 +646,7 @@ struct NewSessionView: View {
                     .lineLimit(1)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .frame(minHeight: Theme.hitTarget)
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(ChipPressButtonStyle())
@@ -923,7 +923,7 @@ struct ComposerChip: View {
                     .foregroundStyle(Theme.textFaint)
             }
             .padding(.horizontal, 13)
-            .frame(height: 40)
+            .frame(minHeight: Theme.hitTarget)
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(ChipPressButtonStyle())
@@ -957,14 +957,17 @@ struct ZeronModelTierPill: View {
                             .foregroundStyle(Theme.textFaint)
                     }
                 }
-                .padding(.leading, 13)
-                .padding(.trailing, reasoningLabel == nil ? 13 : 6)
-                .frame(height: 40)
+                .padding(.leading, 10)
+                .padding(.trailing, reasoningLabel == nil ? 10 : 6)
+                .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(ChipPressButtonStyle())
 
             if let reasoningLabel {
+                Rectangle().fill(hairline(0.14))
+                    .frame(width: 1, height: Theme.spaceLG)
+                    .accessibilityHidden(true)
                 Button(action: onTapReasoning) {
                     HStack(spacing: 4) {
                         Text(reasoningLabel)
@@ -975,9 +978,9 @@ struct ZeronModelTierPill: View {
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(Theme.textFaint)
                     }
-                    .padding(.leading, 4)
-                    .padding(.trailing, 13)
-                    .frame(height: 40)
+                    .padding(.leading, 6)
+                    .padding(.trailing, 10)
+                    .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ChipPressButtonStyle())
@@ -1004,7 +1007,7 @@ struct ComposerSteerChip: View {
                     .lineLimit(1)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .frame(minHeight: Theme.hitTarget)
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(ChipPressButtonStyle())
