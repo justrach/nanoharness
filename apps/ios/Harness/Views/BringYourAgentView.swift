@@ -36,10 +36,24 @@ struct BringYourAgentView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("onboarding-agents")
             } else {
-                Text("No sessions yet — start one with +")
-                    .font(Theme.sans(12))
-                    .foregroundStyle(Theme.textFaint)
-                    .accessibilityIdentifier("home-empty")
+                VStack(spacing: Theme.spaceSM) {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.largeTitle)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Theme.textMuted)
+                        .padding(.bottom, Theme.spaceSM)
+                        .accessibilityHidden(true)
+                    Text("No sessions yet")
+                        .font(Theme.sans(Theme.nameSize, weight: .semibold, relativeTo: .headline))
+                        .foregroundStyle(Theme.text)
+                        .accessibilityIdentifier("home-empty")
+                    Text("Tap + to start a session.")
+                        .font(Theme.sans(Theme.previewSize, relativeTo: .subheadline))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, Theme.gutter * 2)
             }
         }
         .alert("Start a cloud sandbox?", isPresented: $confirmPhoneCloudStart) {

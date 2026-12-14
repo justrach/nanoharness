@@ -49,7 +49,7 @@ struct SessionView: View {
 
     /// Reserve the back button and native bar margins. Anchor the rest to the
     /// trailing edge so the title can use the space before the controls.
-    private static let headerChromeInset: CGFloat = 100
+    private static let headerChromeInset: CGFloat = 2 * Theme.spaceLG + Theme.hitTarget + Theme.spaceSM
     private static let topFadeHeight: CGFloat = 28
 
     /// The view's own width, the only reliable basis for capping the principal
@@ -131,15 +131,15 @@ struct SessionView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(chat.displayTitle)
-                            .font(Theme.sans(16, weight: .semibold))
+                            .font(Theme.sans(Theme.nameSize, weight: .semibold))
                             .foregroundStyle(Theme.text)
                             // A Duo wraps a long title to a second line instead of cutting it.
                             .lineLimit(duoChat ? 2 : 1)
                             .truncationMode(.tail)
                             .fixedSize(horizontal: false, vertical: duoChat)
                         sessionHeaderLocation(chat: chat, model: model)
-                            .font(Theme.sans(duoChat ? DuoType.small : 12))
-                            .foregroundStyle(Theme.textMuted.opacity(0.6))
+                            .font(Theme.sans(duoChat ? DuoType.small : Theme.metaSize))
+                            .foregroundStyle(Theme.textMuted)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -171,9 +171,10 @@ struct SessionView: View {
                     }
                 } label: {
                     Image(systemName: mode.symbol)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(mode == .developer ? Theme.text : Theme.textMuted)
-                        .frame(width: 28, height: 44)
+                        .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                        .glassEffect(.regular.interactive(), in: Circle())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1000,22 +1001,22 @@ struct SessionView: View {
                     case .offline:
                         Circle().fill(Theme.warning).frame(width: 5, height: 5)
                         Text("Offline — sends are saved")
-                            .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                            .font(Theme.sans(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                     case .reconnecting:
                         ProgressView().controlSize(.mini).tint(Theme.textMuted)
                         Text(reconnectingLabel)
-                            .font(Theme.sans(11)).foregroundStyle(Theme.textFaint).monospacedDigit()
+                            .font(Theme.numeric(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                     case .connected:
                         let hostId = store.hostDeviceId ?? chat.deviceId
                         if model.hostStatus(hostId) == .offline {
                             Circle().fill(Theme.warning).frame(width: 5, height: 5)
                             Text("\(model.deviceName(hostId)) is offline")
-                                .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                                .font(Theme.sans(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                                 .lineLimit(1)
                         } else if model.connectivity.degradedChats.contains(chat.id) {
                             ProgressView().controlSize(.mini).tint(Theme.textMuted)
                             Text("Reconnecting…")
-                                .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                                .font(Theme.sans(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                         } else {
                             normalStatus(chat: chat, status: status, store: store)
                         }
@@ -1087,9 +1088,8 @@ struct SessionView: View {
                         .font(Theme.sans(12))
                         .foregroundStyle(Theme.textMuted)
                     Text(Motion.formatElapsed(elapsed))
-                        .font(Theme.sans(11))
-                        .foregroundStyle(Theme.textFaint)
-                        .monospacedDigit()
+                        .font(Theme.numeric(Theme.metaSize))
+                        .foregroundStyle(Theme.textMuted)
                     // The timer counts the run; a prompt that sat waiting
                     // for its host says how long, after it (#413).
                     if let waited = turnWaitSecs(entries: store.entries, turnStartedAt: turnStartedAt(chat: chat)) {
