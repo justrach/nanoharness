@@ -665,14 +665,17 @@ fn runAppshot(gpa: Allocator, io: Io, env: *const Map, err_w: *Io.Writer) !u8 {
 }
 
 fn fileExistsExecutable(gpa: Allocator, path: []const u8) bool {
+    if (comptime builtin.os.tag == .windows) {
+        // A user's profile directory need not fit the system ANSI code page.
+        const wide = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return false;
+        defer gpa.free(wide);
+        const w = struct {
+            extern "c" fn _waccess(p: [*:0]const u16, mode: c_int) c_int;
+        };
+        return w._waccess(wide, 0) == 0;
+    }
     const z = gpa.dupeSentinel(u8, path, 0) catch return false;
     defer gpa.free(z);
-    if (comptime builtin.os.tag == .windows) {
-        const w = struct {
-            extern "c" fn _access(p: [*:0]const u8, mode: c_int) c_int;
-        };
-        return w._access(z, 0) == 0;
-    }
     return std.c.access(z, std.c.X_OK) == 0;
 }
 

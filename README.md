@@ -33,12 +33,13 @@
 
 ### Prebuilt releases
 
-Download the latest signed release from **[Releases](https://github.com/justrach/nanoharness/releases/latest)**:
+Choose a package from the [latest release](https://github.com/justrach/nanoharness/releases/latest).
 
 | Platform | Package | Notes |
 | --- | --- | --- |
 | **macOS (Apple Silicon)** | `CodeGraff-macos-arm64.dmg` | Same bytes as `Harness-macos-arm64.dmg` (kept for existing links). Developer ID signed &amp; notarized; auto-updates in-app |
-| **Windows (x64)** | `CodeGraff-windows-x86_64.zip` | Same bytes as `Harness-windows-x86_64.zip`. Portable `harness.exe`; keep `harness-update.json` beside it for in-app updates |
+| **Windows (x64)** | [CodeGraff installer](https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.exe) | Run the installer, then open **CodeGraff** from Start. It installs for your user account. |
+| **Windows (x64, portable)** | [Portable ZIP](https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.zip) | Extract the entire ZIP, keep the files together and run `harness.exe`. Use this option for releases before v0.2.284. |
 | **Arch Linux** | `harness-VERSION-linux-x86_64.pkg.tar.zst` (or `-aarch64`) | Install via `sudo pacman -U ./harness-*.pkg.tar.zst` (Vulkan driver required; updates via pacman) |
 | **Linux (headless / other distros)** | `harness-VERSION-linux-x86_64.tar.gz` (or `-aarch64`) | Unpack and run `./install.sh` (installs to `~/.local/bin`). Or `curl -fsSL https://edge.codegraff.com/install.sh \| sh`. |
 
@@ -47,7 +48,7 @@ Download the latest signed release from **[Releases](https://github.com/justrach
 <details>
 <summary>Show commands for macOS, Windows, and Arch Linux</summary>
 
-These commands download the package to the current directory; they do not install it.
+These commands save the package in the current directory. Open it to install CodeGraff.
 
 **macOS (Apple Silicon):**
 
@@ -59,8 +60,9 @@ curl -fLO https://github.com/justrach/nanoharness/releases/latest/download/CodeG
 **Windows (x64, PowerShell):**
 
 ```powershell
-curl.exe -fLO https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.zip
-# existing installs and bookmarks: Harness-windows-x86_64.zip still works
+curl.exe -fLO https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.exe
+# For a portable copy, download the ZIP instead. Older Harness-windows-x86_64.zip links still work.
+# curl.exe -fLO https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.zip
 ```
 
 **Arch Linux (x86_64; set `arch=aarch64` for ARM64):**
@@ -112,7 +114,7 @@ Build from a checkout with Zig `0.17.0` and the Rust toolchain in [`rust-toolcha
 | --- | --- |
 | **macOS** | `./scripts/run-macos-dev.sh` |
 | **Linux** | `cargo build -p harness-engine --bin harness-engine && (cd apps/nano && zig build) && apps/nano/zig-out/bin/harness-nano` |
-| **Windows** | `./scripts/package-windows.ps1 -ReleasesUrl https://github.com/justrach/nanoharness/releases/latest/download -CargoProfile release`, then run `harness-nano.exe` from `target/package/harness-VERSION-windows-x86_64` |
+| **Windows** | Install Inno Setup 6.3 or later and run `./scripts/package-windows.ps1 -ReleasesUrl https://github.com/justrach/nanoharness/releases/latest/download -CargoProfile release`. Run the installer at `target/package/harness-VERSION-windows-x86_64.exe` or launch `harness-nano.exe` from the adjacent portable folder. |
 
 The macOS script builds `harness-engine` and the Zig app into `target/macos-dev/Harness.app` and opens it, with its own data in `target/macos-dev/data` (or `HARNESS_DEV_DATA_DIR`) and its own engine port, `49777` (or `HARNESS_DEV_IPC_PORT`). Quit the app before rebuilding. On Linux, `harness-nano` starts its engine through the `harness` beside it, which finds `target/debug/harness-engine` in the checkout.
 

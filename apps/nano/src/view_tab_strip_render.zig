@@ -160,13 +160,25 @@ pub fn dismissWindowedPeek(a: *App) void {
     a.view.strip.workspace_left_at = null;
 }
 
+/// A maximized window can meet the screen edge at exactly y=0. Ignore
+/// the initial (0,0) sample until a pointer actually enters the workspace.
+pub fn atWorkspaceEdge(c: *const ui.Context, a: *const App, right: f32) bool {
+    const p = c.input.mouse;
+    return p.y >= 0 and p.y <= 2.5 and (p.x > 0 or p.y > 0) and
+        p.x >= a.view.sidebar_width and p.x < right;
+}
+
 /// The pointer can brush past the strip on its way to a control. Schedule
 /// a single wake-up and cancel the dismissal on re-entry, menu use or drag.
 pub fn workspacePeekExpired(c: *ui.Context, a: *App, bottom: f32) bool {
     const state = &a.view.strip;
     const mouse = c.input.mouse;
     const hover = mouse.y >= 0 and mouse.y <= bottom and mouse.x >= a.view.sidebar_width and mouse.x < c.size.w;
-    if (hover) state.workspace_wait_for_hover = false;
+    if (hover) {
+        state.workspace_wait_for_hover = false;
+        // Leaving a blank part of the title bar needn't change the hot control.
+        c.wants_moves = true;
+    }
     if (hover or state.workspace_wait_for_hover or c.input.down or @import("view.zig").menuKeepsKeys(a)) {
         state.workspace_left_at = null;
         return false;
@@ -195,7 +207,7 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
         return;
     }
     const mouse = c.input.mouse;
-    const at_edge = mouse.y > 0 and mouse.y <= 2.5 and mouse.x >= a.view.sidebar_width and mouse.x < c.size.w - caption.trailing;
+    const at_edge = atWorkspaceEdge(c, a, c.size.w - caption.trailing);
     const entered = at_edge and !state.workspace_edge_inside;
     state.workspace_edge_inside = at_edge;
     if (state.workspace_peek != a.tabs.active) state.workspace_peek = null;

@@ -9,6 +9,7 @@
 <meta property="og:description" content="Control your coding agents from any of your devices." />
 <meta property="og:image" content="/assets/harness-agents.png" />
 <link rel="icon" href="/assets/harness-favicon.png" type="image/png" sizes="128x128" />
+<script defer src="/downloads.js"></script>
 <script defer src="/telemetry.js"></script>
 <style>
   @font-face {
@@ -688,7 +689,7 @@
     font-weight: 600;
     letter-spacing: -0.02em;
   }
-  .dl-lead p { margin-top: 8px; font-size: 14.5px; line-height: 1.6; color: var(--faint); }
+  .dl-lead p { margin-top: 8px; font-size: 14.5px; line-height: 1.6; color: var(--dim); }
   .dl-list { list-style: none; }
   .dl-list li {
     display: flex;
@@ -703,10 +704,13 @@
     font-family: var(--mono);
     font-size: 11px;
     letter-spacing: 0.02em;
-    color: var(--faint);
+    color: var(--dim);
     white-space: nowrap;
   }
   .dl-list .btn { margin-left: auto; padding: 8px 14px; font-size: 13px; }
+  .dl-options { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+  .dl-portable { font-size: 13px; color: var(--dim); text-decoration: underline; text-underline-offset: 3px; }
+  .dl-portable:hover { color: var(--ink); }
   .dl-list .btn.ghost[aria-disabled="true"] {
     opacity: .4;
     cursor: default;
@@ -833,10 +837,10 @@
         <span>CodeGraff</span>
       </a>
       <div class="links">
-        <a class="gh-icon" href="https://github.com/justrach/harness" aria-label="GitHub">
+        <a class="gh-icon" href="https://github.com/justrach/nanoharness" aria-label="GitHub">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
         </a>
-        <a class="btn small" id="nav-download" href="#downloads">Get source</a>
+        <a class="btn small" id="nav-download" href="#downloads">Download</a>
       </div>
     </div>
   </nav>
@@ -850,9 +854,9 @@
           machines. You steer them from one window, on any device, live.
         </p>
         <div class="cta-row">
-          <a class="btn" id="hero-download" href="#downloads">Get source</a>
-          <a class="all-downloads" href="#downloads">Build instructions ↓</a>
-          <span class="cta-ver" id="ver">Build from source</span>
+          <a class="btn" id="hero-download" href="#downloads">Download CodeGraff</a>
+          <a class="all-downloads" href="#downloads">All downloads ↓</a>
+          <span class="cta-ver" id="ver"></span>
         </div>
         <div class="agents" aria-label="Supported agents">
           <span class="agent-icon" title="Claude Code" style="--icon: url('/assets/icons/claude-mark.svg')"></span>
@@ -984,7 +988,7 @@
              Grok, Hermes and Pi, the same sessions and tools you use each day,
              in one fast native window on every device.</p>
           <div class="cta-row">
-            <a class="btn ghost" href="https://github.com/justrach/harness">Star on GitHub ↗</a>
+            <a class="btn ghost" href="https://github.com/justrach/nanoharness">Star on GitHub ↗</a>
           </div>
         </div>
       </div>
@@ -1057,7 +1061,7 @@
     <div class="wrap" id="downloads">
       <div class="dl-lede">
         <h2 id="downloads-title">Get CodeGraff.</h2>
-        <p class="sub">Build from source on macOS, Windows, and Linux. iOS is in development.</p>
+        <p class="sub">Choose a download for your computer.</p>
       </div>
       <div class="dl-rows">
         <div class="dl-row">
@@ -1066,9 +1070,25 @@
             <p>macOS, Windows and Linux.</p>
           </div>
           <ul class="dl-list">
-            <li><span class="dl-name">macOS</span><span class="dl-meta">native app · source build</span><a class="btn ghost" href="https://github.com/justrach/harness">View source</a></li>
-            <li><span class="dl-name">Windows</span><span class="dl-meta">native app · source build</span><a class="btn ghost" href="https://github.com/justrach/harness">View source</a></li>
-            <li><span class="dl-name">Linux</span><span class="dl-meta">native app · source build</span><a class="btn ghost" href="https://github.com/justrach/harness">View source</a></li>
+            <li>
+              <span class="dl-name">macOS</span><span class="dl-meta">Apple silicon</span>
+              <a class="btn ghost" data-platform-download="macos" href="https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-macos-arm64.dmg">Download DMG</a>
+            </li>
+            <li>
+              <span class="dl-name">Windows</span><span class="dl-meta">x64</span>
+              <span class="dl-options">
+                <a class="dl-portable" id="windows-zip" href="https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.zip">Portable ZIP</a>
+                <a class="btn ghost" data-platform-download="windows" href="https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-windows-x86_64.exe">Installer</a>
+              </span>
+            </li>
+            <li>
+              <span class="dl-name">Linux</span><span class="dl-meta">x64</span>
+              <a class="btn ghost" data-platform-download="linux" aria-label="Download Linux x64 tar.gz" href="https://edge.codegraff.com/releases/harness-0.2.283-linux-x86_64.tar.gz">Download tar.gz</a>
+            </li>
+            <li>
+              <span class="dl-name">Linux</span><span class="dl-meta">ARM64</span>
+              <a class="btn ghost" data-platform-download="linux-arm" aria-label="Download Linux ARM64 tar.gz" href="https://edge.codegraff.com/releases/harness-0.2.283-linux-aarch64.tar.gz">Download tar.gz</a>
+            </li>
           </ul>
         </div>
         <div class="dl-row">
@@ -1082,7 +1102,8 @@
         </div>
       </div>
       <div class="download-foot">
-        <a href="https://github.com/justrach/harness">Source and development guide ↗</a>
+        <a href="https://github.com/justrach/nanoharness/releases/latest">Release notes ↗</a>
+        <a href="https://github.com/justrach/nanoharness#build-from-source">Build from source ↗</a>
       </div>
     </div>
   </section>
@@ -1093,8 +1114,8 @@
       <h2>Bring your agents together.</h2>
       <p>One window for every machine you own. CodeGraff is available under a modified AGPLv3.</p>
       <div class="cta-row">
-        <a class="btn" id="closing-download" href="#downloads">Get source</a>
-        <a class="btn ghost" href="https://github.com/justrach/harness">Star on GitHub ↗</a>
+        <a class="btn" id="closing-download" href="#downloads">Download CodeGraff</a>
+        <a class="btn ghost" href="https://github.com/justrach/nanoharness">Star on GitHub ↗</a>
       </div>
     </div>
   </section>
@@ -1106,7 +1127,7 @@
       <div class="right">
         <a href="https://codegraff.com/privacy#harness">Privacy</a>
         <a href="https://codegraff.com/support">Help</a>
-        <a class="gh-icon" href="https://github.com/justrach/harness" aria-label="GitHub">
+        <a class="gh-icon" href="https://github.com/justrach/nanoharness" aria-label="GitHub">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
         </a>
         <span>Modified AGPLv3 © 2026 Standard Harness Pte. Ltd., Rach Pradhan and Yu Xi Lim</span>

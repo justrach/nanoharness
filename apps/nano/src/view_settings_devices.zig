@@ -327,13 +327,14 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             set.tile(c, k, .refresh);
             const reserve: f32 = switch (summary.action) {
                 .none => 0,
-                .check, .downloading => 148,
+                .check, .view_release, .downloading => 148,
                 .update, .restart, .retry => 156,
             };
             set.words(c, k, c.print("CodeGraff v{s}", .{@import("build_info").version}), c.print("{s}", .{summary.line}), reserve);
             switch (summary.action) {
                 .none => {},
                 .check => if (updateButton(c, k, "check-for-updates", "Check for updates", false, false)) upd.checkForUpdates(a),
+                .view_release => |ver| if (updateButton(c, k, "view-app-release", "View release", false, false)) upd.triggerAppUpdate(a, ver),
                 .downloading => _ = updateButton(c, k, "app-update-downloading", "Downloading…", false, true),
                 .update => |ver| if (updateButton(c, k, "start-app-update", c.print("Update to v{s}", .{ver}), true, false)) upd.triggerAppUpdate(a, ver),
                 .restart => |ver| if (updateButton(c, k, "restart-app-update", "Restart to update", true, false)) upd.triggerAppUpdate(a, ver),
@@ -363,7 +364,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 _ = kit.focusRing(c, r, k.accent, 2);
             }
             set.tile(c, k, .refresh);
-            const windows = @import("builtin").os.tag == .windows;
+            const windows = a.updates.windowsUI();
             set.words(c, k, if (windows) "Download updates automatically" else "Install updates automatically", if (enabled)
                 (if (windows)
                     "Download verified updates in the background. Choose Restart to update when your local engine is idle."
@@ -671,12 +672,12 @@ test "a parked remote action offers Allow once only where the engine says one ap
 }
 
 test "Windows updater settings offer restart only after staging" {
-    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
     theme.registerFonts();
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
     a.settings.setSection(.devices);
     set.open(&a);
+    a.updates.test_windows_ui = true;
     a.updates.app_install_checked = true;
     const version = "99.0.1";
     @memcpy(a.release.latest[0..version.len], version);
@@ -686,19 +687,44 @@ test "Windows updater settings offer restart only after staging" {
     try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780 });
     defer t.deinit();
     t.settle(1);
-    try testing.expect(t.hasText("v99.0.1 is available. Update this installation manually; checks run hourly."));
+    try testing.expect(t.hasText("CodeGraff v99.0.1 is available. Download it from GitHub to update this copy."));
     try testing.expect(!t.hasText("Restart to update"));
+    try snapshotPortableSettings(&a, &t);
+    try testing.expect(t.hasText("View release"));
+    try testing.expect(!t.hasText("Check for updates"));
+    try t.clickText("View release");
+    t.settle(0.1);
+    try testing.expect(a.updates.test_viewed_release);
+    try testing.expect(!a.updates.app_downloading);
     try snapshotUpdaterSettings(&t, "windows-update-before.png");
 
     a.updates.app_can_install = true;
     t.settle(0.1);
     try testing.expect(t.hasText("Update to v99.0.1"));
+    try testing.expect(!t.hasText("View release"));
     try testing.expect(!t.hasText("Restart to update"));
     a.updates.setAppInstalled(version);
     t.settle(0.1);
     try testing.expect(t.hasText("CodeGraff v99.0.1 is ready. Restart to update."));
     try testing.expect(t.hasText("Restart to update"));
     try snapshotUpdaterSettings(&t, "windows-update-after.png");
+}
+
+fn snapshotPortableSettings(a: *App, t: *ui.Tester) !void {
+    if (std.c.getenv("NANO_SNAP_DIR") == null) return;
+    const old_dark = a.dark;
+    defer a.dark = old_dark;
+    for ([_]bool{ false, true }) |dark| {
+        a.dark = dark;
+        for ([_]bool{ false, true }) |full| {
+            a.view.full_screen = full;
+            t.settle(0.2);
+            var buf: [80]u8 = undefined;
+            try snapshotUpdaterSettings(t, try std.fmt.bufPrint(&buf, "portable-settings-{s}-{s}.png", .{ if (dark) "dark" else "light", if (full) "fullscreen" else "window" }));
+        }
+    }
+    a.view.full_screen = false;
+    t.settle(0.2);
 }
 
 fn snapshotUpdaterSettings(t: *ui.Tester, name: []const u8) !void {

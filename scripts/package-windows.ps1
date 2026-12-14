@@ -74,6 +74,7 @@ try {
     Copy-Item -LiteralPath './apps/nano/zig-out/bin/harness.exe' -Destination (Join-Path $stage 'harness.exe')
     Copy-Item -LiteralPath './apps/nano/zig-out/bin/harness-nano.exe' -Destination (Join-Path $stage 'harness-nano.exe')
     Copy-Item -LiteralPath './apps/nano/zig-out/bin/WebView2Loader.dll' -Destination $stage
+    Copy-Item -LiteralPath 'dist/windows/harness.ico' -Destination $stage
     foreach ($name in @('harness.exe', 'harness-nano.exe')) {
         $bytes = [IO.File]::ReadAllBytes((Join-Path $stage $name))
         $pe = [BitConverter]::ToInt32($bytes, 0x3c)
@@ -93,7 +94,14 @@ try {
         Copy-Item -LiteralPath $webviewLicense -Destination (Join-Path $stage 'licenses/Microsoft.Web.WebView2.txt')
     }
     Compress-Archive -Path "$stage/*" -DestinationPath "$stage.zip" -Force
-    Copy-Item -LiteralPath './apps/nano/zig-out/bin/harness.exe' -Destination "$stage.exe"
+    # The GitHub Windows image ships Inno Setup. Build a self-contained
+    # installer from the exact files that Settings installs on later updates.
+    $iscc = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+    $compiler = if ($iscc) { $iscc.Source } else { Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+    if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Install Inno Setup 6.3 or later to build the Windows installer' }
+    $basename = Split-Path $stage -Leaf
+    & $compiler "/DPackageVersion=$version" "/DStageDir=$stage" "/O$out" "/F$basename" './dist/windows/CodeGraff.iss'
+    if ($LASTEXITCODE -ne 0) { throw 'CodeGraff Windows installer build failed' }
     $files = @{}
     foreach ($artifact in @("$stage.exe", "$stage.zip")) {
         $file = Split-Path $artifact -Leaf
@@ -101,7 +109,7 @@ try {
     }
     @{ version = $version; files = $files } |
         ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $out 'manifest.json')
-    Write-Host "Packaged $stage.zip"
+    Write-Host "Packaged $stage.exe and $stage.zip"
     # Expose the exact directory that was compressed, including on a runner
     # that still has other versions under target/package.
     if ($env:GITHUB_OUTPUT) { "portable_path=$stage" >> $env:GITHUB_OUTPUT }

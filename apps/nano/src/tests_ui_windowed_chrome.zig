@@ -408,6 +408,29 @@ test "windowed chrome WC-8: available updates do not add a second control next t
     }
 }
 
+test "windowed workspace peek: the first pixel opens tabs but an uninitialized pointer does not" {
+    for ([_]bool{ false, true }) |fs| {
+        var h: Harness = undefined;
+        try initSplit(&h, .horizontal);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.a.view.sidebar_open = false;
+        h.a.setFullScreen(fs);
+        h.t.moveTo(0, 0);
+        h.t.settle(1);
+        try testing.expect(!h.a.view.fs_top_peek and h.a.view.strip.workspace_peek == null);
+        const x = h.t.ctx.size.w / 2;
+        h.t.moveTo(x, 0);
+        h.t.settle(1);
+        try testing.expect(if (fs) h.a.view.fs_top_peek else h.a.view.strip.workspace_peek != null);
+        try testing.expect(h.t.ctx.wants_moves);
+        h.t.moveTo(x, 210);
+        h.t.advance(0.4);
+        h.t.settle(1);
+        try testing.expect(!h.a.view.fs_top_peek and h.a.view.strip.workspace_peek == null);
+    }
+}
+
 test "windowed workspace peek WWP-8: moving away tucks tabs without shifting a split, returning cancels it" {
     for ([_]bool{ false, true }) |fs| {
         var h: Harness = undefined;

@@ -83,6 +83,8 @@ pub const State = struct {
     app_installed_len: usize = 0,
     app_downloading: bool = false,
     restart_after_verify: bool = false,
+    test_windows_ui: bool = false,
+    test_viewed_release: bool = false,
     test_relaunch_count: u32 = 0,
     test_relaunch_version: [32]u8 = undefined,
     test_relaunch_version_len: usize = 0,
@@ -94,6 +96,10 @@ pub const State = struct {
     app_updated_len: usize = 0,
     app_updated_until: f64 = 0,
     test_opened_terminal_count: u32 = 0,
+
+    pub fn windowsUI(s: *const State) bool {
+        return builtin.os.tag == .windows or (builtin.is_test and s.test_windows_ui);
+    }
 
     pub fn setAppInstalled(s: *State, version: []const u8) void {
         s.app_installed_len = 0;
@@ -352,6 +358,7 @@ pub fn dismissGraff(a: *App) void {
 pub const UpdateAction = union(enum) {
     none,
     check,
+    view_release: []const u8,
     downloading,
     update: []const u8,
     restart: []const u8,
@@ -387,6 +394,12 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
         return .{ .line = "Couldn't check for updates. Will retry automatically; check your connection.", .action = .check };
     }
     if (a.updates.app_install_checked and !a.updates.app_can_install) {
+        if (a.updates.windowsUI()) {
+            if (latest) |ver| return .{
+                .line = std.fmt.bufPrint(buf, "CodeGraff v{s} is available. Download it from GitHub to update this copy.", .{ver}) catch "An update is available on GitHub.",
+                .action = .{ .view_release = ver },
+            };
+        }
         return .{
             .line = if (latest) |ver|
                 std.fmt.bufPrint(buf, "v{s} is available. Update this installation manually; checks run hourly.", .{ver}) catch "Update available; install manually."
@@ -396,7 +409,7 @@ pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
         };
     }
     if (restart_ver) |ver| {
-        const line = if (a.updates.appFailed()) |failure| failure else if (builtin.os.tag == .windows)
+        const line = if (a.updates.appFailed()) |failure| failure else if (a.updates.windowsUI())
             std.fmt.bufPrint(buf, "CodeGraff v{s} is ready. Restart to update.", .{ver}) catch "Restart to update."
         else
             std.fmt.bufPrint(buf, "CodeGraff v{s} is installed. Restart when you're ready to use it.", .{ver}) catch "Update installed. Restart when ready.";
@@ -519,6 +532,7 @@ pub fn triggerAppUpdate(a: *App, ver: []const u8) void {
     if (std.mem.eql(u8, ver, "preview")) return;
     initialize(a);
     if (!a.updates.app_can_install) {
+        if (builtin.is_test) a.updates.test_viewed_release = true;
         openExternalUrl("https://github.com/justrach/nanoharness/releases/latest");
         return;
     }
@@ -2072,9 +2086,31 @@ test "native updater release completion with installation disabled never install
     var buf: [200]u8 = undefined;
     try std.testing.expect(updateSummary(&buf, &a, a.nowMs()).action == .update);
     a.updates.app_can_install = false;
-    try std.testing.expect(updateSummary(&buf, &a, a.nowMs()).action == .check);
+    if (builtin.os.tag == .windows) {
+        try std.testing.expectEqualStrings(ver, updateSummary(&buf, &a, a.nowMs()).action.view_release);
+    } else {
+        try std.testing.expect(updateSummary(&buf, &a, a.nowMs()).action == .check);
+    }
     a.release.schedule.failures = 1;
     try std.testing.expect(std.mem.startsWith(u8, updateSummary(&buf, &a, a.nowMs()).line, "Couldn't check"));
+}
+
+test "native updater offers the release for a newer portable Windows version" {
+    var a: App = .init(std.testing.allocator, std.testing.io, 1);
+    defer a.deinit();
+    a.updates.test_windows_ui = true;
+    a.updates.app_install_checked = true;
+    a.updates.app_can_install = false;
+    var buf: [200]u8 = undefined;
+    const now = a.nowMs();
+    try std.testing.expect(updateSummary(&buf, &a, now).action == .check);
+    const ver = "99.0.0";
+    @memcpy(a.release.latest[0..ver.len], ver);
+    a.release.latest_len = ver.len;
+    a.release.succeeded = true;
+    try std.testing.expectEqualStrings(ver, updateSummary(&buf, &a, now).action.view_release);
+    a.release.schedule.failures = 1;
+    try std.testing.expect(updateSummary(&buf, &a, now).action == .check);
 }
 
 test "native updater default automatic installation requires fresh success and install capability" {

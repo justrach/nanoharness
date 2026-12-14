@@ -91,8 +91,7 @@ pub fn updatePeek(c: *ui.Context, a: *App) void {
         a.view.fs_left_need_exit = false;
     }
     // Escape must remain effective even with the pointer still on the edge.
-    const at_edge = c.input.mouse.x >= a.view.sidebar_width and c.input.mouse.x < c.size.w and
-        c.input.mouse.y > 0 and c.input.mouse.y <= 2.5;
+    const at_edge = strip.rendering.atWorkspaceEdge(c, a, c.size.w);
     const entered = at_edge and !a.view.strip.workspace_edge_inside;
     a.view.strip.workspace_edge_inside = at_edge;
     if (entered and !a.view.fs_top_peek and
