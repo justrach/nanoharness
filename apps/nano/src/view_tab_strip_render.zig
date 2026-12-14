@@ -85,19 +85,25 @@ pub const Layout = struct {
 
 // Keep a draggable gap before the workspace switcher. The other end of
 // the band starts after the platform caption and navigation buttons.
-const HeaderBand = struct { x: f32, width: f32 };
-const switcher_gap: f32 = 24;
+const HeaderBand = struct { x: f32, width: f32, switcher_x: f32 = 0 };
 const switcher_size: f32 = 32;
 
 fn inlineBand(frame: chrome.Frame, widths: []const f32, left: f32, right: f32) ?HeaderBand {
     if (widths.len < 2) return null;
     const start = left - frame.leading;
-    const end = right + switcher_size + switcher_gap + 8;
+    const end = right + switcher_size + 8;
     // The two outside headers also need a usable destination row when
     // drafting. The pane body minimum alone can truncate both labels.
     const min_width: f32 = @floatFromInt(2 * bar.tab_min_w);
-    if (widths[0] - start < min_width or widths[widths.len - 1] - end < min_width) return null;
-    return .{ .x = frame.x + start, .width = frame.width - start - end };
+    // Keep the grid button fixed beside the window controls. Give up
+    // spare drag space before dropping both titles to a second row.
+    const gap = @min(24, widths[widths.len - 1] - end - min_width);
+    if (widths[0] - start < min_width or gap < 8) return null;
+    return .{
+        .x = frame.x + start,
+        .width = frame.width - start - end - gap,
+        .switcher_x = frame.x + frame.width - end,
+    };
 }
 
 pub fn showSidePanelToggle(a: *const App) bool {
@@ -248,7 +254,7 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band
     const w = if (band != null) switcher_size else @min(96, end - begin);
     if (w < 20) return;
     const centered = (c.size.w + a.view.sidebar_width - w) / 2;
-    const x = if (band) |b| b.x + b.width + switcher_gap else std.math.clamp(centered, begin, end - w);
+    const x = if (band) |b| b.switcher_x else std.math.clamp(centered, begin, end - w);
     const label = if (open) "Hide workspace tabs" else "Show workspace tabs";
     const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, 0, 0).state;
     const needs_attention = session_state.wantsYou(state);
@@ -1365,9 +1371,18 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         defer meta.end();
         const dev_text_w = @ceil(c.text.width(computer, chip_st));
         const pick_text_w: f32 = if (project) |f| @ceil(c.text.width(f.name, chip_st)) else 0;
-        // The project chip, when drawn, keeps at least its readable width.
-        const dev_cap = picker_w - (if (project_drawn) chip_min + gap else 0);
-        const dev_w = std.math.clamp(dev_text_w + chipChrome(device_editable), chip_min, @max(chip_min, dev_cap));
+        // A narrow pair of menus can lose the leading icons before it
+        // loses the destinations. Keep both chevrons and full hit areas.
+        const condensed = pane_header and project_drawn and computer_drawn and pick_changeable and
+            dev_text_w + pick_text_w + 2 * chipChrome(true) + gap > picker_w;
+        const pad: f32 = if (condensed) 2 else 3;
+        const arrow_and_padding = 9 + 3 * pad;
+        const dev_chrome = if (condensed) arrow_and_padding else chipChrome(device_editable);
+        const pick_chrome = if (condensed) arrow_and_padding else chipChrome(pick_changeable);
+        const project_width = pick_text_w + pick_chrome;
+        const project_reserve = if (pane_header) @max(chip_min, project_width) else chip_min;
+        const dev_cap = picker_w - (if (project_drawn) project_reserve + gap else 0);
+        const dev_w = std.math.clamp(dev_text_w + dev_chrome, chip_min, @max(chip_min, dev_cap));
         // A chip's room grows in and collapses (`chip_slot`) while the chip,
         // clipped to it, fades (`chip_fade`): shed by width or by focus alike.
         const dev_fade = tbm.toward(c, .chip_fade, c.print("dev-{d}-{d}", .{ ws, ix }), computer_drawn);
@@ -1380,16 +1395,16 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             const dev_slot = ui.div(c).row().w(dev_room).h(chip_h).itemsCenter().clip();
             defer dev_slot.end();
             ui.key(c, "slot-device");
-            var dev = ui.div(c).row().w(dev_w).h(chip_h).gap(3).itemsCenter().rounded(3).clip().opacity(dev_fade);
-            if (device_editable and computer_drawn) dev = dev.px(3).hover(k.ink(0.10)).control() else if (device_editable) dev = dev.px(3);
-            if (computer_drawn and dev_text_w + chipChrome(device_editable) > dev_w) dev = tip.on(dev, k, .{ .text = computer, .look = .tab });
+            var dev = ui.div(c).row().w(dev_w).h(chip_h).gap(pad).itemsCenter().rounded(3).clip().opacity(dev_fade);
+            if (device_editable and computer_drawn) dev = dev.px(pad).hover(k.ink(0.10)).control() else if (device_editable) dev = dev.px(pad);
+            if (computer_drawn and dev_text_w + dev_chrome > dev_w) dev = tip.on(dev, k, .{ .text = computer, .look = .tab });
             defer dev.end();
             const dev_rect = c.rects.get(c.node(dev.index).id) orelse c.rects.get(c.node(box.index).id);
             if (device_editable and a.view.strip.menu == .device and strip.same(a.view.strip.target, target)) {
                 if (dev_rect) |r| a.view.strip.device_anchor = r;
             }
-            icons.icon(c, if (github_child) .@"split-columns" else .monitor, 10, k.muted, 0);
-            kit.ellipsisText(c, computer, chip_st, @max(0, dev_w - chipChrome(device_editable)));
+            if (!condensed) icons.icon(c, if (github_child) .@"split-columns" else .monitor, 10, k.muted, 0);
+            kit.ellipsisText(c, computer, chip_st, @max(0, dev_w - dev_chrome));
             if (device_editable) {
                 icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
                 if (computer_drawn and dev.clicked()) {
@@ -1406,16 +1421,16 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         }
         const pick_fade = tbm.toward(c, .chip_fade, c.print("pick-{d}-{d}", .{ ws, ix }), project_drawn);
         const pick_room = picker_w - (if (computer_drawn) dev_w + gap else 0);
-        const pick_w = std.math.clamp(pick_text_w + chipChrome(pick_changeable), chip_min, @max(chip_min, pick_room));
+        const pick_w = std.math.clamp(project_width, chip_min, @max(chip_min, pick_room));
         const pick_slot_w = tbm.value(c, .chip_slot, c.print("pick-{d}-{d}", .{ ws, ix }), if (project_drawn) pick_w else 0);
         if (target == .chat) a.view.strip.panes[target.chat].project = project_drawn;
         if (project) |f| if (pick_slot_w > 0.5 or pick_fade > 0.001) {
             const pick_slot = ui.div(c).row().w(pick_slot_w).h(chip_h).itemsCenter().clip();
             defer pick_slot.end();
             ui.key(c, "slot-folder");
-            var pick = ui.div(c).row().w(pick_w).h(chip_h).gap(3).itemsCenter().rounded(3).clip().opacity(pick_fade);
-            if (f.changeable and project_drawn) pick = pick.px(3).hover(k.ink(0.10)).control() else if (f.changeable) pick = pick.px(3);
-            if (project_drawn and pick_text_w + chipChrome(pick_changeable) > pick_w) pick = tip.on(pick, k, .{ .text = f.name, .look = .tab });
+            var pick = ui.div(c).row().w(pick_w).h(chip_h).gap(pad).itemsCenter().rounded(3).clip().opacity(pick_fade);
+            if (f.changeable and project_drawn) pick = pick.px(pad).hover(k.ink(0.10)).control() else if (f.changeable) pick = pick.px(pad);
+            if (project_drawn and pick_text_w + pick_chrome > pick_w) pick = tip.on(pick, k, .{ .text = f.name, .look = .tab });
             defer pick.end();
             const pick_rect = c.rects.get(c.node(pick.index).id) orelse c.rects.get(c.node(box.index).id);
             if (f.changeable and strip.same(strip.pickerPanel(a), target)) {
@@ -1424,8 +1439,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             if (f.changeable and a.view.strip.menu == .folder and !a.view.strip.footer_folder and strip.same(a.view.strip.target, target)) {
                 if (pick_rect) |r| a.view.strip.anchor = r;
             }
-            icons.icon(c, .folder, 10, k.muted, 0);
-            kit.ellipsisText(c, f.name, chip_st, @max(0, pick_w - chipChrome(f.changeable)));
+            if (!condensed) icons.icon(c, .folder, 10, k.muted, 0);
+            kit.ellipsisText(c, f.name, chip_st, @max(0, pick_w - pick_chrome));
             if (f.changeable) {
                 icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
                 if (project_drawn) strip.offerSplitFolder(c, a, target, c.rects.get(c.node(pick.index).id));

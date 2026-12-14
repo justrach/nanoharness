@@ -209,13 +209,13 @@ test "windowed workspace peek WWP-1: the side-by-side split starts with one row 
 test "windowed split fits both titles and workspace switcher in the title bar" {
     const caption = @import("window_chrome.zig");
     defer caption.useMetricsOf(@import("builtin").os.tag);
-    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux }) |platform| {
+    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux, .windows }, [_]f32{ 960, 1360, 960, 1200 }) |platform, width| {
         caption.useMetricsOf(platform);
         var h: Harness = undefined;
         try h.init(false);
         defer h.deinit();
         h.a.settings.applyUiMode(.developer);
-        h.t.resize(if (platform == .windows) 1360 else 960, 836);
+        h.t.resize(width, 836);
         h.a.splitOpening(.horizontal, "b");
         h.t.settle(1);
         try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
@@ -226,7 +226,7 @@ test "windowed split fits both titles and workspace switcher in the title bar" {
             try testing.expectApproxEqAbs(chrome.header_height / 2, r.y + r.h / 2, 0.5);
         }
         try testing.expect(left.x >= h.a.view.sidebar_width and left.x + left.w <= right.x);
-        try testing.expect(right.x + right.w <= tabs.x);
+        try testing.expect(right.x + right.w + 8 <= tabs.x);
         try testing.expect(tabs.x + tabs.w <= h.t.ctx.size.w - caption.trailing - @import("view_tab_strip_render.zig").utilityWidth(&h.a));
         clickRect(&h, tabs);
         const hide = buttonNamed(&h, "Hide workspace tabs") orelse return error.NoWorkspaceHandle;
@@ -234,6 +234,15 @@ test "windowed split fits both titles and workspace switcher in the title bar" {
         try testing.expect(h.a.view.strip.active_tab_anchor != null);
         clickRect(&h, hide);
         try testing.expect(h.a.view.strip.active_tab_anchor == null);
+        if (width == 1200) {
+            // Once the gap can't shrink further, move both titles as a pair.
+            h.t.resize(1180, 836);
+            h.t.settle(1);
+            try testing.expectEqual(chrome.header_height + chrome.tab_height + 1, h.a.view.chrome.y);
+            for (h.a.view.strip.panes[0..2]) |pane| {
+                try testing.expectEqual(chrome.header_height, (pane.slot_rect orelse return error.MissingTitle).y);
+            }
+        }
     }
 }
 
@@ -384,6 +393,15 @@ test "windowed workspace peek WWP-6: the opaque strip slides into the pane headi
 }
 
 test "windowed workspace peek: tab labels and selection travel with the drawer in both directions" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux }) |platform| {
+        caption.useMetricsOf(platform);
+        try expectWorkspaceDrawerMotion();
+    }
+}
+
+fn expectWorkspaceDrawerMotion() !void {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();

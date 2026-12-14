@@ -41,9 +41,37 @@ test "split draft keeps the full project name when the destination needs the sec
         h.press(.{ .key = ui.Shortcut.escape });
         h.t.resize(1200, 780);
         h.t.settle(1);
+        try testing.expectEqual(chrome.tab_top, (try slotRect(&h, 1)).y);
         try openFolderMenu(&h);
         try testing.expect(h.a.view.strip.menu == .folder);
     }
+}
+
+test "split draft keeps a readable project beside a long computer name" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    caption.useMetricsOf(.windows);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    const devices = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"local","name":"Build workstation"},{"id":"remote","name":"Build box"}]
+    , .{});
+    defer devices.deinit();
+    try h.a.devices.replace(devices.value);
+    const local = h.a.device_id;
+    defer h.a.device_id = local;
+    h.a.device_id = null;
+    h.press(.{ .key = 'd', .cmd = true });
+    try testing.expectEqualStrings("Build workstation", strip.deviceLabel(&h.a, strip.device(&h.a, .{ .chat = 1 })));
+    const slot = try slotRect(&h, 1);
+    try testing.expectEqual(chrome.tab_top, slot.y);
+    try testing.expect(h.a.view.strip.panes[1].computer);
+    const project = try headerProject(&h, slot, "fieldnotes");
+    try testing.expect(project.x + project.w <= slot.x + slot.w);
+    clickRect(&h, project);
+    try testing.expect(h.a.view.strip.menu == .folder);
 }
 
 test "release folder menu: clicking the folder chip opens a focused searchable menu under its slot" {
