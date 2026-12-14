@@ -170,8 +170,8 @@ pub const Drawn = struct {
 };
 
 /// A transcript `w` wide: the open chat's, or a split pane's neighbor's.
-/// The first row sits `top` points down. Live turns keep a top reading
-/// anchor; untouched completed history opens at its normal end position.
+/// Live turns keep a top reading anchor. Completed history follows its
+/// end, with short side-by-side conversations starting at a shared inset.
 pub fn entries(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f32, loading: bool, top: f32) Drawn {
     const frame = ui.div(c).column().grow().wFull().h(0);
     defer frame.end();
@@ -292,6 +292,13 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 c.node(scroll).style.justify = .start;
             }
         }
+    }
+    // Only the focused pane has a composer. Put spare height below both
+    // histories so their first rows stay level when focus changes. Long
+    // histories still follow the end and live turns keep their own anchor.
+    if (anchor == null and subagent == null and @import("view_tab_strip_render.zig").paneRowShown(a)) {
+        c.node(scroll).style.justify = .start;
+        c.node(scroll).style.padding.top = 16;
     }
     // Just sent: past the end, which layout clamps to it, and moving the
     // offset there makes the box follow its end again (`follow_end`).

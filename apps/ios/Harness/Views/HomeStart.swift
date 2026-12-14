@@ -17,12 +17,8 @@ enum WelcomeArt: String {
     case plane = "welcome-plane"
 
     func image(height: CGFloat) -> some View {
-        Image(decorative: rawValue)
-            .resizable()
-            .scaledToFit()
+        PaperIllustration(name: rawValue)
             .frame(height: height)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 }
 

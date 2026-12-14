@@ -449,6 +449,29 @@ test "recovery art: connection, key and restart have distinct pictures across ch
     }
 }
 
+test "art motion recovery glint never covers Copy and stops while the notice remains" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.view.sidebar_open = false;
+    try h.show("graff-here", feedbackTurn(closed_message));
+    h.t.advance(0.38);
+    for ([_]bool{ true, false }) |playing| {
+        const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+        _ = try recoveryArt(&h.t, "recovery-connection", &.{copy}) orelse return error.NoConnectionArt;
+        var found = false;
+        for (h.t.ctx.nodes.items, 0..) |n, i| {
+            if (n.content != .canvas or n.content.canvas.shapes.items.len == 0 or i == 0) continue;
+            const prev = h.t.ctx.nodes.items[i - 1];
+            if (prev.content != .image or prev.content.image.key != @TypeOf(h.t.ctx.text.images).key("recovery-connection")) continue;
+            try testing.expectEqual(prev.rect, n.rect);
+            found = true;
+        }
+        try testing.expectEqual(playing, found);
+        if (playing) h.t.advance(1);
+    }
+}
+
 test "recovery art: sign-in controls stay clear of the illustration through resize" {
     var h: Harness = undefined;
     try h.init();

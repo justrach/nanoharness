@@ -20,6 +20,60 @@ pub fn openFolderMenu(h: *Harness) !void {
     return error.MissingFolderChip;
 }
 
+test "split draft keeps the full project name when the destination needs the second line" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux }) |platform| {
+        caption.useMetricsOf(platform);
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.a.settings.applyUiMode(.developer);
+        h.t.resize(1200 + caption.trailing, 780);
+        h.press(.{ .key = 'd', .cmd = true });
+        const slot = try slotRect(&h, 1);
+        try testing.expectEqual(chrome.tab_top, slot.y);
+        try testing.expectEqual(chrome.tab_height, slot.h);
+        const name = try headerProject(&h, slot, "fieldnotes");
+        try testing.expect(name.x + name.w <= slot.x + slot.w);
+        clickRect(&h, name);
+        try testing.expect(h.a.view.strip.menu == .folder);
+        h.press(.{ .key = ui.Shortcut.escape });
+        h.t.resize(1200, 780);
+        h.t.settle(1);
+        try testing.expectEqual(chrome.tab_top, (try slotRect(&h, 1)).y);
+        try openFolderMenu(&h);
+        try testing.expect(h.a.view.strip.menu == .folder);
+    }
+}
+
+test "split draft keeps a readable project beside a long computer name" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    caption.useMetricsOf(.windows);
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    const devices = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"local","name":"Build workstation"},{"id":"remote","name":"Build box"}]
+    , .{});
+    defer devices.deinit();
+    try h.a.devices.replace(devices.value);
+    const local = h.a.device_id;
+    defer h.a.device_id = local;
+    h.a.device_id = null;
+    h.press(.{ .key = 'd', .cmd = true });
+    try testing.expectEqualStrings("Build workstation", strip.deviceLabel(&h.a, strip.device(&h.a, .{ .chat = 1 })));
+    const slot = try slotRect(&h, 1);
+    try testing.expectEqual(chrome.tab_top, slot.y);
+    try testing.expect(h.a.view.strip.panes[1].computer);
+    const project = try headerProject(&h, slot, "fieldnotes");
+    try testing.expect(project.x + project.w <= slot.x + slot.w);
+    clickRect(&h, project);
+    try testing.expect(h.a.view.strip.menu == .folder);
+}
+
 test "release folder menu: clicking the folder chip opens a focused searchable menu under its slot" {
     var h: Harness = undefined;
     try h.init(true);
@@ -33,7 +87,8 @@ test "release folder menu: clicking the folder chip opens a focused searchable m
     try testing.expect(search_field.x >= right_pane_x);
     try testing.expectEqual(@as(usize, 1), h.a.view.strip.target.chat);
     const anchor = h.a.view.strip.anchor orelse return error.MissingFolderAnchor;
-    try testing.expect(anchor.y >= @import("panel_chrome.zig").header_height and anchor.y + anchor.h <= h.a.view.chrome.y);
+    const slot = try slotRect(&h, 1);
+    try testing.expect(anchor.y >= slot.y and anchor.y + anchor.h <= slot.y + slot.h);
     try testing.expect(h.t.hasText("Search folders…"));
     h.t.typeText("field notes");
     h.t.settle(1);

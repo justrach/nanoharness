@@ -109,7 +109,7 @@ pub fn nav(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "zen-settings-nav-card");
     const nav_card = ui.div(c).column().wFull().grow().h(0).pt(4).clip();
     defer nav_card.end();
-    navBody(c, a, k);
+    navBody(c, a, if (a.view.full_screen) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k);
 }
 
 fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {

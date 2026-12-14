@@ -6,6 +6,7 @@ own test against the same file, read from the repository at test time, so no sid
 
 | File | What it pins | iOS runs it in | Desktop and engine run it in |
 | --- | --- | --- | --- |
+| `vectors/art-motion.json` | one-shot illustration frames and Reduce Motion | `ParityTests.swift` | `apps/nano/src/art_motion.zig` |
 | `vectors/image-gallery.json` | neighbours within one image group and the bounds for zoom, actual size and fit | `ParityTests+ImageGallery.swift` | `apps/nano/src/tests_image_zoom.zig` |
 | `vectors/message-queue.json` | queue labels, one-line text, moves, host-action results, edit leases | `ParityTests.swift` | |
 | `vectors/account-deletion.json` | every answer the edge can give and the exact message shown | `ParityTests.swift` | |
@@ -55,3 +56,15 @@ literal in the SwiftUI sources, which catches a reworded label.
 It checks rules, copy and a few layout numbers. It does not compare pixels, animation, or how a screen feels, so
 visual parity still needs eyes on each app. It also assumes a rule is reachable as a pure function or a model
 call: behavior that only exists inside a view has to be pulled out before it can be pinned here.
+
+### Illustration motion
+
+The original Lottie files in `motion/` are transparent accents for the existing artwork.
+`flight` follows the new chat plane, `welcome` complements setup and `recovery` calls
+attention to a notice or the key. All three run once for 36 frames at 30 fps.
+The last state is always the original picture. Reduce Motion skips playback.
+
+After editing the compositions, run `python3 scripts/compile-art-motion.py`
+and `python3 scripts/test-art-motion.py`. The compiler accepts solid polygons and
+linear position, uniform scale and opacity keys at matching times. It writes
+small constant tables so neither app loads a JSON player or decodes a video at runtime.

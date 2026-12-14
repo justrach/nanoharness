@@ -265,6 +265,55 @@ test "journey: welcome illustration stays clear of setup actions and the new cha
     try testing.expect(h.t.hasText("Build something new") and h.a.view.composer_anchor != null);
 }
 
+test "new chat centers each painted greeting line over the composer" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    setup.finish(&h.a, false);
+    h.a.view.full_screen = true;
+    h.t.resize(1600, 900);
+    h.t.settle(1);
+    try expectGreetingCentered(&h, "What should Graff do?", false);
+
+    h.a.view.full_screen = false;
+    h.a.account.user = .{ .name = try testing.allocator.dupe(u8, "Alexandria Example") };
+    h.t.resize(460, 720);
+    h.t.settle(1);
+    try expectGreetingCentered(&h, "Hi Alexandria. What should Graff do?", true);
+}
+
+fn expectGreetingCentered(h: *Harness, greeting: []const u8, wrapped: bool) !void {
+    const composer = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    const center = composer.x + composer.w / 2;
+    if (!wrapped) {
+        const art = journeyArt(&h.t) orelse return error.MissingDraftArt;
+        try testing.expectApproxEqAbs(center, art.x + art.w / 2, 1);
+    }
+    const heading = for (h.t.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, greeting)) break node;
+    } else return error.NoDraftHeading;
+    const lines = heading.content.text.lines.len;
+    try testing.expect(lines > 0 and (lines > 1) == wrapped);
+    // The wrapping text box fills the column even when its glyphs hug the left edge.
+    var line = heading.rect;
+    line.h /= @floatFromInt(lines);
+    for (0..lines) |_| {
+        var left: f32 = std.math.inf(f32);
+        var right: f32 = 0;
+        for (h.t.instances.items) |inst| {
+            if (inst.kind != 1) continue; // gpu.Kind.text
+            const x, const y, const w, const height = inst.rect;
+            if (!line.contains(.{ .x = x + w / 2, .y = y + height / 2 })) continue;
+            left = @min(left, x);
+            right = @max(right, x + w);
+        }
+        try testing.expect(left < right);
+        try testing.expectApproxEqAbs(center, (left + right) / 2, 3);
+        line.y += line.h;
+    }
+}
+
 const IllustrationId = struct { png_hash: u64, cache_key: u64 };
 
 fn illustrationAbove(t: *ui.Tester, heading: []const u8, action: []const u8) !IllustrationId {
@@ -332,6 +381,90 @@ test "journey: each setup step and new chat have distinct illustrations stable a
     h.t.resize(1200, 780);
     h.t.settle(0.4);
     try testing.expectEqual(chat, try illustrationAbove(&h.t, "What should Graff do?", "Build something new"));
+}
+
+fn activeArt(t: *ui.Tester) !bool {
+    for (t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .canvas or n.content.canvas.shapes.items.len == 0 or i == 0) continue;
+        const previous = t.ctx.nodes.items[i - 1];
+        if (previous.content != .image or previous.rect.w < 100) continue;
+        try testing.expectEqual(previous.rect, n.rect);
+        return true;
+    }
+    return false;
+}
+
+test "art motion overlays setup without shifting actions and respects reduced motion" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    h.t.advance(0.42);
+    try testing.expect(try activeArt(&h.t));
+    const action = h.t.findText("Next") orelse return error.NoNext;
+    h.t.advance(1.1);
+    try testing.expect(!try activeArt(&h.t));
+    try testing.expectEqual(action, h.t.findText("Next").?);
+    try h.t.clickText("Next");
+    h.t.advance(0.36);
+    try testing.expect(try activeArt(&h.t));
+    h.t.ctx.reduce_motion = true;
+    h.t.frame();
+    try testing.expect(!try activeArt(&h.t));
+    try h.t.clickText("Back");
+    h.t.advance(0.36);
+    try testing.expect(!try activeArt(&h.t));
+    _ = try illustrationAbove(&h.t, headings[0], "Next");
+}
+
+test "art motion skips a reduced appearance until the plane returns" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    h.t.ctx.reduced_motion = true;
+    setup.finish(&h.a, false);
+    h.t.advance(0.3);
+    _ = try illustrationAbove(&h.t, "What should Graff do?", "Build something new");
+    try testing.expect(!try activeArt(&h.t));
+    h.t.ctx.reduced_motion = false;
+    h.t.advance(0.2);
+    try testing.expect(!try activeArt(&h.t));
+
+    h.t.resize(607, 440);
+    try testing.expect(journeyArt(&h.t) == null);
+    h.t.resize(1200, 780);
+    h.t.advance(0.3);
+    try testing.expect(try activeArt(&h.t));
+    // The plane's dotted trail starts in the lower left. Setup glints stay above it.
+    const key = @TypeOf(h.t.ctx.text.images).key("welcome-plane");
+    for (h.t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .canvas or i == 0) continue;
+        const previous = h.t.ctx.nodes.items[i - 1];
+        if (previous.content != .image or previous.content.image.key != key) continue;
+        for (n.content.canvas.shapes.items) |shape| {
+            if (shape.rect[0] < n.rect.w / 2 and shape.rect[1] > n.rect.h / 2) return;
+        }
+    }
+    return error.MissingFlightTrail;
+}
+
+test "art motion flight keeps the new chat composer stationary" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    setup.finish(&h.a, false);
+    h.t.frame();
+    h.t.advance(0.45);
+    try testing.expect(try activeArt(&h.t));
+    const composer = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    h.t.advance(1.0);
+    try testing.expect(!try activeArt(&h.t));
+    try testing.expectEqual(composer, h.a.view.composer_anchor.?);
 }
 
 test "journey: narrow setup pairs each progress label with its own thumbnail when height permits" {

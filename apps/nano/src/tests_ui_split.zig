@@ -18,17 +18,22 @@ const Harness = struct {
     t: ui.Tester,
 
     fn init(h: *Harness) !void {
+        return h.initAtScale(2);
+    }
+
+    fn initAtScale(h: *Harness, scale: f32) !void {
         @import("theme.zig").registerFonts();
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.dark = true;
         var chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-            \\[{"id":"a","deviceId":"d","title":"Synthetic chat","archived":false}]
+            \\[{"id":"a","deviceId":"d","title":"Synthetic chat","archived":false},
+            \\ {"id":"b","deviceId":"d","title":"Second chat","archived":false}]
         , .{});
         defer chats.deinit();
         try h.a.chats.replace(chats.value);
         h.a.openChat("a", null);
         try load(&h.a.transcript);
-        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true });
+        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true, .scale = scale });
         h.t.settle(1);
     }
 
@@ -77,6 +82,123 @@ test "splitting and focusing keep the loaded transcript without another engine r
     _ = h.t.shortcut(.{ .key = ']', .cmd = true });
     h.t.settle(1);
     try testing.expectEqual(entries, h.a.peer("a").?.transcript.entries.items.ptr);
+}
+
+test "split divider paints one centered hairline and keeps the full drag target" {
+    for ([_]f32{ 1, 2 }) |scale| for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.initAtScale(scale);
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.settings.setText("surface", "opaque");
+        h.a.splitOpening(.horizontal, "b");
+        try Harness.load(&h.a.transcript);
+        for ([_]enum { docked, collapsed, fullscreen }{ .docked, .collapsed, .fullscreen }) |layout| {
+            h.a.setFullScreen(layout == .fullscreen);
+            h.a.view.sidebar_open = layout == .docked;
+            h.t.settle(1);
+            // body_rect is read from the preceding layout. On the final
+            // frame of the sidebar slide its center can be a pixel behind.
+            h.t.frame();
+            const left = h.a.view.strip.panes[0].body_rect orelse return error.MissingPane;
+            const right = h.a.view.strip.panes[1].body_rect orelse return error.MissingPane;
+            const gap = right.x - (left.x + left.w);
+            try testing.expectEqual(@as(f32, 6), gap);
+            const center = right.x - gap / 2;
+            try testing.expectEqual(h.a.view.chrome.x + h.a.view.chrome.chat_width / 2, center);
+            const y = left.y + left.h / 2;
+            const image = try h.t.render(testing.allocator);
+            defer image.deinit(testing.allocator);
+            const mid: usize = @intFromFloat(center * h.t.scale);
+            const row: usize = @intFromFloat(y * h.t.scale);
+            const pixels = std.mem.bytesAsSlice([4]u8, image.bytes)[row * image.width ..][0..image.width];
+            const px: usize = @intFromFloat(scale);
+            if (layout == .fullscreen) {
+                for (pixels[mid - 3 * px .. mid + 3 * px]) |pixel| try testing.expectEqual([4]u8{ 0, 0, 0, 255 }, pixel);
+                continue;
+            }
+            // At 1x the half-point edges snap toward zero. At 2x they
+            // land exactly on the pixels either side of the center.
+            const page = pixels[mid - 6 * px];
+            for (mid - 4 * px..mid + 4 * px) |x| {
+                if (x >= mid - 1 and x < mid - 1 + px) {
+                    try testing.expect(!std.meta.eql(page, pixels[x]));
+                } else try testing.expectEqual(page, pixels[x]);
+            }
+            for ([_]f32{ -2.5, 2.5 }) |offset| {
+                h.t.down(center + offset, y);
+                try testing.expect(h.a.pane_drag != null);
+                h.t.up();
+                try testing.expect(h.a.pane_drag == null);
+            }
+            h.t.moveTo(0, 0);
+        }
+    };
+}
+
+test "split transcript: short chats start together across focus changes and fullscreen" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const single = try textParent(&h, "Synthetic question");
+    try testing.expect(single.y > h.t.size.h / 2);
+    h.a.splitOpening(.horizontal, "b");
+    try applyFrame(&h.a.transcript,
+        \\{"reset":[
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Second question"}]},
+        \\ {"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"A longer answer.\n\nAnother paragraph."}]}
+        \\]}
+    );
+    for ([_]bool{ false, true }) |fullscreen| {
+        h.a.setFullScreen(fullscreen);
+        for ([_]usize{ 1, 0 }) |focus| {
+            h.a.focusPane(focus);
+            h.t.settle(1);
+            const left = try textParent(&h, "Synthetic question");
+            const right = try textParent(&h, "Second question");
+            const viewport = h.t.ctx.rects.get(h.a.view.jump_box) orelse return error.MissingViewport;
+            try testing.expectApproxEqAbs(left.y, right.y, 1);
+            try testing.expectApproxEqAbs(viewport.y + 16, left.y, 1);
+        }
+    }
+    h.a.setFullScreen(false);
+    h.a.tabs.layout().?.zoomed = true;
+    h.t.settle(1);
+    try testing.expectApproxEqAbs(single.y, (try textParent(&h, "Synthetic question")).y, 1);
+}
+
+test "split transcript: a long chat opens at the end and keeps a reader's scroll position" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, "b");
+    var history: std.ArrayList(u8) = .empty;
+    defer history.deinit(testing.allocator);
+    try history.appendSlice(testing.allocator,
+        \\{"reset":[{"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"
+    );
+    for (0..60) |_| try history.appendSlice(testing.allocator, "Synthetic history.\\n\\n");
+    try history.appendSlice(testing.allocator,
+        \\Last paragraph."}]}]}
+    );
+    try applyFrame(&h.a.transcript, history.items);
+    h.t.settle(1);
+    const box = h.a.view.jump_box;
+    const viewport = h.t.ctx.rects.get(box) orelse return error.MissingViewport;
+    const max = h.t.ctx.scroll_max.get(box).?;
+    try testing.expect(max > 300);
+    try testing.expectEqual(max, h.t.ctx.scroll.get(box).?);
+    try testing.expect(h.t.ctx.scroll_follow.get(box).?);
+    h.t.scroll(viewport.x + 100, viewport.y + 100, 300);
+    h.t.settle(1);
+    const away = h.t.ctx.scroll.get(box).?;
+    try testing.expect(away < max and !h.t.ctx.scroll_follow.get(box).?);
+    h.a.focusPane(0);
+    h.t.settle(1);
+    h.a.focusPane(1);
+    h.t.settle(1);
+    try testing.expectApproxEqAbs(away, h.t.ctx.scroll.get(box).?, 1);
+    try testing.expect(!h.t.ctx.scroll_follow.get(box).?);
 }
 
 test "clicking a peer message focuses its pane and accepts typing" {

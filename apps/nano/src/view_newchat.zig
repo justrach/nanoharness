@@ -147,7 +147,7 @@ pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     // Keep the question intact in split panes. Longer names can wrap
     // instead of pushing the agent's name out of the greeting.
     const size: f32 = if (w < 260) 16 else 24;
-    ui.text(c, heading, .{ .size = size, .line_height = size * phi, .weight = .semibold, .color = k.text, .wrap = true });
+    ui.text(c, heading, .{ .size = size, .line_height = size * phi, .weight = .semibold, .color = k.text, .wrap = true, .text_align = .center });
     starterChips(c, a, k, w);
 }
 

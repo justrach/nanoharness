@@ -1,5 +1,6 @@
 //! Artwork and draft starters for first-run setup and the new conversation canvas.
 const ui = @import("nanoui").ui;
+const motion = @import("art_motion.zig");
 
 pub const Motif = enum { crane, fox, bridge, bell, voice, boat, plane };
 
@@ -16,7 +17,7 @@ pub fn illustration(c: *ui.Context, motif: Motif, size: enum { thumbnail, small,
         // The Option key shortcut uses the square origami key at its native scale.
         .voice => {
             const side: f32 = if (size == .thumbnail) 68 else 128;
-            return ui.image(c, .{
+            return motion.picture(c, .recovery, .{
                 .key = "welcome-voice",
                 .source = .{ .encoded = @embedFile("art/recovery-key.png") },
                 .max_width = side,
@@ -27,7 +28,7 @@ pub fn illustration(c: *ui.Context, motif: Motif, size: enum { thumbnail, small,
         },
         inline else => |tag| {
             const name = "welcome-" ++ @tagName(tag);
-            return ui.image(c, .{
+            return motion.picture(c, if (tag == .plane) .flight else .welcome, .{
                 .key = name,
                 .source = .{ .encoded = @embedFile("art/" ++ name ++ ".png") },
                 .max_width = width,

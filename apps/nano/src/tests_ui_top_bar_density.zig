@@ -9,6 +9,7 @@ const session_state = @import("session_state.zig");
 const chrome = @import("panel_chrome.zig");
 const shortcuts = @import("shortcuts.zig");
 const Harness = @import("tests_ui_tab_strip.zig").Harness;
+const underlineCount = @import("tests_ui_tab_strip.zig").underlineCount;
 const testing = std.testing;
 
 const all_states = std.enums.values(session_state.State);
@@ -315,6 +316,101 @@ fn initSplit(h: *Harness) !void {
     h.t.settle(1);
 }
 
+test "top bar density: split header uses the chat surface and a single 24pt focus underline" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        @import("top_bar_motion.zig").reset();
+        h.a.settings.setText("surface", "opaque");
+        h.a.splitOpening(.horizontal, "b");
+        h.t.settle(1);
+        const k = @import("view_settings_appearance.zig").withAccent(@import("theme.zig").colors(dark), &h.a);
+        for ([_]usize{ 1, 0 }) |focus| {
+            h.a.focusPane(focus);
+            h.t.settle(1);
+            for (h.a.view.strip.panes[0..2], 0..) |pane, i| {
+                const slot = pane.slot_rect orelse return error.MissingPaneHeader;
+                var found = false;
+                for (h.t.ctx.nodes.items) |node| {
+                    if (!node.style.control or !std.meta.eql(node.rect, slot)) continue;
+                    try testing.expectEqual(@import("view_panel_chrome.zig").zenPageBg(k), node.style.background.?);
+                    try testing.expect(node.style.border == null and node.style.shadows.len == 0);
+                    found = true;
+                }
+                try testing.expect(found);
+                try testing.expectEqual(@as(usize, @intFromBool(i == focus)), try underlineCount(&h, slot, k.accent));
+                const title = try headerLabel(&h, slot, if (i == 0) "Alpha" else "Beta");
+                try testing.expect(title.y + title.h <= slot.y + slot.h - 2);
+            }
+        }
+    }
+}
+
+test "top bar density: split header keeps a narrow chat title whole and reveals both pickers on hover" {
+    var h: Harness = undefined;
+    try initSplit(&h);
+    defer h.deinit();
+    const name = "Review onboarding and empty states";
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"remote","title":"Review onboarding and empty states","spaceId":"remote-project","archived":false}]
+    );
+    // Size the title slot to 360pt after reserving the trailing toolbar.
+    h.t.resize(1520, 780);
+    h.t.settle(1);
+    const current = h.a.view.strip.panes[1].slot_rect orelse return error.MissingPaneHeader;
+    h.t.resize(1520 - 2 * (current.w - 360), 780);
+    h.t.settle(1);
+    const pane = &h.a.view.strip.panes[1];
+    const slot = pane.slot_rect orelse return error.MissingPaneHeader;
+    try testing.expectApproxEqAbs(@as(f32, 360), slot.w, 1);
+    try testing.expect(!pane.computer and !pane.project);
+    try testing.expectEqual(slot, h.a.view.strip.active_folder_anchor orelse return error.MissingHeaderAnchor);
+    try testing.expectApproxEqAbs(slot.x + slot.w - bar.controls_reserve - bar.trail_pad, pane.title_x + pane.title_w, 0.5);
+    const width = pane.title_w;
+    const x = pane.title_x;
+    const title = try headerLabel(&h, slot, name);
+    try testing.expectApproxEqAbs(slot.y + slot.h / 2, title.y + title.h / 2, 1);
+
+    h.t.moveTo(x + 6, slot.y + slot.h / 2);
+    h.t.settle(1);
+    try testing.expect(pane.computer and pane.project and pane.controls);
+    try testing.expectEqual(x, pane.title_x);
+    try testing.expectEqual(width, pane.title_w);
+    _ = try headerLabel(&h, slot, name);
+    const computer = try headerLabel(&h, slot, "Build box");
+    const project = try headerLabel(&h, slot, "remote-project");
+    h.t.click(project.x + project.w / 2, project.y + project.h / 2);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.menu == .folder);
+    h.t.click(computer.x + computer.w / 2, computer.y + computer.h / 2);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.menu == .device);
+    h.press(.{ .key = ui.Shortcut.escape });
+    h.t.moveTo(1, 700);
+    h.t.settle(1);
+    try testing.expect(!pane.computer and !pane.project);
+    try testing.expectEqual(width, pane.title_w);
+
+    @import("view_tab_strip.zig").toggleProjectPicker(&h.a);
+    h.t.settle(1);
+    try testing.expect(h.a.view.strip.menu == .folder);
+    try testing.expect(pane.project and pane.computer);
+    try testing.expectEqual(width, pane.title_w);
+    const anchor = h.a.view.strip.anchor orelse return error.MissingFolderAnchor;
+    try testing.expect(anchor.x >= slot.x and anchor.x + anchor.w <= slot.x + slot.w);
+}
+
+fn headerLabel(h: *Harness, slot: ui.Rect, name: []const u8) !ui.Rect {
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.x < slot.x or r.x + r.w > slot.x + slot.w or r.y < slot.y or r.y + r.h > slot.y + slot.h) continue;
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, name)) return r;
+    }
+    return error.MissingHeaderLabel;
+}
+
 test "top bar density: horizontal split corners round only the outer sides of the pane group" {
     var h: Harness = undefined;
     try initSplit(&h);
@@ -332,9 +428,9 @@ test "top bar density: horizontal split corners round only the outer sides of th
         for ([_]u4{ 0b1001, 0, 0b0110 }, 0..) |mask, i| {
             errdefer std.debug.print("pane {d}, fullscreen={}\n", .{ i, fullscreen });
             const pane = h.a.view.strip.panes[i];
-            try expectCornersAt(&h, pane.body_rect orelse return error.MissingPaneBody, chrome.zen_radius, mask);
+            try expectCornersAt(&h, pane.body_rect orelse return error.MissingPaneBody, chrome.zen_radius, if (fullscreen) mask else mask & 0b1100);
             if (!fullscreen) {
-                try expectCornersAt(&h, pane.slot_rect orelse return error.MissingPaneHeading, 6, mask);
+                try expectCornersAt(&h, pane.slot_rect orelse return error.MissingPaneHeading, 6, mask & 0b0011);
             }
         }
     }
@@ -415,7 +511,7 @@ test "top bar density TBD-14: only the focused pane shows its chevron and close;
     const x1 = strip.panes[1].title_x;
     try testing.expect(x0 > 0 and w0 > 0);
     // Hover the unfocused pane's header: its controls fade in, its title stays.
-    h.t.moveTo(x0 + 4, chrome.header_height + chrome.tab_height / 2);
+    h.t.moveTo(x0 + 4, strip.panes[0].slot_rect.?.y + chrome.tab_height / 2);
     h.t.settle(1);
     try testing.expect(strip.panes[0].controls);
     try testing.expectEqual(@as(f32, 1), strip.panes[0].controls_opacity);
@@ -440,6 +536,9 @@ test "top bar density TBD-15: a pane shows its computer only where it differs fr
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
+    // Give both slots room for inline labels after Windows caption controls.
+    h.t.resize(1600, 840);
+    h.t.settle(1);
     const strip = &h.a.view.strip;
     // Focused: Beta on the remote computer. Alpha's local one differs.
     try testing.expect(strip.panes[1].computer);
@@ -590,7 +689,7 @@ test "top bar density TBD-20: under reduced motion controls appear at once; on f
     try testing.expectEqual(@as(f32, 1), strip.panes[1].controls_opacity);
     h.a.settings.setText("reduceMotion", "on");
     h.t.settle(1);
-    h.t.moveTo(strip.panes[0].title_x + 4, chrome.header_height + chrome.tab_height / 2);
+    h.t.moveTo(strip.panes[0].title_x + 4, strip.panes[0].slot_rect.?.y + chrome.tab_height / 2);
     try testing.expectEqual(@as(f32, 1), strip.panes[0].controls_opacity);
     h.a.settings.setText("reduceMotion", "off");
     h.t.frame();
@@ -654,6 +753,8 @@ test "top bar density TBD-25: focus slides one highlight from pane to pane and r
     h.t.frame();
     const mid = strip.glide orelse return error.FocusDidNotGlide;
     try testing.expect(mid.x < from.x and mid.x > to.x);
+    const k = @import("view_settings_appearance.zig").withAccent(@import("theme.zig").colors(true), &h.a);
+    try testing.expectEqual(@as(usize, 1), try underlineCount(&h, mid, k.accent));
     // Back before it lands: it turns from where it is (it is still on its
     // way left in the frame focus returns), never from either end.
     h.a.focusPane(1);
@@ -661,6 +762,7 @@ test "top bar density TBD-25: focus slides one highlight from pane to pane and r
     const turn = strip.glide orelse return error.FocusDidNotGlide;
     h.t.frame();
     const back = strip.glide orelse return error.FocusDidNotGlide;
+    try testing.expectEqual(@as(usize, 1), try underlineCount(&h, back, k.accent));
     try testing.expect(turn.x < mid.x and turn.x > to.x);
     try testing.expect(back.x > turn.x and back.x < from.x);
     h.t.settle(1);
@@ -668,12 +770,11 @@ test "top bar density TBD-25: focus slides one highlight from pane to pane and r
     try testing.expect(!h.t.ctx.animating);
 }
 
-test "top bar density TBD-26: an unfocused title sits centred on its mark and rises as focus brings its chips" {
+test "top bar density TBD-26: a narrow title sits centred on its mark and rises as hover brings its chips" {
     var h: Harness = undefined;
     try initSplit(&h);
     defer h.deinit();
-    // Narrow panes put the pickers below the title. Both are on one
-    // computer, so the unfocused pane's chip row is empty.
+    // Narrow panes put the pickers below the title on demand.
     h.t.resize(700, 780);
     try replace(&h.a.chats,
         \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
@@ -682,9 +783,9 @@ test "top bar density TBD-26: an unfocused title sits centred on its mark and ri
     h.t.settle(1);
     const strip = &h.a.view.strip;
     try testing.expectEqual(@as(f32, 7), strip.panes[0].title_dy);
-    try testing.expectEqual(@as(f32, 0), strip.panes[1].title_dy);
+    try testing.expectEqual(@as(f32, 7), strip.panes[1].title_dy);
     const x0 = strip.panes[0].title_x;
-    h.a.focusPane(0);
+    h.t.moveTo(x0 + 4, strip.panes[0].slot_rect.?.y + chrome.tab_height / 2);
     h.t.frame();
     h.t.frame();
     try testing.expect(strip.panes[0].title_dy > 0 and strip.panes[0].title_dy < 7);

@@ -75,6 +75,8 @@ pub const right_pane_default: f32 = 520;
 pub const github_min_width: f32 = 420;
 pub const new_tab_room: f32 = 24 + gutter;
 
+pub const FrameMode = enum { windowed, fullscreen };
+
 pub const Frame = struct {
     x: f32 = 256,
     y: f32 = header_height,
@@ -84,6 +86,8 @@ pub const Frame = struct {
     host_width: f32 = 0,
     files_width: f32 = 0,
     leading: f32 = 0,
+    /// Inset at the trailing and bottom edges of the workspace.
+    outer: f32 = 0,
     strip: bool = false,
     /// Derived each frame, never persisted as the user's expand/zoom choice.
     compact_host: bool = false,
@@ -159,13 +163,13 @@ pub fn githubRow(available: f32, panes: usize, others: usize, parent: usize, foc
     return .{ .host_width = std.math.clamp(spare, github_min_width, @max(github_min_width, preferred)), .yielded = yielded };
 }
 
-/// `zenFrameWithTop` with GitHub as the side panel beside pane `parent` of a
+/// `zenFrameFor` with GitHub as the side panel beside pane `parent` of a
 /// split focused on pane `focus` (`githubRow` decides who yields).
-pub fn zenGithubFrame(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, top_inset: f32, chat_panels: usize, horizontal: bool, files: bool, preferred: f32, parent: usize, focus: usize) Frame {
-    var f = zenFrameWithTop(width, height, sidebar, expanded_sidebar, top_inset, chat_panels, horizontal, true, files, preferred);
+pub fn zenGithubFrame(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, mode: FrameMode, chat_panels: usize, horizontal: bool, files: bool, preferred: f32, parent: usize, focus: usize) Frame {
+    var f = zenFrameFor(width, height, sidebar, expanded_sidebar, mode, chat_panels, horizontal, true, files, preferred);
     const chats = if (horizontal) @max(chat_panels, 1) else 1;
     const count = chats + 1 + @intFromBool(files);
-    const room = @max(0, width - sidebar - 2 * f.leading);
+    const room = @max(0, width - sidebar - f.leading - f.outer);
     const available = @max(0, room - zen_gutter * @as(f32, @floatFromInt(count - 1)));
     const row = githubRow(available, chats, @intFromBool(files), if (horizontal) parent else 0, if (horizontal) focus else 0, f.host_width, preferred);
     if (row.outlet) {
@@ -260,15 +264,19 @@ pub fn frameWithSide(width: f32, height: f32, sidebar: f32, expanded_sidebar: f3
 /// The docked workspace fills the window. As the sidebar slides away the
 /// page regains its outer insets. Split panes keep their own gutters.
 pub fn zenFrameWithSide(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, chat_panels: usize, horizontal: bool, host: bool, files: bool, preferred: f32) Frame {
-    return zenFrameWithTop(width, height, sidebar, expanded_sidebar, header_height, chat_panels, horizontal, host, files, preferred);
+    return zenFrameFor(width, height, sidebar, expanded_sidebar, .windowed, chat_panels, horizontal, host, files, preferred);
 }
 
-pub fn zenFrameWithTop(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, top_inset: f32, chat_panels: usize, horizontal: bool, host: bool, files: bool, preferred: f32) Frame {
+pub fn zenFrameFor(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32, mode: FrameMode, chat_panels: usize, horizontal: bool, host: bool, files: bool, preferred: f32) Frame {
     const t = std.math.clamp(sidebar / @max(1, expanded_sidebar), 0, 1);
-    const leading = zen_gutter * (1 - t);
+    // Pinning in fullscreen only narrows the gap to the sidebar. The
+    // remaining bezel and the page radius stay fixed throughout the slide.
+    const top_inset = if (mode == .fullscreen) fs_top_inset else header_height;
+    const outer = if (mode == .fullscreen) zen_gutter else zen_gutter * (1 - t);
+    const leading = if (mode == .fullscreen) zen_gutter * (1 - t / 2) else outer;
     const chats = if (horizontal) @max(chat_panels, 1) else 1;
     const count = chats + @intFromBool(host) + @intFromBool(files);
-    const room = @max(0, width - sidebar - 2 * leading);
+    const room = @max(0, width - sidebar - leading - outer);
     const gaps = zen_gutter * @as(f32, @floatFromInt(count - 1));
     const available = @max(0, room - gaps);
     const host_width: f32 = if (host and horizontal)
@@ -286,11 +294,12 @@ pub fn zenFrameWithTop(width: f32, height: f32, sidebar: f32, expanded_sidebar: 
         .x = sidebar + leading,
         .y = top_inset,
         .width = @min(room, each * @as(f32, @floatFromInt(chats + @intFromBool(files))) + host_width + gaps),
-        .height = @max(0, height - top_inset - leading),
+        .height = @max(0, height - top_inset - outer),
         .chat_width = chat_width,
         .host_width = host_width,
         .files_width = files_width,
         .leading = leading,
+        .outer = outer,
         .strip = chat_panels > 1 or host or files,
     };
 }
@@ -375,7 +384,7 @@ test "zen frame geometry: joined sidebar fills the window below the 42pt header"
     const open = zenFrameWithSide(1200, 780, 256, 256, 1, true, false, false, right_pane_default);
     const half = zenFrameWithSide(1200, 780, 128, 256, 1, true, false, false, right_pane_default);
     const closed = zenFrameWithSide(1200, 780, 0, 256, 1, true, false, false, right_pane_default);
-    const fullscreen = zenFrameWithTop(1200, 780, 0, 256, zen_gutter, 1, true, false, false, right_pane_default);
+    const fullscreen = zenFrameFor(1200, 780, 0, 256, .fullscreen, 1, true, false, false, right_pane_default);
     try std.testing.expectEqual(@as(f32, 42), open.y);
     try std.testing.expectEqual(@as(f32, 780 - 42), open.height);
     try std.testing.expectEqual(@as(f32, 0), open.leading);
@@ -388,6 +397,6 @@ test "zen frame geometry: joined sidebar fills the window below the 42pt header"
     try std.testing.expectEqual(@as(f32, 6), closed.leading);
     try std.testing.expectEqual(@as(f32, 6), closed.x);
     try std.testing.expectEqual(@as(f32, 1200 - 12), closed.width);
-    try std.testing.expectEqual(@as(f32, 6), fullscreen.y);
-    try std.testing.expectEqual(@as(f32, 780 - 12), fullscreen.height);
+    try std.testing.expectEqual(fs_top_inset, fullscreen.y);
+    try std.testing.expectEqual(780 - fs_top_inset - zen_gutter, fullscreen.height);
 }
