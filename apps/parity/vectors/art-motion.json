@@ -1,0 +1,14 @@
+{
+  "samples": [
+    { "elapsed": -0.001, "reduced": false, "frame": null },
+    { "elapsed": 0, "reduced": false, "frame": 0 },
+    { "elapsed": 0.033333, "reduced": false, "frame": 0 },
+    { "elapsed": 0.033334, "reduced": false, "frame": 1 },
+    { "elapsed": 0.5, "reduced": false, "frame": 15 },
+    { "elapsed": 1.199999, "reduced": false, "frame": 35 },
+    { "elapsed": 1.2, "reduced": false, "frame": null },
+    { "elapsed": 2.5, "reduced": false, "frame": null },
+    { "elapsed": 0, "reduced": true, "frame": null },
+    { "elapsed": 0.5, "reduced": true, "frame": null }
+  ]
+}

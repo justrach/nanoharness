@@ -6,6 +6,7 @@ own test against the same file, read from the repository at test time, so no sid
 
 | File | What it pins | iOS runs it in | Desktop and engine run it in |
 | --- | --- | --- | --- |
+| `vectors/art-motion.json` | one-shot illustration frames and Reduce Motion | `ParityTests.swift` | `apps/nano/src/art_motion.zig` |
 | `vectors/image-gallery.json` | neighbours within one image group and the bounds for zoom, actual size and fit | `ParityTests+ImageGallery.swift` | `apps/nano/src/tests_image_zoom.zig` |
 | `vectors/message-queue.json` | queue labels, one-line text, moves, host-action results, edit leases | `ParityTests.swift` | |
 | `vectors/account-deletion.json` | every answer the edge can give and the exact message shown | `ParityTests.swift` | |
