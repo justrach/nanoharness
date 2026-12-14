@@ -18,6 +18,10 @@ const Harness = struct {
     t: ui.Tester,
 
     fn init(h: *Harness) !void {
+        return h.initAtScale(2);
+    }
+
+    fn initAtScale(h: *Harness, scale: f32) !void {
         @import("theme.zig").registerFonts();
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.dark = true;
@@ -29,7 +33,7 @@ const Harness = struct {
         try h.a.chats.replace(chats.value);
         h.a.openChat("a", null);
         try load(&h.a.transcript);
-        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true });
+        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true, .scale = scale });
         h.t.settle(1);
     }
 
@@ -81,9 +85,9 @@ test "splitting and focusing keep the loaded transcript without another engine r
 }
 
 test "split divider paints one centered hairline and keeps the full drag target" {
-    for ([_]bool{ false, true }) |dark| {
+    for ([_]f32{ 1, 2 }) |scale| for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
-        try h.init();
+        try h.initAtScale(scale);
         defer h.deinit();
         h.a.dark = dark;
         h.a.settings.setText("surface", "opaque");
@@ -93,26 +97,31 @@ test "split divider paints one centered hairline and keeps the full drag target"
             h.a.setFullScreen(layout == .fullscreen);
             h.a.view.sidebar_open = layout == .docked;
             h.t.settle(1);
+            // body_rect is read from the preceding layout. On the final
+            // frame of the sidebar slide its center can be a pixel behind.
+            h.t.frame();
             const left = h.a.view.strip.panes[0].body_rect orelse return error.MissingPane;
             const right = h.a.view.strip.panes[1].body_rect orelse return error.MissingPane;
             const gap = right.x - (left.x + left.w);
             try testing.expectEqual(@as(f32, 6), gap);
             const center = right.x - gap / 2;
+            try testing.expectEqual(h.a.view.chrome.x + h.a.view.chrome.chat_width / 2, center);
             const y = left.y + left.h / 2;
             const image = try h.t.render(testing.allocator);
             defer image.deinit(testing.allocator);
             const mid: usize = @intFromFloat(center * h.t.scale);
             const row: usize = @intFromFloat(y * h.t.scale);
             const pixels = std.mem.bytesAsSlice([4]u8, image.bytes)[row * image.width ..][0..image.width];
+            const px: usize = @intFromFloat(scale);
             if (layout == .fullscreen) {
-                for (pixels[mid - 6 .. mid + 6]) |pixel| try testing.expectEqual([4]u8{ 0, 0, 0, 255 }, pixel);
+                for (pixels[mid - 3 * px .. mid + 3 * px]) |pixel| try testing.expectEqual([4]u8{ 0, 0, 0, 255 }, pixel);
                 continue;
             }
-            // At 2x, only the middle two pixels differ from the page,
-            // including when the collapsed sidebar exposes the pane borders.
-            const page = pixels[mid - 12];
-            for (mid - 8..mid + 8) |x| {
-                if (x == mid - 1 or x == mid) {
+            // At 1x the half-point edges snap toward zero. At 2x they
+            // land exactly on the pixels either side of the center.
+            const page = pixels[mid - 6 * px];
+            for (mid - 4 * px..mid + 4 * px) |x| {
+                if (x >= mid - 1 and x < mid - 1 + px) {
                     try testing.expect(!std.meta.eql(page, pixels[x]));
                 } else try testing.expectEqual(page, pixels[x]);
             }
@@ -124,7 +133,7 @@ test "split divider paints one centered hairline and keeps the full drag target"
             }
             h.t.moveTo(0, 0);
         }
-    }
+    };
 }
 
 test "split transcript: short chats start together across focus changes and fullscreen" {

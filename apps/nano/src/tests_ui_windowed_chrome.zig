@@ -53,6 +53,15 @@ test "windowed chrome WC-2: a Zen split names each pane once, in its pane header
 }
 
 test "windowed chrome: a wide split aligns its title and pickers on one line" {
+    const caption = @import("window_chrome.zig");
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    for ([_]std.Target.Os.Tag{ .macos, .windows, .linux }) |platform| {
+        caption.useMetricsOf(platform);
+        try wideSplitPickers();
+    }
+}
+
+fn wideSplitPickers() !void {
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init(dark);

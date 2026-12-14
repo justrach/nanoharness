@@ -28,7 +28,13 @@ pub const Action = enum { minimize, maximize, close };
 extern "user32" fn IsZoomed(hwnd: ?*anyopaque) callconv(.winapi) i32;
 
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
-    if (comptime builtin.os.tag != .windows) return;
+    // Offscreen tests can select another platform's caption metrics.
+    // Paint the same hit targets as the layout reserves on every host.
+    if (trailing == 0) return;
+    if (comptime builtin.os.tag != .windows) {
+        _ = buttons(c, k, false);
+        return;
+    }
     const zoomed = if (a.window) |w| IsZoomed(w.hwnd) != 0 else false;
     if (buttons(c, k, zoomed)) |action| if (a.window) |w| switch (action) {
         .minimize => w.minimize(),

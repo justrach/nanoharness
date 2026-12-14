@@ -93,7 +93,9 @@ fn inlineBand(frame: chrome.Frame, widths: []const f32, left: f32, right: f32) ?
     if (widths.len < 2) return null;
     const start = left - frame.leading;
     const end = right + switcher_size + switcher_gap + 8;
-    const min_width: f32 = @floatFromInt(bar.min_pane_w);
+    // The two outside headers also need a usable destination row when
+    // drafting. The pane body minimum alone can truncate both labels.
+    const min_width: f32 = @floatFromInt(2 * bar.tab_min_w);
     if (widths[0] - start < min_width or widths[widths.len - 1] - end < min_width) return null;
     return .{ .x = frame.x + start, .width = frame.width - start - end };
 }
@@ -1180,10 +1182,10 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
 /// In a wide pane the title and both pickers share a baseline. Budget for
 /// the full set even while a pane is unfocused, so its title never jumps.
 /// Keep the compact stacked layout when a second line is needed.
-fn inlinePickerWidth(room: f32, computer: f32, project: ?f32) f32 {
+fn inlinePickerWidth(room: f32, title: f32, computer: f32, project: ?f32) f32 {
     const chip_min: f32 = @floatFromInt(bar.chip_min_w);
     const gap: f32 = @floatFromInt(bar.chip_gap);
-    const limit = room - @as(f32, @floatFromInt(bar.tab_min_w)) - picker_gap;
+    const limit = room - title - picker_gap;
     const desired = @max(chip_min, computer) + if (project) |width| gap + @max(chip_min, width) else 0;
     // If squeezing the pickers onto the title line would truncate the
     // destination, use the full row beneath it in the same 32pt header.
@@ -1198,13 +1200,6 @@ const picker_gap: f32 = 8;
 fn chipChrome(editable: bool) f32 {
     const mr = @import("motion_rules.zig");
     return mr.icon_and_gap + (if (editable) mr.editable_extra else 0);
-}
-
-/// One title and two pickers need three tab widths between them to
-/// share one line. Longer titles get the full column too. Drafts keep
-/// their pickers visible so the destination is clear before the first send.
-fn compactPaneTitle(room: f32, title: f32, pickers: f32) bool {
-    return room < 3 * bar.tab_min_w or room - pickers - picker_gap < title;
 }
 
 /// A pane's own slot. Its title starts and ends in the same place whatever
@@ -1310,11 +1305,17 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const pick_changeable = if (project) |f| f.changeable else false;
     const wide_chip: ui.TextStyle = .{ .size = 11, .line_height = 14, .color = k.muted };
     const reserved = if (pane_header)
-        inlinePickerWidth(room, @ceil(c.text.width(computer, wide_chip)) + chipChrome(true), if (project) |f| @ceil(c.text.width(f.name, wide_chip)) + chipChrome(f.changeable) else null)
+        inlinePickerWidth(
+            room,
+            @ceil(c.text.width(name, .{ .size = 12, .line_height = 14, .weight = .medium })),
+            @ceil(c.text.width(computer, wide_chip)) + chipChrome(true),
+            if (project) |f| @ceil(c.text.width(f.name, wide_chip)) + chipChrome(f.changeable) else null,
+        )
     else
         0;
-    const compact = pane_header and strip.chatId(a, target.chat) != null and
-        compactPaneTitle(room, @ceil(c.text.width(name, .{ .size = 12, .line_height = 14, .weight = .medium })), reserved);
+    // Drafts always show where the first message will go. Established
+    // chats get the full title width until hover when the pickers don't fit.
+    const compact = pane_header and strip.chatId(a, target.chat) != null and reserved == 0;
     // Reveal the compact pane's pickers below the title without changing
     // its width. Keep them mounted while the pointer moves into a picker.
     const reveal = compact and (hot or c.focus == c.node(box.index).id or

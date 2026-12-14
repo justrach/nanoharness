@@ -166,24 +166,30 @@ test "cua proxy: handles local MCP handshake and turnProtocol without launching 
     try testing.expect(std.mem.indexOf(u8, err_line, "\"isError\":true") != null);
 
     var in_fds: [2]c_int = undefined;
-    var out_fds: [2]c_int = undefined;
     try testing.expectEqual(@as(c_int, 0), std.c.pipe(&in_fds));
     defer {
         _ = std.c.close(in_fds[0]);
         if (in_fds[1] >= 0) _ = std.c.close(in_fds[1]);
     }
-    try testing.expectEqual(@as(c_int, 0), std.c.pipe(&out_fds));
-    defer {
-        _ = std.c.close(out_fds[0]);
-        _ = std.c.close(out_fds[1]);
-    }
+    // pump writes synchronously. An output pipe can fill before this same
+    // thread gets to read it. Capture the complete NDJSON stream on disk.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const sink = try tmp.dir.createFile(testing.io, "replies.ndjson", .{});
+    defer sink.close(testing.io);
 
-    const input =
+    // Keep the requests small, but exercise more than 64 KiB of replies.
+    const list_count = 16;
+    const requests =
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n" ++
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n" ++
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}\n" ++
-        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nanocua/turnProtocol\"}\n";
-    try testing.expect(writeAllFd(in_fds[1], input));
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+    try testing.expect(writeAllFd(in_fds[1], requests));
+    for (0..list_count) |i| {
+        var buf: [96]u8 = undefined;
+        const request = try std.fmt.bufPrint(&buf, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/list\"}}\n", .{10 + i});
+        try testing.expect(writeAllFd(in_fds[1], request));
+    }
+    try testing.expect(writeAllFd(in_fds[1], "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nanocua/turnProtocol\"}\n"));
     _ = std.c.close(in_fds[1]);
     in_fds[1] = -1;
 
@@ -201,27 +207,21 @@ test "cua proxy: handles local MCP handshake and turnProtocol without launching 
         .scoped = true,
         .socket_path = "/tmp/nh-cua-nonexistent-handshake.sock",
         .in_fd = in_fds[0],
-        .out_fd = out_fds[1],
+        .out_fd = sink.handle,
         .launcher = .{ .ptr = &cl, .launch = CountLauncher.launch },
         .launch_retries = 0,
     };
     try session.pump();
     try testing.expectEqual(@as(usize, 0), cl.launches);
 
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    var chunk: [4096]u8 = undefined;
-    while (true) {
-        var pfd = [_]std.posix.pollfd{.{ .fd = out_fds[0], .events = std.posix.POLL.IN, .revents = 0 }};
-        if ((std.posix.poll(&pfd, 0) catch 0) == 0) break;
-        const n = std.c.read(out_fds[0], &chunk, chunk.len);
-        if (n <= 0) break;
-        try out.appendSlice(gpa, chunk[0..@intCast(n)]);
-    }
-    try testing.expect(std.mem.indexOf(u8, out.items, "\"protocolVersion\"") != null);
-    try testing.expect(std.mem.indexOf(u8, out.items, "\"id\":2,\"result\":{}") != null);
-    try testing.expect(std.mem.indexOf(u8, out.items, "\"get_ui_tree\"") != null);
-    try testing.expect(std.mem.indexOf(u8, out.items, "\"id\":4,\"result\":{}") != null);
+    const out = try tmp.dir.readFileAlloc(testing.io, "replies.ndjson", gpa, .limited(1 << 20));
+    defer gpa.free(out);
+    try testing.expect(out.len > 64 * 1024);
+    try testing.expectEqual(@as(usize, 3 + list_count), std.mem.count(u8, out, "\n"));
+    try testing.expect(std.mem.indexOf(u8, out, "\"protocolVersion\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"id\":2,\"result\":{}") != null);
+    try testing.expectEqual(@as(usize, list_count), std.mem.count(u8, out, "\"get_ui_tree\""));
+    try testing.expect(std.mem.indexOf(u8, out, "\"id\":4,\"result\":{}") != null);
 }
 
 test "cua proxy: turn-scoped socket roundtrip claims input and revokes on EOF" {

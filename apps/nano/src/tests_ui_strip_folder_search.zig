@@ -38,6 +38,11 @@ test "split draft keeps the full project name when the destination needs the sec
         try testing.expect(name.x + name.w <= slot.x + slot.w);
         clickRect(&h, name);
         try testing.expect(h.a.view.strip.menu == .folder);
+        h.press(.{ .key = ui.Shortcut.escape });
+        h.t.resize(1200, 780);
+        h.t.settle(1);
+        try openFolderMenu(&h);
+        try testing.expect(h.a.view.strip.menu == .folder);
     }
 }
 
