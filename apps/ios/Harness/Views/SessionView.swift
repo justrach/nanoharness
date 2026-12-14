@@ -88,6 +88,12 @@ struct SessionView: View {
                                flatSplit: flatSplit)
     }
 
+    // Reuse the 44 pt pane controls without moving the composer to another
+    // branch of the view tree when an iPhone rotates with its keyboard up.
+    private var compactPhoneHeader: Bool {
+        !paneChrome && !duoChat && verticalSizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone
+    }
+
     /// Rename and paging are sibling controls: tapping an arrow must never rename.
     private func headerTitle(_ chat: Chat) -> some View {
         let _ = model.connectivity.pulse
@@ -220,7 +226,7 @@ struct SessionView: View {
     /// Swipe it to page to a neighbouring session.
     private func paneHeader(_ chat: Chat, controls: SplitScreenControls) -> some View {
         HStack(spacing: 8) {
-            if foldPaneHeader != nil || flatSplit {
+            if foldPaneHeader != nil || flatSplit || compactPhoneHeader {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.left")
                         .frame(width: Theme.hitTarget, height: Theme.hitTarget)
@@ -230,7 +236,7 @@ struct SessionView: View {
                 .foregroundStyle(Theme.text)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
-                .accessibilityIdentifier(flatSplit && foldPaneHeader == nil ? "duo-flat-back" : "fold-back")
+                .accessibilityIdentifier(compactPhoneHeader ? "session-back" : (flatSplit && foldPaneHeader == nil ? "duo-flat-back" : "fold-back"))
             }
             if flatSplit, let toggleFlatList {
                 Button(action: toggleFlatList) {
@@ -351,6 +357,12 @@ struct SessionView: View {
                         }
                         .clipped()
                     } else {
+                        if compactPhoneHeader {
+                            // The table draws outside its bounds for the portrait
+                            // bar fade. Keep the opaque landscape bar above it.
+                            paneHeader(chat, controls: SplitScreenControls())
+                                .zIndex(1)
+                        }
                         // Not clipped: the content's background and header cover reach under the status bar.
                         content(chat: chat, store: store)
                     }
@@ -376,7 +388,7 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)  // the leading header owns the bar
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(paneChrome ? .hidden : .automatic, for: .navigationBar)  // a Max draws its own header
+        .toolbar(paneChrome || compactPhoneHeader ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             if !paneChrome, let toggleCoverSessions {
                 ToolbarItem(placement: .topBarLeading) {
@@ -663,7 +675,7 @@ struct SessionView: View {
                     .id(chat.id)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, compactPhoneHeader ? 2 : 8)
     }
 
     @ViewBuilder
@@ -851,7 +863,7 @@ struct SessionView: View {
                         .init(color: page.opacity(0.45), location: 0.7),
                         .init(color: page.opacity(0), location: 1),
                     ], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.topFadeHeight)
+                        .frame(height: compactPhoneHeader ? 0 : Self.topFadeHeight)
                 }
                 .offset(y: -geometry.safeAreaInsets.top)
             }
@@ -1045,7 +1057,9 @@ struct SessionView: View {
         ).effectiveMode == .developer
         CompanionStripView(
             state: state,
-            showNewTerminalButton: isDeveloper && state.terminals == 0,
+            // In phone landscape the keyboard can leave only a line for
+            // the reply. The header menu still offers Host Terminal.
+            showNewTerminalButton: isDeveloper && state.terminals == 0 && verticalSizeClass != .compact,
             onSelect: { section in companionsSection = section },
             onNewTerminal: {
                 companionsSection = .terminals
