@@ -152,11 +152,7 @@ jobs:
           Copy-Item ./apps/nano/zig-out/bin/harness.exe ./target/release/harness.exe
       - name: Verify portable packaging
         id: portable
-        run: |
-          ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download" -CargoProfile release
-          $package = Get-Item 'target/package/harness-*-windows-x86_64' | Where-Object PSIsContainer
-          if (@($package).Count -ne 1) { throw 'Expected one Windows package' }
-          "path=$($package.FullName)" >> $env:GITHUB_OUTPUT
+        run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download" -CargoProfile release
       # Exercise exactly the portable build verified here. The native GUI
       # job expands its contents directly into target/release.
       - name: Keep the portable build for native Windows checks
@@ -167,7 +163,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-gui-binaries
-          path: ${{ steps.portable.outputs.path }}
+          path: ${{ steps.portable.outputs.portable_path }}
           if-no-files-found: error
           retention-days: 1
       - name: Application and engine tests

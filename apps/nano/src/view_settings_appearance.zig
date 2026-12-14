@@ -357,7 +357,7 @@ fn themeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         const r = set.row(c, k, true, false);
         defer r.end();
         set.tile(c, k, .monitor);
-        words(c, k, "Default system theme", "Follow macOS Light and Dark automatically with CodeGraff's built-in desktop palette.", 124);
+        words(c, k, "Default system theme", "Follow your system’s light or dark appearance with CodeGraff’s built-in colors.", 124);
         ui.spacer(c);
         ui.key(c, "settings-default-system-theme");
         if (isSystemDefault(a)) {

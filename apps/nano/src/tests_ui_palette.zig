@@ -280,6 +280,8 @@ test "⌘K Switch theme toggles repeatedly and Default system theme restores sys
     h.t.settle(1);
     try testing.expect(h.t.hasText("Default system theme"));
     try testing.expect(h.t.hasText("Default System"));
+    try testing.expect(h.t.containsText("Follow your system"));
+    try testing.expect(!h.t.containsText("Follow macOS"));
     @import("tests_settings_reveal.zig").reveal(&h.t, "Use default");
     try h.t.clickText("Use default");
     h.t.settle(1);

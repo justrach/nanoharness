@@ -102,4 +102,7 @@ try {
     @{ version = $version; files = $files } |
         ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $out 'manifest.json')
     Write-Host "Packaged $stage.zip"
+    # Expose the exact directory that was compressed, including on a runner
+    # that still has other versions under target/package.
+    if ($env:GITHUB_OUTPUT) { "portable_path=$stage" >> $env:GITHUB_OUTPUT }
 } finally { Pop-Location }
