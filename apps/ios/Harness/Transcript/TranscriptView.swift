@@ -546,10 +546,10 @@ struct UserBubble: View {
                 .onChange(of: expanded && collapsedHeight > 0 ? max(0, fullHeight - collapsedHeight) : 0, initial: true) { _, height in
                     onExpansionHeightChanged(height)
                 }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, Theme.spaceLG)
+                    .padding(.vertical, Theme.spaceMD)
                     .background(
-                        Theme.surfaceRaised,
+                        Theme.surfaceRaised.mix(with: Theme.accent, by: 0.06, in: .device),
                         in: UnevenRoundedRectangle(
                             topLeadingRadius: Theme.bubbleRadius,
                             bottomLeadingRadius: Theme.bubbleRadius,
@@ -559,6 +559,8 @@ struct UserBubble: View {
                         )
                     )
                     .frame(maxWidth: TranscriptView.maxContentWidth * 0.8, alignment: .trailing)
+                    // Keep the speaker visible even when a prompt fills a phone's width.
+                    .padding(.leading, Theme.gutter)
                     .contextMenu {
                         Button {
                             UIPasteboard.general.string = parsed.text
@@ -723,13 +725,14 @@ struct ToolGroupView: View {
                                 .rotationEffect(.degrees(open ? 90 : 0))
                                 .frame(width: 22)
                             Text(toolGroupSummary(tools))
-                                .font(Theme.sans(14, weight: .medium))
-                                .lineLimit(2)
+                                .font(Theme.sans(Theme.previewSize, weight: .medium))
                                 .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, Theme.spaceMD)
+                        .padding(.vertical, Theme.spaceSM)
+                        .frame(minHeight: Theme.hitTarget)
                         .background(ink(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                 }

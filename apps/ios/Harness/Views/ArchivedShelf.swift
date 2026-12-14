@@ -59,19 +59,18 @@ struct ArchivedSection: View {
         } label: {
             HStack(spacing: 8) {
                 Text(open ? "Archived" : "Archived (\(count))")
-                    .font(Theme.sans(12, weight: .medium))
-                    .foregroundStyle(Theme.textMuted.opacity(0.5))
+                    .font(Theme.sans(Theme.previewSize, weight: .semibold))
+                    .foregroundStyle(Theme.textMuted)
                     .fixedSize()
                 Rectangle()
                     .fill(Theme.border.opacity(0.6))
                     .frame(height: 1)
                 Image(systemName: open ? "chevron.down" : "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.textMuted.opacity(0.5))
+                    .foregroundStyle(Theme.textMuted)
             }
             .padding(.horizontal, 10)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
+            .frame(minHeight: Theme.hitTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -81,28 +80,30 @@ struct ArchivedSection: View {
         .listRowInsets(Self.rowInsets)
     }
 
-    /// Slim row: dimmed harness mark, muted title, time-ago (spaces.rs
-    /// archived row — h 36, mark 14, title 13, time 11).
+    /// The smaller marks and names share the columns of the active list.
     private func row(_ chat: Chat) -> some View {
         Button {
             path.append(.chat(chat.id))
         } label: {
-            HStack(spacing: 10) {
-                if let harness = chat.config?.harness {
-                    HarnessBadge(harness: harness, size: 14, dimmed: true)
-                }
+            HStack(spacing: Theme.spaceMD) {
+                Color.clear.frame(width: Theme.rowAvatar, height: Theme.spaceLG)
+                    .overlay {
+                        if let harness = chat.config?.harness {
+                            HarnessBadge(harness: harness, size: Theme.spaceLG, dimmed: true)
+                        }
+                    }
                 Text(chat.displayTitle)
-                    .font(Theme.sans(15))
-                    .foregroundStyle(Theme.text.opacity(0.55))
+                    .font(Theme.sans(Theme.previewSize))
+                    .foregroundStyle(Theme.textMuted)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(relativeTime(chat.lastMessageAt ?? chat.createdAt))
-                    .font(Theme.sans(13))
-                    .foregroundStyle(Theme.textMuted.opacity(0.55))
+                    .font(Theme.numeric(Theme.metaSize))
+                    .foregroundStyle(Theme.textMuted)
                     .fixedSize()
             }
             .padding(.horizontal, 10)
-            .frame(minHeight: 44)
+            .frame(minHeight: Theme.hitTarget)
             .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(PressWashButtonStyle())
