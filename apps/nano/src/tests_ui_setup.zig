@@ -369,6 +369,39 @@ test "art motion overlays setup without shifting actions and respects reduced mo
     _ = try illustrationAbove(&h.t, headings[0], "Next");
 }
 
+test "art motion skips a reduced appearance until the plane returns" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    h.t.ctx.reduced_motion = true;
+    setup.finish(&h.a, false);
+    h.t.advance(0.3);
+    _ = try illustrationAbove(&h.t, "What should Graff do?", "Build something new");
+    try testing.expect(!try activeArt(&h.t));
+    h.t.ctx.reduced_motion = false;
+    h.t.advance(0.2);
+    try testing.expect(!try activeArt(&h.t));
+
+    h.t.resize(607, 440);
+    try testing.expect(journeyArt(&h.t) == null);
+    h.t.resize(1200, 780);
+    h.t.advance(0.3);
+    try testing.expect(try activeArt(&h.t));
+    // The plane's dotted trail starts in the lower left. Setup glints stay above it.
+    const key = @TypeOf(h.t.ctx.text.images).key("welcome-plane");
+    for (h.t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .canvas or i == 0) continue;
+        const previous = h.t.ctx.nodes.items[i - 1];
+        if (previous.content != .image or previous.content.image.key != key) continue;
+        for (n.content.canvas.shapes.items) |shape| {
+            if (shape.rect[0] < n.rect.w / 2 and shape.rect[1] > n.rect.h / 2) return;
+        }
+    }
+    return error.MissingFlightTrail;
+}
+
 test "art motion flight keeps the new chat composer stationary" {
     var h: Harness = undefined;
     try h.init();
