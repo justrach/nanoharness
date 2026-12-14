@@ -49,7 +49,9 @@ for (const version of ['0.2.283', '0.2.284', '0.2.1000', '0.3.0', '1.0.0']) test
   const { links, choices } = await load({ platform: 'Win32' }, version);
   const installer = version !== '0.2.283';
   const stem = `https://edge.codegraff.com/releases/harness-${version}-windows-x86_64`;
-  const url = stem + (installer ? '.exe' : '.zip');
+  const url = installer
+    ? `https://github.com/justrach/nanoharness/releases/download/v${version}/CodeGraff-windows-x86_64.exe`
+    : stem + '.zip';
   for (const id of ['nav-download', 'hero-download', 'closing-download']) {
     assert.equal(links[id].href, url);
     assert.match(links[id]['aria-label'], installer ? /installer/i : /portable zip/i);

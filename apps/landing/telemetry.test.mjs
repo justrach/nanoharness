@@ -176,6 +176,20 @@ for (const suffix of ["exe", "zip"]) test(`tracks Windows ${suffix} downloads`, 
   assert.equal(properties.version, "0.2.284");
 });
 
+test("recognizes only the official versioned CodeGraff installer", () => {
+  const { requests, links } = load();
+  const link = links["hero-download"];
+  for (const repo of ["someone/other", "justrach/nanoharness"]) {
+    link.href = `https://github.com/${repo}/releases/download/v0.2.284/CodeGraff-windows-x86_64.exe`;
+    link.activate();
+  }
+  assert.equal(requests.length, 2);
+  const { properties } = requests[1].payload;
+  assert.equal(properties.platform, "windows");
+  assert.equal(properties.architecture, "x86_64");
+  assert.equal(properties.version, "0.2.284");
+});
+
 test("tracks the pinned fallback download when release lookup has not completed", () => {
   const { requests, links } = load();
   links["hero-download"].activate();

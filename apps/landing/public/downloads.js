@@ -26,11 +26,15 @@
       "linux-arm": ["linux-aarch64.tar.gz", "Download for Linux", "Linux ARM64"],
     };
     const prefix = `${base}harness-${version}-`;
+    // Pin the branded installer to the same release as the displayed version.
+    const download = file => file === "windows-x86_64.exe"
+      ? `https://github.com/justrach/nanoharness/releases/download/v${version}/CodeGraff-${file}`
+      : prefix + file;
     for (const link of document.querySelectorAll("[data-platform-download]")) {
       const target = link.dataset.platformDownload;
       const release = releases[target];
       if (!release) continue;
-      link.href = prefix + release[0];
+      link.href = download(release[0]);
       if (target === "windows") link.textContent = installer ? "Installer" : "Portable ZIP";
     }
     const zip = document.getElementById("windows-zip");
@@ -42,7 +46,7 @@
       const link = document.getElementById(id);
       if (!link || !os) continue;
       const [file, label, detail] = releases[os];
-      link.href = prefix + file;
+      link.href = download(file);
       link.textContent = id === "nav-download" ? "Download" : label;
       link.setAttribute("aria-label", `${label} (${detail})`);
       link.title = detail;
