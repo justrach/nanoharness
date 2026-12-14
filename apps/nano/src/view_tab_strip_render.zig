@@ -64,16 +64,6 @@ pub fn tabStyle(k: theme.Colors, active: bool, hovered: bool) TabVisual {
     };
 }
 
-fn paneHeaderStyle(k: theme.Colors, active: bool) TabVisual {
-    var style = tabStyle(k, active, false);
-    if (active) {
-        style.bg = k.accent.alpha(if (k.dark) 0.13 else 0.09);
-        style.border = k.accent.alpha(if (k.dark) 0.22 else 0.16);
-        style.shadows = &.{};
-    }
-    return style;
-}
-
 fn applyTabBox(div: ui.Div, k: theme.Colors, vis: TabVisual, active: bool) ui.Div {
     var box = div.bg(vis.bg);
     if (vis.border) |b| box = box.border(b).borderW(1);
@@ -452,31 +442,34 @@ fn splitWorkspaceRow(c: *ui.Context, a: *App, k: theme.Colors, left: f32, drawer
     if (row_lane.add_room > 0 or ws_n == 1) newTab(c, a, k);
 }
 
+fn paneUnderline(line: ui.Div, k: theme.Colors, x: f32, y: f32, width: f32) void {
+    const inset = @min(8, width / 4);
+    const height: f32 = 1.5;
+    line.offset(x + inset, y + chrome.tab_height - height).size(width - 2 * inset, height)
+        .rounded(height / 2).bg(k.accent.alpha(0.78)).end();
+}
+
 /// A windowed side-by-side split's row of pane headers, under the title bar.
 fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths: []const f32) void {
-    // One focus highlight for the pane headers: at rest the focused slot
-    // draws its own box where the layout puts it; while focus moves the
-    // box slides from the old header to the new one (`focus_glide`).
+    // Draw the moving underline after the opaque headers. At rest the
+    // focused slot draws its own, following its layout during resizes.
     const focus = strip.active(a);
     if (focus == .chat and focus.chat < tabs.max_panes) {
         const was = a.view.strip.panes[focus.chat];
         if (was.slot_rect) |r| {
             const instant = chromeMoving(c, a) or was.ws != a.tabs.active;
-            if (tbm.glide(c, "pane-header-focus", r, instant)) |g| {
-                a.view.strip.glide = g;
-                ui.key(c, "pane-header-focus");
-                const corners = panel_chrome.paneCorners(focus.chat, strip.chatCount(a));
-                var hl = ui.div(c).fixed().offset(g.x, g.y).size(g.w, g.h).roundedCorners(6, corners).layer(2);
-                hl = applyTabBox(hl, k, paneHeaderStyle(k, true), true);
-                hl.end();
-            }
+            a.view.strip.glide = tbm.glide(c, "pane-header-focus", r, instant);
         }
     }
     ui.key(c, "instrument-strip");
     const row = ui.div(c).fixed().offset(a.view.chrome.x, chrome.header_height)
         .size(a.view.chrome.width, chrome.tab_height).row().gap(chrome.zen_gutter).itemsCenter().layer(2);
-    defer row.end();
     for (lane.targets[0..widths.len], widths, 0..) |target, width, ix| slot(c, a, k, target, ix, width);
+    row.end();
+    if (a.view.strip.glide) |g| {
+        ui.key(c, "pane-header-focus");
+        paneUnderline(ui.div(c).fixed().layer(2), k, g.x, g.y, g.w);
+    }
 }
 
 fn otherWorkspaces(c: *ui.Context, a: *App, k: theme.Colors, count: usize, width: f32) void {
@@ -1178,12 +1171,20 @@ fn chipChrome(editable: bool) f32 {
     return mr.icon_and_gap + (if (editable) mr.editable_extra else 0);
 }
 
+/// One title and two pickers need three tab widths between them to
+/// share one line. Longer titles get the full column too. Drafts keep
+/// their pickers visible so the destination is clear before the first send.
+fn compactPaneTitle(room: f32, title: f32, pickers: f32) bool {
+    return room < 3 * bar.tab_min_w or room - pickers - picker_gap < title;
+}
+
 /// A pane's own slot. Its title starts and ends in the same place whatever
 /// has focus or the pointer: the chevron and close always have their room
 /// (`bar.controls_reserve`), shown in the focused pane and faded in on hover
-/// or keyboard focus elsewhere (`pane_controls_fade`). In a split only the
-/// focused pane shows its project chip, and another pane its computer chip
-/// only where it differs from the focused pane's (`chip_fade`, `chip_slot`).
+/// or keyboard focus elsewhere (`pane_controls_fade`). Wide panes show
+/// the focused project and any computer that differs from the focused one.
+/// Compact chat headers reveal the computer on hover, plus the project
+/// in the focused pane.
 fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: usize, width: f32, group_hot: bool, shed: bar.Shed) void {
     const ws = a.tabs.active;
     const on = strip.same(strip.active(a), target);
@@ -1203,20 +1204,16 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const add_room: f32 = if (target != .chat and width >= 220) 24 else 0;
     const count_room: f32 = (if (target != .chat and menu_count > 1) @as(f32, 8) else 0) + add_room;
     ui.key(c, c.print("instrument-slot-{d}", .{ix}));
-    // At rest the focused slot draws the focus box itself; while focus moves
-    // between panes one box glides there instead (`draw`) and slots are plain.
-    const boxed = on and !(target == .chat and a.view.strip.glide != null);
+    const pane_header = pane_row and target == .chat and !a.view.full_screen;
     const radius: f32 = if (target == .chat and !pane_row) chrome.tab_height / 2 else 6;
-    var box = ui.div(c).row().size(width, chrome.tab_height).pl(7).pr(bar.trail_pad).gap(6).itemsCenter().clip().control();
-    box = if (pane_row and target == .chat)
-        box.roundedCorners(radius, panel_chrome.paneCorners(target.chat, strip.chatCount(a)))
-    else
-        box.rounded(radius);
-    if (github_child and on) {
-        box = box.bg(k.background);
+    const inset = 7;
+    var box = ui.div(c).row().size(width, chrome.tab_height).pl(inset).pr(bar.trail_pad).gap(6).itemsCenter().clip().control();
+    if (pane_header) {
+        const corners = panel_chrome.paneCorners(target.chat, strip.chatCount(a)) & 0b0011;
+        box = box.roundedCorners(radius, corners).bg(panel_chrome.zenPageBg(k));
     } else {
-        const style = if (pane_row and target == .chat) paneHeaderStyle(k, boxed) else tabStyle(k, boxed, false);
-        box = applyTabBox(box, k, style, boxed);
+        box = box.rounded(radius);
+        box = if (github_child and on) box.bg(k.background) else applyTabBox(box, k, tabStyle(k, on, false), on);
     }
     if (target == .chat and target.chat < tabs.max_panes) a.view.strip.panes[target.chat].slot_rect = c.rects.get(c.node(box.index).id);
     if (github_child) {
@@ -1229,6 +1226,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
         }
     }
     defer box.end();
+    // Keep the title and pickers in the same child slots across focus changes.
+    defer if (pane_header and on and a.view.strip.glide == null) paneUnderline(ui.div(c).absolute(), k, -inset, 0, width);
     if (strip.same(strip.pickerPanel(a), target)) {
         if (c.rects.get(c.node(box.index).id)) |r| {
             if (pane_row) a.view.strip.pane_header_anchor = r else a.view.strip.active_tab_anchor = r;
@@ -1257,7 +1256,6 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             if (workspace_chat) |named| std.mem.eql(u8, shown.id, named.id) else false
         else
             false;
-        const style = if (pane_row) paneHeaderStyle(k, boxed) else tabStyle(k, boxed, false);
         const lead: Lead = .{
             .key = mark_key,
             .chat = chat,
@@ -1266,9 +1264,9 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             .fallback = fallback,
             .tint = vis.icon,
             .marks = if (show_fan) workspaceAgentMarks(a, ws, chat) else null,
-            .ground = tabGround(a.view.full_screen, k, false, if (boxed) style.bg else if (hot) k.hover else null),
+            .ground = if (pane_header) panel_chrome.zenPageBg(k) else tabGround(a.view.full_screen, k, false, tabFill(k, vis, on, hot)),
         };
-        const parts = leadParts(c, lead, .{ .width = width, .height = chrome.tab_height, .pad_l = 7, .agents = 1 });
+        const parts = leadParts(c, lead, .{ .width = width, .height = chrome.tab_height, .pad_l = inset, .agents = 1 });
         lead_w = parts.lead.w;
         tabLead(c, a, k, lead, parts);
     } else {
@@ -1277,18 +1275,28 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const room = @max(0, @as(f32, @floatFromInt(shed.title_w)) - count_room - (lead_w - 14));
     // In a split the focused pane's computer is the one the others compare to.
     const differs = in_split and !focused_pane and !std.mem.eql(u8, computer, strip.deviceLabel(a, strip.device(a, strip.pickerPanel(a))));
-    const project_drawn = shed.project and project != null and (!in_split or focused_pane);
-    const computer_drawn = shed.computer and (!in_split or focused_pane or differs);
     const device_editable = target == .chat;
     const chip_min: f32 = @floatFromInt(bar.chip_min_w);
     const gap: f32 = @floatFromInt(bar.chip_gap);
     const pick_changeable = if (project) |f| f.changeable else false;
     const wide_chip: ui.TextStyle = .{ .size = 11, .line_height = 14, .color = k.muted };
-    const reserved = if (pane_row and target == .chat)
+    const reserved = if (pane_header)
         inlinePickerWidth(room, @ceil(c.text.width(computer, wide_chip)) + chipChrome(true), if (project) |f| @ceil(c.text.width(f.name, wide_chip)) + chipChrome(f.changeable) else null)
     else
         0;
-    const one_line = reserved > 0;
+    const compact = pane_header and strip.chatId(a, target.chat) != null and
+        compactPaneTitle(room, @ceil(c.text.width(name, .{ .size = 12, .line_height = 14, .weight = .medium })), reserved);
+    // Reveal the compact pane's pickers below the title without changing
+    // its width. Keep them mounted while the pointer moves into a picker.
+    const reveal = compact and (hot or c.focus == c.node(box.index).id or
+        (a.view.strip.menu != null and strip.same(a.view.strip.target, target)));
+    // Until its chip appears, the header is the project picker's anchor.
+    if (compact and focused_pane and pick_changeable) a.view.strip.active_folder_anchor = a.view.strip.pane_header_anchor;
+    // Keep a click in the middle of an inactive header available to focus
+    // the pane. A project chip there would open on that same click.
+    const project_drawn = shed.project and project != null and (!in_split or focused_pane) and (!compact or reveal);
+    const computer_drawn = shed.computer and (if (compact) reveal else !in_split or focused_pane or differs);
+    const one_line = reserved > 0 and !compact;
     const chip_st: ui.TextStyle = if (one_line) wide_chip else .{ .size = 10, .line_height = 12, .color = k.muted };
     const chip_h: f32 = if (one_line) 26 else 14;
     const picker_w = if (one_line) reserved else room;

@@ -243,11 +243,9 @@ pub fn view(a: *App, c: *ui.Context) void {
         @import("view_drag.zig").update(c, a);
         const top_inset: f32 = if (fs) chrome.fs_top_inset else chrome.header_height;
         const floating_sidebar = @import("view_fullscreen_chrome.zig").leftPeekCovers(a);
-        const docked = !floating_sidebar and a.view.sidebar_width >= side_width;
-        // In fullscreen the backdrop is black. Use the opaque theme tint
-        // for both the sidebar and the material around the page corners.
-        var nav = k;
-        if (fs) nav.frosted = false;
+        // The flush sidebar seam belongs to a window. Fullscreen keeps a
+        // single black surround behind both pinned and floating navigation.
+        const joined = !fs and !floating_sidebar and a.view.sidebar_width >= side_width;
         {
             ui.key(c, "sidebar-slot");
             const slot = ui.div(c).w(a.view.sidebar_width).hFull().clip();
@@ -259,22 +257,22 @@ pub fn view(a: *App, c: *ui.Context) void {
                 const content = ui.div(c).absolute()
                     .offset(@min(@as(f32, 0), a.view.sidebar_width - side_width), 0)
                     .w(@max(side_width, a.view.sidebar_width))
-                    .hFull().bg(panel_chrome.zenSidebarBg(nav));
+                    .hFull().bg(if (fs) ui.Color.black else panel_chrome.zenSidebarBg(k));
                 defer content.end();
                 if (a.view.settings_open) settings_view.nav(c, a, k) else sidebar.sidebar(c, a, k);
-                if (!docked) ui.div(c).absolute().offset(side_width - 1, 0).w(1).hFull().bg(panel_chrome.zenEdge(k)).end();
+                if (!fs and !joined) ui.div(c).absolute().offset(side_width - 1, 0).w(1).hFull().bg(panel_chrome.zenEdge(k)).end();
             }
         }
-        if (docked) panel_chrome.sidebarSeam(c, nav, a.view.sidebar_width, if (fs) top_inset else 0);
+        if (joined) panel_chrome.sidebarSeam(c, k, a.view.sidebar_width, 0);
         a.view.seam_inset = 2;
         const ws_gutter = chrome.zen_gutter;
         const layout = a.tabs.layout();
         const github_host = strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
         const preferred_host = if (github_host) @max(chrome.right_pane_default, a.settings.rightPaneWidth()) else a.settings.rightPaneWidth();
         const across = if (layout) |s| s.axis == .horizontal and !s.zoomed else true;
-        a.view.chrome = workspaceFrame(a, c.size.w, c.size.h, a.view.sidebar_width, side_width, top_inset, across, github_host, preferred_host);
+        a.view.chrome = workspaceFrame(a, c.size.w, c.size.h, a.view.sidebar_width, side_width, across, github_host, preferred_host);
         transcript_view.slide_chat_width = if (a.view.sidebar_tween) |tw|
-            (if (strip.layoutExpanded(a) != null) null else workspaceFrame(a, c.size.w, c.size.h, @max(tw.from, tw.to), side_width, top_inset, across, github_host, preferred_host).chat_width)
+            (if (strip.layoutExpanded(a) != null) null else workspaceFrame(a, c.size.w, c.size.h, @max(tw.from, tw.to), side_width, across, github_host, preferred_host).chat_width)
         else
             null;
         strip_layout = strip.rendering.layout(c, a);
@@ -288,8 +286,8 @@ pub fn view(a: *App, c: *ui.Context) void {
         ui.key(c, "main-column");
         const main = ui.div(c).column().grow().w(0).hFull();
         defer main.end();
-        if (docked) panel_chrome.clipLeadingCorners(main, !fs, true);
-        const inset = a.view.chrome.leading;
+        if (joined) panel_chrome.clipLeadingCorners(main, true, true);
+        const inset = a.view.chrome.outer;
         if (!fs) {
             // Let the windowed title bar share the page surface. Fullscreen
             // keeps its black handle and pane headers above the page.
@@ -298,19 +296,17 @@ pub fn view(a: *App, c: *ui.Context) void {
                 .bg(panel_chrome.zenPageBg(k).alpha(1 - inset / ws_gutter)).end();
         }
         if (a.view.settings_open) {
-            const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).px(inset).pb(inset).hFull().wFull();
+            const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer wrap.end();
             const col = ui.div(c).column().grow().w(0).hFull();
             defer col.end();
             if (fs) @import("view_fullscreen_chrome.zig").settingsHeader(c, a);
-            const page_clip = panel_chrome.fullscreenPageClip(c, fs, inset);
-            defer if (page_clip) |box| box.end();
             ui.key(c, "zen-settings-page-card");
             const card = panel_chrome.workspaceBody(c, k, fs, inset).grow().wFull().h(0).clip();
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            const workspace = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else a.view.chrome.y).px(inset).pb(inset).hFull().wFull();
+            const workspace = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
             if (expanded == null or expanded.? == .chat) {
@@ -334,8 +330,6 @@ pub fn view(a: *App, c: *ui.Context) void {
                 const fcol = ui.div(c).column().w(a.view.chrome.files_width).hFull();
                 defer fcol.end();
                 if (fs) @import("view_fullscreen_chrome.zig").filesHeader(c, a, k, a.view.strip.focused == .files);
-                const page_clip = panel_chrome.fullscreenPageClip(c, fs and expanded != null, inset);
-                defer if (page_clip) |box| box.end();
                 const files = panel_chrome.workspaceBody(c, k, fs, inset).grow().wFull().h(0).clip();
                 defer files.end();
                 if (c.input.pressed and files.interaction().hovered) a.view.strip.focused = .files;
@@ -478,9 +472,7 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
         const pane_w = @max(0, a.view.chrome.chat_width);
         @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, pane_ix, a.selected, pane_w, true, false);
     }
-    const page_clip = panel_chrome.fullscreenPageClip(c, fs, a.view.chrome.leading);
-    defer if (page_clip) |box| box.end();
-    const panel = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.leading).grow().wFull().h(0);
+    const panel = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
     defer panel.end();
     @import("view_attachment_drop.zig").target(c, a, panel.index, if (a.tabs.layout()) |s| s.focus else null);
     @import("view_attachment_drop.zig").shade(c, a, k, panel.index);
@@ -649,11 +641,12 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// beside it while they fit, yields the farthest to rails when they don't,
 /// and only falls back to one focused outlet when not even its own pane fits
 /// (`panel_chrome.githubRow`, #396).
-fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32, top_inset: f32, across: bool, github_host: bool, preferred: f32) chrome.Frame {
-    if (!github_host) return chrome.zenFrameWithTop(w, h, side_open, side_width, top_inset, strip.chatCount(a), across, strip.hasHost(a), strip.hasFiles(a), preferred);
+fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32, across: bool, github_host: bool, preferred: f32) chrome.Frame {
+    const mode: chrome.FrameMode = if (a.view.full_screen) .fullscreen else .windowed;
+    if (!github_host) return chrome.zenFrameFor(w, h, side_open, side_width, mode, strip.chatCount(a), across, strip.hasHost(a), strip.hasFiles(a), preferred);
     const parent = @import("app_github_repository.zig").parentPane(a) orelse 0;
     const focus = if (a.tabs.layout()) |s| s.focus else 0;
-    return chrome.zenGithubFrame(w, h, side_open, side_width, top_inset, strip.chatCount(a), across, strip.hasFiles(a), preferred, parent, focus);
+    return chrome.zenGithubFrame(w, h, side_open, side_width, mode, strip.chatCount(a), across, strip.hasFiles(a), preferred, parent, focus);
 }
 
 fn githubChildInSplit(a: *const App) bool {
@@ -667,10 +660,8 @@ fn hostPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     const hcol = ui.div(c).column().w(a.view.chrome.host_width).hFull();
     defer hcol.end();
     if (fs) @import("view_fullscreen_chrome.zig").hostHeader(c, a, k, a.view.strip.focused == .host);
-    const page_clip = panel_chrome.fullscreenPageClip(c, fs and strip.layoutExpanded(a) != null, a.view.chrome.leading);
-    defer if (page_clip) |box| box.end();
     ui.key(c, "workspace-host-body");
-    const host = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.leading).grow().wFull().h(0);
+    const host = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
     defer host.end();
     const host_hit = host.interaction();
     if (c.input.pressed and host_hit.hovered) a.view.strip.focused = .host;
@@ -727,11 +718,11 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
 
     const ws_gutter = chrome.zen_gutter;
     const child_parent = if (githubChildInSplit(a)) @import("app_github_repository.zig").parentPane(a) else null;
-    // The focused pane's border glides to the pane that takes focus
-    // (`focus_glide`), with the header's highlight; at rest it is the
-    // focused pane's own border again, exactly where the layout puts it.
+    // Horizontal windowed panes mark focus in the header. Keep the body
+    // ring for stacked panes and fullscreen, where there is no underline.
+    const header_focus = across and !a.view.full_screen;
     const body_glide: ?ui.Rect = blk: {
-        if (s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
+        if (header_focus or s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
         const was = a.view.strip.panes[s.focus];
         const r = was.body_rect orelse break :blk null;
         const instant = @import("view_tab_strip_render.zig").chromeMoving(c, a) or
@@ -781,19 +772,16 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                 @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, ix, pane_chat, slot_w, ix == s.focus, true);
             }
             const bpct = @import("ux_rules.zig").FocusAndClose.splitPaneBorderPct(@intCast(s.panes.items.len), ix == s.focus);
-            // A horizontal group already rounds its own outer corners.
-            const page_clip = panel_chrome.fullscreenPageClip(c, a.view.full_screen and !across and ix == 0, a.view.chrome.leading);
-            defer if (page_clip) |clip| clip.end();
             // Keyed, so its rectangle is found again next frame (the border's glide).
             ui.key(c, c.print("pane-body-{d}", .{ix}));
-            var pane = panel_chrome.workspaceBody(c, k, a.view.full_screen, a.view.chrome.leading).clip().grow().wFull().h(0);
-            if (across) pane = pane.roundedCorners(chrome.zen_radius, panel_chrome.paneCorners(ix, s.panes.items.len));
+            var pane = panel_chrome.workspaceBody(c, k, a.view.full_screen, a.view.chrome.outer).clip().grow().wFull().h(0);
+            if (across) pane = pane.roundedCorners(chrome.zen_radius, panel_chrome.paneBodyCorners(ix, s.panes.items.len, a.view.full_screen));
             if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
             // While focus moves, one border glides between the panes (below);
             // at rest the focused pane draws its own.
-            if (bpct == 100 and body_glide == null) {
+            if (!header_focus and bpct == 100 and body_glide == null) {
                 pane = pane.border(k.accent.alpha(0.45));
-            } else if (bpct > 0) {
+            } else if (!header_focus and bpct > 0) {
                 pane = pane.border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55));
             }
             defer pane.end();
@@ -839,7 +827,7 @@ fn yieldedPane(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat: ?[]con
     const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New chat";
     const label = c.print("Show {s}", .{title});
     var body = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0).column().itemsCenter()
-        .roundedCorners(chrome.zen_radius, panel_chrome.paneCorners(ix, strip.chatCount(a)))
+        .roundedCorners(chrome.zen_radius, panel_chrome.paneBodyCorners(ix, strip.chatCount(a), a.view.full_screen))
         .border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55)).hover(k.hover).control();
     body = @import("view_tooltip.zig").on(body, k, .{ .text = label, .look = .tab });
     defer body.end();

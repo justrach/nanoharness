@@ -72,15 +72,6 @@ pub fn clipLeadingCorners(box: ui.Div, top: bool, bottom: bool) void {
     _ = box.clip().roundedCorners(chrome.zen_radius, corners);
 }
 
-/// In fullscreen the black pane header stays outside the top curve. Keep
-/// the same parent during the sidebar slide to preserve the pane's focus.
-pub fn fullscreenPageClip(c: *ui.Context, first: bool, inset: f32) ?ui.Div {
-    if (!first) return null;
-    const box = ui.div(c).column().grow().wFull().h(0);
-    if (inset == 0) clipLeadingCorners(box, true, false);
-    return box;
-}
-
 pub fn zenSidebar(c: *ui.Context, k: theme.Colors) ui.Div {
     return zenSidebarOn(c, k, false);
 }
@@ -119,6 +110,13 @@ pub fn bodyFor(c: *ui.Context, k: theme.Colors, zen: bool) ui.Div {
 pub fn bodyForOn(c: *ui.Context, k: theme.Colors, zen: bool, black_canvas: bool) ui.Div {
     _ = zen;
     return zenBodyOn(c, k, black_canvas);
+}
+
+/// Windowed pane titles sit flush on the transcript. In fullscreen
+/// the black title area reveals the top corners of the whole group.
+pub fn paneBodyCorners(index: usize, count: usize, fullscreen: bool) u4 {
+    const outer = paneCorners(index, count);
+    return if (fullscreen) outer else outer & 0b1100;
 }
 
 pub fn paneCorners(index: usize, count: usize) u4 {

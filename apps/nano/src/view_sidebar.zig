@@ -49,8 +49,7 @@ pub fn cardInnerW(a: *const App) f32 {
 pub const titlebar_h: f32 = 38;
 
 pub fn sidebar(c: *ui.Context, a: *App, app_k: theme.Colors) void {
-    const floating = @import("view_fullscreen_chrome.zig").leftPeekCovers(a);
-    const k = if (floating) @import("view_fullscreen_chrome.zig").sidebarColors(a, app_k) else app_k;
+    const k = if (a.view.full_screen) @import("view_fullscreen_chrome.zig").sidebarColors(a, app_k) else app_k;
     const zen = a.settings.uiMode() == .zen;
     const fs = a.view.full_screen;
     const chrome = @import("panel_chrome.zig");

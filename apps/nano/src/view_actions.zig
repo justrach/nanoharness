@@ -69,11 +69,17 @@ pub fn control(c: *ui.Context, a: *App, k: theme.Colors) void {
 const toolbar_h: f32 = 36;
 const dock_h: f32 = 280;
 
-/// The toolbar's height in the conversation panel: none until a project's
-/// actions are known.
+/// Only the focused pane draws the toolbar. Keep split transcripts aligned
+/// when the row would contain just "Add action".
 pub fn toolbarHeight(a: *const App) f32 {
-    const status = a.actions.status;
-    return if (status == .idle or status == .loading or status == .unsupported) 0 else toolbar_h;
+    switch (a.actions.status) {
+        .idle, .loading, .unsupported => return 0,
+        .unavailable => return toolbar_h,
+        .ready => if (a.actions.list.len > 0) return toolbar_h,
+    }
+    const s = a.tabs.layout() orelse return toolbar_h;
+    const split = s.panes.items.len > 1 and !s.zoomed and @import("view_tab_strip.zig").layoutExpanded(a) == null;
+    return if (split) 0 else toolbar_h;
 }
 
 /// The run dock's height under the chat, with its hairline: none while shut.

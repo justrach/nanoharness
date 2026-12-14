@@ -2204,6 +2204,18 @@ test "browse-style top tab bar keeps its order and highlight with Windows captio
     try browseTabBar();
 }
 
+pub fn underlineCount(h: *Harness, slot: ui.Rect, accent: ui.Color) usize {
+    var count: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.h < 1 or r.h > 2 or r.w < slot.w / 2 or @abs(r.y + r.h - slot.y - slot.h) > 0.5) continue;
+        if (@abs(r.x + r.w / 2 - slot.x - slot.w / 2) > 1) continue;
+        const fill = node.style.background orelse continue;
+        if (fill.r == accent.r and fill.g == accent.g and fill.b == accent.b and fill.a > 0) count += 1;
+    }
+    return count;
+}
+
 fn browseTabBar() !void {
     var h: Harness = undefined;
     try h.init(false);
@@ -2259,34 +2271,26 @@ fn browseTabBar() !void {
     h.a.view.sidebar_width = 0;
     h.t.resize(1280, 680);
     h.t.settle(2);
-    // With the peek tucked away, just the focused pane header is tinted.
-    var pane_active: usize = 0;
-    var pane_inactive: usize = 0;
-    var pane_active_x: f32 = 0;
-    var pane_inactive_x: f32 = 0;
+    // With the peek tucked away the two headers share a flat surface.
+    // Only the focused pane (the draft on the right) has an underline.
+    const k = @import("view_settings_appearance.zig").withAccent(@import("theme.zig").colors(false), &h.a);
+    var pane_count: usize = 0;
+    var last_x: f32 = -1;
     for (h.t.ctx.nodes.items) |node| {
         const r = node.rect;
         if (!node.style.control) continue;
         if (r.y >= chrome.header_height - 0.5 and r.y < h.a.view.chrome.y and @abs(r.h - chrome.tab_height) < 0.5 and @abs(node.style.radius - 6) < 0.5) {
             const bg = node.style.background orelse return error.MissingPaneHeaderBackground;
-            // The focused pane is tinted below the raised workspace pill.
+            try testing.expectEqual(@import("view_panel_chrome.zig").zenPageBg(k), bg);
             try testing.expectEqual(@as(usize, 0), node.style.shadows.len);
-            if (bg.a > 0) {
-                try testing.expect(bg.a < 0.5);
-                try testing.expect(node.style.border != null);
-                pane_active += 1;
-                pane_active_x = r.x;
-            } else {
-                try testing.expectEqual(@as(f32, 0), bg.a);
-                try testing.expect(node.style.border == null);
-                pane_inactive += 1;
-                pane_inactive_x = r.x;
-            }
+            try testing.expect(node.style.border == null);
+            try testing.expect(r.x > last_x);
+            try testing.expectEqual(@as(usize, @intFromBool(pane_count == 1)), underlineCount(&h, r, k.accent));
+            last_x = r.x;
+            pane_count += 1;
         }
     }
-    try testing.expectEqual(@as(usize, 1), pane_active);
-    try testing.expectEqual(@as(usize, 1), pane_inactive);
-    try testing.expect(pane_active_x > pane_inactive_x);
+    try testing.expectEqual(@as(usize, 2), pane_count);
 
     h.revealWorkspaceTabs();
     if (std.c.getenv("NANO_TAB_POLISH_SNAP_DIR")) |dir| {

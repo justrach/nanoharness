@@ -105,15 +105,10 @@ fn expectJoinedEdge(h: *Harness) !void {
     const seam = pixel(image, x - 1, image.height / 2);
     try testing.expect(!std.meta.eql(sidebar, page));
     try testing.expect(!std.meta.eql(sidebar, seam) and !std.meta.eql(page, seam));
-    // The area above chat is part of the same page in a window. Fullscreen
-    // reserves the top edge for the black reveal handle.
-    const top_color = if (h.a.view.full_screen) [4]u8{ 0, 0, 0, 255 } else page;
-    try testing.expectEqual(top_color, pixel(image, x + 16 * scale, 0));
-    if (!h.a.view.full_screen) {
-        // The one-point rule below the project and title is part of the bar.
-        try testing.expectEqual(page, pixel(image, x + 16 * scale, top - scale - 1));
-        try testing.expect(!std.meta.eql(page, pixel(image, x + 16 * scale, top - 1)));
-    }
+    // The title bar shares the page, down to the rule below the title.
+    try testing.expectEqual(page, pixel(image, x + 16 * scale, 0));
+    try testing.expectEqual(page, pixel(image, x + 16 * scale, top - scale - 1));
+    try testing.expect(!std.meta.eql(page, pixel(image, x + 16 * scale, top - 1)));
     // The toolbar, navigation and footer occupy one borderless column.
     for ([_]usize{ 0, top / 2, top - 1, top, top + 1, image.height / 2, image.height - 1 }) |y| {
         try testing.expectEqual(sidebar, pixel(image, 0, y));
@@ -123,10 +118,8 @@ fn expectJoinedEdge(h: *Harness) !void {
     for (x + 20 * scale..image.width) |i| try testing.expectEqual(page, pixel(image, i, image.height - 1));
     try testing.expectEqual(page, pixel(image, image.width - 1, top + 2 * scale));
     try testing.expectEqual(page, pixel(image, image.width - 1, image.height / 2));
-    // The 12pt curve starts at the top of the windowed title bar and
-    // below the black toolbar in fullscreen. Only sidebar color can show
-    // outside either arc. A shell-colored notch would split the surfaces.
-    const start = if (h.a.view.full_screen) top else 0;
+    // Only sidebar color can show outside either arc.
+    const start: usize = 0;
     for ([_]bool{ false, true }) |lower| {
         const y = if (lower) bottom - 1 else start;
         const inside = if (lower) y - 3 * scale else y + 3 * scale;
@@ -148,7 +141,27 @@ fn expectJoinedEdge(h: *Harness) !void {
     }
 }
 
-test "joined sidebar meets both rounded chat corners without a gap in a window and fullscreen" {
+// The pinned navigation, outer gutters and corner cutouts share one black
+// surround. Check rendered pixels: a theme-colored layer can hide a black root.
+fn expectBlackSurround(h: *Harness) !void {
+    const image = try h.t.render(testing.allocator);
+    defer image.deinit(testing.allocator);
+    const scale: usize = @intFromFloat(h.t.scale);
+    const frame = h.a.view.chrome;
+    const x: usize = @intFromFloat(frame.x * h.t.scale);
+    const y: usize = @intFromFloat(frame.y * h.t.scale);
+    const black = [4]u8{ 0, 0, 0, 255 };
+    try testing.expectEqual(black, pixel(image, 0, image.height / 2));
+    try testing.expectEqual(black, pixel(image, x, y));
+    try testing.expectEqual(black, pixel(image, x, image.height - 7 * scale));
+    try testing.expectEqual(black, pixel(image, image.width - 2 * scale, image.height / 2));
+    try testing.expectEqual(black, pixel(image, image.width / 2, image.height - 2 * scale));
+    try testing.expectEqual(h.a.view.sidebar_width + chrome.zen_gutter / 2, frame.x);
+    try testing.expectEqual(h.t.ctx.size.w - chrome.zen_gutter, frame.x + frame.width);
+    try testing.expectEqual(h.t.ctx.size.h - chrome.zen_gutter, frame.y + frame.height);
+}
+
+test "fullscreen keeps a black surround when pinned and restores the joined window on exit" {
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init(dark);
@@ -164,6 +177,9 @@ test "joined sidebar meets both rounded chat corners without a gap in a window a
         try testing.expectEqual(chrome.zen_gutter, h.a.view.chrome.x);
         h.press(.{ .key = 'b', .cmd = true });
         try testing.expect(h.a.view.sidebar_open);
+        try expectBlackSurround(&h);
+        h.a.setFullScreen(false);
+        h.t.settle(1);
         try expectJoinedEdge(&h);
     }
 }
@@ -191,7 +207,8 @@ test "joined sidebar follows width changes but leaves a gutter between split cha
         const r = node.rect;
         if (node.style.background == null or node.style.radius != chrome.zen_radius or !node.style.clip or r.y != h.a.view.chrome.y or r.h != h.a.view.chrome.height or r.x < h.a.view.sidebar_width) continue;
         try testing.expect(count < panes.len);
-        try testing.expectEqual(if (count == 0) @as(u4, 0b1001) else 0b0110, node.style.clip_corners);
+        try testing.expectEqual(if (count == 0) @as(u4, 0b1000) else 0b0100, node.style.clip_corners);
+        try testing.expect(node.style.border == null);
         panes[count] = r;
         count += 1;
     }
@@ -286,6 +303,8 @@ test "split panes sit in borderless 28pt black header strips at 38pt top inset i
     }
     try testing.expectEqual(@as(usize, 2), pane_cards);
     h.snap("browse-fs-split");
+    h.press(.{ .key = 'b', .cmd = true });
+    try expectBlackSurround(&h);
 }
 
 test "⌘K drives fullscreen entry, open tab switching, sidebar peeking, top handle peek, and fullscreen exit" {
@@ -341,7 +360,7 @@ test "⌘K drives fullscreen entry, open tab switching, sidebar peeking, top han
     h.t.settle(1);
     h.press(.{ .key = S.enter });
     try testing.expect(h.a.view.sidebar_open);
-    _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, h.a.view.sidebar_width, chrome.fs_top_inset);
+    try expectBlackSurround(&h);
     h.snap("browse-fs-cmdb");
 
     // Exit full screen via ⌘K (Cmd+Ctrl+F shortcut also toggles cleanly in headless mode).
@@ -402,7 +421,7 @@ fn findFooterThemeGlyph(h: *Harness, max_x: f32) ![]const u8 {
     return error.MissingThemeGlyph;
 }
 
-test "fullscreen docked sidebar follows the theme and peek uses the black bezel in Light and Dark" {
+test "fullscreen pinned and peeking sidebars share the black bezel in Light and Dark" {
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
         try h.init(dark);
@@ -413,19 +432,19 @@ test "fullscreen docked sidebar follows the theme and peek uses the black bezel 
         try seedTranscript(&h);
         h.t.settle(1);
 
-        // In both modes only the chat corners turn into the sidebar.
+        // The chat meets the sidebar directly until entering fullscreen.
         _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, h.a.view.sidebar_width, chrome.header_height);
         h.a.setFullScreen(true);
         h.a.view.sidebar_open = true;
         h.t.settle(1);
         const side_w = h.a.view.sidebar_width;
         try testing.expect(side_w > 200);
-        _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, side_w, chrome.fs_top_inset);
+        try expectBlackSurround(&h);
         try expectSidebarBorderless(&h, side_w);
 
-        const nav_row_rect = try expectSidebarText(&h, "New chat", side_w, dark);
+        const nav_row_rect = try expectSidebarText(&h, "New chat", side_w, true);
         try testing.expect(nav_row_rect.x >= 10 and nav_row_rect.x <= 44);
-        _ = try expectSidebarText(&h, "All projects", side_w, dark);
+        _ = try expectSidebarText(&h, "All projects", side_w, true);
         try testing.expectEqualStrings(if (dark) "moon" else "sun", try findFooterThemeGlyph(&h, side_w));
 
         // Collapse docked sidebar and trigger left-edge peek: also borderless on #000000 black.
@@ -442,7 +461,7 @@ test "fullscreen docked sidebar follows the theme and peek uses the black bezel 
     }
 }
 
-test "fullscreen Settings navigation joins the page and keeps its themed Back control" {
+test "fullscreen Settings keeps a legible Back control on the black surround" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -455,7 +474,7 @@ test "fullscreen Settings navigation joins the page and keeps its themed Back co
 
     const side_w = h.a.view.sidebar_width;
     try testing.expect(side_w > 200);
-    _ = try @import("tests_ui_tab_strip.zig").expectDocked(&h.t.ctx, side_w, chrome.fs_top_inset);
+    try expectBlackSurround(&h);
     try expectSidebarBorderless(&h, side_w);
-    _ = try expectSidebarText(&h, "Back to chats", side_w, false);
+    _ = try expectSidebarText(&h, "Back to chats", side_w, true);
 }

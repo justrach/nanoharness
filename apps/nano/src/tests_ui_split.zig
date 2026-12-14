@@ -22,7 +22,8 @@ const Harness = struct {
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.dark = true;
         var chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-            \\[{"id":"a","deviceId":"d","title":"Synthetic chat","archived":false}]
+            \\[{"id":"a","deviceId":"d","title":"Synthetic chat","archived":false},
+            \\ {"id":"b","deviceId":"d","title":"Second chat","archived":false}]
         , .{});
         defer chats.deinit();
         try h.a.chats.replace(chats.value);
@@ -77,6 +78,71 @@ test "splitting and focusing keep the loaded transcript without another engine r
     _ = h.t.shortcut(.{ .key = ']', .cmd = true });
     h.t.settle(1);
     try testing.expectEqual(entries, h.a.peer("a").?.transcript.entries.items.ptr);
+}
+
+test "split transcript: short chats start together across focus changes and fullscreen" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const single = try textParent(&h, "Synthetic question");
+    try testing.expect(single.y > h.t.size.h / 2);
+    h.a.splitOpening(.horizontal, "b");
+    try applyFrame(&h.a.transcript,
+        \\{"reset":[
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Second question"}]},
+        \\ {"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"A longer answer.\n\nAnother paragraph."}]}
+        \\]}
+    );
+    for ([_]bool{ false, true }) |fullscreen| {
+        h.a.setFullScreen(fullscreen);
+        for ([_]usize{ 1, 0 }) |focus| {
+            h.a.focusPane(focus);
+            h.t.settle(1);
+            const left = try textParent(&h, "Synthetic question");
+            const right = try textParent(&h, "Second question");
+            const viewport = h.t.ctx.rects.get(h.a.view.jump_box) orelse return error.MissingViewport;
+            try testing.expectApproxEqAbs(left.y, right.y, 1);
+            try testing.expectApproxEqAbs(viewport.y + 16, left.y, 1);
+        }
+    }
+    h.a.setFullScreen(false);
+    h.a.tabs.layout().?.zoomed = true;
+    h.t.settle(1);
+    try testing.expectApproxEqAbs(single.y, (try textParent(&h, "Synthetic question")).y, 1);
+}
+
+test "split transcript: a long chat opens at the end and keeps a reader's scroll position" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, "b");
+    var history: std.ArrayList(u8) = .empty;
+    defer history.deinit(testing.allocator);
+    try history.appendSlice(testing.allocator,
+        \\{"reset":[{"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"
+    );
+    for (0..60) |_| try history.appendSlice(testing.allocator, "Synthetic history.\\n\\n");
+    try history.appendSlice(testing.allocator,
+        \\Last paragraph."}]}]}
+    );
+    try applyFrame(&h.a.transcript, history.items);
+    h.t.settle(1);
+    const box = h.a.view.jump_box;
+    const viewport = h.t.ctx.rects.get(box) orelse return error.MissingViewport;
+    const max = h.t.ctx.scroll_max.get(box).?;
+    try testing.expect(max > 300);
+    try testing.expectEqual(max, h.t.ctx.scroll.get(box).?);
+    try testing.expect(h.t.ctx.scroll_follow.get(box).?);
+    h.t.scroll(viewport.x + 100, viewport.y + 100, 300);
+    h.t.settle(1);
+    const away = h.t.ctx.scroll.get(box).?;
+    try testing.expect(away < max and !h.t.ctx.scroll_follow.get(box).?);
+    h.a.focusPane(0);
+    h.t.settle(1);
+    h.a.focusPane(1);
+    h.t.settle(1);
+    try testing.expectApproxEqAbs(away, h.t.ctx.scroll.get(box).?, 1);
+    try testing.expect(!h.t.ctx.scroll_follow.get(box).?);
 }
 
 test "clicking a peer message focuses its pane and accepts typing" {
