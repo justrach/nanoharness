@@ -16,3 +16,9 @@ Each mutation was tested separately against `1dca4b2e` and restored. The three o
 | Let pointer movement above the sidebar open tabs | FP-1 |
 | Remove the inactive pane’s focus-dot slot | FP-2 |
 | Ignore a press on the Tabs button | FP-3 |
+
+Docking a narrow split exposed FP-4. Only 8.5 of 22 points in each Close target fit the header. Both now fit in full. The four native pointer scenarios passed in 20 consecutive runs.
+
+## Native walkthrough
+
+Run `scenes/fullscreen-pointer.json` through the desktop snapshot renderer. It opens Tabs with a click, dismisses with Escape and clicks the computer menu twice in place. It docks the sidebar after moving through the top edge, then closes and reopens it directly. The synthetic window is 768 × 684 points. Set `dark` to `true` for the second appearance.

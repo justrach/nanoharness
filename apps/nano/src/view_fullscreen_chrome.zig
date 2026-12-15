@@ -535,9 +535,14 @@ pub fn chatHeader(
         const proj = strip.folder(a, target);
         const proj_name = if (proj) |f| f.name else "No project";
         const computer = strip.deviceLabel(a, strip.device(a, target));
-        const trailing_w: f32 = if (is_split) 74 else 128;
-        const avail = @max(80, pane_w - 16 - trailing_w - focus_space);
-        const chip_cap = @max(42, (avail - 64) / 2);
+        // Leave both controls and all three split actions reachable after
+        // docking. Each pill has 12 pt padding, a 10 pt arrow and 4 pt gap.
+        const trailing_w: f32 = if (is_split) 3 * 22 + 2 * 2 else 128;
+        const pill_room = @floor((pane_w - 12 - focus_space - 3 * 6 - trailing_w) / 2);
+        const labels = pill_room >= 60;
+        const icons_visible = pill_room >= 92 or !labels;
+        const pill_chrome: f32 = 12 + 10 + 4 + (if (icons_visible) @as(f32, 11 + 4) else 0);
+        const chip_cap = if (labels) pill_room - pill_chrome else 0;
 
         focusDot(c, k, focused);
         {
@@ -547,7 +552,7 @@ pub fn chatHeader(
                     .bg(ui.Color.white.alpha(if (focused) 0.12 else 0.06))
                     .hover(ui.Color.white.alpha(0.18)).control(),
                 dk,
-                .{ .text = "Choose project / folder", .look = .tab },
+                .{ .text = if (labels) "Choose project / folder" else c.print("Choose project · {s}", .{proj_name}), .look = .tab },
             );
             defer fpill.end();
             const frect = c.rects.get(c.node(fpill.index).id);
@@ -555,7 +560,7 @@ pub fn chatHeader(
                 a.view.strip.active_folder_anchor = r;
                 if (pickerOpenAt(a, pane_ix)) a.view.strip.anchor = r;
             };
-            icons.icon(c, .folder, 11, ui.Color.white.alpha(if (focused) 0.85 else 0.55), 0);
+            if (icons_visible) icons.icon(c, .folder, 11, ui.Color.white.alpha(if (focused) 0.85 else 0.55), 0);
             kit.ellipsisText(c, proj_name, .{
                 .size = 11.5,
                 .line_height = 14,
@@ -580,14 +585,14 @@ pub fn chatHeader(
                     .bg(ui.Color.white.alpha(if (focused) 0.10 else 0.05))
                     .hover(ui.Color.white.alpha(0.16)).control(),
                 dk,
-                .{ .text = "Choose computer / runtime host", .look = .tab },
+                .{ .text = if (labels) "Choose computer / runtime host" else c.print("Choose computer · {s}", .{computer}), .look = .tab },
             );
             defer dpill.end();
             const drect = c.rects.get(c.node(dpill.index).id);
             if (focused and a.view.strip.menu != .device) if (drect) |r| {
                 a.view.strip.device_anchor = r;
             };
-            icons.icon(c, .monitor, 11, ui.Color.white.alpha(if (focused) 0.80 else 0.52), 0);
+            if (icons_visible) icons.icon(c, .monitor, 11, ui.Color.white.alpha(if (focused) 0.80 else 0.52), 0);
             kit.ellipsisText(c, computer, .{
                 .size = 11,
                 .line_height = 14,
