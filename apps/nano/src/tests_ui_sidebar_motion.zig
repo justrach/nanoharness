@@ -131,6 +131,109 @@ const Harness = struct {
     }
 };
 
+test "workspace polish: sidebar prose preserves a readable beginning and issue numbers survive" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic","deviceId":"d","title":"Designing a faster search index","archived":false},
+        \\ {"id":"other","deviceId":"d","title":"Fix preview regression in #846","archived":false},
+        \\ {"id":"more","deviceId":"d","title":"Compare the new color palette.","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(1);
+    var prose = false;
+    var sentence = false;
+    var issue = false;
+    for (h.t.ctx.nodes.items) |n| {
+        if (n.rect.x >= sidebar_width or n.content != .text) continue;
+        const s = n.content.text.str;
+        if (std.mem.startsWith(u8, s, "Designing a fast") and std.mem.endsWith(u8, s, "…")) prose = true;
+        if (std.mem.startsWith(u8, s, "Compare the new") and std.mem.endsWith(u8, s, "…")) sentence = true;
+        if (std.mem.endsWith(u8, s, "… #846")) issue = true;
+    }
+    try testing.expect(prose and issue and sentence);
+}
+
+test "adaptive title distinguishes compact history and keeps keyboard navigation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic","deviceId":"d","title":"Review the latest desktop release notes","archived":false},
+        \\ {"id":"other","deviceId":"d","title":"Review the latest mobile release notes","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(1);
+    for ([_][]const u8{ "desktop", "mobile" }) |word| {
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or node.rect.x >= sidebar_width) continue;
+            const label = node.content.text.str;
+            if (std.mem.indexOf(u8, label, word) == null) continue;
+            try testing.expect(std.mem.indexOf(u8, label, "…") != null);
+            try testing.expect(node.rect.x + node.rect.w <= sidebar_width + 0.5);
+            break;
+        } else return error.MissingDistinctHistoryTitle;
+    }
+    for (0..60) |_| {
+        h.t.key(.tab);
+        const hint = h.t.ctx.tooltip.shown orelse continue;
+        if (std.mem.eql(u8, hint.text, "Review the latest mobile release notes")) break;
+    } else return error.MissingFocusedTitle;
+    h.t.key(.enter);
+    try testing.expectEqualStrings("other", h.a.selected orelse return error.MissingSelection);
+}
+
+test "adaptive title keeps different beginnings of long final words" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic","deviceId":"d","title":"Discuss rollout for production","archived":false},
+        \\ {"id":"other","deviceId":"d","title":"Discuss rollout for postproduction","archived":false},
+        \\ {"id":"more","deviceId":"d","title":"Discuss rollout for preproduction","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(1);
+    for ([_][]const u8{ "preproduction", "postproduction", "production" }) |ending| {
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or node.rect.x >= sidebar_width) continue;
+            const label = node.content.text.str;
+            const last = std.mem.lastIndexOfScalar(u8, label, ' ') orelse continue;
+            if (!std.mem.eql(u8, label[last + 1 ..], ending)) continue;
+            try testing.expect(node.rect.x + node.rect.w <= sidebar_width + 0.5);
+            break;
+        } else return error.MissingDistinctEnding;
+    }
+}
+
+test "adaptive title retains the platform alongside a shared issue number" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"synthetic","deviceId":"d","title":"Review these desktop release notes #846","archived":false},
+        \\ {"id":"other","deviceId":"d","title":"Review these mobile release notes #846","archived":false},
+        \\ {"id":"more","deviceId":"d","title":"Review these tablet release notes #846","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(1);
+    for ([_][]const u8{ "desktop", "mobile", "tablet" }) |platform| {
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or node.rect.x >= sidebar_width) continue;
+            const label = node.content.text.str;
+            if (std.mem.indexOf(u8, label, platform) == null) continue;
+            try testing.expect(std.mem.endsWith(u8, label, "#846"));
+            try testing.expect(node.rect.x + node.rect.w <= sidebar_width + 0.5);
+            break;
+        } else return error.MissingIssuePlatform;
+    }
+}
+
 test "sidebar navigation shows distinguishing suffixes and opens the focused session" {
     var h: Harness = undefined;
     try h.init();

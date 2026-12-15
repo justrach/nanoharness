@@ -3221,7 +3221,7 @@ fn workspaceSidebarText(h: *Harness, label: []const u8) struct { count: usize, f
 }
 
 fn openSidebarHeading(h: *Harness) ?ui.Rect {
-    return workspaceSidebarText(h, "Open workspaces").first orelse workspaceSidebarText(h, "Open tabs").first;
+    return workspaceSidebarText(h, "Open workspaces").first orelse workspaceSidebarText(h, "Open tabs").first orelse workspaceSidebarText(h, "Open panes").first;
 }
 
 test "sidebar workspace tree leaves ordinary tabs in the strip and preserves drafts" {
@@ -3251,6 +3251,139 @@ test "sidebar workspace tree leaves ordinary tabs in the strip and preserves dra
         h.t.click(draft.x + 3, draft.y + draft.h / 2);
         h.t.settle(1);
         try testing.expectEqualStrings("Review the field notes", h.a.composer.text());
+    }
+}
+
+test "workspace polish: one active split has one aligned row per pane" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        try workspaceSidebarFixture(&h);
+        h.a.splitOpening(.horizontal, "b");
+        for ([_]bool{ false, true }) |fullscreen| {
+            h.a.setFullScreen(fullscreen);
+            h.a.view.sidebar_open = true;
+            h.t.settle(1);
+            const tree = try workspaceTreeBounds(&h.t, h.a.view.sidebar_width);
+            try testing.expectEqual(@as(usize, 1), workspaceSidebarText(&h, "Open panes").count);
+            for ([_][]const u8{ "Alpha", "Beta" }, 0..) |label, pane| {
+                var count: usize = 0;
+                var title: ui.Rect = undefined;
+                for (h.t.ctx.nodes.items) |node| {
+                    if (node.content != .text or !std.mem.eql(u8, node.content.text.str, label)) continue;
+                    if (!tree.contains(.{ .x = node.rect.x, .y = node.rect.y })) continue;
+                    count += 1;
+                    title = node.rect;
+                }
+                try testing.expectEqual(@as(usize, 1), count);
+                try testing.expect(title.x <= tree.x + 44);
+                h.t.click(title.x + 2, title.y + title.h / 2);
+                h.t.settle(1);
+                try testing.expectEqual(pane, h.a.tabs.layout().?.focus);
+            }
+        }
+    }
+}
+
+test "workspace polish: shared title beginnings keep different endings in panes and history" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try workspaceSidebarFixture(&h);
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Review the new release notes for desktop","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Review the new release notes for mobile","spaceId":"local-project","archived":false}]
+    );
+    h.a.splitOpening(.horizontal, "b");
+    h.t.settle(1);
+    for ([_][]const u8{ "… desktop", "… mobile" }) |ending| {
+        var matches: usize = 0;
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or node.rect.x >= h.a.view.sidebar_width) continue;
+            if (std.mem.endsWith(u8, node.content.text.str, ending)) matches += 1;
+        }
+        try testing.expectEqual(@as(usize, 2), matches);
+    }
+}
+
+test "adaptive title keeps the different middle word in open panes and history" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try workspaceSidebarFixture(&h);
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Review the latest draft of desktop release notes","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Review the latest draft of mobile release notes","spaceId":"local-project","archived":false}]
+    );
+    h.a.settings.set(.sidebar_show_updated, true);
+    for (h.a.chats.items) |*ch| ch.last_message_ms = h.a.nowMs() - 21 * std.time.ms_per_day;
+    h.a.splitOpening(.horizontal, "b");
+    for ([_]bool{ false, true }) |fullscreen| {
+        h.a.setFullScreen(fullscreen);
+        h.a.view.sidebar_open = true;
+        h.t.settle(1);
+        const tree = try workspaceTreeBounds(&h.t, h.a.view.sidebar_width);
+        for ([_][]const u8{ "desktop", "mobile" }, [_][]const u8{ "a", "b" }, 0..) |word, id, pane| {
+            var open: ?ui.Rect = null;
+            var history: usize = 0;
+            for (h.t.ctx.nodes.items) |node| {
+                if (node.content != .text or node.rect.x >= h.a.view.sidebar_width) continue;
+                const label = node.content.text.str;
+                if (std.mem.indexOf(u8, label, word) == null) continue;
+                // Both ends clipped makes the row look like a fragment.
+                try testing.expectEqual(@as(usize, 1), std.mem.count(u8, label, "…"));
+                try testing.expect(node.rect.x + node.rect.w <= h.a.view.sidebar_width + 0.5);
+                if (tree.contains(.{ .x = node.rect.x, .y = node.rect.y })) {
+                    try testing.expect(open == null);
+                    open = node.rect;
+                } else if (node.rect.y >= tree.y + tree.h) {
+                    history += 1;
+                }
+            }
+            const row = open orelse return error.MissingDistinctPaneTitle;
+            try testing.expectEqual(@as(usize, 1), history);
+            h.t.click(row.x + 2, row.y + row.h / 2);
+            h.t.settle(1);
+            try testing.expectEqual(pane, h.a.tabs.layout().?.focus);
+            try testing.expectEqualStrings(id, h.a.selected orelse return error.MissingSelection);
+        }
+    }
+}
+
+test "adaptive title marks identical open panes by position without renaming chats" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try workspaceSidebarFixture(&h);
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Release notes","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Release notes","spaceId":"local-project","archived":false}]
+    );
+    h.a.splitOpening(.horizontal, "b");
+    h.t.settle(1);
+    const tree = try workspaceTreeBounds(&h.t, h.a.view.sidebar_width);
+    for ([_][]const u8{ "Pane 1", "Pane 2" }, [_][]const u8{ "a", "b" }, 0..) |caption, id, pane| {
+        const marks = workspaceSidebarText(&h, caption);
+        try testing.expectEqual(@as(usize, 1), marks.count);
+        const mark = marks.first.?;
+        try testing.expect(tree.contains(.{ .x = mark.x, .y = mark.y }));
+        try testing.expect(mark.x + mark.w <= tree.x + tree.w);
+        for (h.t.ctx.a11y_items.items) |item| {
+            if (item.role != .button or item.hidden or !item.enabled) continue;
+            const row = h.t.ctx.rects.get(item.id) orelse continue;
+            if (!row.contains(.{ .x = mark.x, .y = mark.y })) continue;
+            if (std.mem.indexOf(u8, item.label, "Release notes") == null) continue;
+            try testing.expect(std.mem.indexOf(u8, item.label, caption) != null);
+            break;
+        } else return error.MissingAccessiblePaneTitle;
+        h.t.click(mark.x + 2, mark.y + mark.h / 2);
+        h.t.settle(1);
+        try testing.expectEqual(pane, h.a.tabs.layout().?.focus);
+        try testing.expectEqualStrings(id, h.a.selected orelse return error.MissingSelection);
+        try testing.expectEqualStrings("Release notes", h.a.findChat(id).?.title.?);
+        // Both original titles still appear once in Open panes and once in history.
+        try testing.expectEqual(@as(usize, 4), workspaceSidebarText(&h, "Release notes").count);
     }
 }
 

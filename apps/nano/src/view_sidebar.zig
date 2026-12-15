@@ -188,6 +188,22 @@ const SessionTab = struct {
     chat_id: ?[]const u8 = null,
     active: bool = false,
     flat: bool = false,
+    title: []const u8 = "New tab",
+    duplicate: bool = false,
+
+    fn identify(tabs: []SessionTab, a: *const App, alloc: std.mem.Allocator) void {
+        var first: std.StringHashMapUnmanaged(usize) = .empty;
+        for (tabs, 0..) |*tab, i| {
+            if (tab.chat_id) |id| {
+                if (a.findChat(id)) |ch| tab.title = chatLabel(ch);
+            }
+            const entry = first.getOrPut(alloc, tab.title) catch continue;
+            if (entry.found_existing) {
+                tabs[entry.value_ptr.*].duplicate = true;
+                tab.duplicate = true;
+            } else entry.value_ptr.* = i;
+        }
+    }
 };
 
 const OpenSession = struct {
@@ -197,9 +213,51 @@ const OpenSession = struct {
     tabs: []const SessionTab,
 };
 
-/// Keep a short final word intact (platform, branch, issue number).
-/// Prefer complete words in prose and keep both ends of file-like names.
-fn navTitle(c: *ui.Context, label: []const u8, st: ui.TextStyle, room: f32) []const u8 {
+/// For each title, find the word that distinguishes it from its closest
+/// match. In lexical order the longest common prefix is always with a
+/// neighbour. Do this once per cached snapshot, never scan per painted row.
+const TitleIndex = struct {
+    starts: std.StringHashMapUnmanaged(usize) = .empty,
+
+    fn build(gpa: std.mem.Allocator, chats: []const workspace.Chat) !TitleIndex {
+        var labels: std.ArrayList([]const u8) = .empty;
+        for (chats) |ch| {
+            const raw = ch.title orelse ch.preview orelse continue;
+            if (raw.len > 512) continue;
+            try labels.append(gpa, firstLine(raw));
+        }
+        std.mem.sortUnstable([]const u8, labels.items, {}, struct {
+            fn less(_: void, lhs: []const u8, rhs: []const u8) bool {
+                return std.mem.order(u8, lhs, rhs) == .lt;
+            }
+        }.less);
+        var index: TitleIndex = .{};
+        var prev: []const u8 = "";
+        for (labels.items) |label| {
+            const diff = std.mem.findDiff(u8, prev, label) orelse continue;
+            for ([_][]const u8{ prev, label }) |s| {
+                if (diff == s.len) continue;
+                const space = std.mem.lastIndexOfScalar(u8, s[0..diff], ' ') orelse continue;
+                const entry = try index.starts.getOrPut(gpa, s);
+                entry.value_ptr.* = if (entry.found_existing) @max(entry.value_ptr.*, space + 1) else space + 1;
+            }
+            prev = label;
+        }
+        return index;
+    }
+};
+
+/// Ordinary titles read left to right. Save the tail for identifiers
+/// such as #846, macOS, a branch, or a filename.
+fn distinguishingTail(word: []const u8) bool {
+    const token = std.mem.trimEnd(u8, word, " .!?,:;");
+    for (token) |ch| {
+        if (std.ascii.isUpper(ch) or std.ascii.isDigit(ch)) return true;
+    }
+    return std.mem.indexOfAny(u8, token, "/._-#") != null;
+}
+
+fn navTitle(c: *ui.Context, label: []const u8, st: ui.TextStyle, room: f32, titles: *const TitleIndex, queued: bool) []const u8 {
     if (room <= 0) return "";
     if (c.text.width(label, st) <= room) return label;
     // A fallback prompt can be thousands of characters; don't shape every
@@ -207,8 +265,33 @@ fn navTitle(c: *ui.Context, label: []const u8, st: ui.TextStyle, room: f32) []co
     if (label.len > 512 or room < 64) return kit.ellipsized(c, label, st, room);
     if (std.mem.lastIndexOfScalar(u8, label, ' ')) |space| {
         const tail = label[space..];
+        const start = titles.starts.get(label);
+        if (start) |at| {
+            if (at < space) {
+                const phrase = label[at..];
+                const end = std.mem.indexOfScalar(u8, phrase, ' ') orelse phrase.len;
+                // After a shared opening, align the contrasting words even
+                // when just one of the labels would fit a little more text.
+                const suffix = c.print("… {s}", .{phrase});
+                if (c.text.width(suffix, st) <= room) return suffix;
+                const ordinary = kit.ellipsized(c, label, st, room);
+                if (!distinguishingTail(tail) and std.mem.startsWith(u8, ordinary, label[0 .. at + end])) return ordinary;
+                // If the full phrase does not fit, keep its key word and
+                // final identifier together, with only one ellipsis.
+                const pair = c.print("{s}…{s}", .{ phrase[0..end], tail });
+                if (c.text.width(pair, st) <= room) return pair;
+                return kit.ellipsized(c, phrase, st, room);
+            }
+        }
+        const shared = start == space + 1;
+        // Queue counts take their own space. Retain both ends of the
+        // title in that compact representation, even on hover.
+        if (!queued and !shared and !distinguishingTail(tail)) return kit.ellipsized(c, label, st, room);
         const tail_w = c.text.width(tail, st);
-        if (tail.len > 1 and tail_w <= room * 0.44) {
+        if (tail.len > 1 and (shared or tail_w <= room * 0.44)) {
+            if (shared and tail_w + c.text.width("…", st) > room) {
+                return kit.ellipsized(c, label[space + 1 ..], st, room);
+            }
             const head = kit.ellipsized(c, label, st, room - tail_w);
             if (std.mem.lastIndexOfScalar(u8, head, ' ')) |end| {
                 const words = c.print("{s}…{s}", .{ label[0..end], tail });
@@ -217,15 +300,15 @@ fn navTitle(c: *ui.Context, label: []const u8, st: ui.TextStyle, room: f32) []co
             const cut = c.print("{s}{s}", .{ head, tail });
             if (c.text.width(cut, st) <= room) return cut;
         }
-        if (std.mem.indexOfAny(u8, tail, "/._-#") == null) return kit.ellipsized(c, label, st, room);
+        if (!shared and std.mem.indexOfAny(u8, tail, "/._-#") == null) return kit.ellipsized(c, label, st, room);
     }
     return @import("view_tool_rows.zig").middleEllipsized(c, label, st, room);
 }
 
 /// Keep the full title available on focus. Chat rows have their own
 /// preview, so the row's hint must not cover their harness and controls.
-fn navLabel(c: *ui.Context, k: theme.Colors, row: ui.Div, label: []const u8, st: ui.TextStyle, room: f32, chat: ?Queued) void {
-    const shown = navTitle(c, label, st, room);
+fn navLabel(c: *ui.Context, k: theme.Colors, row: ui.Div, label: []const u8, st: ui.TextStyle, room: f32, titles: *const TitleIndex, chat: ?Queued) void {
+    const shown = navTitle(c, label, st, room, titles, if (chat) |q| q.full.len > 0 else false);
     ui.text(c, shown, st);
     const extra = if (chat) |q| q.tip else null;
     const hint = extra orelse if (!std.mem.eql(u8, shown, label)) label else return;
@@ -301,6 +384,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
             }) catch return;
         }
         if (!showWorkspace(stabs.items.len, a.tabs.items.items.len, show_flat)) continue;
+        if (stabs.items.len > 1) SessionTab.identify(stabs.items, a, c.alloc());
         grouped = grouped or stabs.items.len > 1;
         sessions.append(c.alloc(), .{
             .ws = ws,
@@ -310,10 +394,18 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
         }) catch return;
     }
     if (sessions.items.len == 0) return;
+    const titles = if (a.sidebar_cache.get(a, c.alloc(), Grouping.of(a))) |prep| &prep.titles else &TitleIndex{};
+    // The sole active group already has a row for the focused chat.
+    // Keep the parent when it can switch workspaces or group siblings.
+    const direct = sessions.items.len == 1 and grouped and sessions.items[0].active;
+    const heading_text = if (direct) blk: {
+        for (sessions.items[0].tabs) |t| if (t.tab != null) break :blk "Open tabs";
+        break :blk "Open panes";
+    } else if (grouped) "Open workspaces" else "Open tabs";
     {
         const heading = ui.div(c).row().wFull().h(24).px(16).itemsCenter();
         defer heading.end();
-        ui.text(c, if (grouped) "Open workspaces" else "Open tabs", .{ .size = 12, .weight = .medium, .color = k.muted });
+        ui.text(c, heading_text, .{ .size = 12, .weight = .medium, .color = k.muted });
     }
     const list = ui.div(c).column().wFull().maxH(260).px(8).pt(6).gap(2).scrollY();
     c.node(list.index).style.scroll_edge_fade = 12;
@@ -322,7 +414,7 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
     for (sessions.items, 0..) |sess, idx| {
         const title = if (sess.title_chat_id) |chat_id| (if (a.findChat(chat_id)) |chat| chatLabel(chat) else "New session") else "New session";
         const multi_tabs = sess.tabs.len > 1;
-        {
+        if (!direct) {
             ui.key(c, c.print("workspace-session-{d}", .{idx}));
             const row_mot = ui.motion.springFrame(c, .fast, .{
                 .initial = .{ .opacity = 0, .y = 3 },
@@ -354,39 +446,50 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                     openChatMark(c, a, k, sess.title_chat_id, sess.active, 14);
                 }
             }
-            const badge_room: f32 = if (multi_tabs) 28 else 0;
-            navLabel(c, k, row, title, .{ .size = 13, .weight = if (sess.active) theme.ui_medium_weight else .regular, .line_height = kit.measured(13 * 1.618), .color = k.text }, @max(0, cardInnerW(a) - 2 * 8 - 2 * 8 - 20 - 7 - 22 - 7 - badge_room), null);
+            const count = c.print("{d}", .{sess.tabs.len});
+            const badge_style: ui.TextStyle = .{ .size = 10.5, .weight = theme.ui_medium_weight, .tabular = true, .color = k.muted };
+            const badge_room: f32 = if (multi_tabs) @max(18, @ceil(c.text.width(count, badge_style)) + 10) + 14 else 0;
+            navLabel(c, k, row, title, .{ .size = 13, .weight = if (sess.active) theme.ui_medium_weight else .regular, .line_height = kit.measured(13 * 1.618), .color = k.text }, @max(0, cardInnerW(a) - 2 * 8 - 2 * 8 - 20 - 7 - badge_room), titles, null);
             if (multi_tabs) {
                 const spacer = ui.div(c).row().grow();
                 spacer.end();
                 const pill = ui.div(c).row().h(18).minW(18).px(5).center().rounded(9).bg(k.ink(if (k.dark) 0.12 else 0.07));
                 defer pill.end();
-                ui.text(c, c.print("{d}", .{sess.tabs.len}), .{ .size = 10.5, .weight = theme.ui_medium_weight, .tabular = true, .color = k.muted });
+                ui.text(c, count, badge_style);
             }
             if (!closed and @import("control_behavior.zig").activate(c, row, k, title, true, sess.active)) {
                 if (sess.ws != a.tabs.active) a.showTab(sess.ws);
             }
         }
         if (multi_tabs) {
-            const tree = ui.div(c).column().wFull().pl(16).pr(2).pt(1).pb(3).gap(1);
+            const indent: f32 = if (direct) 0 else 16;
+            const rail_w: f32 = if (direct) 0 else 10;
+            const end_pad: f32 = if (direct) 0 else 2;
+            const tree = ui.div(c).column().wFull().pl(indent).pr(end_pad).pt(1).pb(3).gap(1);
             defer tree.end();
+            // Close replaces the mark in place, so it needs no trailing slot.
+            const title_room = @max(0, cardInnerW(a) - 16 - indent - end_pad - rail_w - 14 - 18 - 6);
             for (sess.tabs, 0..) |t, t_ix| {
-                const tab_title = if (t.chat_id) |cid| (if (a.findChat(cid)) |chat| chatLabel(chat) else "New tab") else "New tab";
+                const position: ?[]const u8 = if (!t.duplicate) null else if (t.tab == null and t.pane != null)
+                    c.print("Pane {d}", .{t.pane.? + 1})
+                else
+                    c.print("Tab {d}", .{t_ix + 1});
                 ui.key(c, c.print("workspace-session-{d}-tab-{d}", .{ idx, t_ix }));
                 const tab_mot = ui.motion.springFrame(c, .fast, .{
                     .initial = .{ .opacity = 0, .y = 3 },
                     .target = .{ .opacity = 1, .y = 0 },
                     .delay = ui.motion.stagger(t_ix, 0.02),
                 });
-                const trow_wrap = ui.div(c).row().wFull().h(28).itemsCenter().motion(tab_mot);
+                const trow_wrap = ui.div(c).row().wFull().h(32).itemsCenter().motion(tab_mot);
                 defer trow_wrap.end();
-                // Vertical tree guide rail connecting the tab to its parent Session.
-                const rail = ui.div(c).row().w(10).hFull().center();
-                ui.div(c).size(1.5, if (t_ix + 1 == sess.tabs.len) 18 else 28).rounded(1).bg(if (t.active) k.text.alpha(0.55) else k.border_strong.alpha(0.65)).end();
-                rail.end();
-                var trow = ui.div(c).row().grow().w(0).h(28).px(7).gap(6).itemsCenter().rounded(6).control();
+                if (!direct) {
+                    const rail = ui.div(c).row().w(rail_w).hFull().center();
+                    ui.div(c).size(1, if (t_ix + 1 == sess.tabs.len) 20 else 32).rounded(1).bg(k.border_strong.alpha(0.65)).end();
+                    rail.end();
+                }
+                var trow = ui.div(c).row().grow().w(0).h(32).px(7).gap(6).itemsCenter().rounded(7).control();
                 if (t.active) {
-                    trow = trow.bg(k.selected);
+                    trow = trow.bg(k.ink(if (k.dark) 0.09 else 0.05));
                 } else {
                     trow = trow.hover(k.hover.alpha(0.45));
                 }
@@ -414,11 +517,18 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                         }
                         icons.icon(c, .close, 11, k.muted, 0);
                     } else {
-                        openChatMark(c, a, k, t.chat_id, t.active, 13);
+                        openChatMark(c, a, k, t.chat_id, t.active, 14);
                     }
                 }
-                navLabel(c, k, trow, tab_title, .{ .size = 12.5, .weight = if (t.active) .medium else .regular, .line_height = kit.measured(12.5 * 1.5), .color = if (t.active) k.text else k.muted }, @max(0, cardInnerW(a) - 16 - 16 - 10 - 14 - 18 - 6 - 18), null);
-                if (!tclosed and @import("control_behavior.zig").activate(c, trow, k, tab_title, true, t.active)) {
+                const caption: ui.TextStyle = .{ .size = 11, .tabular = true, .color = k.muted };
+                const reserve = if (position) |p| @ceil(c.text.width(p, caption)) + 12 else 0;
+                navLabel(c, k, trow, t.title, .{ .size = 13, .weight = if (t.active) .medium else .regular, .line_height = 18, .color = if (t.active) k.text else k.muted }, title_room - reserve, titles, null);
+                if (position) |p| {
+                    ui.spacer(c);
+                    ui.text(c, p, caption);
+                }
+                const accessible = if (position) |p| c.print("{s} · {s}", .{ t.title, p }) else t.title;
+                if (!tclosed and @import("control_behavior.zig").activate(c, trow, k, accessible, true, t.active)) {
                     if (t.flat) {
                         a.showTab(t.tab orelse 0);
                     } else {
@@ -548,13 +658,19 @@ fn filterRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer row.end();
     ui.text(c, "Last active", .{ .size = 11, .color = k.muted });
     ui.spacer(c);
-    const track = ui.div(c).row().h(32).px(2).itemsCenter();
+    const choices = [_]LastAct{ .d1, middle, .all };
+    const button_width = 36;
+    const inset = 2;
+    const track = ui.div(c).row().h(32).px(inset).itemsCenter();
     defer track.end();
-    for ([_]LastAct{ .d1, middle, .all }) |option| {
+    // The three ranges share a shallow well. Keep the full 32pt row
+    // clickable, including the space above and below the painted track.
+    ui.div(c).absolute().offset(-inset, 3).w(button_width * choices.len + 2 * inset).h(26).rounded(7).bg(k.ink(if (k.dark) 0.08 else 0.055)).end();
+    for (choices) |option| {
         const label = option.label();
         const selected = act == option;
         ui.key(c, option.key());
-        const hit = ui.div(c).size(36, 32).center().control();
+        const hit = ui.div(c).size(button_width, 32).center().control();
         defer hit.end();
         if (controls.activate(c, hit, k, c.print("Last active · {s}", .{label}), true, selected) and !selected) {
             a.settings.setText("sidebarLastActivity", option.key());
@@ -563,7 +679,7 @@ fn filterRow(c: *ui.Context, a: *App, k: theme.Colors) void {
         const segment = ui.div(c).wFull().h(22).center().rounded(5);
         defer segment.end();
         if (selected) {
-            _ = segment.bg(k.selected);
+            _ = segment.bg(if (k.dark) k.wash(0.13) else k.background);
         } else if (hit.hovered()) _ = segment.bg(k.hover);
         ui.text(c, label, .{ .size = 11, .weight = if (selected) .medium else .regular, .tabular = true, .color = if (selected) k.text else k.muted });
     }
@@ -905,6 +1021,7 @@ const Prepared = struct {
     sampled: i64,
     next_change: i64,
     lookup: RowLookup,
+    titles: TitleIndex,
     pins: []const []const u8,
     items: []const ChatItem,
     groups: ?GroupIndex,
@@ -938,6 +1055,7 @@ const Prepared = struct {
         var regular_height: f32 = 0;
         var archived_heights: std.ArrayList(f32) = .empty;
         try archived_heights.append(gpa, 0);
+        const titles = try TitleIndex.build(gpa, a.chats.items);
         for (a.chats.items, items) |ch, item| {
             if (!item.listed) {
                 filtered = filtered or item.outside_activity;
@@ -962,6 +1080,7 @@ const Prepared = struct {
             .sampled = by.now,
             .next_change = next_change,
             .lookup = lk,
+            .titles = titles,
             .pins = pins,
             .items = items,
             .groups = index,
@@ -1899,6 +2018,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
         .mark = mark_state,
         .time = time,
         .menu_button = &menu_button,
+        .titles = &prep.titles,
         .row = r,
     }) else blk: {
         expandedLinesWith(c, a, k, ch, l, selected or hovered, hovered, mark_state, sp, time);
@@ -1973,6 +2093,7 @@ fn queueChip(c: *ui.Context, k: theme.Colors, q: Queued) void {
 
 const LineAction = enum { none, archive, menu };
 const LineOptions = struct {
+    titles: *const TitleIndex = &.{},
     selected: bool = false,
     hovered: bool = false,
     query: ?[]const u8 = null,
@@ -2019,7 +2140,7 @@ fn chatLine(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: Lin
             searchTitle(c, k, null, chatLabel(ch), style, room, query);
         } else if (o.row) |row| {
             const q = queuedFit(c, a, ch, style, room, 8, !o.hovered);
-            navLabel(c, k, row, chatLabel(ch), style, q.fit.title_w, q);
+            navLabel(c, k, row, chatLabel(ch), style, q.fit.title_w, o.titles, q);
             queued = q;
         } else kit.fadeText(c, chatLabel(ch), style, room);
         if (o.hovered) chatTip(c, a, k, title, ch, o, time);

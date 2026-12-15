@@ -1924,6 +1924,37 @@ test "sidebar refinement: first message guidance" {
     }
 }
 
+test "workspace polish: the date range has one raised selection and three full height targets" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        try sidebarRefinementRows(&h, false);
+        for ([_][]const u8{ "All", "7d", "1d" }) |pick| {
+            try h.t.clickText(pick);
+            h.t.moveTo(0, 0);
+            h.t.settle(0.4);
+            for ([_][]const u8{ "1d", "7d", "All" }) |label| {
+                const text = textNode(&h.t, label) orelse return error.MissingActivityLabel;
+                const face = h.t.ctx.node(h.t.ctx.node(text).parent);
+                const target = h.t.ctx.node(face.parent);
+                try testing.expect(target.style.control and target.rect.w >= 32 and target.rect.h >= 32);
+                try testing.expectEqual(std.mem.eql(u8, label, pick), face.style.background != null);
+                const well = h.t.ctx.node(target.parent);
+                var found = false;
+                for (h.t.ctx.nodes.items) |node| {
+                    if (node.parent != target.parent or node.style.background == null) continue;
+                    if (node.rect.w < well.rect.w - 4 or node.rect.h <= face.rect.h or node.rect.h >= target.rect.h) continue;
+                    if (std.mem.eql(u8, label, "1d")) try testing.expectEqual(@as(f32, 2), face.rect.x - node.rect.x);
+                    if (std.mem.eql(u8, label, "All")) try testing.expectEqual(@as(f32, 2), node.rect.x + node.rect.w - face.rect.x - face.rect.w);
+                    found = true;
+                }
+                try testing.expect(found);
+            }
+        }
+    }
+}
+
 test "sidebar refinement: activity filters and recovery" {
     var h: Harness = undefined;
     try h.init(true);
