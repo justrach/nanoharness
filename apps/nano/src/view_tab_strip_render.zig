@@ -212,7 +212,7 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
     const state = &a.view.strip;
     if (a.view.full_screen or !paneRowShown(a)) {
         state.workspace_peek = null;
-        state.workspace_wait_for_hover = false;
+        if (!a.view.full_screen or !a.view.fs_top_peek) state.workspace_wait_for_hover = false;
         // Fullscreen owns the edge latch and leave timer in that mode.
         if (!a.view.full_screen) {
             state.workspace_edge_inside = false;
@@ -251,10 +251,13 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
 fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band: ?HeaderBand) void {
     const begin = a.view.sidebar_width + @max(strip.leftInset(a), a.view.chrome.leading);
     const end = c.size.w - caption.trailing - trailingReserve(a);
-    const w = if (band != null) switcher_size else @min(96, end - begin);
+    const text = "Workspace tabs";
+    const style: ui.TextStyle = .{ .size = 12, .weight = theme.ui_medium_weight, .line_height = 16, .color = k.muted };
+    const label_w = @ceil(c.text.width(text, style)) + 15 + 10 + 2 * 6 + 2 * 12;
+    const labeled = band == null and end - begin >= label_w;
+    const w = if (band != null) switcher_size else if (labeled) label_w else @min(switcher_size, end - begin);
     if (w < 20) return;
-    const centered = (c.size.w + a.view.sidebar_width - w) / 2;
-    const x = if (band) |b| b.switcher_x else std.math.clamp(centered, begin, end - w);
+    const x = if (band) |b| b.switcher_x else begin;
     const label = if (open) "Hide workspace tabs" else "Show workspace tabs";
     const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, 0, 0).state;
     const needs_attention = session_state.wantsYou(state);
@@ -272,22 +275,15 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band
         }
         a.redraw();
     }
-    const hot = hit.hovered();
-    if (band != null) {
-        if (hot or open) _ = hit.bg(k.hover);
-        icons.icon(c, .widget, 15, if (open) k.accent else k.muted, 0);
-        if (needs_attention) ui.div(c).absolute().offset(w - 8, 3).size(6, 6).rounded(3)
-            .bg(status_view.color(k, session_state.look(state).role)).end();
-        return;
+    if (hit.hovered() or open) _ = hit.bg(k.hover);
+    _ = hit.row().gap(6);
+    icons.icon(c, .widget, 15, if (open) k.accent else k.muted, 0);
+    if (labeled) {
+        ui.text(c, text, style);
+        icons.icon(c, if (open) .@"alt-arrow-up" else .@"alt-arrow-down", 10, k.muted, 0);
     }
-    const emphasis = std.math.clamp(ui.motion.springNumber(c, "workspace-handle-emphasis", if (hot or open) 1 else 0, .spatial, .fast), 0, 1);
-    const long = 44 + 14 * emphasis;
-    ui.div(c).size(@min(w - 4, long), 2.5 + emphasis * 0.5).rounded(2)
-        .bg(k.ink(0.38 + 0.18 * emphasis)).end();
-    if (needs_attention and w >= 76) {
-        ui.div(c).absolute().offset((w + long) / 2 + 5, 13).size(6, 6).rounded(3)
-            .bg(status_view.color(k, session_state.look(state).role)).end();
-    }
+    if (needs_attention) ui.div(c).absolute().offset(w - 8, 3).size(6, 6).rounded(3)
+        .bg(status_view.color(k, session_state.look(state).role)).end();
 }
 
 pub fn layout(c: *ui.Context, a: *const App) Layout {
@@ -500,8 +496,15 @@ fn paneHeaderRow(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, widths:
     }
     ui.key(c, "instrument-strip");
     const row = ui.div(c).fixed().offset(band.x, y)
-        .size(band.width, chrome.tab_height).row().gap(chrome.zen_gutter).itemsCenter().layer(2);
-    for (lane.targets[0..widths.len], widths, 0..) |target, width, ix| slot(c, a, k, target, ix, width);
+        .size(band.width, chrome.tab_height).row().itemsCenter().layer(2);
+    for (lane.targets[0..widths.len], widths, 0..) |target, width, ix| {
+        if (ix > 0) {
+            const seam = ui.div(c).w(chrome.zen_gutter).hFull().center();
+            if (lane.inline_headers == null) ui.div(c).size(1, 16).bg(panel_chrome.zenEdge(k)).end();
+            seam.end();
+        }
+        slot(c, a, k, target, ix, width);
+    }
     row.end();
     if (a.view.strip.glide) |g| {
         ui.key(c, "pane-header-focus");
@@ -1208,10 +1211,10 @@ fn chipChrome(editable: bool) f32 {
     return mr.icon_and_gap + (if (editable) mr.editable_extra else 0);
 }
 
-/// A pane's own slot. Its title starts and ends in the same place whatever
-/// has focus or the pointer: the chevron and close always have their room
-/// (`bar.controls_reserve`), shown in the focused pane and faded in on hover
-/// or keyboard focus elsewhere (`pane_controls_fade`). Wide panes show
+/// A pane's title keeps its leading edge through hover and focus. The
+/// chevron and close fade in on hover or keyboard focus. In a separate
+/// row, compact titles can use their space while both are hidden.
+/// Wide panes show
 /// the focused project and any computer that differs from the focused one.
 /// Compact chat headers reveal the computer on hover, plus the project
 /// in the focused pane.
@@ -1271,6 +1274,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const vis = tabStyle(k, on, hot);
     const controls_visible = focused_pane or hot or c.focus == c.node(box.index).id or paneMenuOpen(a, target) or
         (target != .chat and menu_count > 1);
+    const op = tbm.toward(c, .pane_controls_fade, c.print("controls-{d}-{d}", .{ ws, ix }), controls_visible);
     var handled = false;
     // A question stays dormant: the glyph never requests focus.
     const mark_key = c.print("pane-mark-{d}-{d}", .{ ws, ix });
@@ -1336,13 +1340,18 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const chip_st: ui.TextStyle = if (one_line) wide_chip else .{ .size = 10, .line_height = 12, .color = k.muted };
     const chip_h: f32 = if (one_line) 26 else 14;
     const picker_w = if (one_line) reserved else room;
-    const title_w = if (one_line) room - reserved - picker_gap else room;
+    // In the dedicated header row a quiet chat can use the blank end of
+    // its title. Return the space before a button becomes clickable.
+    const dense = compact and a.view.chrome.y > chrome.header_height;
+    const extend = dense and !controls_visible and op <= 0.001;
+    const text_room = if (extend) room + bar.controls_reserve - 6 else room;
+    const title_w = if (one_line) room - reserved - picker_gap else text_room;
     const emph = tbm.toward(c, .title_emphasis, c.print("title-{d}-{d}", .{ ws, ix }), on);
     const lift = tbm.value(c, .title_lift, c.print("title-{d}-{d}", .{ ws, ix }), @floatFromInt(bar.titleDy(!project_drawn and !computer_drawn)));
     const dy = if (one_line) 0 else lift;
     if (target == .chat) a.view.strip.panes[target.chat].title_dy = dy;
     {
-        var text = ui.div(c).w(room).clip();
+        var text = ui.div(c).w(text_room).clip();
         text = if (one_line) text.row().gap(picker_gap).itemsCenter() else text.column();
         defer text.end();
         if (target == .chat) {
@@ -1359,12 +1368,12 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             if (emph > 0.001) {
                 const layer_on = ui.div(c).absolute().offset(0, 0).opacity(emph);
                 defer layer_on.end();
-                kit.ellipsisText(c, name, strong, title_w);
+                if (dense) kit.fadeText(c, name, strong, title_w) else kit.ellipsisText(c, name, strong, title_w);
             }
             if (emph < 0.999) {
                 const layer_off = ui.div(c).absolute().offset(0, 0).opacity(1 - emph);
                 defer layer_off.end();
-                kit.ellipsisText(c, name, plain, title_w);
+                if (dense) kit.fadeText(c, name, plain, title_w) else kit.ellipsisText(c, name, plain, title_w);
             }
         }
         const meta = ui.div(c).row().h(chip_h).w(picker_w).itemsCenter().clip();
@@ -1458,16 +1467,14 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             }
         };
     }
-    // The chevron and close: always this much room, drawn while visible or
-    // fading out, clickable from the frame they are laid out.
+    // Keep both targets in place through the last frame of the fade.
     const controls_w: f32 = @as(f32, @floatFromInt(bar.controls_reserve - 6)) + count_room;
-    const op = tbm.toward(c, .pane_controls_fade, c.print("controls-{d}-{d}", .{ ws, ix }), controls_visible);
     if (target == .chat) {
         a.view.strip.panes[target.chat].controls = controls_visible or op > 0.001;
         a.view.strip.panes[target.chat].controls_opacity = op;
     }
     ui.key(c, "slot-controls");
-    const controls = ui.div(c).row().size(controls_w, 18).gap(4).itemsCenter().justifyEnd();
+    const controls = ui.div(c).row().size(if (extend) 0 else controls_w, 18).gap(4).itemsCenter().justifyEnd();
     defer controls.end();
     if (!controls_visible and op <= 0.001) return finish(c, a, target, box, handled);
     const fade = ui.div(c).row().gap(4).itemsCenter().opacity(op);
@@ -1702,11 +1709,11 @@ pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane
     const settings_open = a.view.settings_open;
     const dev_room: f32 = if (!settings_open and showDevicePicker(a)) chrome.device_room else 0;
     const right_extra = trailingReserve(a);
-    const x = if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
-    const available = if (zen)
+    const x = if (a.view.full_screen) chrome.fsTabsX(a.view.sidebar_width) else if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    const available = if (a.view.full_screen or zen)
         @max(0, c.size.w - x - dev_room - caption.trailing - right_extra - 12)
     else
-        @max(0, a.view.chrome.width - left - dev_room - caption.trailing - right_extra - 4);
+        @max(0, a.view.chrome.width - a.view.chrome.tab_reserve - left - dev_room - caption.trailing - right_extra - 4);
     const show_add = !settings_open and (!zen or n > 1);
     return .{ .x = x, .available = available, .add_room = if (show_add) 27 else 0 };
 }

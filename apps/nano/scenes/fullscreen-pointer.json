@@ -1,0 +1,29 @@
+{
+  "width": 768, "height": 684, "scale": 2, "surface": "opaque",
+  "dark": false, "darkTheme": "codegraff-dark", "lightTheme": "codegraff-light",
+  "devices": [{"id": "d", "name": "Local"}, {"id": "remote", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "d", "path": "/synthetic/fieldnotes"}],
+  "chats": [{"id": "a", "deviceId": "d", "spaceId": "s", "title": "Tidy the release notes"}],
+  "open": "a",
+  "replies": {"FocusChat": {}, "WatchDocMessages": [], "ListProjectActions": {"actions": []}},
+  "steps": [
+    {"press": "cmd+b"}, {"press": "cmd+t"}, {"press": "cmd+d"}, {"wait": 0.5}, {"snap": "window"},
+    {"fullScreen": true}, {"hover": [300, 400]}, {"focusPane": 1}, {"wait": 0.5},
+    {"expectExact": "Tabs"}, {"snap": "fullscreen"},
+    {"drag": [275, 391, 384, 5]}, {"wait": 0.3}, {"expectExact": "Tabs"},
+    {"clickAt": [66, 21]}, {"wait": 0.3}, {"expectNotExact": "Tabs"}, {"snap": "workspace-tabs"},
+    {"press": "escape"}, {"wait": 0.3}, {"expectExact": "Tabs"},
+    {"clickAt": [206, 24]}, {"wait": 0.3}, {"snap": "computer"}, {"expect": "Studio"},
+    {"clickAt": [206, 24]}, {"hover": [300, 400]}, {"wait": 0.3},
+    {"expectNot": "Search folders"}, {"expectNot": "Studio"}, {"snap": "second-click"},
+    {"hover": [4, 390]}, {"wait": 0.55}, {"hover": [22, 1]}, {"wait": 0.4},
+    {"expect": "All projects"}, {"expectExact": "Tabs"}, {"snap": "overshoot"},
+    {"clickAt": [22, 23]}, {"hover": [440, 400]}, {"wait": 0.5}, {"expect": "All projects"}, {"snap": "docked"},
+    {"clickAt": [22, 23]}, {"wait": 0.5}, {"expectNot": "All projects"},
+    {"clickAt": [22, 23]}, {"hover": [440, 400]}, {"wait": 0.5},
+    {"expect": "All projects"}, {"expectExact": "Tabs"}, {"snap": "direct"},
+    {"clickAt": [22, 23]}, {"wait": 0.5}, {"expectNot": "All projects"},
+    {"clickAt": [66, 21]}, {"wait": 0.3}, {"expectNotExact": "Tabs"},
+    {"clickAt": [66, 21]}, {"wait": 0.3}, {"expectExact": "Tabs"}, {"expectExact": "Tidy the release notes"}
+  ]
+}

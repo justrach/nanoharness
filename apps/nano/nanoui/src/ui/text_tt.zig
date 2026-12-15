@@ -376,6 +376,13 @@ pub const TextSystem = struct {
             const want = utf8.seqLen(s[i]);
             const n = @min(want, s.len - i);
             const cp: u21 = if (n == want) std.unicode.utf8Decode(s[i .. i + n]) catch 0xfffd else 0xfffd;
+            // breakLines measures up to the next visible glyph. Giving a
+            // newline the missing glyph's advance can wrap a line twice.
+            if (cp == '\n' or cp == '\r') {
+                prev = null;
+                i += n;
+                continue;
+            }
             var id = f.id;
             var rf = primary;
             var g = rf.font.glyphIndex(if (cp == '\t') ' ' else cp);
@@ -550,6 +557,22 @@ fn breakLines(gpa: std.mem.Allocator, lines: *std.ArrayList(Line), s: []const u8
         if (next_start == start) next_start += 1;
         start = next_start;
         if (start == s.len and end < s.len and s[end] == '\n') try lines.append(gpa, .{ .start = s.len, .end = s.len, .width = 0 });
+    }
+}
+
+test "hard breaks add no width to a full line before a link path" {
+    var ts = TextSystem.init(std.testing.allocator);
+    defer ts.deinit();
+    const style: types.TextStyle = .{ .size = 13 };
+    const host = "https://github.com";
+    const path = "/file.zig";
+    const room = @ceil(ts.width(host, style));
+    for ([_][]const u8{ host ++ "\n" ++ path, host ++ "\r\n" ++ path }) |text| {
+        const lines = ts.wrap(text, style, room);
+        try std.testing.expectEqual(@as(usize, 2), lines.len);
+        try std.testing.expectEqualStrings(host, text[lines[0].start..lines[0].end]);
+        try std.testing.expectEqualStrings(path, text[lines[1].start..lines[1].end]);
+        try std.testing.expectApproxEqAbs(ts.width(host, style), lines[0].width, 0.01);
     }
 }
 

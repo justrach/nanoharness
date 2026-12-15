@@ -277,6 +277,11 @@ pub fn view(a: *App, c: *ui.Context) void {
             null;
         strip_layout = strip.rendering.layout(c, a);
         const separate_headers = strip_layout.pane_row and strip_layout.inline_headers == null;
+        if (fs and @import("view_fullscreen_chrome.zig").needsNavigationRow(a)) {
+            const extra = chrome.header_height - chrome.fs_handle_h;
+            a.view.chrome.y += extra;
+            a.view.chrome.height = @max(0, a.view.chrome.height - extra);
+        }
         if (!fs and separate_headers) {
             // Give the split a single continuous header with a hairline
             // below the controls. The column gutter only separates panes.
@@ -292,12 +297,19 @@ pub fn view(a: *App, c: *ui.Context) void {
         if (!fs) {
             // Let the windowed title bar share the page surface. Fullscreen
             // keeps its black handle and pane headers above the page.
-            // Inline headings share one surface even with the sidebar
-            // closed. Fading it would expose separate boxes under each title.
-            const opacity = if (strip_layout.inline_headers != null) 1 else 1 - inset / ws_gutter;
+            // Both the inline and the second-row titles need the same
+            // backing, including the spaces above the resize targets.
+            const opacity = if (strip_layout.pane_row) 1 else 1 - inset / ws_gutter;
+            const bar_bottom = if (separate_headers) top_inset + chrome.tab_height else top_inset;
             ui.key(c, "workspace-titlebar-fill");
-            ui.div(c).absolute().wFull().h(if (separate_headers) top_inset + chrome.tab_height else top_inset)
-                .bg(panel_chrome.zenPageBg(k).alpha(opacity)).end();
+            // Keep the separator inside the title bar. Wrapping titles during
+            // a drag must not change the workspace's child index, but switching
+            // to fullscreen still needs fresh geometry for its controls.
+            const fill = ui.div(c).absolute().wFull().h(bar_bottom).bg(panel_chrome.zenPageBg(k).alpha(opacity));
+            defer fill.end();
+            if (separate_headers) {
+                ui.div(c).absolute().offset(0, bar_bottom).wFull().h(1).bg(panel_chrome.zenEdge(k)).end();
+            }
         }
         if (a.view.settings_open) {
             const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
@@ -310,7 +322,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            const workspace = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
+            const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
             if (expanded == null or expanded.? == .chat) {
@@ -347,7 +359,7 @@ pub fn view(a: *App, c: *ui.Context) void {
         @import("window_chrome.zig").draw(c, a, k);
     } else {
         const fs_chrome = @import("view_fullscreen_chrome.zig");
-        fs_chrome.drawTopHandle(c, a);
+        fs_chrome.drawTabsButton(c, a);
         fs_chrome.drawLeftHandle(c, a);
         fs_chrome.drawLeftPeek(c, a, k);
         fs_chrome.drawTopPeek(c, a, strip_layout, &pane_widths);
@@ -646,7 +658,12 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// and only falls back to one focused outlet when not even its own pane fits
 /// (`panel_chrome.githubRow`, #396).
 fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32, across: bool, github_host: bool, preferred: f32) chrome.Frame {
-    const mode: chrome.FrameMode = if (a.view.full_screen) .fullscreen else .windowed;
+    const mode: chrome.FrameMode = if (a.view.full_screen)
+        .fullscreen
+    else if (!strip.hasHost(a) and !strip.hasFiles(a) and strip.rendering.paneRowShown(a))
+        .joined_split
+    else
+        .windowed;
     if (!github_host) return chrome.zenFrameFor(w, h, side_open, side_width, mode, strip.chatCount(a), across, strip.hasHost(a), strip.hasFiles(a), preferred);
     const parent = @import("app_github_repository.zig").parentPane(a) orelse 0;
     const focus = if (a.tabs.layout()) |s| s.focus else 0;
