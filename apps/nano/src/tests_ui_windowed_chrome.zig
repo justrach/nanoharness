@@ -534,3 +534,78 @@ test "windowed workspace peek WWP-8: moving away tucks tabs without shifting a s
         try testing.expectEqual(frame, h.a.view.chrome);
     }
 }
+
+fn denseSplit(h: *Harness, dark: bool) !void {
+    try h.init(dark);
+    @import("top_bar_motion.zig").reset();
+    h.a.settings.setText("surface", "opaque");
+    h.a.settings.applyUiMode(.developer);
+    h.a.view.sidebar_open = false;
+    h.t.resize(1320, 740);
+    h.t.settle(1);
+    h.a.splitOpening(.horizontal, "b");
+    for (0..4) |_| h.a.splitPane(.horizontal);
+    h.a.focusPane(1);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 6), h.a.tabs.layout().?.panes.items.len);
+    try testing.expectEqual(chrome.header_height + chrome.tab_height + 1, h.a.view.chrome.y);
+}
+
+test "dense windowed split: closing the sidebar leaves one continuous title surface with aligned separators" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try denseSplit(&h, dark);
+        defer h.deinit();
+        const image = try h.t.render(testing.allocator);
+        defer image.deinit(testing.allocator);
+        const scale = h.t.scale;
+        const top: usize = @intFromFloat((chrome.header_height + 3) * scale);
+        const pixels = std.mem.bytesAsSlice([4]u8, image.bytes)[top * image.width ..][0..image.width];
+        for (h.a.view.strip.panes[0..5], h.a.view.strip.panes[1..6]) |left, right| {
+            const a = left.slot_rect orelse return error.MissingLeft;
+            const b = right.slot_rect orelse return error.MissingRight;
+            const mid = (a.x + a.w + b.x) / 2;
+            const page = pixels[@intFromFloat((a.x + 16) * scale)];
+            // No strip of the window shell above the divider.
+            try testing.expectEqual(page, pixels[@intFromFloat(mid * scale)]);
+            var lines: usize = 0;
+            for (h.t.ctx.nodes.items) |node| {
+                const r = node.rect;
+                if (node.style.background == null or r.w != 1 or r.y < a.y or r.y + r.h > a.y + a.h or r.h < 12) continue;
+                if (@abs(r.x + 0.5 - mid) < 0.6) lines += 1;
+            }
+            try testing.expectEqual(@as(usize, 1), lines);
+        }
+    }
+}
+
+test "dense windowed split: the labeled switcher opens and closes without moving any chat" {
+    var h: Harness = undefined;
+    try denseSplit(&h, false);
+    defer h.deinit();
+    const bounds = h.a.view.strip.panes[1].body_rect orelse return error.MissingPane;
+    const button = buttonNamed(&h, "Show workspace tabs") orelse return error.MissingSwitch;
+    try testing.expect(h.t.hasText("Workspace tabs"));
+    clickRect(&h, button);
+    const hide = buttonNamed(&h, "Hide workspace tabs") orelse return error.MissingSwitch;
+    try testing.expectEqual(button, hide);
+    clickRect(&h, hide);
+    try testing.expectEqual(bounds, h.a.view.strip.panes[1].body_rect.?);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+}
+
+test "dense windowed split: quiet titles use the unused trailing space and leave room for controls on hover" {
+    var h: Harness = undefined;
+    try denseSplit(&h, false);
+    defer h.deinit();
+    const first = &h.a.view.strip.panes[0];
+    const slot = first.slot_rect orelse return error.MissingPane;
+    const x = first.title_x;
+    try testing.expect(!first.controls);
+    try testing.expect(first.title_x + first.title_w >= slot.x + slot.w - 14);
+    h.t.moveTo(x + 3, slot.y + slot.h / 2);
+    h.t.settle(1);
+    try testing.expect(first.controls);
+    try testing.expectEqual(x, first.title_x);
+    try testing.expect(first.title_x + first.title_w <= slot.x + slot.w - 46);
+}

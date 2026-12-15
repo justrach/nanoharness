@@ -75,7 +75,7 @@ pub const right_pane_default: f32 = 520;
 pub const github_min_width: f32 = 420;
 pub const new_tab_room: f32 = 24 + gutter;
 
-pub const FrameMode = enum { windowed, fullscreen };
+pub const FrameMode = enum { windowed, joined_split, fullscreen };
 
 pub const Frame = struct {
     x: f32 = 256,
@@ -88,6 +88,9 @@ pub const Frame = struct {
     leading: f32 = 0,
     /// Inset at the trailing and bottom edges of the workspace.
     outer: f32 = 0,
+    /// Width reclaimed by the joined chat panes but still reserved by
+    /// the workspace tabs so they keep their positions when splitting.
+    tab_reserve: f32 = 0,
     strip: bool = false,
     /// Derived each frame, never persisted as the user's expand/zoom choice.
     compact_host: bool = false,
@@ -272,7 +275,14 @@ pub fn zenFrameFor(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32,
     // Pinning in fullscreen only narrows the gap to the sidebar. The
     // remaining bezel and the page radius stay fixed throughout the slide.
     const top_inset = if (mode == .fullscreen) fs_top_inset else header_height;
-    const outer = if (mode == .fullscreen) zen_gutter else zen_gutter * (1 - t);
+    const window_inset = zen_gutter * (1 - t);
+    const outer = switch (mode) {
+        .fullscreen => zen_gutter,
+        .windowed => window_inset,
+        // Side-by-side chats share the window's outer edge. Drawing a
+        // border per chat would double the rule under the shared header.
+        .joined_split => 0,
+    };
     const leading = if (mode == .fullscreen) zen_gutter * (1 - t / 2) else outer;
     const chats = if (horizontal) @max(chat_panels, 1) else 1;
     const count = chats + @intFromBool(host) + @intFromBool(files);
@@ -300,6 +310,7 @@ pub fn zenFrameFor(width: f32, height: f32, sidebar: f32, expanded_sidebar: f32,
         .files_width = files_width,
         .leading = leading,
         .outer = outer,
+        .tab_reserve = if (mode == .joined_split) 2 * window_inset else 0,
         .strip = chat_panels > 1 or host or files,
     };
 }

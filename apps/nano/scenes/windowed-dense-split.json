@@ -1,0 +1,71 @@
+{
+  "width": 1320, "height": 740, "scale": 2, "surface": "opaque", "uiMode": "developer",
+  "dark": false, "darkTheme": "codegraff-dark", "lightTheme": "codegraff-light",
+  "replies": {"FocusChat": {}, "WatchDocMessages": [], "ListProjectActions": {"actions": []}},
+  "devices": [{"id": "d", "name": "Studio"}],
+  "spaces": [
+    {"id": "s", "deviceId": "d", "path": "/synthetic/fieldnotes", "gitDetected": true},
+    {"id": "index", "deviceId": "d", "path": "/synthetic/index"},
+    {"id": "print", "deviceId": "d", "path": "/synthetic/print"}
+  ],
+  "chats": [
+    {"id": "index", "deviceId": "d", "spaceId": "index", "title": "Update the trailhead index", "config": {"harness": "graff"}},
+    {"id": "print", "deviceId": "d", "spaceId": "print", "title": "Add a print view", "config": {"harness": "graff"}},
+    {"id": "import", "deviceId": "d", "spaceId": "s", "title": "Import route history", "config": {"harness": "graff"}},
+    {"id": "guide", "deviceId": "d", "spaceId": "s", "title": "Review the offline map guide before the next release", "config": {"harness": "graff"}},
+    {"id": "search", "deviceId": "d", "spaceId": "s", "title": "Search nearby trails", "config": {"harness": "graff"}},
+    {"id": "pin", "deviceId": "d", "spaceId": "s", "title": "Waypoint labels", "config": {"harness": "graff"}},
+    {"id": "sync", "deviceId": "d", "spaceId": "s", "title": "Retry failed uploads", "config": {"harness": "graff"}},
+    {"id": "share", "deviceId": "d", "spaceId": "s", "title": "Export a trip summary", "config": {"harness": "graff"}}
+  ],
+  "sessions": [
+    {"chatId": "import", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"},
+    {"chatId": "pin", "status": "awaitingInput", "updatedAt": "2099-01-01T00:00:00Z"},
+    {"chatId": "sync", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"}
+  ],
+  "openTabs": ["index", "print"],
+  "open": "import",
+  "transcripts": {
+    "import": [
+      {"id": "u", "role": "user", "parts": [{"kind": "text", "text": "Check the route importer with a full month of hikes."}]},
+      {"id": "a", "role": "assistant", "status": "streaming", "parts": [{"kind": "text", "text": "All 32 routes loaded on the first pass. Two had the same name, but the importer kept both tracks.\n\nI’m running the same batch again to check for duplicates."}]}
+    ],
+    "guide": [
+      {"id": "u", "role": "user", "parts": [{"kind": "text", "text": "Can hikers find a saved map without a signal?"}]},
+      {"id": "a", "role": "assistant", "status": "complete", "parts": [{"kind": "text", "text": "Yes. The [offline map guide](https://example.test/fieldnotes/library/blob/main/handbook/guides/offline-maps.md#L13-L20) now starts with the steps to open a saved map.\n\n1. Open **Library**.\n2. Choose **Downloads**.\n3. Tap the trail name.\n\nI checked all three steps in airplane mode."}]}
+    ],
+    "search": [
+      {"id": "u", "role": "user", "parts": [{"kind": "text", "text": "How does search rank trails with similar names?"}]},
+      {"id": "a", "role": "assistant", "status": "complete", "parts": [{"kind": "text", "text": "Exact matches appear first. Distance breaks a tie.\n\nFor **Cedar Loop**, the north trailhead appears above the one across the lake."}]}
+    ],
+    "pin": [
+      {"id": "u", "role": "user", "parts": [{"kind": "text", "text": "Keep long place names readable on the map."}]},
+      {"id": "a", "role": "assistant", "status": "complete", "parts": [{"kind": "text", "text": "Labels now wrap to two lines. On a narrow screen, the longest name still covers part of the trail.\n\nShould I move the label above the pin?"}]}
+    ],
+    "sync": [
+      {"id": "u", "role": "user", "parts": [{"kind": "text", "text": "Try reconnecting halfway through a photo upload."}]},
+      {"id": "a", "role": "assistant", "status": "streaming", "parts": [{"kind": "text", "text": "The first photo resumed at 52% when the connection returned.\n\nI’m checking that a second interruption still leaves a single copy in the album."}]}
+    ],
+    "share": [
+      {"id": "u", "role": "user", "parts": [{"kind": "text", "text": "What does the trip summary include?"}]},
+      {"id": "a", "role": "assistant", "status": "complete", "parts": [{"kind": "text", "text": "The first page shows a map and three totals.\n\n- Distance **8.4 km**\n- Ascent **420 m**\n- Time **2 h 15 min**\n\nThe next page lists the stops in order."}]}
+    ]
+  },
+  "steps": [
+    {"press": "cmd+b"},
+    {"splitWith": "guide"}, {"splitWith": "search"}, {"splitWith": "pin"}, {"splitWith": "sync"}, {"splitWith": "share"},
+    {"focusPane": 1}, {"wait": 0.5},
+    {"expect": "32 routes"}, {"expect": "offline map"}, {"expect": "Cedar Loop"},
+    {"expect": "Labels now"}, {"expect": "52%"}, {"expect": "8.4 km"},
+    {"snap": "windowed"},
+    {"hover": [330, 237]}, {"wait": 0.7}, {"snap": "link-hover"},
+    {"hover": [330, 520]}, {"fullScreen": true}, {"wait": 0.5}, {"snap": "fullscreen"},
+    {"fullScreen": false}, {"wait": 0.5}, {"clickAt": [657, 19]}, {"wait": 0.5},
+    {"expect": "Update the trailhead"}, {"expect": "Add a print view"}, {"snap": "workspaces"},
+    {"press": "escape"}, {"wait": 0.6}, {"expectNot": "Add a print view"},
+    {"hover": [642, 57]}, {"wait": 0.45}, {"snap": "hover-close"},
+    {"clickAt": [642, 57]}, {"hover": [600, 370]}, {"wait": 0.4}, {"expectNot": "Cedar Loop"},
+    {"expect": "32 routes"}, {"expect": "offline map"}, {"expect": "Labels now"},
+    {"expect": "52%"}, {"expect": "8.4 km"}, {"snap": "closed"}
+  ]
+}
