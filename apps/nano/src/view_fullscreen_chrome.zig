@@ -1,5 +1,5 @@
 //! Browse-style minimal full-screen chrome over pure #000000 black:
-//! - Sidebar and exit flank a Tabs button below the system menu edge.
+//! - Sidebar and Tabs share the leading edge of the caption when space allows.
 //! - Borderless 28pt pane caption strip above each card (Split.swift) showing chat/project/branch/device
 //!   or interactive folder/computer pickers on draft panes, plus subtle swap/expand/close & ⌘K controls.
 const std = @import("std");
@@ -95,7 +95,7 @@ pub fn updatePeek(c: *ui.Context, a: *App) void {
     // The temporary sidebar floats over the chat. Its dock button and
     // the space above it belong to the sidebar, even during its slide.
     const left = if (a.view.fs_left_peek) a.settings.sidebarWidth() else a.view.fs_left_peek_w;
-    const at_edge = c.input.mouse.x >= @max(48, left) and
+    const at_edge = c.input.mouse.x >= @max(chrome.fsTabsX(a.view.sidebar_width) + tabs_width, left) and
         strip.rendering.atWorkspaceEdge(c, a, c.size.w);
     const entered = at_edge and !a.view.strip.workspace_edge_inside;
     a.view.strip.workspace_edge_inside = at_edge;
@@ -185,30 +185,65 @@ pub fn updatePeek(c: *ui.Context, a: *App) void {
     }
 }
 
+const tabs_width: f32 = 58;
+const exit_room: f32 = 38;
+
+fn tabsRoom(a: *const App) f32 {
+    return chrome.fsTabsX(a.view.sidebar_width) + tabs_width + 4 - a.view.chrome.x;
+}
+
+/// Only the outermost captions give up room for the window controls.
+/// Below this limit a draft cannot fit two icon pickers and its actions.
+pub fn needsNavigationRow(a: *const App) bool {
+    if (a.view.settings_open) return false;
+    if (strip.hasHost(a) or strip.hasFiles(a)) return true;
+    const frame = a.view.chrome;
+    if (a.tabs.layout()) |s| {
+        if (s.axis == .horizontal and !s.zoomed and strip.layoutExpanded(a) == null and s.panes.items.len > 1) {
+            const shares = s.shares.items;
+            const first = chrome.paneWidth(frame.chat_width, shares, 0, 0, chrome.zen_gutter);
+            const last = chrome.paneWidth(frame.chat_width, shares, shares.len - 1, 0, chrome.zen_gutter);
+            return first - tabsRoom(a) < 190 or last - exit_room < 190;
+        }
+    }
+    return frame.chat_width - tabsRoom(a) - exit_room < 252;
+}
+
 pub fn drawTabsButton(c: *ui.Context, a: *App) void {
     if (!a.view.full_screen or a.view.fs_top_peek or a.view.settings_open) return;
     const x = a.view.sidebar_width;
     const width = c.size.w - x;
     if (width < 160) return;
+    // Preserve clicks on the old bezel shortcut. Use a real hit target
+    // so releasing a drag that began in the transcript cannot activate it.
+    if (!a.view.palette.open and !a.view.tab_overview.open and a.view.strip.menu == null and !leftPeekCovers(a)) {
+        ui.key(c, "fullscreen-top-handle");
+        const bezel = ui.div(c).fixed().offset(x + (width - 96) / 2, 0).size(96, chrome.fs_handle_h).layer(3);
+        defer bezel.end();
+        if (bezel.clicked()) {
+            a.view.fs_top_peek = true;
+            a.redraw();
+            return;
+        }
+    }
     const dk = theme.colors(true);
     const label = "Show tabs and controls";
     ui.key(c, "fullscreen-tabs");
-    const button = tip.on(ui.div(c).fixed().offset(x + (width - 96) / 2, (chrome.header_height - 32) / 2)
-        .size(96, 32).row().gap(6).center().rounded(8).layer(3).control(), dk, .{
+    const button = tip.on(ui.div(c).fixed().offset(chrome.fsTabsX(x), 8)
+        .size(tabs_width, 28).row().gap(5).center().rounded(6).layer(3).control(), dk, .{
         .text = label,
         .look = .tab,
         .delay = tip.delayFor(.full_screen),
     });
     defer button.end();
     const ink = ui.Color.white.alpha(if (button.hovered()) 1 else 0.84);
-    _ = button.bg(ui.Color.white.alpha(if (button.hovered()) 0.16 else 0.085));
+    if (button.hovered()) _ = button.bg(ui.Color.white.alpha(0.12));
     if (@import("control_behavior.zig").activate(c, button, dk, label, true, false)) {
         clearLeftPeek(a);
         a.view.fs_top_peek = true;
         a.view.strip.workspace_wait_for_hover = !button.hovered();
         a.redraw();
     }
-    icons.icon(c, .widget, 14, ink, 0);
     ui.text(c, "Tabs", .{ .size = 12, .line_height = 16, .weight = .medium, .color = ink });
     icons.icon(c, .@"alt-arrow-down", 11, ink, 0);
 }
@@ -408,13 +443,21 @@ pub fn chatHeader(
     k: theme.Colors,
     pane_ix: usize,
     chat_id: ?[]const u8,
-    pane_w: f32,
+    width: f32,
     focused: bool,
     is_split: bool,
 ) void {
     const dk = theme.colors(true);
+    const across = if (a.tabs.layout()) |s| s.axis == .horizontal else true;
+    const inline_nav = a.view.chrome.y == chrome.fs_top_inset;
+    const left = if (inline_nav and (!is_split or pane_ix == 0)) tabsRoom(a) else 0;
+    const right = if (inline_nav and (!is_split or (if (across) pane_ix + 1 == strip.chatCount(a) else pane_ix == 0))) exit_room else 0;
+    const pane_w = @max(0, width - left - right);
+    ui.key(c, c.print("fs-caption-{d}", .{pane_ix}));
+    const caption = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).pl(left).pr(right).itemsCenter();
+    defer caption.end();
     ui.key(c, c.print("fs-pane-header-{d}", .{pane_ix}));
-    const bar = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).px(6).gap(6).itemsCenter().clip();
+    const bar = ui.div(c).row().grow().w(0).h(chrome.fs_pane_header_h).px(6).gap(6).itemsCenter().clip();
     defer bar.end();
     const row_hot = bar.hovered();
 

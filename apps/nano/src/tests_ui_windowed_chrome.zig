@@ -586,6 +586,7 @@ test "dense windowed split: the labeled switcher opens and closes without moving
     const bounds = h.a.view.strip.panes[1].body_rect orelse return error.MissingPane;
     const button = buttonNamed(&h, "Show workspace tabs") orelse return error.MissingSwitch;
     try testing.expect(h.t.hasText("Workspace tabs"));
+    try testing.expect(button.x + button.w < h.t.ctx.size.w / 2);
     clickRect(&h, button);
     const hide = buttonNamed(&h, "Hide workspace tabs") orelse return error.MissingSwitch;
     try testing.expectEqual(button, hide);

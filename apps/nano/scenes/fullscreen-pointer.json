@@ -10,16 +10,20 @@
     {"press": "cmd+b"}, {"press": "cmd+t"}, {"press": "cmd+d"}, {"wait": 0.5}, {"snap": "window"},
     {"fullScreen": true}, {"hover": [300, 400]}, {"focusPane": 1}, {"wait": 0.5},
     {"expectExact": "Tabs"}, {"snap": "fullscreen"},
-    {"clickAt": [384, 21]}, {"wait": 0.3}, {"expectNotExact": "Tabs"}, {"snap": "workspace-tabs"},
+    {"drag": [275, 391, 384, 5]}, {"wait": 0.3}, {"expectExact": "Tabs"},
+    {"clickAt": [66, 21]}, {"wait": 0.3}, {"expectNotExact": "Tabs"}, {"snap": "workspace-tabs"},
     {"press": "escape"}, {"wait": 0.3}, {"expectExact": "Tabs"},
-    {"clickAt": [129, 56]}, {"wait": 0.3}, {"snap": "computer"}, {"expect": "Studio"},
-    {"clickAt": [129, 56]}, {"hover": [300, 400]}, {"wait": 0.3},
+    {"clickAt": [206, 24]}, {"wait": 0.3}, {"snap": "computer"}, {"expect": "Studio"},
+    {"clickAt": [206, 24]}, {"hover": [300, 400]}, {"wait": 0.3},
     {"expectNot": "Search folders"}, {"expectNot": "Studio"}, {"snap": "second-click"},
     {"hover": [4, 390]}, {"wait": 0.55}, {"hover": [22, 1]}, {"wait": 0.4},
     {"expect": "All projects"}, {"expectExact": "Tabs"}, {"snap": "overshoot"},
     {"clickAt": [22, 23]}, {"hover": [440, 400]}, {"wait": 0.5}, {"expect": "All projects"}, {"snap": "docked"},
     {"clickAt": [22, 23]}, {"wait": 0.5}, {"expectNot": "All projects"},
     {"clickAt": [22, 23]}, {"hover": [440, 400]}, {"wait": 0.5},
-    {"expect": "All projects"}, {"expectExact": "Tabs"}, {"snap": "direct"}
+    {"expect": "All projects"}, {"expectExact": "Tabs"}, {"snap": "direct"},
+    {"clickAt": [22, 23]}, {"wait": 0.5}, {"expectNot": "All projects"},
+    {"clickAt": [66, 21]}, {"wait": 0.3}, {"expectNotExact": "Tabs"},
+    {"clickAt": [66, 21]}, {"wait": 0.3}, {"expectExact": "Tabs"}, {"expectExact": "Tidy the release notes"}
   ]
 }

@@ -277,6 +277,11 @@ pub fn view(a: *App, c: *ui.Context) void {
             null;
         strip_layout = strip.rendering.layout(c, a);
         const separate_headers = strip_layout.pane_row and strip_layout.inline_headers == null;
+        if (fs and @import("view_fullscreen_chrome.zig").needsNavigationRow(a)) {
+            const extra = chrome.header_height - chrome.fs_handle_h;
+            a.view.chrome.y += extra;
+            a.view.chrome.height = @max(0, a.view.chrome.height - extra);
+        }
         if (!fs and separate_headers) {
             // Give the split a single continuous header with a hairline
             // below the controls. The column gutter only separates panes.
@@ -303,7 +308,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             }
         }
         if (a.view.settings_open) {
-            const wrap = ui.div(c).row().pt(if (fs) chrome.header_height else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
+            const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer wrap.end();
             const col = ui.div(c).column().grow().w(0).hFull();
             defer col.end();
@@ -313,7 +318,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            const workspace = ui.div(c).row().pt(if (fs) chrome.header_height else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
+            const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
             if (expanded == null or expanded.? == .chat) {

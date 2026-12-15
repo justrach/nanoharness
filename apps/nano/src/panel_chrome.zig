@@ -9,8 +9,7 @@ pub const zen_radius: f32 = 12;
 /// Top bezel kept clear of labels under the system menu edge.
 pub const fs_handle_h: f32 = 10;
 pub const fs_pane_header_h: f32 = 28;
-/// Tabs take the place of the navigation buttons, never the pane captions.
-pub const fs_top_inset: f32 = header_height + fs_pane_header_h;
+pub const fs_top_inset: f32 = fs_handle_h + fs_pane_header_h;
 pub const titlebar_height: f32 = 38;
 pub const top_pad: f32 = 4;
 pub const header_height: f32 = titlebar_height + top_pad;
@@ -33,6 +32,12 @@ pub const fs_exit_gap: f32 = 4;
 pub const fs_exit_reserve: f32 = fs_exit_inset + fs_exit_target + fs_exit_gap - strip_trailing_pad;
 
 pub const Box = struct { x: f32, y: f32, w: f32, h: f32 };
+
+/// The first workspace replaces the Tabs button immediately beside the
+/// sidebar toggle. Fullscreen never needs space for window traffic lights.
+pub fn fsTabsX(sidebar: f32) f32 {
+    return @max(fs_exit_inset + fs_exit_target, sidebar + zen_gutter);
+}
 
 /// Where the peek's exit target sits in a window `window_w` wide whose
 /// bar starts at `bar_x` (after a docked sidebar).

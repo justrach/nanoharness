@@ -60,7 +60,7 @@
     {"snap": "windowed"},
     {"hover": [330, 237]}, {"wait": 0.7}, {"snap": "link-hover"},
     {"hover": [330, 520]}, {"fullScreen": true}, {"wait": 0.5}, {"snap": "fullscreen"},
-    {"fullScreen": false}, {"wait": 0.5}, {"clickAt": [657, 19]}, {"wait": 0.5},
+    {"fullScreen": false}, {"wait": 0.5}, {"clickAt": [218, 19]}, {"wait": 0.5},
     {"expect": "Update the trailhead"}, {"expect": "Add a print view"}, {"snap": "workspaces"},
     {"press": "escape"}, {"wait": 0.6}, {"expectNot": "Add a print view"},
     {"hover": [642, 57]}, {"wait": 0.45}, {"snap": "hover-close"},

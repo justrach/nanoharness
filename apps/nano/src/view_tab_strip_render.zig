@@ -257,8 +257,7 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band
     const labeled = band == null and end - begin >= label_w;
     const w = if (band != null) switcher_size else if (labeled) label_w else @min(switcher_size, end - begin);
     if (w < 20) return;
-    const centered = (c.size.w + a.view.sidebar_width - w) / 2;
-    const x = if (band) |b| b.switcher_x else std.math.clamp(centered, begin, end - w);
+    const x = if (band) |b| b.switcher_x else begin;
     const label = if (open) "Hide workspace tabs" else "Show workspace tabs";
     const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, 0, 0).state;
     const needs_attention = session_state.wantsYou(state);
@@ -1710,8 +1709,8 @@ pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane
     const settings_open = a.view.settings_open;
     const dev_room: f32 = if (!settings_open and showDevicePicker(a)) chrome.device_room else 0;
     const right_extra = trailingReserve(a);
-    const x = if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
-    const available = if (zen)
+    const x = if (a.view.full_screen) chrome.fsTabsX(a.view.sidebar_width) else if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    const available = if (a.view.full_screen or zen)
         @max(0, c.size.w - x - dev_room - caption.trailing - right_extra - 12)
     else
         @max(0, a.view.chrome.width - a.view.chrome.tab_reserve - left - dev_room - caption.trailing - right_extra - 4);

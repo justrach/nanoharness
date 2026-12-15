@@ -350,3 +350,64 @@ test "⌘K command switcher preview actions rename session (⌘R) and duplicate 
     try testing.expectEqualStrings("harbor", h.a.space.?);
     try testing.expectEqualStrings("builder", h.a.new_device.?);
 }
+
+test "fullscreen pointer FP-5: Tabs belongs beside the sidebar and shares the caption row" {
+    for ([_]bool{ false, true }) |split| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        if (split) h.a.splitOpening(.horizontal, "rowan");
+        h.a.setFullScreen(true);
+        h.t.settle(1);
+        const sidebar = for (h.t.ctx.a11y_items.items) |item| {
+            if (item.role == .button and std.mem.eql(u8, item.label, "Show sidebar"))
+                break h.t.ctx.node(item.node_index).rect;
+        } else return error.MissingSidebarButton;
+        const tabs = h.t.findText("Tabs") orelse return error.MissingTabsLabel;
+        const right = sidebar.x + sidebar.w;
+        try testing.expect(tabs.x >= right and tabs.x - right <= 36);
+        try testing.expect(h.a.view.chrome.y <= chrome.header_height);
+        const y = h.a.view.chrome.y;
+        h.t.click(tabs.x + tabs.w / 2, tabs.y + tabs.h / 2);
+        h.t.settle(1);
+        try testing.expect(h.a.view.fs_top_peek);
+        try testing.expectEqual(y, h.a.view.chrome.y);
+    }
+}
+
+test "fullscreen pointer FP-6: dragging from a chat onto the old handle leaves tabs closed" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.setFullScreen(true);
+    h.t.settle(1);
+    const x = h.t.ctx.size.w / 2;
+    h.t.drag(x - 100, 390, x, 5);
+    h.t.settle(1);
+    try testing.expect(!h.a.view.fs_top_peek);
+    h.t.click(x, 5);
+    h.t.settle(1);
+    try testing.expect(h.a.view.fs_top_peek);
+}
+
+test "fullscreen pointer FP-7: the first tab opens under the Tabs button" {
+    for ([_]bool{ false, true }) |split| {
+        var h: Harness = undefined;
+        try h.init(split);
+        defer h.deinit();
+        h.a.newTab();
+        if (split) h.a.splitPane(.horizontal);
+        h.a.setFullScreen(true);
+        h.t.settle(1);
+        const label = h.t.findText("Tabs") orelse return error.MissingTabsLabel;
+        const x = label.x + label.w / 2;
+        const y = label.y + label.h / 2;
+        h.t.click(x, y);
+        h.t.settle(1);
+        try testing.expect(h.a.view.fs_top_peek);
+        h.t.click(x, y);
+        h.t.settle(1);
+        try testing.expect(!h.a.view.fs_top_peek);
+        try testing.expectEqualStrings("cedar", h.a.selected orelse return error.MissedFirstTab);
+    }
+}
