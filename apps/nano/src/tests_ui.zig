@@ -1205,6 +1205,34 @@ fn splitTwo(h: *Harness) !void {
     try testing.expectApproxEqAbs(@as(f32, 0.5), s.shares.items[0], 1e-4);
 }
 
+test "haptic: the Windows divider keeps its drag when pane titles wrap and return" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    const w = h.a.view.chrome.chat_width;
+    const y = h.a.view.chrome.y;
+    h.a.haptic.log.clear();
+    h.t.down(g.x, g.y);
+    h.t.move(g.x + 0.1 * w, g.y);
+    h.t.frame();
+    try testing.expect(h.a.view.chrome.y > y);
+    try testing.expect(h.a.pane_drag != null);
+    h.t.move(g.x + 0.012 * w, g.y);
+    h.t.frame();
+    try testing.expectEqual(y, h.a.view.chrome.y);
+    try testing.expect(h.a.pane_drag != null);
+    try testing.expectEqualSlices(Pattern, &.{.alignment}, h.a.haptic.log.slice());
+    try testing.expect(h.t.hasText("50% \u{00b7} 50%"));
+    h.t.up();
+    try testing.expect(h.a.pane_drag == null);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), h.a.tabs.layout().?.shares.items[0], 1e-6);
+}
+
 test "haptic: dragging a split's divider onto the half clicks once, sits there, and stays there on release" {
     var h: Harness = undefined;
     try h.init();

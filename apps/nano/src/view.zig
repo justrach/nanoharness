@@ -318,6 +318,9 @@ pub fn view(a: *App, c: *ui.Context) void {
             defer card.end();
             settings_view.page(c, a, k);
         } else {
+            // A divider drag can add or remove the header separator above.
+            // Keep the pressed grip and the chat state independent of its index.
+            ui.key(c, "workspace-panes");
             const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
