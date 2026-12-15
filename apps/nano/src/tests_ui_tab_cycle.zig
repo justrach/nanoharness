@@ -190,6 +190,94 @@ test "fullscreen left-edge hover dwell reveals slide-over sidebar without reflow
     try testing.expect(!h.a.view.fs_left_peek);
 }
 
+test "fullscreen pointer FP-1: overshooting the dock button keeps the sidebar under the pointer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.setFullScreen(true);
+    h.t.settle(1);
+    h.t.moveTo(4, 390);
+    h.t.advance(0.16);
+    h.t.settle(1);
+    try testing.expect(h.a.view.fs_left_peek);
+    h.t.moveTo(22, 1);
+    h.t.settle(1);
+    try testing.expect(h.a.view.fs_left_peek and !h.a.view.fs_top_peek);
+    h.t.click(22, 23);
+    h.t.settle(1);
+    try testing.expect(h.a.view.sidebar_open and !h.a.view.fs_top_peek);
+}
+
+fn leftPicker(h: *Harness, label: []const u8) !ui.Rect {
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| {
+            if (node.rect.y >= chrome.fs_top_inset or node.rect.x >= h.t.ctx.size.w / 2 or !std.mem.eql(u8, tx.str, label)) continue;
+            var i = node.parent;
+            while (i != std.math.maxInt(u32)) : (i = h.t.ctx.node(i).parent) {
+                if (h.t.ctx.node(i).style.control) return h.t.ctx.node(i).rect;
+            }
+        },
+        else => {},
+    };
+    return error.MissingDraftPicker;
+}
+
+test "fullscreen pointer FP-2: activating a draft keeps both picker targets fixed through a repeat click" {
+    for ([_]f32{ 768, 1440 }) |width| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.t.resize(width, 780);
+        h.a.newTab();
+        h.a.splitPane(.horizontal);
+        h.a.setFullScreen(true);
+        h.t.settle(1);
+        try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+        const strip = @import("view_tab_strip.zig");
+        const project = strip.folder(&h.a, .{ .chat = 0 }).?.name;
+        const computer = strip.deviceLabel(&h.a, strip.device(&h.a, .{ .chat = 0 }));
+        const folder = try leftPicker(&h, project);
+        const device = try leftPicker(&h, computer);
+        const x = device.x + 3;
+        const y = device.y + device.h / 2;
+        h.t.click(x, y);
+        h.t.settle(1);
+        try testing.expectEqual(@as(usize, 0), h.a.tabs.layout().?.focus);
+        try testing.expect(h.a.view.strip.menu == .device);
+        try testing.expectEqual(folder, try leftPicker(&h, project));
+        try testing.expectEqual(device, try leftPicker(&h, computer));
+        h.t.click(x, y);
+        h.t.settle(1);
+        try testing.expect(h.a.view.strip.menu == null);
+    }
+}
+
+test "fullscreen pointer FP-3: a labeled Tabs button works below the screen edge in single and split chats" {
+    for ([_]bool{ false, true }) |split| {
+        var h: Harness = undefined;
+        try h.init(split);
+        defer h.deinit();
+        if (split) h.a.splitOpening(.horizontal, "rowan");
+        h.a.setFullScreen(true);
+        h.t.settle(1);
+        const frame = h.a.view.chrome;
+        const text = h.t.findText("Tabs") orelse return error.MissingTabsLabel;
+        const button = for (h.t.ctx.a11y_items.items) |item| {
+            if (item.role != .button or !item.enabled or item.hidden or !std.mem.eql(u8, item.label, "Show tabs and controls")) continue;
+            const r = h.t.ctx.node(item.node_index).rect;
+            if (text.x >= r.x and text.x + text.w <= r.x + r.w and text.y >= r.y and text.y + text.h <= r.y + r.h) break r;
+        } else return error.MissingAccessibleTabsButton;
+        try testing.expect(button.h >= 24 and button.y > 2.5 and button.y + button.h / 2 >= 16);
+        h.t.click(button.x + button.w / 2, button.y + button.h / 2);
+        h.t.settle(1);
+        try testing.expect(h.a.view.fs_top_peek);
+        try testing.expectEqual(frame, h.a.view.chrome);
+        h.press(.{ .key = S.escape });
+        try testing.expect(!h.a.view.fs_top_peek);
+        try testing.expect(h.t.hasText("Tabs"));
+    }
+}
+
 test "⌘K command switcher preview actions rename session (⌘R) and duplicate sibling tab (⇧⌘D)" {
     var h: Harness = undefined;
     try h.init(true);
