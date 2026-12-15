@@ -278,6 +278,40 @@ test "fullscreen pointer FP-3: a labeled Tabs button works below the screen edge
     }
 }
 
+test "fullscreen pointer FP-4: docking the sidebar keeps both draft close buttons inside their headers" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.resize(768, 684);
+    h.a.newTab();
+    h.a.splitPane(.horizontal);
+    h.a.setFullScreen(true);
+    h.t.settle(1);
+    h.t.click(22, 23);
+    h.t.settle(1);
+    try testing.expect(h.a.view.sidebar_open and !h.a.view.fs_top_peek);
+
+    // Check each whole hit target, not just the visible part of its glyph.
+    const none = std.math.maxInt(u32);
+    var checked: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.rect.y >= chrome.fs_top_inset or node.rect.x < h.a.view.sidebar_width) continue;
+        if (node.content != .image or node.content.image.source != .encoded) continue;
+        if (!std.mem.eql(u8, node.content.image.source.encoded, @import("icons_svg").get("close"))) continue;
+        var at = node.parent;
+        while (at != none and !h.t.ctx.node(at).style.control) at = h.t.ctx.node(at).parent;
+        try testing.expect(at != none);
+        const target = h.t.ctx.node(at).rect;
+        while (at != none and !h.t.ctx.node(at).style.clip) at = h.t.ctx.node(at).parent;
+        try testing.expect(at != none);
+        const header = h.t.ctx.node(at).rect;
+        try testing.expectEqual(chrome.fs_pane_header_h, header.h);
+        try testing.expectEqual(target, target.intersect(header));
+        checked += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), checked);
+}
+
 test "⌘K command switcher preview actions rename session (⌘R) and duplicate sibling tab (⇧⌘D)" {
     var h: Harness = undefined;
     try h.init(true);
