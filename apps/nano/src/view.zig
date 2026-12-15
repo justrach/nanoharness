@@ -302,7 +302,11 @@ pub fn view(a: *App, c: *ui.Context) void {
             const opacity = if (strip_layout.pane_row) 1 else 1 - inset / ws_gutter;
             const bar_bottom = if (separate_headers) top_inset + chrome.tab_height else top_inset;
             ui.key(c, "workspace-titlebar-fill");
-            ui.div(c).absolute().wFull().h(bar_bottom).bg(panel_chrome.zenPageBg(k).alpha(opacity)).end();
+            // Keep the separator inside the title bar. Wrapping titles during
+            // a drag must not change the workspace's child index, but switching
+            // to fullscreen still needs fresh geometry for its controls.
+            const fill = ui.div(c).absolute().wFull().h(bar_bottom).bg(panel_chrome.zenPageBg(k).alpha(opacity));
+            defer fill.end();
             if (separate_headers) {
                 ui.div(c).absolute().offset(0, bar_bottom).wFull().h(1).bg(panel_chrome.zenEdge(k)).end();
             }
@@ -318,9 +322,6 @@ pub fn view(a: *App, c: *ui.Context) void {
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            // A divider drag can add or remove the header separator above.
-            // Keep the pressed grip and the chat state independent of its index.
-            ui.key(c, "workspace-panes");
             const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
