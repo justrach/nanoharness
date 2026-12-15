@@ -212,7 +212,7 @@ pub fn updateWindowedPeek(c: *ui.Context, a: *App) void {
     const state = &a.view.strip;
     if (a.view.full_screen or !paneRowShown(a)) {
         state.workspace_peek = null;
-        state.workspace_wait_for_hover = false;
+        if (!a.view.full_screen or !a.view.fs_top_peek) state.workspace_wait_for_hover = false;
         // Fullscreen owns the edge latch and leave timer in that mode.
         if (!a.view.full_screen) {
             state.workspace_edge_inside = false;

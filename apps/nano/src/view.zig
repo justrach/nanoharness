@@ -303,7 +303,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             }
         }
         if (a.view.settings_open) {
-            const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
+            const wrap = ui.div(c).row().pt(if (fs) chrome.header_height else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer wrap.end();
             const col = ui.div(c).column().grow().w(0).hFull();
             defer col.end();
@@ -313,7 +313,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            const workspace = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
+            const workspace = ui.div(c).row().pt(if (fs) chrome.header_height else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
             if (expanded == null or expanded.? == .chat) {
@@ -350,7 +350,7 @@ pub fn view(a: *App, c: *ui.Context) void {
         @import("window_chrome.zig").draw(c, a, k);
     } else {
         const fs_chrome = @import("view_fullscreen_chrome.zig");
-        fs_chrome.drawTopHandle(c, a);
+        fs_chrome.drawTabsButton(c, a);
         fs_chrome.drawLeftHandle(c, a);
         fs_chrome.drawLeftPeek(c, a, k);
         fs_chrome.drawTopPeek(c, a, strip_layout, &pane_widths);

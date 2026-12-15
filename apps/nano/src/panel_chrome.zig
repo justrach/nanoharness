@@ -6,9 +6,11 @@ const std = @import("std");
 pub const gutter: f32 = 8;
 pub const zen_gutter: f32 = 6;
 pub const zen_radius: f32 = 12;
+/// Top bezel kept clear of labels under the system menu edge.
 pub const fs_handle_h: f32 = 10;
 pub const fs_pane_header_h: f32 = 28;
-pub const fs_top_inset: f32 = fs_handle_h + fs_pane_header_h;
+/// Tabs take the place of the navigation buttons, never the pane captions.
+pub const fs_top_inset: f32 = header_height + fs_pane_header_h;
 pub const titlebar_height: f32 = 38;
 pub const top_pad: f32 = 4;
 pub const header_height: f32 = titlebar_height + top_pad;
