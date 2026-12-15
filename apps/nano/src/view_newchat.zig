@@ -148,7 +148,7 @@ pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     // instead of pushing the agent's name out of the greeting.
     const size: f32 = if (w < 260) 16 else 24;
     ui.text(c, heading, .{ .size = size, .line_height = size * phi, .weight = .semibold, .color = k.text, .wrap = true, .text_align = .center });
-    starterChips(c, a, k, w);
+    starterChips(c, a, k, w, box);
 }
 
 const chat_mode = @import("chat_mode.zig");
@@ -190,9 +190,9 @@ fn modeSwitch(c: *ui.Context, a: *App, k: theme.Colors, slot: rules.FooterSlot) 
     if (unavailable) b = b.opacity(0.5);
     b = tip.on(b, k, .{ .text = hint });
     defer b.end();
-    const hot = b.hovered();
-    icons.icon(c, if (plain) .@"chat-round-line" else .@"file-code", 12, k.muted.alpha(0.7), 0);
-    if (slot.label > 0) ui.text(c, modeLabel(plain), .{ .size = 12, .line_height = 12 * phi, .weight = theme.ui_medium_weight, .color = if (hot) k.text.alpha(0.8) else k.muted.alpha(0.7) });
+    const ink = if (b.hovered()) k.text else k.metadata(0.7);
+    icons.icon(c, if (plain) .@"chat-round-line" else .@"file-code", 12, ink, 0);
+    if (slot.label > 0) ui.text(c, modeLabel(plain), .{ .size = 12, .line_height = 12 * phi, .weight = theme.ui_medium_weight, .color = ink });
     if (b.clicked()) agent.setChatMode(a, !plain);
 }
 
@@ -424,18 +424,24 @@ fn footerChipAt(c: *ui.Context, k: theme.Colors, key: []const u8, icon: icons.Na
     if (anchor) |p| if (c.rects.get(c.node(b.index).id)) |r| {
         p.* = r;
     };
-    const hot = b.hovered();
-    icons.icon(c, icon, 12, k.muted.alpha(0.7), 0);
+    const ink = if (b.hovered()) k.text else k.metadata(0.7);
+    icons.icon(c, icon, 12, ink, 0);
     if (glyph_only) return b.clicked();
     var st = chip_st;
-    st.color = if (hot) k.text.alpha(0.8) else k.muted.alpha(0.7);
+    st.color = ink;
     kit.ellipsisText(c, label, st, slot.label);
-    icons.icon(c, .@"alt-arrow-down", 12, k.muted.alpha(0.5), 0);
+    icons.icon(c, .@"alt-arrow-down", 12, k.metadata(0.5), 0);
     return b.clicked();
 }
 
 /// Flex-wrap the native starter controls using measured titles.
-fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
+fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32, greeting_box: ui.Div) void {
+    const label: ui.TextStyle = .{ .size = 12, .line_height = 12 * phi, .weight = theme.ui_medium_weight };
+    const padding = 12;
+    const glyph = 14;
+    const gap = 7;
+    const chrome = 2 * padding + glyph + gap;
+    const hover_alpha: f32 = if (k.dark) 0.14 else 0.09;
     var shown: [starters.len]Starter = undefined;
     var widths: [starters.len]f32 = undefined;
     var n: usize = 0;
@@ -443,8 +449,7 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         if (s.needs_project and a.newChatSpace() == null) continue;
         if (s.prompt == null and !@import("view_cua_chip.zig").showDraftStarter(a)) continue;
         shown[n] = s;
-        // GPUI's text element rounds its intrinsic width up to a point.
-        widths[n] = @min(w, @ceil(c.text.width(s.title, .{ .size = 12 })) + 20 + 2 + 13 + 6);
+        widths[n] = @min(w, @ceil(c.text.width(s.title, label)) + chrome);
         n += 1;
     }
     const box = ui.div(c).column().w(w).gap(chip_gap).itemsCenter();
@@ -465,13 +470,21 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             });
             // Computer Use opens settings without replacing a draft.
             const enabled = s.prompt == null or welcome.canStartDraft(a);
-            var b = ui.div(c).row().h(chip_h).w(cw).px(11).gap(6).itemsCenter().roundedFull().bg(k.ink(if (k.dark) 0.04 else 0.022)).border(k.border).borderW(1).motion(chip_enter);
-            if (enabled) b = kit.pressFeedback(b.hover(k.hover).control());
-            b = tip.on(b, k, .{ .text = if (enabled) s.blurb else "Clear your draft or open a new chat to use this starter.", .delay = tip.delayFor(.content) });
+            var b = ui.div(c).row().h(chip_h).w(cw).px(padding).gap(gap).itemsCenter().roundedFull()
+                .bg(k.ink(if (k.dark) 0.05 else 0.022)).border(k.border.alpha(0.6)).borderW(1).motion(chip_enter);
+            if (enabled) b = kit.pressFeedback(b.hover(k.accent.alpha(hover_alpha)).control());
+            const hint = if (enabled) s.blurb else "Clear your draft or open a new chat to use this starter.";
+            b = tip.on(b, k, .{ .text = hint, .delay = tip.delayFor(.content) });
+            if (b.hovered()) placeStarterHint(c, a, box, greeting_box, hint);
             defer b.end();
-            const ink = if (!enabled) k.faint else if (b.hovered()) k.text else k.muted;
-            icons.icon(c, s.icon, 13, ink, 0);
-            kit.ellipsisText(c, s.title, .{ .size = 12, .line_height = 12 * phi, .color = ink }, @max(0, cw - 22 - 13 - 6));
+            var st = label;
+            st.color = if (enabled) k.text else k.faint;
+            const icon_ink = if (enabled and b.hovered())
+                theme.ensureContrast(k.accent, k.column().mix(k.accent, hover_alpha), 3)
+            else
+                k.muted;
+            icons.icon(c, s.icon, glyph, icon_ink, 0);
+            kit.ellipsisText(c, s.title, st, @max(0, cw - chrome));
             if (@import("control_behavior.zig").activate(c, b, k, s.title, enabled, false)) {
                 const prompt = s.prompt orelse {
                     @import("view_settings.zig").openComputerUse(a);
@@ -484,6 +497,29 @@ fn starterChips(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             }
         }
         start = end;
+    }
+}
+
+/// Keep a wrapped group available as the pointer moves between choices.
+/// A short pane may need the hint above both the group and the dock.
+fn placeStarterHint(c: *ui.Context, a: *const App, box: ui.Div, greeting_box: ui.Div, hint: []const u8) void {
+    const req = if (c.tooltip.request) |*r| r else return;
+    if (!std.mem.eql(u8, req.text, hint)) return;
+    const group = c.rects.get(box.id()) orelse return;
+    if (group.h > chip_h) req.anchor = group;
+    const opts = &req.opts;
+    opts.max_width = @min(opts.max_width, group.w);
+    const dock = a.view.composer_anchor orelse return;
+    const inner = @max(1, opts.max_width - opts.padding.horizontal() - 2 * opts.border_width);
+    const lines: f32 = @floatFromInt(c.text.wrapAttributed(hint, opts.text, &.{}, inner).len);
+    const height = c.text.lineHeight(opts.text) * lines + opts.padding.vertical() + 2 * opts.border_width;
+    if (group.y + group.h + height + 2 * chip_gap > dock.y) {
+        // Include the dock in the area NanoUI must keep clear. Prefer
+        // empty space above the illustration if the pane has room.
+        const hero = c.rects.get(greeting_box.id()) orelse group;
+        var keep_clear = if (hero.y >= height + 2 * chip_gap) hero else group;
+        keep_clear.h = c.size.h - keep_clear.y;
+        req.anchor = keep_clear;
     }
 }
 

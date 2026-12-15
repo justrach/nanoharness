@@ -530,6 +530,94 @@ test "journey: coding greeting follows the selected agent" {
     try testing.expect(!h.t.hasText("What should Graff do?"));
 }
 
+test "workspace polish: enabled starters read as actions and the footer keeps solid ink" {
+    const theme = @import("theme.zig");
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.settings.applyUiMode(.developer);
+        h.a.settings.setText("surface", "opaque");
+        h.t.settle(1);
+        const k = theme.colors(dark);
+        const composer = h.a.view.composer_anchor orelse return error.NoComposer;
+        var starters: usize = 0;
+        var footer: usize = 0;
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text) continue;
+            const tx = node.content.text;
+            if (std.mem.eql(u8, tx.str, "Build something new") or std.mem.eql(u8, tx.str, "Research a topic")) {
+                try testing.expectEqual(k.text, tx.style.color.?);
+                try testing.expectEqual(theme.ui_medium_weight, tx.style.weight);
+                starters += 1;
+            }
+            if (node.rect.y > composer.y and (std.mem.eql(u8, tx.str, "Queue") or std.mem.eql(u8, tx.str, "No project"))) {
+                const ink = tx.style.color.?;
+                try testing.expectEqual(@as(f32, 1), ink.a);
+                try testing.expect(theme.contrast(ink, k.column()) >= 4.5);
+                footer += 1;
+            }
+        }
+        try testing.expectEqual(@as(usize, 2), starters);
+        try testing.expect(footer > 0);
+        const before = h.t.findText("Build something new") orelse return error.MissingStarter;
+        try h.t.hoverText("Build something new");
+        h.t.advance(0.4);
+        try testing.expectEqual(before, h.t.findText("Build something new").?);
+    }
+}
+
+test "adaptive starters keep every wrapped action visible on hover" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.view.sidebar_open = true;
+    for ([_]f32{ 674, 440 }) |height| {
+        h.t.resize(662, height);
+        h.t.moveTo(10, 20);
+        h.t.settle(1);
+        const first = h.t.findText("Build something new") orelse return error.MissingStarter;
+        const last = h.t.findText("Plan a launch") orelse return error.MissingStarter;
+        try testing.expect(last.y > first.y);
+        try h.t.hoverText("Build something new");
+        h.t.advance(0.85);
+        const shown = h.t.ctx.tooltip.shown orelse return error.MissingStarterHint;
+        try testing.expect(std.mem.indexOf(u8, shown.text, "Describe an idea") != null);
+        const rect = h.t.ctx.rects.get(shown.id) orelse return error.MissingStarterHint;
+        const composer = h.a.view.composer_anchor orelse return error.MissingComposer;
+        try testing.expect(rect.y + rect.h <= first.y or rect.y >= last.y + last.h);
+        try testing.expect(rect.y + rect.h <= composer.y);
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or !std.mem.startsWith(u8, node.content.text.str, "What should ")) continue;
+            try testing.expect(rect.y + rect.h <= node.rect.y or rect.y >= node.rect.y + node.rect.h);
+            break;
+        } else return error.MissingGreeting;
+        try testing.expectEqual(last, h.t.findText("Plan a launch").?);
+    }
+}
+
+test "adaptive starters keep a single row hint clear of the composer at minimum height" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.view.sidebar_open = true;
+    h.t.resize(800, 480);
+    h.t.settle(1);
+    const first = h.t.findText("Build something new") orelse return error.MissingStarter;
+    const last = h.t.findText("Plan a launch") orelse return error.MissingStarter;
+    try testing.expectEqual(first.y, last.y);
+    try h.t.hoverText("Plan a launch");
+    h.t.advance(0.85);
+    const shown = h.t.ctx.tooltip.shown orelse return error.MissingStarterHint;
+    try testing.expect(std.mem.indexOf(u8, shown.text, "Positioning") != null);
+    const rect = h.t.ctx.rects.get(shown.id) orelse return error.MissingStarterHint;
+    const composer = h.a.view.composer_anchor orelse return error.MissingComposer;
+    try testing.expect(rect.y + rect.h <= composer.y);
+}
+
 test "journey: existing text and project survive a starter click" {
     var h: Harness = undefined;
     try h.init();

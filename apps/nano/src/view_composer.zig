@@ -841,7 +841,7 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_label = if (!m.unresolved and !m.label_loading) a.modelLabel(live_t.model) else m.label_text;
     const live_suffix: ?[]const u8 = if (!m.unresolved and !m.label_loading) (if (live_t.reasoning) |level| rules.reasoningLabel(level) else null) else m.suffix_text;
     const label_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = if (b.hovered()) k.text else k.text.alpha(0.9) };
-    const suffix_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = k.muted.alpha(0.7) };
+    const suffix_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = k.metadata(0.7) };
     const text_room = @max(0, m.max_chip_w - (12 + m.glyph_w + 6));
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
@@ -884,7 +884,7 @@ pub fn followUpChip(c: *ui.Context, a: *App, k: theme.Colors, glyph_only: bool) 
     b = @import("view_tooltip.zig").on(b, k, .{ .text = hint });
     defer b.end();
     const hot = b.hovered();
-    const color = if (hot) k.text.alpha(0.85) else if (is_steer) k.text.alpha(0.78) else k.muted.alpha(0.7);
+    const color = if (hot) k.text else if (is_steer) k.text.alpha(0.78) else k.metadata(0.7);
     icons.icon(c, if (is_steer) .@"fast-tier" else .@"queue-drag-handle", 12, color, 0);
     if (!glyph_only) ui.text(c, followUpLabel(a), .{
         .size = 12,
