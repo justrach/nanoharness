@@ -285,7 +285,7 @@ test "combinations shown and stored as the GPUI app's" {
     try testing.expect(fromShortcut(&buf, .{ .key = 'r' }) == null);
     try testing.expect(fromShortcut(&buf, .{ .key = ui.Shortcut.escape, .cmd = true }) == null);
     try testing.expect(reserved("mod-enter"));
-    try testing.expectEqual(@as(usize, 17 + 9), all.len);
+    try testing.expectEqual(@as(usize, 18 + 9), all.len);
     try testing.expectEqualStrings("mod-9", all[all.len - 1].default);
 }
 

@@ -122,6 +122,10 @@ pub const Browser = struct {
     editing: bool = false,
     focus_address: bool = true,
     inspecting: bool = false,
+    /// Page loads asked of this view after its first: a reload, or a hosted
+    /// artifact's fresh frame URL (`loadFrame`). Tests read it to hold an
+    /// update to one load.
+    loads: u32 = 0,
 
     pub fn create(a: *App, parent: []const u8) !*Browser {
         const b = try a.gpa.create(Browser);
@@ -231,6 +235,11 @@ pub const Browser = struct {
             s.reload();
         } else if (comptime builtin.os.tag == .macos) if (b.native) |n| n.reload();
         b.app.redraw();
+    }
+
+    /// A hosted artifact's view goes to a freshly minted frame URL.
+    pub fn loadFrame(b: *Browser, frame_url: []const u8) void {
+        _ = .{ b, frame_url };
     }
 
     fn nativeChanged(ctx: *anyopaque) void {

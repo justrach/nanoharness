@@ -60,6 +60,12 @@ pub const State = struct {
     }
 };
 
+/// The engine minted `frame_url` for `artifact_id` (the reply to
+/// `CodegraffArtifactFrameUrl`, and what tests deliver without an engine).
+pub fn frameReady(a: *App, artifact_id: []const u8, frame_url: []const u8, expires_at: ?i64) void {
+    _ = .{ a, artifact_id, frame_url, expires_at };
+}
+
 fn ensureEntry(a: *App, artifact_id: []const u8) ?*Entry {
     const s = &a.hosted_artifacts;
     if (s.entries.getPtr(artifact_id)) |e| return e;

@@ -647,6 +647,7 @@ pub fn glyph(a: *const App, panel: Panel) icons.Name {
             .subagent => .bot,
             .design_canvas => .@"palette-search",
             .tool_access => .widget,
+            .artifacts => .@"file-code",
         } else .plus,
     };
 }

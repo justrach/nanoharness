@@ -60,7 +60,7 @@ pub const Scope = enum {
     }
 };
 
-pub const TabKind = enum { diffs, file, subagent, browser, design_canvas, tool_access, git, github };
+pub const TabKind = enum { diffs, file, subagent, browser, design_canvas, tool_access, git, github, artifacts };
 
 pub const Tab = struct {
     kind: TabKind,
@@ -437,7 +437,7 @@ pub fn showTab(a: *App, i: usize) void {
             e.focus = true;
             if (!e.belongsTo(a.selected)) @import("app_file_editor.zig").reveal(a, e) else readFile(a, t.path);
         } else readFile(a, t.path),
-        .subagent, .browser, .design_canvas, .tool_access => {},
+        .subagent, .browser, .design_canvas, .tool_access, .artifacts => {},
     }
     a.redraw();
 }

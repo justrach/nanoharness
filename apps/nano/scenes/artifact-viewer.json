@@ -1,0 +1,87 @@
+{
+  "width": 1440,
+  "height": 900,
+  "dark": false,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {"id": "synthetic-space", "deviceId": "synthetic-device", "path": "/synthetic", "gitDetected": true, "createdAt": "2026-11-01T00:00:00Z"}
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic board review",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {"harness": "graff", "model": "synthetic-model", "reasoning": null, "modelOptions": {}, "sandbox": "workspace-write"},
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [{"id": "text", "kind": "text", "text": "Sketch the retry flow, then lay out the capacity plan and the quarterly board"}]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 4000,
+        "createdAt": 1793491204000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {"id": "intro", "kind": "text", "text": "Here is the retry flow as a page, and two artifacts to keep beside the chat."},
+          {
+            "id": "page",
+            "kind": "tool",
+            "resolved": true,
+            "isError": false,
+            "call": {"kind": "unknown", "name": "render_html", "input": {"html": "<title>Retry flow</title><h1>Retry flow</h1><p>The second attempt is declined.</p>"}},
+            "view": {"kind": "html", "id": "0123456789abcdef0123456789abcdef"}
+          },
+          {
+            "id": "show-artifact:art-0123456789abcdef01234567",
+            "kind": "artifact",
+            "artifactId": "art-0123456789abcdef01234567",
+            "title": "Capacity plan",
+            "format": "svg",
+            "visibility": "public",
+            "url": "https://codegraff.com/a/art-0123456789abcdef01234567"
+          },
+          {
+            "id": "show-artifact:art-89abcdef0123456789abcdef",
+            "kind": "artifact",
+            "artifactId": "art-89abcdef0123456789abcdef",
+            "title": "Quarterly board",
+            "format": "html",
+            "visibility": "private",
+            "url": "https://codegraff.com/a/art-89abcdef0123456789abcdef"
+          },
+          {"id": "outro", "kind": "text", "text": "Open the pill under the prompt to bring them up."}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {"expect": "3 artifacts"},
+    {"expectNot": "Generated page · On this computer"},
+    {"snap": "chat-with-pill"},
+    {"press": "cmd+alt+a"},
+    {"expect": "Quarterly board"},
+    {"expect": "HTML · Private"},
+    {"expect": "Share"},
+    {"expect": "Artifacts"},
+    {"snap": "pane-hosted"},
+    {"press": "ctrl+cmd+f"},
+    {"expect": "HTML · Private"},
+    {"snap": "pane-hosted-fullscreen"}
+  ]
+}

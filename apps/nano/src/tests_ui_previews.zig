@@ -267,15 +267,14 @@ test "update_artifact live transcript frame refreshes open artifact tab title an
     const p1 = try std.json.parseFromSlice(std.json.Value, testing.allocator, initial, .{});
     defer p1.deinit();
     try h.a.transcript.apply(p1.value);
-    @import("app_artifacts.zig").onTranscriptFrame(&h.a, true);
+    const viewer = @import("app_artifact_viewer.zig");
+    viewer.onTranscriptFrame(&h.a, true);
 
-    // Seed an open artifact browser tab with a cached frame URL.
-    const b = try app_browser.Browser.create(&h.a, "a");
-    b.artifact_id = try h.a.gpa.dupe(u8, aid);
-    b.title.set("Draft v1");
-    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .browser, .browser = b, .shown = h.a.panels.bumpShown() });
-    h.a.panels.active = h.a.panels.tabs.items.len - 1;
-    h.a.panels.host_open = true;
+    // Open the artifact in its Artifacts tab, with a cached frame URL.
+    viewer.showLatest(&h.a);
+    const b = h.a.panels.tabs.items[viewer.tabIndex(&h.a, "a").?].browser.?;
+    try testing.expectEqualStrings(aid, b.artifact_id.?);
+    try testing.expectEqualStrings("Draft v1", b.title.text());
     const entry = h.a.hosted_artifacts.entries.getPtr(aid).?;
     entry.frame_url = try h.a.gpa.dupe(u8, "https://sandbox.artifact.codegraff.com/frame/old");
 
@@ -286,7 +285,7 @@ test "update_artifact live transcript frame refreshes open artifact tab title an
     const p2 = try std.json.parseFromSlice(std.json.Value, testing.allocator, updated, .{});
     defer p2.deinit();
     try h.a.transcript.apply(p2.value);
-    @import("app_artifacts.zig").onTranscriptFrame(&h.a, false);
+    viewer.onTranscriptFrame(&h.a, false);
 
     try testing.expectEqualStrings("Draft v2", b.title.text());
     try testing.expect(entry.frame_url == null);
