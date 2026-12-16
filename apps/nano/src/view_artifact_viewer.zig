@@ -38,7 +38,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     };
     // Drawn, so seen (and a page changed while hidden loads again).
     av.markSeen(a);
-    header(c, a, k, list, item);
+    // An item gone from the transcript leaves its page up under its own name.
+    header(c, a, k, list, item, if (tab.browser) |b| b.title.text() else "Artifacts");
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     if (item) |it| if (it.kind == .hosted) if (artifacts.errorFor(a, it.key)) |why| {
         ui.key(c, "artifact-error");
@@ -58,7 +59,7 @@ fn publicUrlOrCanonical(buf: []u8, item: viewer.Item, public: bool) ?[]const u8 
     return if (public) art.publicUrl(buf, item.key) else art.canonicalUrl(buf, item.key);
 }
 
-fn header(c: *ui.Context, a: *App, k: theme.Colors, list: []const viewer.Item, item: ?viewer.Item) void {
+fn header(c: *ui.Context, a: *App, k: theme.Colors, list: []const viewer.Item, item: ?viewer.Item, fallback_title: []const u8) void {
     const bar = ui.div(c).row().wFull().h(header_h).px(8).gap(4).itemsCenter();
     defer bar.end();
     const avail = hostWidth(a) - 16;
@@ -79,7 +80,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors, list: []const viewer.Item, i
     const show_cap = cap_w > 0 and avail - trailing_w - 8 - cap_w - switcher_extra >= 120;
     const title_room = @max(0, avail - trailing_w - 8 - (if (show_cap) cap_w + 8 else 0) - switcher_extra);
 
-    const title: []const u8 = if (item) |it| it.title else "Artifacts";
+    const title: []const u8 = if (item) |it| it.title else fallback_title;
     const title_style = kit.style(c, 13, 18, .{ .weight = theme.ui_medium_weight, .color = k.text });
     if (list.len > 1) {
         ui.key(c, "artifact-switcher");

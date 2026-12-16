@@ -245,6 +245,22 @@ fn decodeJsonString(arena: Allocator, s: []const u8, limit: usize) Allocator.Err
     return out.items;
 }
 
+/// Where the tag that opens at `lt` ends: its `>`, not one inside a quoted
+/// attribute value. Null when it never ends.
+fn tagEnd(html: []const u8, lt: usize) ?usize {
+    var quote: u8 = 0;
+    var i = lt + 1;
+    while (i < html.len) : (i += 1) {
+        const ch = html[i];
+        if (quote != 0) {
+            if (ch == quote) quote = 0;
+        } else if (ch == '"' or ch == '\'') {
+            quote = ch;
+        } else if (ch == '>') return i;
+    }
+    return null;
+}
+
 /// What lies between `<name ...>` and `</name` in `html`: null when there is
 /// no such element or it never closes.
 fn elementText(html: []const u8, name: []const u8) ?[]const u8 {
@@ -256,7 +272,7 @@ fn elementText(html: []const u8, name: []const u8) ?[]const u8 {
         // `<h10>` and `<titles>` are other elements.
         const after = rest[name.len];
         if (!(after == '>' or after == '/' or std.ascii.isWhitespace(after))) continue;
-        const gt = std.mem.indexOfScalarPos(u8, html, lt, '>') orelse return null;
+        const gt = tagEnd(html, lt) orelse return null;
         const start = gt + 1;
         var search = start;
         while (std.mem.indexOfPos(u8, html, search, "</")) |close| {
@@ -279,7 +295,7 @@ fn plainText(arena: Allocator, raw: []const u8) Allocator.Error!?[]const u8 {
     while (i < raw.len) {
         if (raw[i] == '<') {
             // A tag that never ends ends the text.
-            i = (std.mem.indexOfScalarPos(u8, raw, i, '>') orelse break) + 1;
+            i = (tagEnd(raw, i) orelse break) + 1;
             continue;
         }
         try bare.append(arena, raw[i]);

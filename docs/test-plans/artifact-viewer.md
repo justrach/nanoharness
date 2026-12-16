@@ -108,6 +108,19 @@ counts the loads asked of a view, `Browser.loadFrame` asks for one.
 | AV-45 | Opens the empty pane before and after an item exists | "Artifacts" is offered only with an item, and opens it | UI tree | `artifact viewer: the empty pane offers Artifacts only when the chat has items` |
 | AV-46 | Reads the tab's title and glyph | "Artifacts", the file glyph | UI tree | `artifact viewer: the tab is titled Artifacts and wears the file glyph` |
 | AV-47 | The synthetic scene | Pill, pane header, fullscreen all draw and say what they should | end to end | `zig build snap -- scenes/artifact-viewer.json <out>` (`expect` steps) |
+| AV-48 | A second reset (a reconnect) carries a new item | Nothing opens, nothing is marked; the item is listed | state | `artifact viewer: a second reset that brings a new item opens nothing and marks nothing` |
+| AV-49 | Chat A has an unseen item; opens chat B and comes back | B shows no mark; A's mark is still there | state | `artifact viewer: an unseen mark stays with its chat` |
+| AV-50 | Two chats each show an artifact; one frame URL is minted | Only the tab showing that artifact loads it | state | `artifact viewer: a minted address loads only the tabs that show that artifact` |
+| AV-51 | A page is made live in a chat on another computer | It is not opened or marked; an explicit open says it is on another computer | refusal | `artifact viewer: a page made in a chat on another computer is not opened on its own, and says so when asked` |
+| AV-52 | Pinned, an item is updated (unseen); the newest is picked; the item updates again | It is shown, and its mark is cleared | state | `artifact viewer: a shown update clears the mark it earned while the pane was pinned` |
+| AV-53 | Pinned, the tab is closed, a new item arrives | The tab is back on the new item, following again | state | `artifact viewer: a new item after the tab was closed follows again, whatever the pane was pinned to` |
+| AV-54 | An address minted long ago is cached; the item is opened | The expired address is not loaded; the engine is asked, and its absence is said | failure | `artifact viewer: an expired address is asked for again, not loaded` |
+| AV-55 | A new item arrives in an archived chat | The pane stays shut; the item waits unseen | refusal | `artifact viewer: an archived chat's new item waits unseen, the pane stays shut` |
+| AV-56 | The chat is deleted while its Artifacts tab is open | The tab closes through the retired list, with no leak | attack | `artifact viewer: a chat deleted while its Artifacts tab is open takes the tab with it` |
+| AV-57 | An Artifacts tab with no view, for this chat and for another | It draws and names itself; the other chat's is not the active tab | attack | `artifact viewer: an Artifacts tab with no view still draws, and is only its own chat's` |
+| AV-58 | The shown item updates while Settings covers the pane | Unseen, nothing loads; drawn again it is seen and loads once | state | `artifact viewer: an update while Settings covers the pane waits, and loads when the pane is drawn again` |
+| AV-59 | An `update_artifact` call carries 2 MiB before its id; another has an id that is no id | The first still names its artifact; the second names none | attack (bound) | `artifact viewer: an update call with megabytes of content is still read, an id that is no id is not` |
+| AV-60 | A title or heading element has a `>` inside a quoted attribute | The title is the element's text | attack | `artifact viewer: a title element's attributes may hold a closing bracket` |
 
 ## Existing tests restated, not weakened
 
@@ -140,3 +153,76 @@ failures name what failed ("Engine not connected"); the pane's state stays
 with its chat across chat, tab and pane switches; a window and fullscreen draw
 the same pane. The footer pill is 20 px tall like the jump control beside it,
 because the footer slot is 24 px and clipped; its width is at least 32 px.
+
+## Mutation result
+
+The breaker mutated `artifact_viewer.zig`, `app_artifact_viewer.zig`,
+`app_artifacts.zig` and `app_browser.zig` one change at a time and ran
+`zig build test -Dtest-filter="artifact viewer:"` for each, restoring the file
+from a copy after every run (`R` rules, `E` effects, `A` frame minting, `B`
+browser). 36 of 36 mutants were killed. Mutants that first failed to compile
+(an unused variable) were rewritten to keep it used. The first pass left
+E10, E11, E12, E13 and E15 alive, and found no test for a `>` inside a quoted
+attribute; AV-48 to AV-60 are the tests it added, each shown to fail on its
+mutant.
+
+| Mutant | What it changes | Killed by |
+|---|---|---|
+| A1 | an update keeps the stale address | `a finished update_artifact call refreshes the shown item though its...`, `a reset that finds the shown item changed loads it again when it is...` (+2) |
+| A2 | an expired address counts as fresh | `an expired address is asked for again, not loaded` |
+| A3 | the engine's error is not kept | `with the engine down the pane says so and the item stays openable` |
+| B1 | loadFrame does not count its load | `a finished update_artifact call refreshes the shown item though its...`, `a reset that finds the shown item changed loads it again when it is...` (+2) |
+| B2 | a generated page of another pane's chat enters the viewer | equivalent: `isItem` already refuses a key the selected chat does not list |
+| E1 | the first frame of a chat acts on a live-looking frame | `the first frame for a chat only records, even when it is not a reset` |
+| E2 | a reset frame acts on new items | `a second reset that brings a new item opens nothing and marks nothing` |
+| E3 | a closed pane is read as open | `a refused open keeps the item unseen and loses nothing` |
+| E4 | the refused-open check is skipped | `a refused open keeps the item unseen and loses nothing` |
+| E5 | a reload before the new address | `a finished update_artifact call refreshes the shown item though its...`, `a reset that finds the shown item changed loads it again when it is...` (+2) |
+| E6 | an older item does not pin | `a new item after the tab was closed follows again, whatever the pan...`, `a shown update clears the mark it earned while the pane was pinned` (+4) |
+| E7 | every item counts as the newest | `a new item after the tab was closed follows again, whatever the pan...`, `a shown update clears the mark it earned while the pane was pinned` (+4) |
+| E8 | coming forward leaves the unseen mark | `an update while another tab is active waits unseen and loads when t...` |
+| E9 | an update out of sight is not remembered | `an update while another tab is active waits unseen and loads when t...` |
+| E10 | any chat's unseen mark lights the pill | `an unseen mark stays with its chat` |
+| E11 | a minted address loads into every Artifacts tab | `a minted address loads only the tabs that show that artifact` |
+| E12 | a remote chat's pages open on their own | `a page made in a chat on another computer is not opened on its own,...` |
+| E13 | a shown update is not seen | `a shown update clears the mark it earned while the pane was pinned` |
+| E14 | a following background tab keeps the old item | `another tab the person picked keeps the pane, the new item waits be...` |
+| E15 | a new item with the pane closed does not follow again | `a new item after the tab was closed follows again, whatever the pan...` |
+| E16 | nothing is ever marked unseen | `a refused open keeps the item unseen and loses nothing`, `an update while another tab is active waits unseen and loads when t...` (+4) |
+| E17 | an explicit open does not clear the mark | equivalent: `showTab` runs `onShown`, which clears the same mark |
+| R1 | shown update refreshes even when the tab is not on screen | `an update while another tab is active waits unseen and loads when t...`, `closing the tab is not undone by an update, a new item brings it back` (+1) |
+| R2 | a pinned pane still switches on a new item | `pinned to an older item, a new item waits unseen and the tab stays`, `the behaviour table` |
+| R3 | an unchanged signature still counts as an update | `a finished update_artifact call refreshes the shown item though its...`, `a frame reads an item as new, updated, or nothing` (+5) |
+| R4 | no dedupe of a repeated artifact | `a repeated artifact keeps its first place and its latest metadata` |
+| R5 | MCP app results count as items | `a generated page shows in the Artifacts tab, an MCP app's result st...`, `items are hosted artifacts and generated pages in transcript order,...` |
+| R6 | an unfinished or failed update call counts | `a finished update call changes the item's signature, an unfinished ...`, `a finished update_artifact call refreshes the shown item though its...` (+1) |
+| R7 | the pill shows with no items | `a chat deleted while its Artifacts tab is open takes the tab with it`, `a finished update_artifact call refreshes the shown item though its...` (+39) |
+| R8 | the pill ignores the count | `a narrow footer leaves the pill out`, `the pill counts the chat's items and opens the newest` (+1) |
+| R9 | a page's title is searched past 64 KiB | `a page's title is read from its first 64 KiB only` |
+| R10 | the title cap counts bytes | `a page title is cut at 200 characters, not 200 bytes` |
+| R11 | &amp; decodes to the wrong character | `a page title is plain text on one line` |
+| R12 | the page caption drops where it lives | `a generated page's header says it is on this computer and offers no...`, `the caption says the format and who can see the item` |
+| R13 | finished update calls leave the signature | `a finished update call changes the item's signature, an unfinished ...`, `a finished update_artifact call refreshes the shown item though its...` |
+| R14 | a closed pane counts as the viewer for a new item | `a new item with the pane closed opens the pane on the Artifacts tab`, `a refused open keeps the item unseen and loses nothing` (+2) |
+| R15 | an update reopens a closed pane | `closing the tab is not undone by an update, a new item brings it back`, `the behaviour table` |
+| R16 | a closing bracket inside an attribute ends the tag | `a title element's attributes may hold a closing bracket` |
+
+Two mutants are equivalent, not survivors: E17 (an explicit open's own
+clearing of the mark is repeated by `showTab` and `onShown`) and B2 (routing a
+generated page by the selected chat is already guarded by `isItem`).
+
+## Attack pass
+
+Run against the finished code: a chat deleted while its tab is open (AV-56);
+rapid switching between a hosted item and a page (AV-33); an item arriving
+while Settings is open (AV-30, AV-58); an expired address (AV-54); a 2 MiB
+page and a 2 MiB update call (AV-10, AV-59); titles with tags, entities, JSON
+escapes, unclosed markup and quoted brackets (AV-8, AV-60: **one defect found
+and fixed**, a `>` inside an attribute cut the title wrong); an invalid
+artifact id (AV-3, AV-23, AV-59); two chats with artifacts and chat switches
+between them (AV-34, AV-49, AV-50); an Artifacts tab with no view (AV-57).
+Read, not run: every use of the native web view is behind
+`comptime builtin.os.tag == .macos` (`Browser.loadFrame`, `retire`), so
+other platforms compile it out; frames for a chat in a non-focused pane reach
+`a.peers`, not the pane, and the pane catches up from the next frame once
+that chat is focused.

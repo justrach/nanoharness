@@ -944,3 +944,236 @@ test "artifact viewer: the tab is titled Artifacts and wears the file glyph" {
     try testing.expectEqualStrings("Artifacts", strip.hostTitle(&h.a, tab));
     try testing.expectEqual(@import("icons.zig").Name.@"file-code", strip.glyph(&h.a, .host));
 }
+
+// ── the breaker's tests ──────────────────────────────────────────────
+// Each one kills a mutant of the rules or the effects that the tests above
+// let live (docs/test-plans/artifact-viewer.md, "Mutation result"), or holds
+// an attack the pane has to survive.
+
+test "artifact viewer: a second reset that brings a new item opens nothing and marks nothing" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1 } }}, true);
+    // A reconnect's reset may carry what was made while the app was away.
+    try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } } }, true);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expect(!fx.anyUnseen(&h.a));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(usize, 2), fx.items(&h.a, arena.allocator()).len);
+}
+
+test "artifact viewer: an unseen mark stays with its chat" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1 } }}, true);
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .design_canvas, .shown = h.a.panels.bumpShown() });
+    h.a.panels.active = 0;
+    h.a.panels.host_open = true;
+    try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } } }, false);
+    try testing.expect(fx.anyUnseen(&h.a));
+
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    try testing.expect(!fx.anyUnseen(&h.a));
+    try testing.expect(!fx.isUnseen(&h.a, art2));
+    try push(&h.a, &.{.{ .art = .{ .id = art3 } }}, true);
+    try testing.expect(!fx.anyUnseen(&h.a));
+
+    h.a.openChat("a", null);
+    h.t.settle(1);
+    try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } } }, true);
+    try testing.expect(fx.anyUnseen(&h.a));
+    try testing.expect(fx.isUnseen(&h.a, art2));
+}
+
+test "artifact viewer: a minted address loads only the tabs that show that artifact" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1, .title = "Draft v1" } }}, true);
+    fx.showLatest(&h.a);
+    const first = artTab(&h, "a").?.browser.?;
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    try push(&h.a, &.{.{ .art = .{ .id = art3, .title = "Other chat" } }}, true);
+    fx.showLatest(&h.a);
+    const second = artTab(&h, "b").?.browser.?;
+    try testing.expect(first != second);
+
+    app_artifacts.frameReady(&h.a, art1, frame_old, far_future);
+    try testing.expectEqual(@as(u32, 1), first.loads);
+    try testing.expectEqual(@as(u32, 0), second.loads);
+    try testing.expect(second.frame_url == null);
+    app_artifacts.frameReady(&h.a, art3, "https://artifact.codegraff.com/" ++ art3 ++ "?t=1900000900.sig", far_future);
+    try testing.expectEqual(@as(u32, 1), first.loads);
+    try testing.expectEqual(@as(u32, 1), second.loads);
+}
+
+test "artifact viewer: a page made in a chat on another computer is not opened on its own, and says so when asked" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    try push(&h.a, &.{.{ .art = .{ .id = art3, .title = "Other chat" } }}, true);
+    try push(&h.a, &.{ .{ .art = .{ .id = art3, .title = "Other chat" } }, .{ .page = .{ .view = view1, .html = "<title>Remote page</title>" } } }, false);
+    try testing.expect(fx.tabIndex(&h.a, "b") == null);
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expect(!fx.anyUnseen(&h.a));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(usize, 2), fx.items(&h.a, arena.allocator()).len);
+
+    fx.showKey(&h.a, view1);
+    try testing.expectEqualStrings("This view is saved on another computer. Open it there.", notice(&h.a));
+    try testing.expect(fx.tabIndex(&h.a, "b") == null);
+}
+
+test "artifact viewer: a shown update clears the mark it earned while the pane was pinned" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const one: Part = .{ .art = .{ .id = art1, .title = "A" } };
+    const three: Part = .{ .art = .{ .id = art3, .title = "C" } };
+    try push(&h.a, &.{ one, .{ .art = .{ .id = art2, .title = "B" } }, three }, true);
+    fx.showKey(&h.a, art1);
+    try testing.expect(!fx.isFollowing(&h.a));
+    try push(&h.a, &.{ one, .{ .art = .{ .id = art2, .title = "B2" } }, three }, false);
+    try testing.expect(fx.isUnseen(&h.a, art2));
+    // The newest brings the pane back to following; B's next update is shown.
+    fx.showKey(&h.a, art3);
+    try testing.expect(fx.isFollowing(&h.a));
+    try testing.expect(fx.isUnseen(&h.a, art2));
+    try push(&h.a, &.{ one, .{ .art = .{ .id = art2, .title = "B3" } }, three }, false);
+    try testing.expectEqualStrings(art2, fx.currentKey(&h.a).?);
+    try testing.expect(!fx.isUnseen(&h.a, art2));
+}
+
+test "artifact viewer: a new item after the tab was closed follows again, whatever the pane was pinned to" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } } }, true);
+    fx.showKey(&h.a, art1);
+    try testing.expect(!fx.isFollowing(&h.a));
+    app_panels.closeTab(&h.a, fx.tabIndex(&h.a, "a").?);
+    try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } }, .{ .art = .{ .id = art3 } } }, false);
+    try testing.expectEqualStrings(art3, fx.currentKey(&h.a).?);
+    try testing.expect(fx.isFollowing(&h.a));
+}
+
+test "artifact viewer: an expired address is asked for again, not loaded" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    // An address minted long ago for the artifact, kept from an earlier look.
+    app_artifacts.frameReady(&h.a, art1, frame_old, 1);
+    try push(&h.a, &.{.{ .art = .{ .id = art1, .title = "Draft v1" } }}, true);
+    fx.showLatest(&h.a);
+    const b = artTab(&h, "a").?.browser.?;
+    try testing.expect(b.frame_url == null);
+    try testing.expectEqual(@as(u32, 0), b.loads);
+    try testing.expectEqualStrings("Engine not connected", app_artifacts.errorFor(&h.a, art1).?);
+}
+
+test "artifact viewer: an archived chat's new item waits unseen, the pane stays shut" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1 } }}, true);
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":true}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } } }, false);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expect(fx.isUnseen(&h.a, art2));
+}
+
+test "artifact viewer: a chat deleted while its Artifacts tab is open takes the tab with it" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1 } }}, true);
+    fx.showLatest(&h.a);
+    try testing.expect(fx.tabIndex(&h.a, "a") != null);
+    const none = try std.json.parseFromSlice(std.json.Value, testing.allocator, "[]", .{});
+    defer none.deinit();
+    try h.a.chats.replace(none.value);
+    h.a.chats_synced = true;
+    app_browser.settleFrame(&h.a);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.retired.items.len);
+}
+
+test "artifact viewer: an Artifacts tab with no view still draws, and is only its own chat's" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    const mine = try h.a.gpa.dupe(u8, "a");
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .artifacts, .path = mine, .shown = h.a.panels.bumpShown() });
+    const theirs = try h.a.gpa.dupe(u8, "b");
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .artifacts, .path = theirs, .shown = h.a.panels.bumpShown() });
+    h.a.panels.host_open = true;
+    h.a.panels.active = 0;
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("No artifacts in this chat yet."));
+    try testing.expectEqualStrings("Artifacts", strip.hostTitle(&h.a, h.a.panels.tabs.items[0]));
+    h.a.panels.active = 1;
+    try testing.expect(h.a.panels.activeTab() == null);
+    h.t.settle(1);
+    try testing.expect(!h.t.hasText("No artifacts in this chat yet."));
+}
+
+test "artifact viewer: an update while Settings covers the pane waits, and loads when the pane is drawn again" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1, .title = "Draft v1" } }}, true);
+    fx.showLatest(&h.a);
+    const b = artTab(&h, "a").?.browser.?;
+    app_artifacts.frameReady(&h.a, art1, frame_old, far_future);
+    h.a.view.settings_open = true;
+    try push(&h.a, &.{.{ .art = .{ .id = art1, .title = "Draft v2" } }}, false);
+    try testing.expect(fx.isUnseen(&h.a, art1));
+    try testing.expectEqual(@as(u32, 1), b.loads);
+    try testing.expect(h.a.hosted_artifacts.entry(art1).?.frame_url != null);
+
+    h.a.view.settings_open = false;
+    h.t.settle(1);
+    try testing.expect(!fx.isUnseen(&h.a, art1));
+    try testing.expect(h.a.hosted_artifacts.entry(art1).?.frame_url == null);
+    app_artifacts.frameReady(&h.a, art1, frame_new, far_future);
+    try testing.expectEqual(@as(u32, 2), b.loads);
+}
+
+test "artifact viewer: an update call with megabytes of content is still read, an id that is no id is not" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const big = try a.alloc(u8, 2 * 1024 * 1024);
+    @memset(big, 'z');
+    const good = try std.fmt.allocPrint(a, "{{\"reset\":[{{\"id\":\"m1\",\"role\":\"assistant\",\"parts\":[{{\"id\":\"u1\",\"kind\":\"tool\",\"resolved\":true,\"isError\":false,\"call\":{{\"kind\":\"mcp\",\"server\":\"codegraff\",\"tool\":\"update_artifact\",\"input\":{{\"content\":\"{s}\",\"artifactId\":\"{s}\"}}}}}},{{\"id\":\"u2\",\"kind\":\"tool\",\"resolved\":true,\"isError\":false,\"call\":{{\"kind\":\"mcp\",\"server\":\"codegraff\",\"tool\":\"update_artifact\",\"input\":{{\"artifactId\":\"art-short\"}}}}}}]}}]}}", .{ big, art1 });
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, good, .{});
+    defer parsed.deinit();
+    var t: tr.Transcript = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.apply(parsed.value);
+    const parts = t.entries.items[0].parts.items;
+    try testing.expectEqualStrings(art1, viewer.updateTarget(&parts[0]) orelse return error.NoTarget);
+    try testing.expect(viewer.updateTarget(&parts[1]) == null);
+}
+
+test "artifact viewer: a title element's attributes may hold a closing bracket" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("Real", (try titleOf(a, "<title data-x=\">\" class='>'>Real</title>")).?);
+    try testing.expectEqualStrings("Real", (try titleOf(a, "<h1 title=\"a>b\">Real</h1>")).?);
+}
