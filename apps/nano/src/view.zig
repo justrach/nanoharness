@@ -369,6 +369,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (!fs) trailing(c, a, popup);
     @import("view_question.zig").overlay(c, a, k);
     @import("view_diffs.zig").overlays(c, a, popup);
+    @import("view_artifact_viewer.zig").overlays(c, a, popup);
     @import("view_actions.zig").overlays(c, a, popup);
     @import("view_menus.zig").menus(c, a, popup);
     @import("view_sidebar_menus.zig").menus(c, a, popup);
@@ -419,7 +420,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
     return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
-        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
+        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or a.artifact_viewer.switcher_open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
 /// Enforces `Nano.OverlayMutex`: clears all Tier-1 popovers before opening a
@@ -445,6 +446,7 @@ pub fn closeTransientPopovers(a: *App) void {
     v.theme_menu = null;
     a.actions.menu = false;
     a.panels.scope_menu = false;
+    a.artifact_viewer.switcher_open = false;
     a.picker = .none;
 }
 
@@ -453,7 +455,7 @@ pub fn closeTransientPopovers(a: *App) void {
 pub fn popupOpen(a: *const App) bool {
     const v = &a.view;
     return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.github_ci.size_menu != null or
-        a.panels.scope_menu or a.actions.menu or v.account_usage.open;
+        a.panels.scope_menu or a.artifact_viewer.switcher_open or a.actions.menu or v.account_usage.open;
 }
 
 /// Escape on one of them: it closes, nothing else does.
@@ -466,6 +468,7 @@ fn closePopup(a: *App) void {
     v.github_ci.size_menu = null;
     v.github_ci.size_anchor = null;
     a.panels.scope_menu = false;
+    a.artifact_viewer.switcher_open = false;
     a.actions.menu = false;
     v.account_usage.open = false;
     v.account_usage.card = null;
@@ -1204,7 +1207,10 @@ fn keys(c: *ui.Context, a: *App) void {
         }
     }
     if (boundShortcut(c, a, "browserReload")) {
-        if (a.panels.host_open) if (a.panels.activeTab()) |tab| if (tab.browser) |b| b.reload();
+        if (a.panels.host_open) if (a.panels.activeTab()) |tab| {
+            // A hosted artifact loads again from a fresh address, not its old one.
+            if (tab.kind == .artifacts) @import("app_artifact_viewer.zig").refreshInPlace(a) else if (tab.browser) |b| b.reload();
+        };
     }
     // The Write page, from the composer's place (`ToggleWriteDocument`); the
     // page takes the same keys back itself.
@@ -1217,6 +1223,7 @@ fn keys(c: *ui.Context, a: *App) void {
     }
     if (a.selected != null and boundShortcut(c, a, "toggleFiles")) @import("app_files.zig").toggle(a);
     if (a.selected != null and boundShortcut(c, a, "toggleChanges")) @import("app_panels.zig").toggleHost(a);
+    if (a.selected != null and boundShortcut(c, a, "showArtifacts")) @import("app_artifact_viewer.zig").showLatest(a);
     // ⌘J is the title bar's terminal & action-runs button, not a second ⌘R.
     if (boundShortcut(c, a, "toggleTerminal")) @import("app_actions.zig").toggleDock(a);
     if (boundShortcut(c, a, "newSession") or c.shortcut(@import("shortcuts.zig").new_chat_fallback)) a.newTab();

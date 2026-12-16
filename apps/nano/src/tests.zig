@@ -50,6 +50,9 @@ test {
     _ = @import("tests_file_references.zig");
     _ = @import("tests_artifact_markdown.zig");
     _ = @import("tests_artifact_links.zig");
+    _ = @import("artifact_viewer.zig");
+    _ = @import("app_artifact_viewer.zig");
+    _ = @import("tests_artifact_viewer.zig");
     _ = @import("tests_titlebar_clearance.zig");
     _ = @import("view_before_after.zig");
     _ = @import("view_image_gallery.zig");

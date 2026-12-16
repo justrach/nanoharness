@@ -122,6 +122,10 @@ pub const Browser = struct {
     editing: bool = false,
     focus_address: bool = true,
     inspecting: bool = false,
+    /// Page loads asked of this view: each reload, and each frame URL a hosted
+    /// artifact is sent to (`loadFrame`). An update loads its page once; tests
+    /// read this to hold it to that.
+    loads: u32 = 0,
 
     pub fn create(a: *App, parent: []const u8) !*Browser {
         const b = try a.gpa.create(Browser);
@@ -201,6 +205,9 @@ pub const Browser = struct {
         if (comptime builtin.os.tag != .macos) return;
         if (b.native != null or b.url.len == 0 or b.app.window == null) return;
         if (!b.usesEmbeddedWebView()) return;
+        // A hosted artifact loads only from the address the engine minted;
+        // before it, the pane says it is opening rather than show a blank page.
+        if (b.artifact_id != null and b.frame_url == null) return;
         const home = if (b.app.env) |env| env.get("HOME") orelse "" else "";
         const n = Native.createWithOptions(b.app.gpa, b.app.io, home, .{ .ctx = b, .changed = nativeChanged }, b.artifact_id != null) catch {
             b.notice.set("The integrated browser could not start.");
@@ -227,9 +234,28 @@ pub const Browser = struct {
     }
 
     pub fn reload(b: *Browser) void {
+        b.loads += 1;
         if (b.mcp_app) |s| {
             s.reload();
         } else if (comptime builtin.os.tag == .macos) if (b.native) |n| n.reload();
+        b.app.redraw();
+    }
+
+    /// A hosted artifact's view goes to a freshly minted frame URL: once, to
+    /// that address (an unsigned public address is the same each time, so it
+    /// reloads instead). The page already showing stays until the new one
+    /// commits. A view that has no web view yet starts on it when it gets one.
+    pub fn loadFrame(b: *Browser, frame_url: []const u8) void {
+        if (b.artifact_id == null or !@import("artifact_url.zig").isSandboxFrameUrl(frame_url)) return;
+        const same = if (b.frame_url) |old| std.mem.eql(u8, old, frame_url) else false;
+        const owned = b.app.gpa.dupe(u8, frame_url) catch return;
+        if (b.frame_url) |old| b.app.gpa.free(old);
+        b.frame_url = owned;
+        b.notice.clear();
+        b.loads += 1;
+        if (comptime builtin.os.tag == .macos) if (b.native) |n| {
+            if (same) n.reload() else n.navigate(owned);
+        };
         b.app.redraw();
     }
 
@@ -438,54 +464,25 @@ pub fn openBlank(a: *App) void {
     open(a, a.selected orelse return, null, null);
 }
 
-pub fn openSaved(a: *App, parent: []const u8, view: saved.View) void {
-    const chat = a.findChat(parent) orelse return a.setNotice("This view's host is not known yet.");
-    const local = a.device_id orelse return a.setNotice("This view's host is not known yet.");
-    const host = chat.device_id orelse return a.setNotice("This view's host is not known yet.");
-    if (!std.mem.eql(u8, local, host)) return a.setNotice("This view is saved on another computer. Open it there.");
-    open(a, parent, null, view);
+/// Why `parent`'s saved views can't be shown here, or null when they can: a
+/// view is a file on the computer its chat runs on.
+pub fn savedViewRefusal(a: *const App, parent: []const u8) ?[]const u8 {
+    const chat = a.findChat(parent) orelse return "This view's host is not known yet.";
+    const local = a.device_id orelse return "This view's host is not known yet.";
+    const host = chat.device_id orelse return "This view's host is not known yet.";
+    if (!std.mem.eql(u8, local, host)) return "This view is saved on another computer. Open it there.";
+    return null;
 }
 
-/// Opens a hosted CodeGraff artifact inside an ephemeral split-pane WKWebView on macOS,
-/// reusing any already-open tab for `(parent, artifact_id)`, or opens externally elsewhere.
-pub fn openArtifact(a: *App, parent: []const u8, artifact_id: []const u8, title: []const u8, frame_url: []const u8) void {
-    const art = @import("artifact_url.zig");
-    if (!art.isValidId(artifact_id) or !art.isSandboxFrameUrl(frame_url)) return;
-    if (builtin.os.tag != .macos) {
-        _ = open_external_url(frame_url);
-        return;
-    }
-    const owner = source(a, parent) orelse return;
-    var canon_buf: [64]u8 = undefined;
-    const canon_url = art.canonicalUrl(&canon_buf, artifact_id) orelse return;
-    for (a.panels.tabs.items, 0..) |tab, idx| {
-        const existing = tab.browser orelse continue;
-        if (tab.kind != .browser or !std.mem.eql(u8, existing.parent, parent)) continue;
-        const eid = existing.artifact_id orelse continue;
-        if (!std.mem.eql(u8, eid, artifact_id)) continue;
-        const owned_frame = a.gpa.dupe(u8, frame_url) catch return;
-        if (existing.frame_url) |old| a.gpa.free(old);
-        existing.frame_url = owned_frame;
-        if (title.len > 0) existing.title.set(title);
-        existing.notice.clear();
-        if (existing.native) |n| n.navigate(owned_frame);
-        a.panels.active = idx;
-        a.panels.host_open = true;
-        a.view.strip.focused = .host;
-        a.redraw();
-        return;
-    }
-    const b = Browser.create(a, parent) catch return;
-    b.pending_source = owner;
-    b.artifact_id = a.gpa.dupe(u8, artifact_id) catch return b.destroy();
-    b.frame_url = a.gpa.dupe(u8, frame_url) catch return b.destroy();
-    b.url = a.gpa.dupe(u8, canon_url) catch return b.destroy();
-    b.address.set(b.url);
-    b.title.set(if (title.len > 0) title else "Artifact");
-    b.focus_address = false;
-    if (a.panels.pending_browser) |old| old.destroy();
-    a.panels.pending_browser = b;
-    a.redraw();
+/// A generated page of the open chat shows in its Artifacts tab; an MCP
+/// app's saved result, and a page its chat's transcript doesn't list (or of
+/// another pane's chat), keep a browser tab.
+pub fn openSaved(a: *App, parent: []const u8, view: saved.View) void {
+    if (savedViewRefusal(a, parent)) |why| return a.setNotice(why);
+    const here = if (a.selected) |s| std.mem.eql(u8, s, parent) else false;
+    const pane = @import("app_artifact_viewer.zig");
+    if (view.kind == .html and here and pane.isItem(a, &view.id)) return pane.showKey(a, &view.id);
+    open(a, parent, null, view);
 }
 
 fn open(a: *App, parent: []const u8, url: ?[]const u8, view: ?saved.View) void {

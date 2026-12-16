@@ -166,7 +166,7 @@ pub fn step(cursor: ?usize, count: usize, nav: Nav) Step {
 
 /// The menus that share `View.popup`, one open at a time: a cursor drawn
 /// by another menu than last time starts over.
-pub const Owner = enum(u8) { none, space, theme, theme_dark, accounts_device, agents_device, ci_size, diff_scope, actions, account_usage };
+pub const Owner = enum(u8) { none, space, theme, theme_dark, accounts_device, agents_device, ci_size, diff_scope, actions, account_usage, artifact_switcher };
 
 /// A menu that had no cursor of its own: where the keys are, how many rows
 /// it drew last, and a Return waiting for this frame's rows. Fresh, its
