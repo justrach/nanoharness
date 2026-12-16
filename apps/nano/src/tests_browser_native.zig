@@ -391,6 +391,352 @@ test "the native Browser delivers input to a saved generated page without an eng
     try testing.expectApproxEqAbs(@as(f64, 1.0), native.pageZoom(), 1e-12);
 }
 
+/// The Artifacts pane over real WebKit: generated pages saved as graff saves
+/// them, and hosted artifacts that are never given a frame URL, so nothing
+/// loads from the network.
+const ArtifactPane = struct {
+    const objc = nanoui.objc;
+    const chat = "artifact-fixture";
+    const counter_id = "0123456789abcdef0123456789abcdef";
+    const chart_id = "fedcba9876543210fedcba9876543210";
+    const art1 = "art-0123456789abcdef01234567";
+    const art2 = "art-89abcdef0123456789abcdef";
+    /// Laid out where `HiddenPreview.button` and `.input` click.
+    const counter_html =
+        \\<!doctype html><title>Synthetic counter</title>
+        \\<style>body { margin: 16px; font: 14px -apple-system, sans-serif; } button, input { box-sizing: border-box; display: block; width: 180px; height: 36px; margin: 0 0 12px; }</style>
+        \\<button type="button">Count</button><input aria-label="Fixture text"><output>count=0; text=</output>
+        \\<p>Made-up data for a hidden test.</p>
+        \\<script>
+        \\const button = document.querySelector('button'), field = document.querySelector('input');
+        \\const output = document.querySelector('output');
+        \\let count = 0;
+        \\function show() { document.title = output.textContent = `count=${count}; text=${field.value}`; }
+        \\button.addEventListener('click', event => { if (event.isTrusted) { ++count; show(); } });
+        \\field.addEventListener('focus', () => { document.title = 'Fixture input focused'; });
+        \\field.addEventListener('input', event => { if (event.isTrusted) show(); });
+        \\document.title = 'Synthetic counter ready';
+        \\</script>
+    ;
+    const chart_html =
+        \\<!doctype html><title>Synthetic weekly chart</title>
+        \\<style>body { margin: 24px; font: 14px -apple-system, sans-serif; color: #1d1d1f; } h1 { font-size: 20px; margin: 0 0 4px; } p { color: #6e6e73; margin: 0 0 16px; }
+        \\.bar { height: 22px; border-radius: 5px; margin: 0 0 10px; background: #6e56cf; color: white; font-size: 12px; line-height: 22px; padding-left: 8px; }</style>
+        \\<h1>Synthetic weekly chart</h1><p>Made-up numbers for a hidden test.</p>
+        \\<div class="bar" style="width: 62%">Mon 62</div><div class="bar" style="width: 88%">Tue 88</div>
+        \\<div class="bar" style="width: 41%">Wed 41</div><div class="bar" style="width: 73%">Thu 73</div>
+        \\<script>document.title = 'Synthetic chart ready';</script>
+    ;
+
+    const Part = union(enum) {
+        page: struct { id: []const u8, html: []const u8 },
+        hosted: struct { id: []const u8, title: []const u8 },
+    };
+
+    /// A transcript frame for the selected chat, read as `App.onDoc` reads one.
+    fn push(a: *App, parts: []const Part, reset: bool) !void {
+        const gpa = testing.allocator;
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(gpa);
+        for (parts, 0..) |p, i| {
+            if (i > 0) try body.append(gpa, ',');
+            const text = switch (p) {
+                .page => |x| blk: {
+                    const html = try std.json.Stringify.valueAlloc(gpa, x.html, .{});
+                    defer gpa.free(html);
+                    break :blk try std.fmt.allocPrint(gpa, "{{\"id\":\"page-{s}\",\"kind\":\"tool\",\"resolved\":true,\"isError\":false,\"call\":{{\"kind\":\"unknown\",\"name\":\"render_html\",\"input\":{{\"html\":{s}}}}},\"view\":{{\"kind\":\"html\",\"id\":\"{s}\"}}}}", .{ x.id[0..8], html, x.id });
+                },
+                .hosted => |x| try std.fmt.allocPrint(gpa, "{{\"id\":\"show-artifact:{s}\",\"kind\":\"artifact\",\"artifactId\":\"{s}\",\"title\":\"{s}\",\"format\":\"html\",\"visibility\":\"private\",\"url\":\"https://codegraff.com/a/{s}\"}}", .{ x.id, x.id, x.title, x.id }),
+            };
+            defer gpa.free(text);
+            try body.appendSlice(gpa, text);
+        }
+        const text = if (reset)
+            try std.fmt.allocPrint(gpa, "{{\"reset\":[{{\"id\":\"m1\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{s}]}}]}}", .{body.items})
+        else
+            try std.fmt.allocPrint(gpa, "{{\"upsert\":[{{\"entry\":{{\"id\":\"m1\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{s}]}}}}]}}", .{body.items});
+        defer gpa.free(text);
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+        defer parsed.deinit();
+        try a.transcript.apply(parsed.value);
+        @import("app_artifact_viewer.zig").onTranscriptFrame(a, reset);
+    }
+
+    const Count = struct { all: usize = 0, shown: usize = 0 };
+
+    /// The web views in the window, and how many of them are on show.
+    fn webViews(window: objc.Object) Count {
+        const content = objc.msg(objc.Object, window, "contentView", .{});
+        const views = objc.msg(objc.Object, content, "subviews", .{});
+        const web = objc.class("WKWebView");
+        var out: Count = .{};
+        var i: objc.NSUInteger = 0;
+        while (i < objc.msg(objc.NSUInteger, views, "count", .{})) : (i += 1) {
+            const v = objc.msg(objc.Object, views, "objectAtIndex:", .{i});
+            if (!objc.msg(objc.BOOL, v, "isKindOfClass:", .{web})) continue;
+            out.all += 1;
+            if (!objc.msg(objc.BOOL, v, "isHidden", .{})) out.shown += 1;
+        }
+        return out;
+    }
+
+    fn hasText(surface: *nanoui.Surface, s: []const u8) bool {
+        for (surface.ctx.nodes.items) |n| switch (n.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, s)) return true,
+            else => {},
+        };
+        return false;
+    }
+
+    const Shot = struct {
+        png: ?[]u8 = null,
+        fn done(ctx: *anyopaque, bytes: []const u8) void {
+            const s: *Shot = @ptrCast(@alignCast(ctx));
+            s.png = testing.allocator.dupe(u8, bytes) catch null;
+        }
+    };
+
+    extern "c" fn CFDataCreate(alloc: ?*anyopaque, bytes: [*]const u8, len: isize) ?*anyopaque;
+    extern "c" fn CFRelease(ref: *anyopaque) void;
+    extern "c" fn CGImageSourceCreateWithData(data: *anyopaque, options: ?*anyopaque) ?*anyopaque;
+    extern "c" fn CGImageSourceCreateImageAtIndex(src: *anyopaque, index: usize, options: ?*anyopaque) ?*anyopaque;
+    extern "c" fn CGImageRelease(image: *anyopaque) void;
+    extern "c" const kCGColorSpaceSRGB: *anyopaque;
+    extern "c" fn CGColorSpaceCreateWithName(name: *anyopaque) ?*anyopaque;
+    extern "c" fn CGColorSpaceRelease(space: *anyopaque) void;
+    extern "c" fn CGBitmapContextCreate(data: ?*anyopaque, w: usize, h: usize, bpc: usize, bpr: usize, space: ?*anyopaque, info: u32) ?*anyopaque;
+    extern "c" fn CGContextDrawImage(ctx: *anyopaque, rect: objc.CGRect, image: *anyopaque) void;
+    extern "c" fn CGContextRelease(ctx: *anyopaque) void;
+
+    /// WebKit's own picture of the page, drawn over `body` in the frame.
+    fn paste(native: *app_browser.Native, pixels: anytype, body: nanoui.ui.Rect, scale: f32) !void {
+        var shot: Shot = .{};
+        native.captureSnapshot(&shot, Shot.done);
+        const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(5));
+        while (shot.png == null and std.Io.Clock.awake.now(testing.io).compare(.lt, deadline)) {
+            const pool = objc.Pool.push();
+            defer pool.pop();
+            nanoui.runFor(0.01);
+        }
+        const png = shot.png orelse return error.NoWebKitSnapshot;
+        defer testing.allocator.free(png);
+        const data = CFDataCreate(null, png.ptr, @intCast(png.len)) orelse return error.NoWebKitSnapshot;
+        defer CFRelease(data);
+        const src = CGImageSourceCreateWithData(data, null) orelse return error.NoWebKitSnapshot;
+        defer CFRelease(src);
+        const image = CGImageSourceCreateImageAtIndex(src, 0, null) orelse return error.NoWebKitSnapshot;
+        defer CGImageRelease(image);
+        const x: usize = @intFromFloat(@round(body.x * scale));
+        const y: usize = @intFromFloat(@round(body.y * scale));
+        const w = @min(@as(usize, @intFromFloat(@round(body.w * scale))), pixels.width - x);
+        const h = @min(@as(usize, @intFromFloat(@round(body.h * scale))), pixels.height - y);
+        const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) orelse return error.ColorSpace;
+        defer CGColorSpaceRelease(space);
+        // Premultiplied BGRA rows of the frame, from the body's corner.
+        const ctx = CGBitmapContextCreate(@ptrCast(pixels.bytes.ptr + (y * pixels.width + x) * 4), w, h, 8, pixels.width * 4, space, 2 | (2 << 12)) orelse return error.BitmapContext;
+        defer CGContextRelease(ctx);
+        CGContextDrawImage(ctx, .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = @floatFromInt(w), .height = @floatFromInt(h) } }, image);
+    }
+
+    /// With `NANO_AV_SNAP_DIR` set: the window as the person sees it, the
+    /// app drawn offscreen and the page WebKit drew in the pane's body.
+    fn snap(a: *App, native: ?*app_browser.Native, body: ?nanoui.ui.Rect, name: []const u8) !void {
+        const dir = std.c.getenv("NANO_AV_SNAP_DIR") orelse return;
+        const gpa = testing.allocator;
+        var t: nanoui.ui.Tester = undefined;
+        try t.init(gpa, .init(a, @import("view.zig").view), .{ .width = 1400, .height = 900, .scale = 2, .theme = @import("theme.zig").ui(false) });
+        defer t.deinit();
+        t.settle(2);
+        const pixels = try t.render(gpa);
+        defer pixels.deinit(gpa);
+        if (native) |n| if (body) |r| paste(n, pixels, r, 2) catch |e| std.debug.print("artifact viewer: {s} has no WebKit pixels ({s})\n", .{ name, @errorName(e) });
+        var buf: [1024]u8 = undefined;
+        const path = try std.fmt.bufPrint(&buf, "{s}/{s}.png", .{ std.mem.span(dir), name });
+        try nanoui.ui.png.writePng(gpa, testing.io, path, pixels);
+    }
+};
+
+test "artifact viewer: the hidden pane shows generated pages in real WebKit, follows live items and swaps web views" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const P = ArtifactPane;
+    const fx = @import("app_artifact_viewer.zig");
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    prepareAppKit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, ".graff/views");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".graff/views/" ++ P.counter_id ++ ".html", .data = P.counter_html });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".graff/views/" ++ P.chart_id ++ ".html", .data = P.chart_html });
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("HOME", home);
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.env = &env;
+    a.offscreen = true;
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"artifact-fixture","deviceId":"synthetic-local","title":"Synthetic artifacts","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try a.chats.replace(chats.value);
+    a.device_id = try testing.allocator.dupe(u8, "synthetic-local");
+    a.openChat(P.chat, null);
+
+    // History holds one page: it is recorded, and nothing opens.
+    const counter: P.Part = .{ .page = .{ .id = P.counter_id, .html = P.counter_html } };
+    try P.push(&a, &.{counter}, true);
+    try testing.expect(fx.tabIndex(&a, P.chat) == null);
+    // The card's Open: the pane shows the page, not a browser tab.
+    app_browser.openSaved(&a, P.chat, @import("saved_view.zig").View.init(.html, P.counter_id).?);
+    app_browser.settleFrame(&a);
+    try testing.expect(a.panels.pending_browser == null);
+    const tab_ix = fx.tabIndex(&a, P.chat) orelse return error.NoArtifactsTab;
+    try testing.expectEqual(tab_ix, a.panels.active);
+    try testing.expect(a.panels.host_open);
+    const first = a.panels.tabs.items[tab_ix].browser orelse return error.NoArtifactView;
+    try testing.expect(first.native == null);
+
+    // As the Browser test above: never ordered or made key, no delegate, no engine.
+    const nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
+    var runtime: nanoui.App = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .nsapp = nsapp,
+        .delegate = nsapp,
+        .flags = .{ .hidden = true },
+    };
+    const window = try runtime.newWindow(.{
+        .width = 1400,
+        .height = 900,
+        .visible = false,
+        .title_bar = .hidden,
+        .theme = @import("theme.zig").ui(false),
+        .content = .{ .view = .init(&a, @import("view.zig").view) },
+    });
+    defer {
+        a.window = null;
+        runtime.running = true;
+        window.close();
+        nanoui.runFor(0.1);
+        runtime.windows.deinit(testing.allocator);
+    }
+    a.window = window;
+    const surface = window.surface.?;
+    try testing.expect(!objc.msg(objc.BOOL, window.nswindow, "isVisible", .{}));
+    try testing.expect(!objc.msg(objc.BOOL, window.nswindow, "isKeyWindow", .{}));
+
+    const body = try HiddenPreview.settleLayout(surface, first);
+    const native = first.native orelse return error.NoNativePreview;
+    try testing.expect(native.visible);
+    try testing.expect(!native.allowsBackForwardGestures());
+    const config = objc.msg(objc.Object, native.view, "configuration", .{});
+    const store = objc.msg(objc.Object, config, "websiteDataStore", .{});
+    try testing.expect(!objc.msg(objc.BOOL, store, "isPersistent", .{}));
+    const controller = objc.msg(objc.Object, config, "userContentController", .{});
+    const scripts = objc.msg(objc.Object, controller, "userScripts", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 0), objc.msg(objc.NSUInteger, scripts, "count", .{}));
+    try waitForTitle(native, "Synthetic counter ready");
+    try testing.expectEqualStrings("graff-view://html/" ++ P.counter_id, native.url());
+    try testing.expectEqual(P.Count{ .all = 1, .shown = 1 }, P.webViews(window.nswindow));
+    objc.msg(void, try HiddenPreview.themeFrame(window.nswindow), "layoutSubtreeIfNeeded", .{});
+    try HiddenPreview.expectChrome(window.nswindow, native, body);
+    try HiddenPreview.click(surface, native, body, HiddenPreview.button);
+    try waitForTitle(native, "count=1; text=");
+    try HiddenPreview.click(surface, native, body, HiddenPreview.input);
+    try waitForTitle(native, "Fixture input focused");
+    try HiddenPreview.typeX(window.nswindow, native);
+    try waitForTitle(native, "count=1; text=x");
+    try P.snap(&a, native, body, "1-page-in-pane");
+
+    // A page made while the pane follows the chat takes its place: the old
+    // web view hides at once and goes with the frame.
+    const chart: P.Part = .{ .page = .{ .id = P.chart_id, .html = P.chart_html } };
+    try P.push(&a, &.{ counter, chart }, false);
+    const second = a.panels.tabs.items[tab_ix].browser orelse return error.NoArtifactView;
+    try testing.expect(second != first);
+    try testing.expectEqualStrings(P.chart_id, fx.currentKey(&a) orelse return error.NoCurrentItem);
+    try testing.expect(!native.visible);
+    try testing.expect(objc.msg(objc.BOOL, native.view, "isHidden", .{}));
+    try testing.expectEqual(@as(usize, 1), a.panels.retired.items.len);
+    try testing.expectEqual(tab_ix, a.panels.active);
+    const chart_body = try HiddenPreview.settleLayout(surface, second);
+    try testing.expectEqual(@as(usize, 0), a.panels.retired.items.len);
+    const chart_native = second.native orelse return error.NoNativePreview;
+    try waitForTitle(chart_native, "Synthetic chart ready");
+    try testing.expectEqualStrings("graff-view://html/" ++ P.chart_id, chart_native.url());
+    try testing.expectEqual(P.Count{ .all = 1, .shown = 1 }, P.webViews(window.nswindow));
+    try testing.expect(!fx.isUnseen(&a, P.chart_id));
+    try P.snap(&a, chart_native, chart_body, "2-live-page-followed");
+
+    // A hosted artifact made while following: the pane goes to it, with no
+    // web view until the engine mints its address (there is no engine).
+    const hosted: P.Part = .{ .hosted = .{ .id = P.art1, .title = "Synthetic hosted draft" } };
+    try P.push(&a, &.{ counter, chart, hosted }, false);
+    const third = a.panels.tabs.items[tab_ix].browser orelse return error.NoArtifactView;
+    try testing.expect(third.artifact_id != null);
+    try testing.expect(!chart_native.visible);
+    surface.frame();
+    surface.frame();
+    try testing.expect(third.native == null);
+    try testing.expect(third.frame_url == null);
+    try testing.expectEqual(P.Count{}, P.webViews(window.nswindow));
+    try testing.expect(P.hasText(surface, "This artifact isn't open yet."));
+    try testing.expectEqualStrings("Engine not connected", @import("app_artifacts.zig").errorFor(&a, P.art1) orelse "");
+    try P.snap(&a, null, null, "3-hosted-waiting");
+
+    // The person picks the older page: a fresh web view that takes input,
+    // and the pane stops following the chat.
+    fx.showKey(&a, P.counter_id);
+    try testing.expect(!fx.isFollowing(&a));
+    const fourth = a.panels.tabs.items[tab_ix].browser orelse return error.NoArtifactView;
+    try testing.expect(fourth.saved_view != null);
+    const counter_body = try HiddenPreview.settleLayout(surface, fourth);
+    const again = fourth.native orelse return error.NoNativePreview;
+    try waitForTitle(again, "Synthetic counter ready");
+    objc.msg(void, try HiddenPreview.themeFrame(window.nswindow), "layoutSubtreeIfNeeded", .{});
+    try HiddenPreview.expectChrome(window.nswindow, again, counter_body);
+    try HiddenPreview.click(surface, again, counter_body, HiddenPreview.button);
+    try waitForTitle(again, "count=1; text=");
+    try HiddenPreview.click(surface, again, counter_body, HiddenPreview.input);
+    try waitForTitle(again, "Fixture input focused");
+    try HiddenPreview.typeX(window.nswindow, again);
+    try waitForTitle(again, "count=1; text=x");
+
+    // Pinned: a newer artifact only leaves a mark, and the page keeps its view.
+    try P.push(&a, &.{ counter, chart, hosted, .{ .hosted = .{ .id = P.art2, .title = "Synthetic newer draft" } } }, false);
+    try testing.expectEqual(fourth, a.panels.tabs.items[tab_ix].browser.?);
+    try testing.expect(fx.isUnseen(&a, P.art2));
+    _ = try HiddenPreview.settleLayout(surface, fourth);
+    try testing.expectEqual(again, fourth.native.?);
+    try testing.expect(again.visible);
+    try testing.expectEqualStrings("count=1; text=x", again.title());
+    try testing.expectEqual(P.Count{ .all = 1, .shown = 1 }, P.webViews(window.nswindow));
+    try P.snap(&a, again, counter_body, "4-picked-page-newer-unseen");
+
+    // Another tab over the pane hides the view; back, the same one shows.
+    app_browser.openBlank(&a);
+    app_browser.settleFrame(&a);
+    try testing.expect(a.panels.active != tab_ix);
+    surface.frame();
+    try testing.expect(!again.visible);
+    try testing.expectEqual(P.Count{ .all = 1, .shown = 0 }, P.webViews(window.nswindow));
+    @import("app_panels.zig").showTab(&a, tab_ix);
+    const back_body = try HiddenPreview.settleLayout(surface, fourth);
+    try testing.expectEqual(again, fourth.native.?);
+    try testing.expect(again.visible);
+    objc.msg(void, try HiddenPreview.themeFrame(window.nswindow), "layoutSubtreeIfNeeded", .{});
+    try HiddenPreview.click(surface, again, back_body, HiddenPreview.button);
+    try waitForTitle(again, "count=2; text=x");
+    try testing.expect(!objc.msg(objc.BOOL, window.nswindow, "isVisible", .{}));
+    try testing.expect(!objc.msg(objc.BOOL, window.nswindow, "isKeyWindow", .{}));
+}
+
 test "the native DOM inspector rejects saved views and captures a clicked element on loopback" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const objc = nanoui.objc;
