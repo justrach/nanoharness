@@ -214,6 +214,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const g_icon: icons.Name = switch (tab.kind) {
                     .browser => .globe,
                     .design_canvas => .@"palette-search",
+                    .artifacts => .@"file-code",
                     else => .document,
                 };
                 if (row(c, a, k, g_icon, strip.hostTitle(a, tab), ix == a.panels.active, &cursor_node)) strip.queue(a, .{ .host_tab = ix });

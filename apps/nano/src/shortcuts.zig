@@ -56,6 +56,7 @@ pub const all = [_]Shortcut{
     .{ .key = "toggleChanges", .group = .panels, .title = "Toggle right sidebar", .description = "Show or hide the right sidebar for the current session.", .default = "mod-r" },
     .{ .key = "toggleFiles", .group = .panels, .title = "Toggle files panel", .description = "Show or hide the files panel for the current session.", .default = "mod-e" },
     .{ .key = "toggleTerminal", .group = .panels, .title = "Toggle terminal", .description = "Show or hide the terminal for the current session.", .default = "mod-j" },
+    .{ .key = "showArtifacts", .group = .panels, .title = "Show artifacts", .description = "Open this chat's artifacts and generated pages in the side panel.", .default = "mod-alt-a" },
     split_right,
     .{ .key = "splitTerminalDown", .group = .panels, .title = "Split chat down", .description = "Split the chat column downward, with a new chat in the new pane.", .default = "" },
     new_chat,

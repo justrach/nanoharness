@@ -200,6 +200,11 @@ pub const Panels = struct {
         if (t.agent) |s| if (!s.belongsTo(p.chat)) return null;
         if (t.browser) |b| if (!b.belongsTo(p.chat)) return null;
         if (t.editor) |e| if (!e.belongsTo(p.chat)) return null;
+        // An Artifacts tab is its chat's: its view says so, and its path does.
+        if (t.kind == .artifacts and t.browser == null) {
+            const chat = p.chat orelse return null;
+            if (!std.mem.eql(u8, t.path, chat)) return null;
+        }
         return t;
     }
 
@@ -437,7 +442,8 @@ pub fn showTab(a: *App, i: usize) void {
             e.focus = true;
             if (!e.belongsTo(a.selected)) @import("app_file_editor.zig").reveal(a, e) else readFile(a, t.path);
         } else readFile(a, t.path),
-        .subagent, .browser, .design_canvas, .tool_access, .artifacts => {},
+        .artifacts => @import("app_artifact_viewer.zig").onShown(a, i),
+        .subagent, .browser, .design_canvas, .tool_access => {},
     }
     a.redraw();
 }

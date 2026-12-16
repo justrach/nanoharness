@@ -319,17 +319,24 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         }
     }
+    var art_arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer art_arena.deinit();
+    const has_artifacts = @import("app_artifact_viewer.zig").items(a, art_arena.allocator()).len > 0;
     for ([_]struct { title: []const u8, glyph: icons.Name, kind: panels.TabKind }{
+        .{ .title = "Artifacts", .glyph = .@"file-code", .kind = .artifacts },
         .{ .title = "Browser", .glyph = .globe, .kind = .browser },
         .{ .title = "Design Canvas", .glyph = .@"palette-search", .kind = .design_canvas },
         .{ .title = "Diffs", .glyph = .list, .kind = .diffs },
         .{ .title = "Git history", .glyph = .@"git-branch", .kind = .git },
         .{ .title = "GitHub", .glyph = .@"pull-request", .kind = .github },
     }) |item| {
+        // Artifacts are offered once the chat has some to show.
+        if (item.kind == .artifacts and !has_artifacts) continue;
         const row = ui.div(c).row().w(row_w).h(44).px(14).gap(10).itemsCenter().rounded(10).border(k.border).borderW(1).bg(k.ink(0.02)).hover(k.ink(0.05)).clip();
         defer row.end();
         if (row.clicked()) {
             switch (item.kind) {
+                .artifacts => @import("app_artifact_viewer.zig").showLatest(a),
                 .browser => @import("app_browser.zig").openBlank(a),
                 .design_canvas => panels.openDesignCanvas(a),
                 .diffs => panels.addDiffsTab(a),

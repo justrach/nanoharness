@@ -2112,7 +2112,7 @@ pub const App = struct {
             .item => |v| {
                 const was_reset = v == .object and v.object.get("reset") != null;
                 if (a.transcript.apply(v)) |_| {
-                    @import("app_artifacts.zig").onTranscriptFrame(a, was_reset);
+                    @import("app_artifact_viewer.zig").onTranscriptFrame(a, was_reset);
                 } else |_| {
                     // Out of step: start over from a fresh reset.
                     a.engine.cancel(id);

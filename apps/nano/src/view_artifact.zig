@@ -67,9 +67,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *co
                 b = if (loading) b.opacity(0.6) else b.hover(k.solid.alpha(0.88)).control();
                 defer b.end();
                 ui.text(c, if (loading) "Opening…" else "Open", kit.style(c, 12, 16, .{ .weight = .medium, .color = k.on_solid }));
-                if (!loading and b.clicked()) {
-                    state.open(a, a.selected orelse "", art_id, title);
-                }
+                if (!loading and b.clicked()) @import("app_artifact_viewer.zig").showKey(a, art_id);
             }
             ui.key(c, c.print("art-vis-{s}", .{art_id}));
             {

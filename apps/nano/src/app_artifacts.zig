@@ -1,8 +1,8 @@
 //! Per-artifact state for CodeGraff hosted artifacts (`artifact.codegraff.com`):
-//! mints short-lived frame URLs, toggles public/private visibility, and auto-opens
-//! newly created live artifacts into macOS split-pane WKWebView once.
+//! mints short-lived frame URLs for the Artifacts pane and toggles
+//! public/private visibility. Which artifact the pane shows, and when, is
+//! `app_artifact_viewer.zig`'s; this module only answers what the engine knows.
 const std = @import("std");
-const builtin = @import("builtin");
 const json = std.json;
 const App = @import("app.zig").App;
 const rpc = @import("rpc.zig");
@@ -15,15 +15,10 @@ pub const Entry = struct {
     visibility: ?[]u8 = null,
     loading: bool = false,
     toggling: bool = false,
-    pending_open: bool = false,
-    auto_opened: bool = false,
-    last_part_sig: u64 = 0,
-    chat_id: ?[]u8 = null,
-    title: ?[]u8 = null,
     err: ?[]u8 = null,
 
     pub fn deinit(e: *Entry, gpa: Allocator) void {
-        inline for (.{ "frame_url", "visibility", "chat_id", "title", "err" }) |f| {
+        inline for (.{ "frame_url", "visibility", "err" }) |f| {
             if (@field(e, f)) |s| gpa.free(s);
         }
         e.* = .{};
@@ -60,12 +55,6 @@ pub const State = struct {
     }
 };
 
-/// The engine minted `frame_url` for `artifact_id` (the reply to
-/// `CodegraffArtifactFrameUrl`, and what tests deliver without an engine).
-pub fn frameReady(a: *App, artifact_id: []const u8, frame_url: []const u8, expires_at: ?i64) void {
-    _ = .{ a, artifact_id, frame_url, expires_at };
-}
-
 fn ensureEntry(a: *App, artifact_id: []const u8) ?*Entry {
     const s = &a.hosted_artifacts;
     if (s.entries.getPtr(artifact_id)) |e| return e;
@@ -96,83 +85,65 @@ pub fn hasFreshFrameUrl(e: *const Entry, now_s: i64) bool {
     return true;
 }
 
-fn artifactPartSig(p: anytype) u64 {
-    var h = std.hash.Wyhash.init(0x4152_5449_4641_4354);
-    for ([_][]const u8{ p.text.items, p.artifact_format, p.artifact_visibility, p.artifact_url }) |part| {
-        h.update(std.mem.asBytes(&part.len));
-        h.update(part);
-    }
-    return h.final();
+/// The engine's current error for `artifact_id` ("Engine not connected"), if any.
+pub fn errorFor(a: *const App, artifact_id: []const u8) ?[]const u8 {
+    const e = a.hosted_artifacts.entries.getPtr(artifact_id) orelse return null;
+    return e.err;
 }
 
-fn hasOpenTab(a: *const App, chat_id: []const u8, artifact_id: []const u8) ?*@import("app_browser.zig").Browser {
-    for (a.panels.tabs.items) |tab| {
-        const b = tab.browser orelse continue;
-        if (tab.kind != .browser or !std.mem.eql(u8, b.parent, chat_id)) continue;
-        const eid = b.artifact_id orelse continue;
-        if (std.mem.eql(u8, eid, artifact_id)) return b;
-    }
+/// Whether a frame URL for `artifact_id` is being asked of the engine now.
+pub fn isLoading(a: *const App, artifact_id: []const u8) bool {
+    const e = a.hosted_artifacts.entries.getPtr(artifact_id) orelse return false;
+    return e.loading;
+}
+
+/// A frame URL the pane can load now: the cached one while it has time left;
+/// otherwise null, and the engine is asked for one (its reply reaches the
+/// pane through `frameReady`). `explicit` is a person's own open, which
+/// says in a notice when the engine is not there.
+pub fn ensureFrame(a: *App, artifact_id: []const u8, explicit: bool) ?[]const u8 {
+    if (!art.isValidId(artifact_id)) return null;
+    const e = ensureEntry(a, artifact_id) orelse return null;
+    const now_s: i64 = @divTrunc(a.nowMs(), 1000);
+    if (hasFreshFrameUrl(e, now_s)) return e.frame_url.?;
+    mint(a, artifact_id, e, explicit);
     return null;
 }
 
-/// Called after applying a `WatchDocMessages` frame on the selected chat.
-/// Historical `reset` frames mark artifacts seen without auto-opening; live `upsert`
-/// frames auto-open newly created artifacts once when an interactive window is active,
-/// and reload an already-open artifact tab when `update_artifact` changes its metadata.
-pub fn onTranscriptFrame(a: *App, was_reset: bool) void {
-    const chat_id = a.selected orelse return;
-    for (a.transcript.entries.items) |*msg| {
-        for (msg.parts.items) |*p| {
-            if (p.kind != .artifact or !art.isValidId(p.artifact_id)) continue;
-            const e = ensureEntry(a, p.artifact_id) orelse continue;
-            const sig = artifactPartSig(p);
-            if (was_reset) {
-                e.auto_opened = true;
-                e.last_part_sig = sig;
-            } else if (!e.auto_opened) {
-                e.auto_opened = true;
-                e.last_part_sig = sig;
-                if (!builtin.is_test and a.window != null and !a.offscreen) {
-                    open(a, chat_id, p.artifact_id, p.text.items);
-                }
-            } else if (sig != e.last_part_sig) {
-                e.last_part_sig = sig;
-                if (hasOpenTab(a, chat_id, p.artifact_id)) |b| {
-                    if (p.text.items.len > 0) b.title.set(p.text.items);
-                    replaceOpt(a.gpa, &e.frame_url, null);
-                    e.frame_expires_at = null;
-                    b.reload();
-                    if (!builtin.is_test and a.window != null and !a.offscreen) {
-                        open(a, chat_id, p.artifact_id, p.text.items);
-                    }
-                    a.redraw();
-                }
-            }
-        }
-    }
-}
-
-pub fn open(a: *App, chat_id: []const u8, artifact_id: []const u8, title: []const u8) void {
+/// The artifact changed: forget its frame URL and ask for another.
+pub fn refreshFrame(a: *App, artifact_id: []const u8) void {
     if (!art.isValidId(artifact_id)) return;
     const e = ensureEntry(a, artifact_id) orelse return;
-    const now_s: i64 = @divTrunc(a.nowMs(), 1000);
-    if (hasFreshFrameUrl(e, now_s)) {
-        @import("app_browser.zig").openArtifact(a, chat_id, artifact_id, title, e.frame_url.?);
-        return;
-    }
+    replaceOpt(a.gpa, &e.frame_url, null);
+    e.frame_expires_at = null;
+    mint(a, artifact_id, e, false);
+}
+
+fn mint(a: *App, artifact_id: []const u8, e: *Entry, explicit: bool) void {
     if (!a.engine.up()) {
         replaceOpt(a.gpa, &e.err, "Engine not connected");
-        a.setNotice("Sign in or start CodeGraff engine to preview this artifact.");
+        if (explicit) a.setNotice("Sign in or start CodeGraff engine to preview this artifact.");
         a.redraw();
         return;
     }
     replaceOpt(a.gpa, &e.err, null);
-    replaceOpt(a.gpa, &e.chat_id, chat_id);
-    replaceOpt(a.gpa, &e.title, title);
-    e.pending_open = true;
+    // One ask in flight serves every request: its reply loads the page.
     if (e.loading) return;
     e.loading = true;
     callArtifactRpc(a, artifact_id, .frame, "CodegraffArtifactFrameUrl", .{ .artifactId = artifact_id });
+    a.redraw();
+}
+
+/// The engine minted `frame_url` for `artifact_id` (the reply to
+/// `CodegraffArtifactFrameUrl`, and what tests deliver without an engine):
+/// it is kept, and any pane showing the artifact loads it.
+pub fn frameReady(a: *App, artifact_id: []const u8, frame_url: []const u8, expires_at: ?i64) void {
+    if (!art.isValidId(artifact_id) or !art.isSandboxFrameUrl(frame_url)) return;
+    const e = ensureEntry(a, artifact_id) orelse return;
+    replaceOpt(a.gpa, &e.frame_url, frame_url);
+    e.frame_expires_at = expires_at;
+    replaceOpt(a.gpa, &e.err, null);
+    @import("app_artifact_viewer.zig").frameMinted(a, artifact_id);
     a.redraw();
 }
 
@@ -203,7 +174,6 @@ fn callArtifactRpc(a: *App, artifact_id: []const u8, kind: PendingKind, method: 
         if (a.hosted_artifacts.entries.getPtr(artifact_id)) |e| {
             e.loading = false;
             e.toggling = false;
-            e.pending_open = false;
             replaceOpt(a.gpa, &e.err, "Engine not connected");
         }
         return;
@@ -225,14 +195,12 @@ fn onRpcReply(a: *App, id: u64, r: rpc.Reply) void {
     }
     switch (r) {
         .err => |msg| {
-            e.pending_open = false;
             const why = if (std.mem.eql(u8, msg, "not connected")) "Engine not connected" else msg;
             replaceOpt(a.gpa, &e.err, why);
             a.setNotice(why);
         },
         .ok => |v| {
             if (v != .object) {
-                e.pending_open = false;
                 replaceOpt(a.gpa, &e.err, "Unexpected artifact response");
             } else {
                 const o = v.object;
@@ -248,38 +216,54 @@ fn onRpcReply(a: *App, id: u64, r: rpc.Reply) void {
                     replaceOpt(a.gpa, &e.frame_url, fu.string);
                 };
                 replaceOpt(a.gpa, &e.err, null);
-                if (pending.kind == .frame and e.pending_open) {
-                    e.pending_open = false;
-                    if (e.frame_url) |furl| {
-                        const cid = e.chat_id orelse a.selected orelse "";
-                        if (cid.len > 0) @import("app_browser.zig").openArtifact(a, cid, pending.artifact_id, e.title orelse "Artifact", furl);
-                    }
+                if (pending.kind == .frame) {
+                    // The page can load now; with no address in the reply it cannot.
+                    if (e.frame_url == null) replaceOpt(a.gpa, &e.err, "The engine sent no address for this artifact");
+                    @import("app_artifact_viewer.zig").frameMinted(a, pending.artifact_id);
                 }
             }
         },
-        else => {
-            e.pending_open = false;
-        },
+        else => {},
     }
     a.redraw();
 }
 
 const testing = std.testing;
 
+test "a minted frame URL is kept, and a stale one is not fresh" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    const art_id = "art-0123456789abcdef01234567";
+    // Nothing minted yet: no entry, nothing loading, no error.
+    try testing.expect(a.hosted_artifacts.entry(art_id) == null);
+    frameReady(&a, art_id, "https://artifact.codegraff.com/art-0123456789abcdef01234567?t=1000.sig", 1000);
+    const e = a.hosted_artifacts.entry(art_id).?;
+    try testing.expect(!e.loading);
+    try testing.expect(e.err == null);
+    try testing.expect(hasFreshFrameUrl(e, 900));
+    try testing.expect(!hasFreshFrameUrl(e, 950));
+    // An address that is not the artifact sandbox's is refused.
+    frameReady(&a, art_id, "https://evil.example/art-0123456789abcdef01234567", null);
+    try testing.expectEqualStrings("https://artifact.codegraff.com/art-0123456789abcdef01234567?t=1000.sig", a.hosted_artifacts.entry(art_id).?.frame_url.?);
+}
+
 test "historical reset marks artifacts seen without opening; fresh frame url check respects expiry" {
     var a: App = .init(testing.allocator, testing.io, 1);
     defer a.deinit();
     a.selected = try a.gpa.dupe(u8, "chat-art");
     const art_id = "art-0123456789abcdef01234567";
-    const frame = try json.parseFromSlice(json.Value, testing.allocator,
+    const frame = try json.parseFromSlice(json.Value,
+        testing.allocator,
         \\{"reset":[{"id":"m1","role":"assistant","parts":[{"id":"show-artifact:art-0123456789abcdef01234567","kind":"artifact","artifactId":"art-0123456789abcdef01234567","title":"Architecture","format":"html","visibility":"private","url":"https://codegraff.com/a/art-0123456789abcdef01234567"}]}]}
     , .{});
     defer frame.deinit();
     try a.transcript.apply(frame.value);
-    onTranscriptFrame(&a, true);
-    const e = a.hosted_artifacts.entry(art_id).?;
-    try testing.expect(e.auto_opened);
-    try testing.expect(!e.loading);
+    const viewer = @import("app_artifact_viewer.zig");
+    viewer.onTranscriptFrame(&a, true);
+    // Seen: the pane knows the artifact, and nothing opened or asked the engine.
+    try testing.expect(viewer.chatState(&a, "chat-art").?.sigs.contains(art_id));
+    try testing.expectEqual(@as(usize, 0), a.panels.tabs.items.len);
+    try testing.expect(a.hosted_artifacts.entry(art_id) == null);
 
     var sample: Entry = .{
         .frame_url = try testing.allocator.dupe(u8, "https://artifact.codegraff.com/art-0123456789abcdef01234567?t=1000.sig"),

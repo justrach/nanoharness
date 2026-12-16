@@ -15,6 +15,7 @@ const workspace = @import("workspace.zig");
 const graff_worktree = @import("graff_worktree.zig");
 const actions = @import("app_graff_worktree.zig");
 const prs = @import("view_change_requests.zig");
+const viewer = @import("artifact_viewer.zig");
 const App = @import("app.zig").App;
 
 /// The slot the composer keeps for it (`SESSION_FOOTER_HEIGHT`), 8 points
@@ -76,12 +77,24 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const show_jump = jumpShown(a) and has_jump_slot;
     const show_acct = acct_view.hasRing(a) and w >= 200;
     const show_agent_work = w >= 200;
+    const av = @import("app_artifact_viewer.zig");
+    const art_items = av.items(a, c.alloc());
+    const show_pill = viewer.pillShown(art_items.len, w);
+    // Under 420 points the pill is its glyph alone, so the model chip keeps its room.
+    const pill_labeled = show_pill and w >= 420;
+    const pill_style = kit.style(c, 12, 16, .{ .weight = .medium, .color = k.text });
+    var pill_buf: [48]u8 = undefined;
+    const pill_text = if (pill_labeled) viewer.pillLabel(&pill_buf, art_items.len, art_items[art_items.len - 1].title) else "";
+    const pill_text_w = if (pill_labeled) @min(@ceil(c.text.width(pill_text, pill_style)), pill_text_max) else 0;
+    const pill_w: f32 = if (!show_pill) 0 else if (pill_labeled) pill_pad + 13 + 4 + pill_text_w + pill_pad else pill_glyph_w;
 
     const ctx_w: f32 = if (!has_ctx) 0 else if (compact_ctx) 24 else 60;
     const follow_w: f32 = if (!show_follow) 0 else if (follow_glyph_only) 20 else 68;
     const acct_w: f32 = if (show_acct) 64 else 0;
     const follow_space: f32 = if (show_follow) follow_w + item_gap else 0;
-    const trailing_total: f32 = ctx_w + acct_w + (if (show_acct and has_ctx) item_gap else 0);
+    const trailing_base: f32 = ctx_w + acct_w + (if (show_acct and has_ctx) item_gap else 0);
+    const pill_space: f32 = if (show_pill) pill_w + (if (trailing_base > 0) item_gap else 0) else 0;
+    const trailing_total: f32 = trailing_base + pill_space;
     const mid_gap: f32 = if (trailing_total > 0) item_gap else 0;
     const leading_budget = w - pad_x * 2 - follow_space - trailing_total - mid_gap;
     const jump_style = kit.style(c, 12, 16, .{ .weight = .medium, .color = k.text });
@@ -105,7 +118,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     }
     {
         const agent_w: f32 = if (show_agent_work) (if (a.view.agent_work.anchor) |ar| ar.w + 6 else 26) else 0;
-        const rings_w: f32 = (if (show_acct) @as(f32, 128) else if (has_ctx) ctx_w else 0) + agent_w;
+        const rings_w: f32 = (if (show_acct) @as(f32, 128) else if (has_ctx) ctx_w else 0) + agent_w + pill_space;
         const slot = ui.div(c).row().grow().w(0).hFull().itemsCenter().clip();
         defer slot.end();
         if (w >= 220) {
@@ -115,14 +128,40 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     }
     // Mount the jump target only while `show_jump` is active so hidden jump
     // capacity never pushes trailing PR badges left (`tests_ui_change_requests`).
-    if (show_jump or show_acct or show_agent_work or has_ctx) {
+    if (show_jump or show_acct or show_pill or show_agent_work or has_ctx) {
         const trailing = ui.div(c).row().hFull().gap(item_gap).itemsCenter();
         defer trailing.end();
         if (show_jump) jumpButton(c, a, k, jump_w, jump_style);
         if (show_acct) acct_view.indicator(c, a, k);
+        if (show_pill) artifactPill(c, a, k, pill_text, pill_w, pill_style);
         if (show_agent_work) @import("view_agent_work.zig").indicator(c, a, k);
         if (has_ctx) ctx_view.indicatorCompact(c, a, k, compact_ctx);
     }
+}
+
+const pill_pad: f32 = 8;
+const pill_glyph_w: f32 = 32;
+const pill_text_max: f32 = 112;
+
+/// The chat's artifacts, as one quiet chip in the trailing group: the only
+/// item's title or a count, a dot while something is unseen. One click
+/// opens the newest in the side panel (`view_artifact_viewer.zig`).
+fn artifactPill(c: *ui.Context, a: *App, k: theme.Colors, text: []const u8, w: f32, style: ui.TextStyle) void {
+    ui.key(c, "artifact-pill");
+    const labeled = text.len > 0;
+    var chip = ui.div(c).row().size(w, jump_size).center().gap(4).rounded(6).bg(k.ink(0.08)).hover(k.hover).control();
+    chip = @import("view_tooltip.zig").on(chip, k, .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Show artifacts", "showArtifacts") });
+    chip = kit.pressFeedback(chip);
+    defer chip.end();
+    const clicked = @import("control_behavior.zig").activate(c, chip, k, "Show artifacts", true, false);
+    icons.icon(c, .@"file-code", 13, if (labeled) k.text else k.muted, 0);
+    if (labeled) kit.ellipsisText(c, text, style, w - pill_pad * 2 - 13 - 4);
+    if (@import("app_artifact_viewer.zig").anyUnseen(a)) {
+        // A badge on the chip's corner, so the chip's width never moves.
+        const dot = ui.div(c).absolute().offset(w - 8, 2).size(6, 6).roundedFull().bg(k.accent);
+        dot.end();
+    }
+    if (clicked) @import("app_artifact_viewer.zig").showLatest(a);
 }
 
 /// Keep the jump available when reading older messages without overlaying them.

@@ -118,6 +118,16 @@ counts the loads asked of a view, `Browser.loadFrame` asks for one.
 - `historical reset marks artifacts seen without opening; fresh frame url
   check respects expiry` (`app_artifacts.zig`): "seen" is now the pane's
   record of the item; it still opens nothing and loads nothing.
+- `only a saved MCP App shows the offline browser notice`
+  (`tests_ui_surfaces.zig`): the generated page it opens from its tool row now
+  lands in the Artifacts tab, so the line that read the Browser tab's address
+  now reads the tab's own caption, "Generated page · On this computer". The
+  assertion that the page shows no offline notice, and everything about the
+  MCP app's tab, is unchanged.
+- `the native Browser delivers input to a saved generated page without an
+  engine` (`tests_browser_native.zig`) is unchanged: a page its chat's
+  transcript does not list still opens as a browser tab (`openSaved` falls
+  back), which is the path that test drives.
 - The shortcut table's count (`shortcuts.zig`) is 18 + 9.
 
 ## Design rules

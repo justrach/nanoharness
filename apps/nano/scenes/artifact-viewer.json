@@ -21,6 +21,16 @@
     }
   ],
   "open": "synthetic",
+  "replies": {
+    "CodegraffArtifactFrameUrl": {
+      "id": "art-89abcdef0123456789abcdef",
+      "visibility": "private",
+      "url": "https://codegraff.com/a/art-89abcdef0123456789abcdef",
+      "publicUrl": null,
+      "frameUrl": "https://artifact.codegraff.com/art-89abcdef0123456789abcdef?t=4000000000.sig",
+      "frameExpiresAt": 4000000000
+    }
+  },
   "transcripts": {
     "synthetic": [
       {
@@ -80,8 +90,15 @@
     {"expect": "Share"},
     {"expect": "Artifacts"},
     {"snap": "pane-hosted"},
+    {"clickAt": [920, 62]},
+    {"expect": "Retry flow"},
+    {"snap": "switcher"},
+    {"clickAt": [940, 168]},
+    {"snap": "after-pick"},
+    {"expect": "Generated page · On this computer"},
+    {"snap": "pane-page"},
     {"press": "ctrl+cmd+f"},
-    {"expect": "HTML · Private"},
-    {"snap": "pane-hosted-fullscreen"}
+    {"expect": "Generated page · On this computer"},
+    {"snap": "pane-page-fullscreen"}
   ]
 }
