@@ -640,7 +640,7 @@ pub fn glyph(a: *const App, panel: Panel) icons.Name {
             .file => .document,
             .diffs => .list,
             .git => .@"git-branch",
-            .github => .@"pull-request",
+            .github => .@"github-mark",
             .subagent => .bot,
             .design_canvas => .@"palette-search",
             .tool_access => .widget,

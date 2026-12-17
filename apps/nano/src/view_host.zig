@@ -323,7 +323,7 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
         .{ .title = "Design Canvas", .glyph = .@"palette-search", .kind = .design_canvas },
         .{ .title = "Diffs", .glyph = .list, .kind = .diffs },
         .{ .title = "Git history", .glyph = .@"git-branch", .kind = .git },
-        .{ .title = "GitHub", .glyph = .@"pull-request", .kind = .github },
+        .{ .title = "GitHub", .glyph = .@"github-mark", .kind = .github },
     }) |item| {
         const row = ui.div(c).row().w(row_w).h(44).px(14).gap(10).itemsCenter().rounded(10).border(k.border).borderW(1).bg(k.ink(0.02)).hover(k.ink(0.05)).clip();
         defer row.end();
