@@ -184,3 +184,38 @@ fn sentMethod(a: *App, method: []const u8) bool {
     }
     return false;
 }
+
+test "Settings › Devices lists a phone, while session pickers never offer it as a computer" {
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.dark = true;
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"mac-synthetic","name":"Studio","platform":"macos"},
+        \\ {"id":"ios-synthetic","name":"Rach's iPhone","platform":"ios"}]
+    , .{});
+    defer parsed.deinit();
+    try a.devices.replace(parsed.value);
+    a.device_id = try testing.allocator.dupe(u8, "mac-synthetic");
+    a.engine.state = .connected;
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"UpdateStatus\": {\"ok\": true}}", .{});
+    a.view.settings_open = true;
+    a.settings.section = .devices;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 1100, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+
+    try testing.expect(t.hasText("Rach's iPhone"));
+    try testing.expect(t.hasText("iOS"));
+    // A phone hosts nothing, so it never offers computer update controls.
+    try testing.expectEqual(@as(usize, 0), countText(&t, "Updates"));
+
+    // The project form's computer step lists only the Mac.
+    a.view.settings_open = false;
+    @import("app_project_setup.zig").open(&a);
+    @import("app_project_setup.zig").devices(&a);
+    t.settle(1);
+    try testing.expect(t.hasText("Studio"));
+    try testing.expect(!t.hasText("Rach's iPhone"));
+}

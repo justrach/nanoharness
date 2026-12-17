@@ -172,7 +172,21 @@ async fn serve_daemon_edge(
             .next()
             .and_then(|line| line.split_whitespace().nth(1))
             .unwrap_or("");
-        let body = if target.starts_with("/auth/refresh") {
+        let body = if target.starts_with("/auth/exchange") {
+            let claims = serde_json::json!({
+                "sub": "user_1",
+                "exp": 4_102_444_800_u64,
+                "org_id": "org_1"
+            });
+            let claims =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+            serde_json::json!({
+                "user": { "id": "user_1", "email": "u@example.com" },
+                "accessToken": format!("e30.{claims}.sig"),
+                "refreshToken": "harness_rt_synthetic"
+            })
+            .to_string()
+        } else if target.starts_with("/auth/refresh") {
             let claims = serde_json::json!({
                 "exp": 4_102_444_800_u64,
                 "org_id": "org_1"
@@ -695,6 +709,94 @@ async fn headless_sign_out_closes_joined_edge_rooms_and_stops_daemon() {
     tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .expect("headless IPC port remained occupied after sign-out");
+}
+
+#[tokio::test]
+async fn signing_in_from_a_local_runtime_stops_it_so_a_synced_engine_can_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let edge = DaemonEdge::start().await;
+    let port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut engine_config = config(dir.path(), edge.url.clone(), Some("client_test"), None);
+    engine_config.ipc_port = port;
+    let daemon = tokio::spawn(Engine::new(engine_config).run());
+
+    let token_path = ipc_token_path(dir.path(), port);
+    let token = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(raw) = std::fs::read_to_string(&token_path) {
+                let t = raw.trim().to_string();
+                if !t.is_empty() {
+                    break t;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("headless IPC token file was not written");
+
+    let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(client) =
+                connect_ws_with_bearer(&format!("ws://127.0.0.1:{port}"), Some(&token)).await
+            {
+                break client;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("headless IPC did not start");
+
+    // A clean signed-out install boots the local profile; no Edge traffic.
+    let info = client
+        .call(methods::ENGINE_INFO, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_eq!(info["workspaceScope"], "local");
+    assert_eq!(edge.active_total(), 0);
+
+    let started = client
+        .call(methods::SIGN_IN_HEADLESS, serde_json::json!({}))
+        .await
+        .expect("headless sign-in starts");
+    let url = started["url"].as_str().expect("sign-in URL");
+    let state = url
+        .split_once("state=")
+        .and_then(|(_, rest)| rest.split('&').next())
+        .expect("state in the authorize URL");
+    assert_eq!(
+        client
+            .call(
+                methods::COMPLETE_SIGN_IN,
+                serde_json::json!({ "code": format!("{state}.code") })
+            )
+            .await
+            .expect("sign-in completes"),
+        serde_json::json!({ "ok": true })
+    );
+
+    // The local runtime has no Edge config, so it hands over: a fresh engine
+    // built from the stored session boots the synced profile and joins rooms.
+    tokio::time::timeout(std::time::Duration::from_secs(5), daemon)
+        .await
+        .expect("local runtime must stop after sign-in")
+        .expect("headless task panicked")
+        .expect("headless shutdown failed");
+    let auth = Engine::build_auth(&config(
+        dir.path(),
+        edge.url.clone(),
+        Some("client_test"),
+        None,
+    ))
+    .await;
+    assert_eq!(
+        Engine::initial_workspace_scope(&auth),
+        WorkspaceScope::Synced
+    );
 }
 
 /// Replacing a synced/online runtime must be a real ownership boundary: after

@@ -1523,7 +1523,7 @@ fn finish(c: *ui.Context, a: *App, target: strip.Panel, box: ui.Div, handled: bo
 }
 
 fn showDevicePicker(a: *const App) bool {
-    if (a.settings.uiMode() == .zen and a.devices.items.len <= 1) return false;
+    if (a.settings.uiMode() == .zen and @import("workspace.zig").hostCount(a.devices.items) <= 1) return false;
     return true;
 }
 

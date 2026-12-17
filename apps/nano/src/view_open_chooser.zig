@@ -8,6 +8,7 @@ const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
 const App = @import("app.zig").App;
 const flow = @import("app_open_chooser.zig");
+const workspace = @import("workspace.zig");
 
 const DeviceRow = struct { id: ?[]const u8, label: []const u8 };
 
@@ -16,6 +17,7 @@ fn devices(a: *App, alloc: std.mem.Allocator) []DeviceRow {
     const local = @import("strip_device.zig").localLabel();
     out.append(alloc, .{ .id = a.device_id, .label = local }) catch {};
     for (a.devices.items) |d| {
+        if (!workspace.canHost(d)) continue;
         if (a.device_id) |id| if (std.mem.eql(u8, id, d.id)) continue;
         out.append(alloc, .{ .id = d.id, .label = d.name }) catch {};
     }

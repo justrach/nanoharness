@@ -265,7 +265,7 @@ pub fn reconcile(a: *App) void {
     const local_id = a.device_id orelse return;
     ensureWatch(a, local_id, true);
     for (a.devices.items) |dev| {
-        if (std.mem.eql(u8, dev.id, local_id)) continue;
+        if (!workspace.canHost(dev) or std.mem.eql(u8, dev.id, local_id)) continue;
         const online = @import("view_sidebar_menus.zig").online(a, dev.id, a.nowMs());
         ensureWatch(a, dev.id, online);
     }

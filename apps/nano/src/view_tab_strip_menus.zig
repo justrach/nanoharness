@@ -10,6 +10,7 @@ const menu_surface = @import("menu_surface.zig");
 const rules = @import("rules.zig");
 const mk = @import("view_menu_kit.zig");
 const tbm = @import("top_bar_motion.zig");
+const workspace = @import("workspace.zig");
 const S = ui.Shortcut;
 
 const HistoryItem = struct { title: []const u8, current: bool, action: strip.Action };
@@ -100,7 +101,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     const width: f32 = @import("strip_folder_search.zig").menu_width;
     const x = rules.snapToWindow(anchor.x, width, c.size.w, 8);
     const est_h: f32 = if (menu == .device)
-        @min(220, @as(f32, @floatFromInt(@max(1, 1 + a.devices.items.len))) * 34 + 12)
+        @min(220, @as(f32, @floatFromInt(@max(1, 1 + workspace.hostCount(a.devices.items)))) * 34 + 12)
     else
         220;
     const y = if (c.size.h - (anchor.y + anchor.h) < est_h + 14 and anchor.y > est_h + 14)
@@ -133,7 +134,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (row(c, a, k, .monitor, @import("strip_device.zig").localLabel(), selected, &cursor_node)) strip.queueDevice(a, target, local);
         }
         for (a.devices.items) |dev| {
-            if (std.mem.eql(u8, local, dev.id)) continue;
+            if (!workspace.canHost(dev) or std.mem.eql(u8, local, dev.id)) continue;
             const selected = if (id) |have| std.mem.eql(u8, have, dev.id) else false;
             // This is a real execution target, even with no folders. Its ID
             // is parked with this draft and sent in CreateChat, never swapped

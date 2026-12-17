@@ -191,3 +191,23 @@ test "shared sheet Open a folder opens the New project name form" {
     try testing.expect(a.view.project_setup.open);
     try testing.expect(a.view.project_setup.step == .details);
 }
+
+test "a phone device row is not offered as a computer in the destination sheet" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"local","name":"Studio"},{"id":"remote","name":"Build box"},
+        \\ {"id":"ios-synthetic","name":"Rach's iPhone","platform":"ios"}]
+    , .{});
+    defer parsed.deinit();
+    try h.a.devices.replace(parsed.value);
+    h.a.view.sidebar_open = false;
+    h.t.settle(1);
+    strip.newTab(&h.a, .{ .chat = 0 });
+    h.t.settle(1);
+    try testing.expect(h.a.view.open_chooser.open);
+    try testing.expect(h.t.hasText("Computer"));
+    try testing.expect(h.t.hasText("Build box"));
+    try testing.expect(!h.t.hasText("Rach's iPhone"));
+}

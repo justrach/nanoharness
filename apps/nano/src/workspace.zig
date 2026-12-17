@@ -107,6 +107,30 @@ pub const Device = struct {
     created_ms: i64 = 0,
 };
 
+/// Platforms that sync the registry but never run an engine: a phone or a
+/// browser is a viewport. Mirrors iOS `canHostSessions` and the web console's
+/// client platforms; they still appear in Settings › Devices.
+pub fn isClientPlatform(platform: []const u8) bool {
+    for ([_][]const u8{ "ios", "ipados", "android", "web" }) |p| {
+        if (std.ascii.eqlIgnoreCase(platform, p)) return true;
+    }
+    return false;
+}
+
+/// Whether a device can host sessions, projects and remote calls.
+pub fn canHost(d: Device) bool {
+    return d.id.len > 0 and !isClientPlatform(d.platform);
+}
+
+/// How many of `devices` are computers to choose from.
+pub fn hostCount(devices: []const Device) usize {
+    var n: usize = 0;
+    for (devices) |d| if (canHost(d)) {
+        n += 1;
+    };
+    return n;
+}
+
 /// A list replaced whole by each item, its strings in an arena of its own.
 pub fn List(comptime T: type, comptime parse: fn (Allocator, json.ObjectMap) ?T) type {
     return struct {
@@ -698,4 +722,20 @@ test "retention499 session decoding retains durable completion origin and old ho
     try std.testing.expect(!sessions.items[1].last_completed_peer_only);
     try std.testing.expect(sessions.items[2].last_completed_turn == null);
     try std.testing.expect(!sessions.items[2].last_completed_peer_only);
+}
+
+test "phones and browsers sync the registry but are not computers to host" {
+    const phone = Device{ .id = "ios-synthetic", .name = "Rach's iPhone", .platform = "ios" };
+    const tablet = Device{ .id = "ipad-synthetic", .name = "iPad", .platform = "iPadOS" };
+    const web = Device{ .id = "web-synthetic", .name = "Browser", .platform = "web" };
+    const mac = Device{ .id = "mac-synthetic", .name = "Studio", .platform = "macos" };
+    const blank = Device{ .id = "blank-synthetic", .name = "Legacy" };
+    const nameless = Device{ .id = "", .name = "Nameless", .platform = "macos" };
+    try std.testing.expect(!canHost(phone));
+    try std.testing.expect(!canHost(tablet));
+    try std.testing.expect(!canHost(web));
+    try std.testing.expect(!canHost(nameless));
+    try std.testing.expect(canHost(mac));
+    try std.testing.expect(canHost(blank));
+    try std.testing.expectEqual(@as(usize, 2), hostCount(&.{ phone, mac, web, blank }));
 }

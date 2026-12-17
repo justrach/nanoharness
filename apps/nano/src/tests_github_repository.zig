@@ -281,7 +281,7 @@ test "github pull summary leads with state and title above the Markdown article"
             const state = textRect(&h, "Merged") orelse return error.MissingPullState;
             const title = textRect(&h, "Polish repository navigation") orelse return error.MissingPullTitle;
             const article = textRect(&h, "What changed") orelse return error.MissingArticle;
-            article_order = article_order and nav.y < state.y and state.y < title.y and title.y < article.y;
+            article_order = article_order and title.y < state.y and state.y < nav.y and nav.y < article.y;
             try testing.expect(article.y - title.y < 220);
             try testing.expect(h.t.hasText("Preview image"));
         }
