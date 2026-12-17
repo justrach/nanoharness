@@ -1457,6 +1457,13 @@ impl Engine {
             bots::Bots::on_device(&runtime.core().agent_accounts.graff_home()),
         );
 
+        let auth_flip = async {
+            match workspace_scope {
+                WorkspaceScope::Synced => wait_for_signed_out(&mut auth_state).await,
+                WorkspaceScope::Local => wait_for_signed_in(&mut auth_state).await,
+                WorkspaceScope::Development => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             result = shutdown_signal() => result?,
             requested = stop_rx.recv() => {
@@ -1467,14 +1474,26 @@ impl Engine {
             _ = update_bridge::reexec_requested() => {
                 tracing::info!("update installed; stopping to restart into it");
             }
-            _ = wait_for_signed_out(&mut auth_state), if workspace_scope == WorkspaceScope::Synced => {
-                // Edge transports observe the same auth signal and close at
-                // once. Leave a brief reply window for a SignOut RPC before
-                // the localhost server itself is aborted.
-                runtime.disconnect_edge();
-                tracing::info!("headless authentication revoked; stopping synced runtime");
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+            _ = auth_flip => match workspace_scope {
+                WorkspaceScope::Synced => {
+                    // Edge transports observe the same auth signal and close at
+                    // once. Leave a brief reply window for a SignOut RPC before
+                    // the localhost server itself is aborted.
+                    runtime.disconnect_edge();
+                    tracing::info!("headless authentication revoked; stopping synced runtime");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                WorkspaceScope::Local => {
+                    // A clean signed-out install boots the local profile; the
+                    // person has now signed in. A local runtime has no Edge
+                    // config and never joins the registry room, so staying up
+                    // would leave the account "synced" in name only: leave so
+                    // the app starts a synced engine from the stored session.
+                    tracing::info!("signed in from the local runtime; stopping for the synced workspace");
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+                WorkspaceScope::Development => {}
+            },
         }
         tracing::info!("shutting down");
         if !is_sandbox {
@@ -1494,6 +1513,19 @@ impl Engine {
 async fn wait_for_signed_out(state: &mut tokio::sync::watch::Receiver<AuthState>) {
     loop {
         if matches!(&*state.borrow(), AuthState::SignedOut) {
+            return;
+        }
+        if state.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A signed-in session with an organization — the state a synced profile
+/// needs. `NeedsOrganization` waits for `SelectOrg` instead of restarting.
+async fn wait_for_signed_in(state: &mut tokio::sync::watch::Receiver<AuthState>) {
+    loop {
+        if matches!(&*state.borrow(), AuthState::SignedIn { .. }) {
             return;
         }
         if state.changed().await.is_err() {

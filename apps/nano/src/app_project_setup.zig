@@ -172,7 +172,7 @@ pub fn beginFolder(a: *App) void {
     if (s.busy) return;
     const id = if (s.folder) |f| f.device else s.device;
     if (id) |want| {
-        for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want)) {
+        for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want) and workspace.canHost(d)) {
             pickDevice(a, d);
             if (s.folder) |f| {
                 s.preferred = null;
@@ -183,7 +183,12 @@ pub fn beginFolder(a: *App) void {
         };
         devices(a);
         s.err = "This computer is unavailable. Choose another device.";
-    } else if (a.devices.items.len == 1) pickDevice(a, a.devices.items[0]) else devices(a);
+    } else if (workspace.hostCount(a.devices.items) == 1) {
+        for (a.devices.items) |d| if (workspace.canHost(d)) {
+            pickDevice(a, d);
+            break;
+        };
+    } else devices(a);
 }
 
 pub fn pickDevice(a: *App, d: workspace.Device) void {

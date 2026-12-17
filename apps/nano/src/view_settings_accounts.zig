@@ -615,9 +615,12 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 /// The devices in a stable order: when added, then id.
 fn sortedDevices(c: *ui.Context, a: *App) []@import("workspace.zig").Device {
-    const list = c.alloc().dupe(@import("workspace.zig").Device, a.devices.items) catch return &.{};
-    std.sort.insertion(@import("workspace.zig").Device, list, {}, struct {
-        fn lt(_: void, x: @import("workspace.zig").Device, y: @import("workspace.zig").Device) bool {
+    const workspace = @import("workspace.zig");
+    var kept: std.ArrayList(workspace.Device) = .empty;
+    for (a.devices.items) |d| if (workspace.canHost(d)) kept.append(c.alloc(), d) catch {};
+    const list = kept.items;
+    std.sort.insertion(workspace.Device, list, {}, struct {
+        fn lt(_: void, x: workspace.Device, y: workspace.Device) bool {
             if (x.created_ms != y.created_ms) return x.created_ms < y.created_ms;
             return std.mem.order(u8, x.id, y.id) == .lt;
         }
