@@ -143,61 +143,58 @@ struct ThemePreviewCard: View {
         let colors = variant.colors
         let syntax = { (key: String) in variant.syntax[key]?.color ?? variant.accent.primary.color }
         VStack(alignment: .leading, spacing: 10) {
+            Text(variant.name)
+                .font(Theme.sans(13, weight: .medium, relativeTo: .footnote))
+                .foregroundStyle(colors.textMuted.color)
             HStack {
-                Spacer(minLength: 40)
+                Spacer(minLength: 24)
                 Text("Split panes evenly")
-                    .font(Theme.sans(14))
+                    .font(Theme.sans(MD.textSize))
                     .foregroundStyle(colors.text.color)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(colors.raised.color, in: RoundedRectangle(cornerRadius: 16))
             }
-            (Text("Updated ").foregroundStyle(colors.text.color)
-                + Text("layout.rs").foregroundStyle(variant.accent.primary.color)
-                + Text(" so every pane gets an equal share.").foregroundStyle(colors.text.color))
-                .font(Theme.sans(14))
-            (Text("fn ").foregroundStyle(syntax("keyword"))
-                + Text("split").foregroundStyle(syntax("function"))
-                + Text("(n: ").foregroundStyle(colors.text.color)
-                + Text("usize").foregroundStyle(syntax("type"))
-                + Text(") -> ").foregroundStyle(colors.text.color)
-                + Text("\"even\"").foregroundStyle(syntax("string"))
-                + Text(" // ").foregroundStyle(syntax("comment"))
-                + Text("1").foregroundStyle(syntax("number")))
-                .font(Theme.mono(12.5))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(10)
+            Text("Updated \(Text("layout.rs").font(Theme.mono(15)).foregroundStyle(variant.accent.primary.color)) so both panes have the same width.")
+                .font(Theme.sans(MD.textSize))
+                .foregroundStyle(colors.text.color)
+                .lineSpacing(3)
+            Text("\(Text("let").foregroundStyle(syntax("keyword"))) pane = width / \(Text("2").foregroundStyle(syntax("number")));")
+                .font(Theme.mono(MD.codeTextSize))
+                .foregroundStyle(colors.text.color)
+                .padding(.horizontal, MD.codePaddingX)
+                .padding(.vertical, MD.codePaddingY)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(colors.shell.color, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(colors.border.color, lineWidth: 1))
-            HStack(spacing: 14) {
-                status("Working", variant.accent.activity.color)
-                status("Done", colors.success.color)
-                status("Needs you", colors.warning.color)
-                status("Failed", colors.danger.color)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { statuses }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2), spacing: 8) {
+                    statuses
+                }
             }
         }
         .padding(14)
         .background(colors.background.color, in: RoundedRectangle(cornerRadius: SheetStyle.cardRadius))
         .overlay(RoundedRectangle(cornerRadius: SheetStyle.cardRadius)
             .strokeBorder(colors.borderStrong.color, lineWidth: 1))
-        .overlay(alignment: .topLeading) {
-            Text(variant.name)
-                .font(Theme.sans(11, weight: .medium))
-                .foregroundStyle(colors.textMuted.color)
-                .padding(14)
-        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Preview of \(variant.name)")
         .accessibilityIdentifier("theme-preview")
+    }
+
+    @ViewBuilder private var statuses: some View {
+        status("Working", variant.accent.activity.color)
+        status("Done", variant.colors.success.color)
+        status("Needs you", variant.colors.warning.color)
+        status("Failed", variant.colors.danger.color)
     }
 
     private func status(_ label: String, _ color: Color) -> some View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(label)
-                .font(Theme.sans(11.5))
+                .font(Theme.sans(Theme.metaSize, relativeTo: .caption))
                 .foregroundStyle(variant.colors.textMuted.color)
         }
     }
