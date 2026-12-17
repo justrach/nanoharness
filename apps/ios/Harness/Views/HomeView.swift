@@ -1317,7 +1317,9 @@ struct ChatRow: View {
                     Text(chat.displayTitle)
                         .font(Theme.sans(Theme.nameSize, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                        .lineLimit(typeSize > .large ? 2 : 1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1354,7 +1356,7 @@ struct ChatRow: View {
                             .font(Theme.sans(Theme.metaSize))
                             .foregroundStyle(subline)
                             .lineLimit(1)
-                            .truncationMode(.tail)
+                            .truncationMode(.middle)
                     } else {
                         Text(" ").font(Theme.sans(Theme.metaSize)).accessibilityHidden(true)
                     }

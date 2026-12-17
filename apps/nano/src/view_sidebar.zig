@@ -489,7 +489,9 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
                 }
                 var trow = ui.div(c).row().grow().w(0).h(32).px(7).gap(6).itemsCenter().rounded(7).control();
                 if (t.active) {
-                    trow = trow.bg(k.ink(if (k.dark) 0.09 else 0.05));
+                    trow = trow.bg(k.selected);
+                    // Match the active chat marker without shifting the close target.
+                    ui.div(c).absolute().offset(-4, 9).size(2.5, 14).rounded(1.25).bg(k.accent).end();
                 } else {
                     trow = trow.hover(k.hover.alpha(0.45));
                 }
@@ -1987,7 +1989,12 @@ fn notice(c: *ui.Context, a: *App, k: theme.Colors) void {
 fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, prep: *Prepared, i: usize, now: i64) void {
     ui.key(c, c.print("row-{s}", .{ch.id}));
     const zen = a.settings.uiMode() == .zen;
-    const selected = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
+    const current = a.selected != null and std.mem.eql(u8, a.selected.?, ch.id);
+    // In a single split, Open panes already marks the focused conversation.
+    // Keep the history row actionable and selected for assistive technology.
+    const pane_focus = current and a.tabs.items.items.len == 1 and a.settings.hierarchyProfile().shows_open_workspaces_tree and
+        if (a.tabs.layout()) |split| split.panes.items.len > 1 else false;
+    const selected = current and !pane_focus;
     const l = Look.of(a);
     const row_radius: f32 = if (zen) @as(f32, 7) else 8;
     var r = ui.div(c).column().wFull().h(rowHeight(a, ch)).px(8).py(if (zen or l.compact) 2 else 6).gap(2).rounded(row_radius).clip();
@@ -2035,7 +2042,7 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const drag = @import("view_drag.zig");
     const it = r.interaction();
     if (it.pressed and c.input.pressed) drag.press(c, a, ch.id, it.rect);
-    if (@import("control_behavior.zig").activate(c, r, k, chatLabel(ch), true, selected) and !drag.dragging(a)) a.openChatInTab(ch.id);
+    if (@import("control_behavior.zig").activate(c, r, k, chatLabel(ch), true, current) and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
 /// "2 queued" when follow-ups wait in a chat whose queue this client
