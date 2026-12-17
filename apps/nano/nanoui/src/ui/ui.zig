@@ -422,6 +422,7 @@ test {
     _ = @import("tests_glass.zig");
     _ = @import("scroll_fade.zig");
     _ = @import("tests_scroll_fade.zig");
+    _ = @import("tests_harness_render.zig");
     _ = @import("tests_scroll_polish.zig");
     _ = @import("tests_overlay_bar.zig");
     _ = @import("tests_border.zig");

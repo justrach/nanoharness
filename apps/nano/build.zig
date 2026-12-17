@@ -358,7 +358,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = imports,
     }) });
-    b.installArtifact(profile);
+    const install_profile = b.addInstallArtifact(profile, .{});
+    b.getInstallStep().dependOn(&install_profile.step);
+    b.step("profile-build", "Build the offscreen resource profiler").dependOn(&install_profile.step);
+    const run_profile = b.addRunArtifact(profile);
+    run_profile.addPassthruArgs();
+    b.step("profile", "Replay a synthetic transcript offscreen").dependOn(&run_profile.step);
 
     // `zig build vectors`: rewrite protocol/desktop/requests.json from the
     // request builders, after changing one on purpose.
