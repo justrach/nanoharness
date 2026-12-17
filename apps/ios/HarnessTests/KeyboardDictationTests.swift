@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Harness
 
@@ -40,6 +41,156 @@ final class KeyboardDictationTests: XCTestCase {
             .replaceTrailingSpaceWithPeriodAndSpace
         )
         XCTAssertEqual(model.shift, .shifted)
+    }
+
+    @MainActor
+    func testDocumentProxyForwardsAutocapitalizationAndHasText() {
+        let proxy = SyntheticTextDocumentProxy()
+        let target = DocumentProxyTextTarget(proxy: proxy)
+        let cases: [(UITextAutocapitalizationType, Bool, KeyboardShiftState)] = [
+            (.none, false, .off),
+            (.sentences, true, .off),
+            (.sentences, false, .shifted),
+        ]
+        withExtendedLifetime(proxy) {
+            var model = FullKeyboardModel()
+            for (trait, hasText, expectedShift) in cases {
+                proxy.autocapitalizationType = trait
+                proxy.hasText = hasText
+                XCTAssertEqual(target.autocapitalizationType, trait)
+                XCTAssertEqual(target.hasText, hasText)
+                model.syncShiftToContext(
+                    beforeCursor: target.documentContextBeforeInput,
+                    hasText: target.hasText,
+                    autocapitalizationType: target.autocapitalizationType
+                )
+                XCTAssertEqual(model.shift, expectedShift, "\(trait), hasText=\(hasText)")
+            }
+        }
+    }
+
+    func testHostAutocapitalizationUsesFieldTrait() {
+        var model = FullKeyboardModel()
+        let cases: [(UITextAutocapitalizationType, String?, Bool, KeyboardShiftState)] = [
+            (.none, nil, false, .off),
+            (.none, "Hello. ", true, .off),
+            (.words, nil, false, .shifted),
+            (.words, "Hello", true, .off),
+            (.words, "Hello,", true, .off),
+            (.words, "Hello ", true, .shifted),
+            (.words, "Hello w", true, .off),
+            (.allCharacters, "Hello w", true, .shifted),
+        ]
+        for (trait, beforeCursor, hasText, expected) in cases {
+            model.syncShiftToContext(beforeCursor: beforeCursor, hasText: hasText, autocapitalizationType: trait)
+            XCTAssertEqual(model.shift, expected, "\(trait): \(String(reflecting: beforeCursor))")
+        }
+
+        model.didInsertCharacter("W")
+        model.syncShiftToContext(beforeCursor: "Hello wW", hasText: true, autocapitalizationType: .allCharacters)
+        XCTAssertEqual(model.displayedLabel(for: "a"), "A")
+        model.syncShiftToContext(beforeCursor: "Hello wW", hasText: true, autocapitalizationType: .some(.none))
+        XCTAssertEqual(model.shift, .off)
+    }
+
+    func testSentenceAutocapitalizationUsesContextBoundaries() {
+        let cases: [(String?, Bool, KeyboardShiftState)] = [
+            (nil, false, .shifted),
+            ("", false, .shifted),
+            (nil, true, .off),
+            ("", true, .off),
+            ("Hello", true, .off),
+            ("Hello ", true, .off),
+            ("Hello.", true, .off),
+            ("Hello. ", true, .shifted),
+            ("Hello!\t", true, .shifted),
+            ("Really? ", true, .shifted),
+            ("“Hello!”", true, .off),
+            ("“Hello!” ", true, .shifted),
+            ("‘Really?’ ", true, .shifted),
+            ("[Done.] ", true, .shifted),
+            ("(“Done.”) ", true, .shifted),
+            ("(Done) ", true, .off),
+            ("Hello\n", true, .shifted),
+            ("Hello\n  ", true, .shifted),
+            ("Hello\n\t", true, .shifted),
+        ]
+        let traits: [UITextAutocapitalizationType?] = [.sentences, nil]
+        for trait in traits {
+            for (beforeCursor, hasText, expected) in cases {
+                for startsShifted in [true, false] {
+                    var model = FullKeyboardModel()
+                    if !startsShifted { model.didInsertCharacter("A") }
+                    model.syncShiftToContext(beforeCursor: beforeCursor, hasText: hasText, autocapitalizationType: trait)
+                    XCTAssertEqual(
+                        model.shift, expected,
+                        "\(String(reflecting: trait)): \(String(reflecting: beforeCursor)), hasText=\(hasText), startsShifted=\(startsShifted)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testManualShiftAndCapsLockSurviveContextRefresh() {
+        var model = FullKeyboardModel()
+        model.didInsertCharacter("A")
+        model.tapShift(now: 10.0)
+        XCTAssertEqual(model.shift, .shifted)
+        for context in ["Al", "Alp"] {
+            model.syncShiftToContext(beforeCursor: context, hasText: true, autocapitalizationType: .some(.none))
+            XCTAssertEqual(model.shift, .shifted)
+        }
+        model.didInsertCharacter("H")
+        model.syncShiftToContext(beforeCursor: "AlpH", hasText: true, autocapitalizationType: .some(.none))
+        XCTAssertEqual(model.shift, .off)
+
+        model.tapShift(now: 20.0)
+        model.tapShift(now: 20.2)
+        for context in ["AlpH", "AlpHB"] {
+            model.syncShiftToContext(beforeCursor: context, hasText: true, autocapitalizationType: .some(.none))
+            XCTAssertEqual(model.shift, .capsLock)
+            model.didInsertCharacter("B")
+        }
+        model.tapShift(now: 21.0)
+        model.syncShiftToContext(beforeCursor: "AlpHBB", hasText: true, autocapitalizationType: .some(.none))
+        XCTAssertEqual(model.shift, .off)
+    }
+
+    func testTypingBetweenRapidShiftTapsDoesNotEnableCapsLock() {
+        var model = FullKeyboardModel()
+        model.setShift(.off)
+        model.beginShiftHold()
+        model.commitShiftTap(now: 10.0)
+        XCTAssertEqual(model.shift, .shifted)
+        model.didInsertCharacter(model.displayedLabel(for: "a"))
+        XCTAssertEqual(model.shift, .off)
+
+        model.beginShiftHold()
+        model.commitShiftTap(now: 10.2)
+        XCTAssertEqual(model.shift, .shifted)
+        // An uninterrupted double tap should still enable Caps Lock.
+        model.tapShift(now: 10.3)
+        XCTAssertEqual(model.shift, .capsLock)
+    }
+
+    func testDoubleSpaceHandlesClosingPunctuation() {
+        let cases: [(String, FullKeyboardModel.SpaceAction)] = [
+            ("“Hello”", .replaceTrailingSpaceWithPeriodAndSpace),
+            ("‘Hello’", .replaceTrailingSpaceWithPeriodAndSpace),
+            ("James’", .replaceTrailingSpaceWithPeriodAndSpace),
+            ("James'", .replaceTrailingSpaceWithPeriodAndSpace),
+            ("[aside]", .replaceTrailingSpaceWithPeriodAndSpace),
+            ("(aside)", .replaceTrailingSpaceWithPeriodAndSpace),
+            ("“Hello.”", .insert(" ")),
+            ("‘Really?’", .insert(" ")),
+            ("\"Hello!\"", .insert(" ")),
+            ("[Done.]", .insert(" ")),
+        ]
+        for (context, expected) in cases {
+            var model = FullKeyboardModel()
+            XCTAssertEqual(model.handleSpace(beforeCursor: context, now: 20.0), .insert(" "))
+            XCTAssertEqual(model.handleSpace(beforeCursor: context + " ", now: 20.2), expected, context)
+        }
     }
 
     func testDictationTextFormatterTidyReplacementsAndSpacing() {
@@ -346,6 +497,50 @@ final class KeyboardDictationTests: XCTestCase {
         XCTAssertEqual(String(decoding: fileData[0..<4], as: UTF8.self), "RIFF")
         XCTAssertEqual(String(decoding: fileData[8..<12], as: UTF8.self), "WAVE")
         XCTAssertEqual(Data(fileData[44..<50]), samples)
+    }
+
+    func testLocalCaptureWritesTailPCMUntilWriterCloses() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try StreamingWavFileWriter(url: directory.appendingPathComponent("take.wav"), sampleRate: 16_000)
+        let initial = Data([0x01, 0x02, 0x03, 0x04])
+        let tail = Data([0x05, 0x06])
+        let late = Data([0x07, 0x08])
+
+        let armed = KeyboardCapturePhase.armed
+        let recording = KeyboardCapturePhase.recording(viaWarmHost: false)
+        let transcribing = KeyboardCapturePhase.transcribing
+        XCTAssertTrue(armed.appendLocalSamples(to: writer, pcm16Data: initial.prefix(2), peak: 0.2))
+        XCTAssertTrue(recording.appendLocalSamples(to: writer, pcm16Data: initial.dropFirst(2), peak: 0.2))
+
+        let rejectedPhases: [KeyboardCapturePhase] = [.idle, .starting, .recording(viaWarmHost: true), .translating]
+        for phase in rejectedPhases {
+            XCTAssertFalse(phase.appendLocalSamples(to: writer, pcm16Data: late, peak: 1), "\(phase)")
+            XCTAssertEqual(writer.pcmByteCount, initial.count, "\(phase)")
+            XCTAssertEqual(writer.maxPeak, 0.2, accuracy: 0.001, "\(phase)")
+        }
+
+        // The UI is transcribing while WebKit drains the pending samples, before .stopped.
+        XCTAssertFalse(transcribing.appendLocalSamples(to: writer, pcm16Data: tail, peak: 0.5))
+        XCTAssertEqual(try writer.finalize(), initial.count + tail.count)
+        XCTAssertEqual(writer.maxPeak, 0.5, accuracy: 0.001)
+        let finalized = try Data(contentsOf: writer.url)
+        XCTAssertEqual(Data(finalized.dropFirst(40).prefix(4)), Data([6, 0, 0, 0]))
+        XCTAssertEqual(Data(finalized.dropFirst(StreamingWavFileWriter.headerByteCount)), initial + tail)
+
+        // Even a stale reference to the closed writer must not allow further writes.
+        _ = recording.appendLocalSamples(to: writer, pcm16Data: late, peak: 1)
+        XCTAssertEqual(try Data(contentsOf: writer.url), finalized)
+        XCTAssertEqual(try writer.finalize(), initial.count + tail.count)
+        XCTAssertEqual(writer.maxPeak, 0.5, accuracy: 0.001)
+
+        let cancelled = try StreamingWavFileWriter(url: directory.appendingPathComponent("cancelled.wav"), sampleRate: 16_000)
+        XCTAssertTrue(armed.appendLocalSamples(to: cancelled, pcm16Data: initial, peak: 0.2))
+        cancelled.abortAndDelete()
+        _ = recording.appendLocalSamples(to: cancelled, pcm16Data: late, peak: 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelled.url.path))
+        XCTAssertEqual(cancelled.pcmByteCount, initial.count)
+        XCTAssertEqual(cancelled.maxPeak, 0.2, accuracy: 0.001)
     }
 
     @MainActor
@@ -1646,6 +1841,24 @@ final class KeyboardDictationTests: XCTestCase {
         XCTAssertFalse(roundTripped.smartPunctuationEnabled)
         XCTAssertFalse(roundTripped.emojiSuggestionsEnabled)
     }
+}
+
+@MainActor
+private final class SyntheticTextDocumentProxy: NSObject, UITextDocumentProxy {
+    var autocapitalizationType: UITextAutocapitalizationType = .sentences
+    var hasText = false
+    // The document may contain text even when the host withholds context.
+    var documentContextBeforeInput: String? { nil }
+    var documentContextAfterInput: String? { nil }
+    var selectedText: String? { nil }
+    var documentInputMode: UITextInputMode? { nil }
+    let documentIdentifier = UUID()
+
+    func insertText(_ text: String) {}
+    func deleteBackward() {}
+    func adjustTextPosition(byCharacterOffset offset: Int) {}
+    func setMarkedText(_ markedText: String, selectedRange: NSRange) {}
+    func unmarkText() {}
 }
 
 @MainActor

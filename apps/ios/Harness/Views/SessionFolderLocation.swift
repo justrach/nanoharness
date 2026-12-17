@@ -106,5 +106,5 @@ func sessionHeaderLocation(chat: Chat, model: AppModel) -> Text {
     guard let spaceId = resolved.spaceId else {
         return Text(resolved.plainText)
     }
-    return Text("\(Text(resolved.label).foregroundStyle(Theme.projectTint(spaceId))) @ \(resolved.device)")
+    return Text("\(Text(resolved.label).foregroundStyle(Theme.projectLabel(spaceId))) @ \(resolved.device)")
 }

@@ -106,6 +106,12 @@ pub fn glyph(c: *ui.Context, k: theme.Colors, s: State, o: Options) bool {
         // The composer's Stopping badge's square, at the dot's size.
         .square => ui.div(c).size(o.dot, o.dot).rounded(1.5).bg(col).end(),
         .dot => kit.dot(c, o.dot, if (s == .stale) col.alpha(0.6) else col),
+        // The 7 px tab slot fits a dot. In the sidebar a full-size glyph
+        // distinguishes a pending question from an error without colour.
+        .question, .warning => if (o.box < 12)
+            kit.dot(c, o.dot, col)
+        else
+            icons.icon(c, if (l.glyph == .question) .@"chat-round-line" else .@"danger-triangle", @min(13, o.box), col, 0),
         .ring => ui.div(c).size(o.dot, o.dot).rounded(o.dot / 2).border(col).borderW(1.5).end(),
         .check => icons.icon(c, .check, @min(11, o.box), col, 0),
     }

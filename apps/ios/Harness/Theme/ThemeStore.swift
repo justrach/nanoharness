@@ -258,6 +258,8 @@ struct ThemePalette {
     let accent, accentStrong, caret, danger, dangerSoft, warning: Color
     let statusWorking, statusCompleted, inlineCodeText, inlineCodeWash: Color
     let tokenKeyword, tokenString, tokenNumber: Color
+    /// Resolve these once per theme change, outside the terminal's cell loop.
+    let terminalANSI: [UIColor]
     /// The session's page beside another column (`Theme.liftedPage`).
     let liftedBg: Color
     /// The working spinners' row tints, top row first (`GradientSpin.rowTints`).
@@ -288,19 +290,35 @@ struct ThemePalette {
         warning = colors.warning.color
         statusWorking = accent.activity.color
         statusCompleted = colors.success.color
-        // Light paints accent on accent.wash. Codegraff Dark authors a
-        // lighter chip hue and composites a Light-alpha accent tint over
-        // raised — the dark mirror of Light's amber chips.
+        terminalANSI = variant.terminal.ansi.map { UIColor($0.color) }
+        // Follow themes.derive on desktop. Dark supplies the chip color
+        // directly. Light keeps the accent hue but deepens it for small text.
         if let chip = accent.chip {
             inlineCodeText = chip.color
             inlineCodeWash = colors.raised.overlaid(with: accent.primary.withAlpha(31.0 / 255.0)).color
         } else {
-            inlineCodeText = accent.primary.color
+            inlineCodeText = variant.id == "codegraff-light"
+                ? Self.chipText(accent.primary, on: colors.raised.overlaid(with: accent.wash))
+                : accent.primary.color
             inlineCodeWash = accent.wash.color
         }
         let syntax = { (key: String) in variant.syntax[key]?.color ?? accent.primary.color }
         tokenKeyword = syntax("keyword")
         tokenString = syntax("string")
         tokenNumber = syntax("number")
+    }
+
+    /// Desktop theme.ensureContrast moves one twentieth at a time toward
+    /// the more legible endpoint, keeping the send and caret colors intact.
+    private static func chipText(_ ink: HexColor, on ground: HexColor) -> Color {
+        let background = UIColor(ground.color)
+        let endpoint = Theme.readableForeground(on: background) == .black ? 0.0 : 1.0
+        for step in 0...20 {
+            let amount = Double(step) / 20
+            func mix(_ value: Double) -> Double { value * (1 - amount) + endpoint * amount }
+            let candidate = HexColor(red: mix(ink.red), green: mix(ink.green), blue: mix(ink.blue)).color
+            if Theme.contrastRatio(UIColor(candidate), background) >= 4.8 { return candidate }
+        }
+        return endpoint == 0 ? .black : .white
     }
 }

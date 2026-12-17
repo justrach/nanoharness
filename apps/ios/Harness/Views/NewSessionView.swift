@@ -1,5 +1,5 @@
 // New session — a real composer page, not a form. Mirrors the old mobile
-// app's canvas (faded mark + "What are we building?" + glass composer with
+// app's canvas (illustration, question and glass composer with
 // picker chips) and the desktop's new-session canvas (composer expanded with
 // in-pill pickers). The destination fixes a project or execution host; the composer
 // carries the agent/model chip, and sending mints the chat, queues the first
@@ -9,6 +9,7 @@ import SwiftUI
 
 struct NewSessionView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     let destination: NewSessionDestination
     @Binding var path: [Route]
 
@@ -195,30 +196,31 @@ struct NewSessionView: View {
         return result
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            // Canvas — tap dismisses the keyboard, like the old app.
-            ZStack {
-                Theme.bg
-                VStack(spacing: 16) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Theme.surface)
-                            .frame(width: 48, height: 48)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(Theme.border, lineWidth: 1)
-                            )
-                        HarnessBadge(harness: runHarness, size: 22)
+    // Size the scene to the space left by the composer and keyboard. On
+    // short screens the prompt and starters still scroll independently.
+    private var welcome: some View {
+        GeometryReader { area in
+            ScrollView {
+                VStack(spacing: 12) {
+                    if area.size.height >= 200 {
+                        WelcomeArt.plane.image(height: min(typeSize.isAccessibilitySize ? 64 : 152,
+                                                           area.size.height * 0.3))
                     }
-                    VStack(spacing: 4) {
+                    VStack(spacing: 6) {
                         Text(isChat ? "What's on your mind?" : "What should Graff do?")
-                            .font(Theme.sans(22, weight: .semibold))
+                            .font(Theme.sans(22, weight: .semibold, relativeTo: .title2))
                             .foregroundStyle(Theme.text)
-                        Text(deviceId.map { "\(contextLabel) · \(model.deviceName($0))" } ?? contextLabel)
-                            .font(Theme.sans(13))
-                            .foregroundStyle(Theme.textMuted)
+                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: 6) {
+                            HarnessBadge(harness: runHarness, size: 14)
+                                .accessibilityHidden(true)
+                            Text(deviceId.map { "\(contextLabel) · \(model.deviceName($0))" } ?? contextLabel)
+                                .font(Theme.sans(13))
+                                .foregroundStyle(Theme.textMuted)
+                        }
                     }
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
                     if !isChat && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
@@ -237,8 +239,10 @@ struct NewSessionView: View {
                                                 .lineLimit(1)
                                         }
                                         .padding(.horizontal, 12)
-                                        .frame(height: 34)
+                                        .frame(minHeight: 34)
                                         .glassEffect(.regular.interactive(), in: Capsule())
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(ChipPressButtonStyle())
                                     .accessibilityIdentifier("new-session-starter-\(starter.id)")
@@ -249,10 +253,19 @@ struct NewSessionView: View {
                         .padding(.top, 2)
                     }
                 }
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: area.size.height)
             }
-            .contentShape(Rectangle())
-            .onTapGesture { focused = false }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { focused = false }
+    }
 
+    var body: some View {
+        VStack(spacing: 0) {
+            welcome
             if let deviceId, let notice = model.hostNotice(for: deviceId) {
                 hostNotice(notice, deviceId: deviceId)
             }
@@ -646,7 +659,7 @@ struct NewSessionView: View {
                     .lineLimit(1)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .frame(minHeight: Theme.hitTarget)
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(ChipPressButtonStyle())
@@ -923,7 +936,7 @@ struct ComposerChip: View {
                     .foregroundStyle(Theme.textFaint)
             }
             .padding(.horizontal, 13)
-            .frame(height: 40)
+            .frame(minHeight: Theme.hitTarget)
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(ChipPressButtonStyle())
@@ -957,14 +970,17 @@ struct ZeronModelTierPill: View {
                             .foregroundStyle(Theme.textFaint)
                     }
                 }
-                .padding(.leading, 13)
-                .padding(.trailing, reasoningLabel == nil ? 13 : 6)
-                .frame(height: 40)
+                .padding(.leading, 10)
+                .padding(.trailing, reasoningLabel == nil ? 10 : 6)
+                .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(ChipPressButtonStyle())
 
             if let reasoningLabel {
+                Rectangle().fill(hairline(0.14))
+                    .frame(width: 1, height: Theme.spaceLG)
+                    .accessibilityHidden(true)
                 Button(action: onTapReasoning) {
                     HStack(spacing: 4) {
                         Text(reasoningLabel)
@@ -975,9 +991,9 @@ struct ZeronModelTierPill: View {
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(Theme.textFaint)
                     }
-                    .padding(.leading, 4)
-                    .padding(.trailing, 13)
-                    .frame(height: 40)
+                    .padding(.leading, 6)
+                    .padding(.trailing, 10)
+                    .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ChipPressButtonStyle())
@@ -1004,7 +1020,7 @@ struct ComposerSteerChip: View {
                     .lineLimit(1)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .frame(minHeight: Theme.hitTarget)
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(ChipPressButtonStyle())

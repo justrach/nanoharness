@@ -5,6 +5,23 @@
 
 import SwiftUI
 
+/// The paper illustrations shared with desktop. Each accompanies a visible
+/// heading, so the artwork never adds another stop for VoiceOver.
+enum WelcomeArt: String {
+    case crane = "welcome-crane"
+    case fox = "welcome-fox"
+    case bridge = "welcome-bridge"
+    case bell = "welcome-bell"
+    case key = "recovery-key"
+    case boat = "welcome-boat"
+    case plane = "welcome-plane"
+
+    func image(height: CGFloat) -> some View {
+        PaperIllustration(name: rawValue)
+            .frame(height: height)
+    }
+}
+
 struct HomeStarter: Identifiable, Equatable {
     let id: String
     let title: String
@@ -48,18 +65,7 @@ struct HomeStartHeader: View {
     var body: some View {
         VStack(alignment: .center, spacing: Theme.spaceMD) {
             VStack(alignment: .center, spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Theme.surface)
-                        .frame(width: 40, height: 40)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Theme.border, lineWidth: 1)
-                        )
-                    HarnessMark()
-                        .frame(width: 20, height: 20)
-                }
-                .padding(.bottom, 2)
+                WelcomeArt.plane.image(height: 96)
                 Text(Self.title)
                     .font(Theme.sans(Theme.titleSize, weight: .semibold, relativeTo: .largeTitle))
                     .foregroundStyle(Theme.text)

@@ -48,6 +48,9 @@ final class LaunchLinkageTests: XCTestCase {
         XCTAssertTrue(loaded)
         let configuration = try XCTUnwrap(PhotoPicker.configuration())
         XCTAssertEqual(configuration.value(forKey: "selectionLimit") as? Int, 8)
+        let replacements = try XCTUnwrap(PhotoPicker.configuration(orderedLimit: 2))
+        XCTAssertEqual(replacements.value(forKey: "selectionLimit") as? Int, 2)
+        XCTAssertEqual(replacements.value(forKey: "selection") as? Int, 1) // PHPickerConfigurationSelectionOrdered
         // Which filter it is shows only in the picker: the class doesn't describe it.
         XCTAssertNotNil(configuration.value(forKey: "filter"), "the picker would offer videos too")
         var selection: [PickedPhoto] = []

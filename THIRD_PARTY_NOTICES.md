@@ -233,9 +233,9 @@ written Harness code.
 
 ## Fonts
 
-The desktop, iOS and Watch apps and the landing page bundle
-[Nanosans and Nanosans Mono](https://github.com/justrach/nanofont) 0.0.3
-(commit `8117a5cc12aa8d07706e26851958e812418928a8`), Copyright 2026 The
+The desktop and iOS apps bundle [Nanosans](https://github.com/justrach/nanofont)
+0.0.4 for the interface and Nanosans Mono 0.0.3 for code. The Watch app
+and landing page also use fonts from this family. Copyright 2026 The
 Nanosans Project Authors. Nanosans is derived from
 [Geist](https://github.com/vercel/geist-font), Copyright 2024 The Geist Project
 Authors, which the desktop app also bundles as an interface font choice.

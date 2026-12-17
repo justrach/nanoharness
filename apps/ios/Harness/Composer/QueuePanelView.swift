@@ -295,9 +295,9 @@ private struct QueueAttachmentPreview: View {
             NavigationStack {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
-                        ForEach(paths, id: \.self) { path in
+                        ForEach(Array(paths.enumerated()), id: \.offset) { index, path in
                             VStack(spacing: 8) {
-                                AttachmentThumbView(deviceId: deviceId, path: path)
+                                AttachmentThumbView(deviceId: deviceId, paths: paths, index: index)
                                 if case .loaded(let name, _) = cache.snapshot(deviceId: deviceId, path: path) {
                                     Text(name).font(Theme.sans(11)).foregroundStyle(Theme.textMuted).lineLimit(1)
                                 }

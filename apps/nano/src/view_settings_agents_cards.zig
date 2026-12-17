@@ -629,7 +629,7 @@ pub fn titlesCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const in = ui.div(c).column().wFull().p(16);
     defer in.end();
     title(c, k, "Session titles", w);
-    subtitleIn(c, k, "Choose the agent and model for automatic titles on this device. Claude Code and Codex support restricted title generation.", w);
+    subtitleIn(c, k, "Graff, Claude Code and Codex can name chats from your first message. You can rename a chat at any time.", w);
     if (p.titles != .ready) {
         set.space(c, 8);
         const m = ui.div(c).column().w(w);
@@ -648,8 +648,14 @@ fn modelLabel(p: *const Page, id: []const u8) []const u8 {
 
 fn titleRow(c: *ui.Context, a: *App, k: theme.Colors, is_model: bool, w: f32) void {
     const p = &a.view.agents;
+    const automatic = if (p.title_harness == null)
+        "Automatic (depends on agent)"
+    else if (p.title_harness == .graff)
+        "Automatic (Graff default)"
+    else
+        "Automatic (cheapest model)";
     const label = if (is_model)
-        (if (p.title_model) |m| modelLabel(p, m) else "Automatic (cheapest model)")
+        (if (p.title_model) |m| modelLabel(p, m) else automatic)
     else
         agents.titleHarnessLabel(p.title_harness);
     const interactive = !p.title_saving and (!is_model or p.title_harness != null);
@@ -683,7 +689,13 @@ fn titleRow(c: *ui.Context, a: *App, k: theme.Colors, is_model: bool, w: f32) vo
     } else if (p.phase == .ready) for (p.descriptors()) |d| {
         if (!(agents.descriptorEnabled(d) and d.installed and agents.supportsTitles(d.id) and d.id != .mock)) continue;
         ui.key(c, c.print("title-choice-harness-{s}", .{d.id.wire()}));
-        if (choiceRow(c, k, d.name, p.title_harness == d.id and p.title_model == null)) loadTitles(a, .{ .harness = d.id, .model = null });
+        const selected = p.title_harness == d.id;
+        if (choiceRow(c, k, d.name, selected)) {
+            if (selected) {
+                p.title_menu = null;
+                a.redraw();
+            } else loadTitles(a, .{ .harness = d.id, .model = null });
+        }
     };
 }
 

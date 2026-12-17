@@ -172,6 +172,9 @@ pub fn view(a: *App, c: *ui.Context) void {
             c.theme.background = solid_shell;
             c.node(0).style.background = solid_shell;
             @import("view_setup.zig").overlay(c, a, base);
+            // The Computer Use host is already accepting requests. Its decision
+            // and deadline must remain reachable while the workspace is unmounted.
+            @import("view_cua_overlay.zig").overlay(c, a, base);
             @import("window_chrome.zig").draw(c, a, base);
             @import("app_browser.zig").syncNative(a, c);
             @import("frame_profile.zig").frame(a, c);
@@ -217,16 +220,11 @@ pub fn view(a: *App, c: *ui.Context) void {
         // state, following `c.motion_scheme.spatial(.default)`. A resize does
         // not restart it, and a reversed Cmd+B keeps position and velocity.
         const side_width = a.settings.sidebarWidth();
-        const target_width: f32 = if (a.view.sidebar_open or a.view.settings_open) side_width else 0;
-        if (!a.view.sidebar_ready) {
+        const show_side = if (a.view.settings_open) !settings_view.compactComputerUse(a, c.size.w) else a.view.sidebar_open;
+        const target_width: f32 = if (show_side) side_width else 0;
+        if (!a.view.sidebar_ready or a.view.settings_open or c.reduced_motion or c.reduce_motion) {
             a.view.sidebar_width = target_width;
             a.view.sidebar_ready = true;
-            a.view.sidebar_tween = null;
-        } else if (a.view.settings_open) {
-            a.view.sidebar_width = side_width;
-            a.view.sidebar_tween = null;
-        } else if (c.reduced_motion or c.reduce_motion) {
-            a.view.sidebar_width = target_width;
             a.view.sidebar_tween = null;
         } else {
             if (@import("app.zig").SidebarTween.step(
@@ -243,56 +241,88 @@ pub fn view(a: *App, c: *ui.Context) void {
         }
         @import("view_fullscreen_chrome.zig").stepLeftPeek(c, a);
         @import("view_drag.zig").update(c, a);
+        const top_inset: f32 = if (fs) chrome.fs_top_inset else chrome.header_height;
+        const floating_sidebar = @import("view_fullscreen_chrome.zig").leftPeekCovers(a);
+        // The flush sidebar seam belongs to a window. Fullscreen keeps a
+        // single black surround behind both pinned and floating navigation.
+        const joined = !fs and !floating_sidebar and a.view.sidebar_width >= side_width;
         {
             ui.key(c, "sidebar-slot");
             const slot = ui.div(c).w(a.view.sidebar_width).hFull().clip();
             defer slot.end();
-            if (a.view.sidebar_width > 0 and !@import("view_fullscreen_chrome.zig").leftPeekCovers(a)) {
+            if (a.view.sidebar_width > 0 and !floating_sidebar) {
                 // Shrink only the viewport on close; anchor at x = 0 and expand
-                // smoothly during underdamped Expressive overshoot so the Zen
-                // gutter stays flush without detaching from the left edge.
+                // smoothly during underdamped Expressive overshoot so the
+                // divider stays flush without detaching from the left edge.
                 const content = ui.div(c).absolute()
                     .offset(@min(@as(f32, 0), a.view.sidebar_width - side_width), 0)
                     .w(@max(side_width, a.view.sidebar_width))
-                    .hFull();
+                    .hFull().bg(if (fs) ui.Color.black else panel_chrome.zenSidebarBg(k));
                 defer content.end();
                 if (a.view.settings_open) settings_view.nav(c, a, k) else sidebar.sidebar(c, a, k);
+                if (!fs and !joined) ui.div(c).absolute().offset(side_width - 1, 0).w(1).hFull().bg(panel_chrome.zenEdge(k)).end();
             }
         }
+        if (joined) panel_chrome.sidebarSeam(c, k, a.view.sidebar_width, 0);
         a.view.seam_inset = 2;
-        const zen = a.settings.uiMode() == .zen;
         const ws_gutter = chrome.zen_gutter;
-        const top_inset: f32 = if (fs) chrome.fs_top_inset else chrome.header_height;
         const layout = a.tabs.layout();
         const github_host = strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
         const preferred_host = if (github_host) @max(chrome.right_pane_default, a.settings.rightPaneWidth()) else a.settings.rightPaneWidth();
         const across = if (layout) |s| s.axis == .horizontal and !s.zoomed else true;
-        a.view.chrome = workspaceFrame(a, c.size.w, c.size.h, a.view.sidebar_width, side_width, top_inset, across, github_host, preferred_host);
+        a.view.chrome = workspaceFrame(a, c.size.w, c.size.h, a.view.sidebar_width, side_width, across, github_host, preferred_host);
         transcript_view.slide_chat_width = if (a.view.sidebar_tween) |tw|
-            (if (strip.layoutExpanded(a) != null) null else workspaceFrame(a, c.size.w, c.size.h, @max(tw.from, tw.to), side_width, top_inset, across, github_host, preferred_host).chat_width)
+            (if (strip.layoutExpanded(a) != null) null else workspaceFrame(a, c.size.w, c.size.h, @max(tw.from, tw.to), side_width, across, github_host, preferred_host).chat_width)
         else
             null;
         strip_layout = strip.rendering.layout(c, a);
-        if (!fs and strip_layout.pane_row) {
-            const extra = chrome.tab_height + ws_gutter;
+        const separate_headers = strip_layout.pane_row and strip_layout.inline_headers == null;
+        if (fs and @import("view_fullscreen_chrome.zig").needsNavigationRow(a)) {
+            const extra = chrome.header_height - chrome.fs_handle_h;
+            a.view.chrome.y += extra;
+            a.view.chrome.height = @max(0, a.view.chrome.height - extra);
+        }
+        if (!fs and separate_headers) {
+            // Give the split a single continuous header with a hairline
+            // below the controls. The column gutter only separates panes.
+            const extra = chrome.tab_height + 1;
             a.view.chrome.y += extra;
             a.view.chrome.height = @max(0, a.view.chrome.height - extra);
         }
         ui.key(c, "main-column");
         const main = ui.div(c).column().grow().w(0).hFull();
         defer main.end();
+        if (joined) panel_chrome.clipLeadingCorners(main, true, true);
+        const inset = a.view.chrome.outer;
+        if (!fs) {
+            // Let the windowed title bar share the page surface. Fullscreen
+            // keeps its black handle and pane headers above the page.
+            // Both the inline and the second-row titles need the same
+            // backing, including the spaces above the resize targets.
+            const opacity = if (strip_layout.pane_row) 1 else 1 - inset / ws_gutter;
+            const bar_bottom = if (separate_headers) top_inset + chrome.tab_height else top_inset;
+            ui.key(c, "workspace-titlebar-fill");
+            // Keep the separator inside the title bar. Wrapping titles during
+            // a drag must not change the workspace's child index, but switching
+            // to fullscreen still needs fresh geometry for its controls.
+            const fill = ui.div(c).absolute().wFull().h(bar_bottom).bg(panel_chrome.zenPageBg(k).alpha(opacity));
+            defer fill.end();
+            if (separate_headers) {
+                ui.div(c).absolute().offset(0, bar_bottom).wFull().h(1).bg(panel_chrome.zenEdge(k)).end();
+            }
+        }
         if (a.view.settings_open) {
-            const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(chrome.zen_gutter).pb(chrome.zen_gutter).hFull().wFull();
+            const wrap = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else top_inset).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer wrap.end();
             const col = ui.div(c).column().grow().w(0).hFull();
             defer col.end();
             if (fs) @import("view_fullscreen_chrome.zig").settingsHeader(c, a);
             ui.key(c, "zen-settings-page-card");
-            const card = panel_chrome.zenBodyOn(c, k, fs).grow().wFull().h(0).clip();
+            const card = panel_chrome.workspaceBody(c, k, fs, inset).grow().wFull().h(0).clip();
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            const workspace = ui.div(c).row().pt(if (fs) chrome.fs_handle_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(ws_gutter).pb(ws_gutter).hFull().wFull();
+            const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
             if (expanded == null or expanded.? == .chat) {
@@ -316,7 +346,7 @@ pub fn view(a: *App, c: *ui.Context) void {
                 const fcol = ui.div(c).column().w(a.view.chrome.files_width).hFull();
                 defer fcol.end();
                 if (fs) @import("view_fullscreen_chrome.zig").filesHeader(c, a, k, a.view.strip.focused == .files);
-                const files = panel_chrome.bodyForOn(c, k, zen, fs).grow().wFull().h(0).clip();
+                const files = panel_chrome.workspaceBody(c, k, fs, inset).grow().wFull().h(0).clip();
                 defer files.end();
                 if (c.input.pressed and files.interaction().hovered) a.view.strip.focused = .files;
                 @import("view_files.zig").explorer(c, a, k);
@@ -329,7 +359,7 @@ pub fn view(a: *App, c: *ui.Context) void {
         @import("window_chrome.zig").draw(c, a, k);
     } else {
         const fs_chrome = @import("view_fullscreen_chrome.zig");
-        fs_chrome.drawTopHandle(c, a);
+        fs_chrome.drawTabsButton(c, a);
         fs_chrome.drawLeftHandle(c, a);
         fs_chrome.drawLeftPeek(c, a, k);
         fs_chrome.drawTopPeek(c, a, strip_layout, &pane_widths);
@@ -339,6 +369,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (!fs) trailing(c, a, popup);
     @import("view_question.zig").overlay(c, a, k);
     @import("view_diffs.zig").overlays(c, a, popup);
+    @import("view_artifact_viewer.zig").overlays(c, a, popup);
     @import("view_actions.zig").overlays(c, a, popup);
     @import("view_menus.zig").menus(c, a, popup);
     @import("view_sidebar_menus.zig").menus(c, a, popup);
@@ -355,6 +386,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_updates.zig").updatesPopover(c, a, popup);
     undoToast(c, a, popup);
     refusedSplitToast(c, a, popup);
+    @import("view_cua_overlay.zig").overlay(c, a, popup);
     // Over everything, as the GPUI app's deferred palette (priority 2).
     @import("view_tab_cycle.zig").overlay(c, a, popup);
     @import("view_palette.zig").overlay(c, a, popup);
@@ -388,7 +420,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
     return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
-        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
+        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or a.artifact_viewer.switcher_open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
 /// Enforces `Nano.OverlayMutex`: clears all Tier-1 popovers before opening a
@@ -414,6 +446,7 @@ pub fn closeTransientPopovers(a: *App) void {
     v.theme_menu = null;
     a.actions.menu = false;
     a.panels.scope_menu = false;
+    a.artifact_viewer.switcher_open = false;
     a.picker = .none;
 }
 
@@ -422,7 +455,7 @@ pub fn closeTransientPopovers(a: *App) void {
 pub fn popupOpen(a: *const App) bool {
     const v = &a.view;
     return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.github_ci.size_menu != null or
-        a.panels.scope_menu or a.actions.menu or v.account_usage.open;
+        a.panels.scope_menu or a.artifact_viewer.switcher_open or a.actions.menu or v.account_usage.open;
 }
 
 /// Escape on one of them: it closes, nothing else does.
@@ -435,6 +468,7 @@ fn closePopup(a: *App) void {
     v.github_ci.size_menu = null;
     v.github_ci.size_anchor = null;
     a.panels.scope_menu = false;
+    a.artifact_viewer.switcher_open = false;
     a.actions.menu = false;
     v.account_usage.open = false;
     v.account_usage.card = null;
@@ -448,44 +482,16 @@ pub fn handsKeysBack(s: struct { released: bool, composer_drawn: bool, nothing_f
     return s.released and s.composer_drawn and s.nothing_focused and !s.kept;
 }
 
-/// The column's corners where it meets the open sidebar (`SEAM_RADIUS`).
-const seam_radius: f32 = 12;
-
-/// Whether the column rounds where it meets the sidebar: open at least two
-/// radii wide, as GPUI's `seam_rounded`. Frosted glass keeps the straight
-/// edge: its corners can't be filled with an opaque tone.
-fn seamRounded(a: *const App, k: theme.Colors) bool {
-    return !k.frosted and a.view.sidebar_width >= 2 * seam_radius;
-}
-
-/// The rounded seam (2bc9308f3): the hairline down the column's left edge
-/// and, in each left corner, the sidebar's tone outside a quarter circle of
-/// the column's colour whose edge carries the same hairline.
-fn seam(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const x = a.view.sidebar_width;
-    const r = seam_radius;
-    ui.key(c, "sidebar-seam");
-    ui.div(c).absolute().offset(x, r).size(1, @max(0, c.size.h - 2 * r)).bg(k.border).end();
-    for ([_]f32{ 0, c.size.h - r }) |y| {
-        const box = ui.div(c).absolute().offset(x, y).size(r, r).clip().bg(k.sidebar);
-        defer box.end();
-        // The circle's other three quarters fall outside the clip.
-        const disc = ui.div(c).absolute().offset(0, if (y == 0) 0 else -r).size(2 * r, 2 * r).rounded(r).bg(k.column()).border(k.border).borderW(1);
-        disc.end();
-    }
-}
-
 /// The focused pane: its chat's transcript over the composer, or a new
 /// chat's page.
 fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const zen = a.settings.uiMode() == .zen;
     const fs = a.view.full_screen;
     if (fs) {
         const pane_ix = if (a.tabs.layout()) |s| s.focus else 0;
         const pane_w = @max(0, a.view.chrome.chat_width);
         @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, pane_ix, a.selected, pane_w, true, false);
     }
-    const panel = panel_chrome.bodyForOn(c, k, zen, fs).grow().wFull().h(0);
+    const panel = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
     defer panel.end();
     @import("view_attachment_drop.zig").target(c, a, panel.index, if (a.tabs.layout()) |s| s.focus else null);
     @import("view_attachment_drop.zig").shade(c, a, k, panel.index);
@@ -493,7 +499,7 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Decorative shoulders change node count as the sidebar slides; the
     // writing subtree must keep its identity and keyboard focus.
     ui.key(c, "chat-panel-content");
-    const content = ui.div(c).column().grow().wFull().h(0).rounded(chrome.zen_radius - 1).clip();
+    const content = ui.div(c).column().grow().wFull().h(0).rounded(@max(0, c.node(panel.index).style.radius - 1)).clip();
     defer content.end();
     focused(c, a, k);
 }
@@ -654,11 +660,17 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// beside it while they fit, yields the farthest to rails when they don't,
 /// and only falls back to one focused outlet when not even its own pane fits
 /// (`panel_chrome.githubRow`, #396).
-fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32, top_inset: f32, across: bool, github_host: bool, preferred: f32) chrome.Frame {
-    if (!github_host) return chrome.zenFrameWithTop(w, h, side_open, side_width, top_inset, strip.chatCount(a), across, strip.hasHost(a), strip.hasFiles(a), preferred);
+fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32, across: bool, github_host: bool, preferred: f32) chrome.Frame {
+    const mode: chrome.FrameMode = if (a.view.full_screen)
+        .fullscreen
+    else if (!strip.hasHost(a) and !strip.hasFiles(a) and strip.rendering.paneRowShown(a))
+        .joined_split
+    else
+        .windowed;
+    if (!github_host) return chrome.zenFrameFor(w, h, side_open, side_width, mode, strip.chatCount(a), across, strip.hasHost(a), strip.hasFiles(a), preferred);
     const parent = @import("app_github_repository.zig").parentPane(a) orelse 0;
     const focus = if (a.tabs.layout()) |s| s.focus else 0;
-    return chrome.zenGithubFrame(w, h, side_open, side_width, top_inset, strip.chatCount(a), across, strip.hasFiles(a), preferred, parent, focus);
+    return chrome.zenGithubFrame(w, h, side_open, side_width, mode, strip.chatCount(a), across, strip.hasFiles(a), preferred, parent, focus);
 }
 
 fn githubChildInSplit(a: *const App) bool {
@@ -673,7 +685,7 @@ fn hostPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer hcol.end();
     if (fs) @import("view_fullscreen_chrome.zig").hostHeader(c, a, k, a.view.strip.focused == .host);
     ui.key(c, "workspace-host-body");
-    const host = panel_chrome.bodyForOn(c, k, zen, fs).grow().wFull().h(0);
+    const host = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
     defer host.end();
     const host_hit = host.interaction();
     if (c.input.pressed and host_hit.hovered) a.view.strip.focused = .host;
@@ -684,7 +696,7 @@ fn hostPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     // Clip content, not the cap/shoulders extending above the body.
     ui.key(c, "workspace-host-content");
-    const content = ui.div(c).column().wFull().hFull().rounded(chrome.zen_radius - 1).clip();
+    const content = ui.div(c).column().wFull().hFull().rounded(@max(0, c.node(host.index).style.radius - 1)).clip();
     defer content.end();
     @import("view_host.zig").host(c, a, k);
 }
@@ -728,14 +740,13 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
         }
     }
 
-    const zen = a.settings.uiMode() == .zen;
     const ws_gutter = chrome.zen_gutter;
     const child_parent = if (githubChildInSplit(a)) @import("app_github_repository.zig").parentPane(a) else null;
-    // The focused pane's border glides to the pane that takes focus
-    // (`focus_glide`), with the header's highlight; at rest it is the
-    // focused pane's own border again, exactly where the layout puts it.
+    // Horizontal windowed panes mark focus in the header. Keep the body
+    // ring for stacked panes and fullscreen, where there is no underline.
+    const header_focus = across and !a.view.full_screen;
     const body_glide: ?ui.Rect = blk: {
-        if (s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
+        if (header_focus or s.panes.items.len < 2 or s.focus >= tabs.max_panes) break :blk null;
         const was = a.view.strip.panes[s.focus];
         const r = was.body_rect orelse break :blk null;
         const instant = @import("view_tab_strip_render.zig").chromeMoving(c, a) or
@@ -787,14 +798,14 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
             const bpct = @import("ux_rules.zig").FocusAndClose.splitPaneBorderPct(@intCast(s.panes.items.len), ix == s.focus);
             // Keyed, so its rectangle is found again next frame (the border's glide).
             ui.key(c, c.print("pane-body-{d}", .{ix}));
-            var pane = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0);
-            if (across) pane = pane.roundedCorners(chrome.zen_radius, panel_chrome.paneCorners(ix, s.panes.items.len));
+            var pane = panel_chrome.workspaceBody(c, k, a.view.full_screen, a.view.chrome.outer).clip().grow().wFull().h(0);
+            if (across) pane = pane.roundedCorners(chrome.zen_radius, panel_chrome.paneBodyCorners(ix, s.panes.items.len, a.view.full_screen));
             if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
             // While focus moves, one border glides between the panes (below);
             // at rest the focused pane draws its own.
-            if (bpct == 100 and body_glide == null) {
+            if (!header_focus and bpct == 100 and body_glide == null) {
                 pane = pane.border(k.accent.alpha(0.45));
-            } else if (bpct > 0) {
+            } else if (!header_focus and bpct > 0) {
                 pane = pane.border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55));
             }
             defer pane.end();
@@ -840,7 +851,7 @@ fn yieldedPane(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat: ?[]con
     const title = if (chat) |id| (if (a.findChat(id)) |ch| @import("view_sidebar.zig").chatLabel(ch) else "Conversation") else "New chat";
     const label = c.print("Show {s}", .{title});
     var body = panel_chrome.bodyForOn(c, k, zen, a.view.full_screen).clip().grow().wFull().h(0).column().itemsCenter()
-        .roundedCorners(chrome.zen_radius, panel_chrome.paneCorners(ix, strip.chatCount(a)))
+        .roundedCorners(chrome.zen_radius, panel_chrome.paneBodyCorners(ix, strip.chatCount(a), a.view.full_screen))
         .border(if (a.view.full_screen) ui.Color.white.alpha(0.12) else k.border.alpha(0.55)).hover(k.hover).control();
     body = @import("view_tooltip.zig").on(body, k, .{ .text = label, .look = .tab });
     defer body.end();
@@ -870,7 +881,9 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
     {
         const dragging = if (a.pane_drag) |d| d.divider == ix else false;
         const gap = if (across) across_gap else chrome.tab_top;
+        const hairline = across and !a.view.full_screen;
         var line = ui.div(c).center();
+        if (hairline) line = line.bg(panel_chrome.zenPageBg(k));
         if (dragging) line = line.bg(k.accent.alpha(0.2));
         line = if (across) line.w(gap).hFull() else line.h(gap).wFull();
         defer line.end();
@@ -915,6 +928,14 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
                 a.pane_drag = null;
                 a.rememberTabs();
             }
+        }
+        if (hairline) {
+            ui.div(c).absolute().offset((gap - 1) / 2, 0).w(1).hFull().bg(panel_chrome.zenEdge(k)).end();
+            // When the sidebar retracts, both cards gain a border. Cover
+            // only their facing edges so the divider stays a single line.
+            if (a.view.chrome.outer > 0) for ([_]f32{ -1, gap }) |x| {
+                ui.div(c).absolute().offset(x, 0).w(1).hFull().bg(panel_chrome.zenPageBg(k)).layer(1).end();
+            };
         }
         if (show_pill) {
             const pill_c = if (dragging_now or dragging) k.accent.alpha(0.9) else if (a.view.full_screen) ui.Color.white.alpha(0.38) else k.muted.alpha(0.42);
@@ -1044,6 +1065,8 @@ fn keys(c: *ui.Context, a: *App) void {
             return;
         }
         if (c.shortcut(.{ .key = 'f', .cmd = true })) {
+            // Settings search lives in the navigation column.
+            if (settings_view.compactComputerUse(a, c.size.w)) a.view.agents.computer_use = .normal;
             a.view.settings_search_focus = true;
             a.redraw();
             return;
@@ -1184,7 +1207,10 @@ fn keys(c: *ui.Context, a: *App) void {
         }
     }
     if (boundShortcut(c, a, "browserReload")) {
-        if (a.panels.host_open) if (a.panels.activeTab()) |tab| if (tab.browser) |b| b.reload();
+        if (a.panels.host_open) if (a.panels.activeTab()) |tab| {
+            // A hosted artifact loads again from a fresh address, not its old one.
+            if (tab.kind == .artifacts) @import("app_artifact_viewer.zig").refreshInPlace(a) else if (tab.browser) |b| b.reload();
+        };
     }
     // The Write page, from the composer's place (`ToggleWriteDocument`); the
     // page takes the same keys back itself.
@@ -1197,6 +1223,7 @@ fn keys(c: *ui.Context, a: *App) void {
     }
     if (a.selected != null and boundShortcut(c, a, "toggleFiles")) @import("app_files.zig").toggle(a);
     if (a.selected != null and boundShortcut(c, a, "toggleChanges")) @import("app_panels.zig").toggleHost(a);
+    if (a.selected != null and boundShortcut(c, a, "showArtifacts")) @import("app_artifact_viewer.zig").showLatest(a);
     // ⌘J is the title bar's terminal & action-runs button, not a second ⌘R.
     if (boundShortcut(c, a, "toggleTerminal")) @import("app_actions.zig").toggleDock(a);
     if (boundShortcut(c, a, "newSession") or c.shortcut(@import("shortcuts.zig").new_chat_fallback)) a.newTab();
@@ -1486,7 +1513,6 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     // The history control arrives when the seam finishes collapsing rather
     // than on the ⌘B press, so it never pops over the still-sliding sidebar.
     if (a.view.sidebar_width <= 1) historyAndMode(c, a, k, true);
-    @import("view_updates.zig").titlebarControl(c, a, k);
 }
 
 fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {

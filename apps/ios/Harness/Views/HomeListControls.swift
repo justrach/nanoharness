@@ -333,21 +333,17 @@ extension HomeGroupBy {
     }
 }
 
-/// One of the Home list's control pills: symbol, title and a chevron in a
-/// capsule. Pure native Liquid Glass (`FrameSchedule.lean`:
+/// One of the Home list's control pills: keep the title and chevron, leaving
+/// room for the mode and customization controls. Native glass (`FrameSchedule.lean`:
 /// `native_glass_preserves_specular_refraction`) without an interior ink wash
 /// or border overlay, matching the system's own toolbar and search bar glass.
 struct HomeControlPill: View {
-    let symbol: String
     let title: String
     /// Changed from its default (a project chosen, or grouped).
     let active: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .accessibilityHidden(true)
             Text(title)
                 .font(Theme.sans(Theme.previewSize, weight: active ? .semibold : .regular, relativeTo: .subheadline))
                 .lineLimit(1)

@@ -44,6 +44,7 @@ const ALIASES = new Set([
   "latest.txt",
   "manifest.json",
   "CodeGraff-macos-arm64.dmg",
+  "CodeGraff-windows-x86_64.exe",
   "CodeGraff-windows-x86_64.zip",
   "Harness-macos-arm64.dmg",
   "Harness-windows-x86_64.zip"

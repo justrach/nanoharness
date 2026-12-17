@@ -399,6 +399,112 @@ test "ACP tool output is available from its transcript chip" {
     try testing.expect(h.t.hasText("Synthetic ACP tool output"));
 }
 
+fn journeyWorking(h: *Harness, age_ms: i64) !void {
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"a","status":"working","startedAt":1000,"updatedAt":1000}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    h.a.sessions.items[0].started_ms = h.a.nowMs() - age_ms;
+    h.a.sessions.items[0].updated_ms = h.a.nowMs() - age_ms;
+}
+
+fn journeyAction(t: *ui.Tester, label: []const u8) !u64 {
+    var id: ?u64 = null;
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or !std.mem.eql(u8, item.label, label)) continue;
+        try testing.expect(id == null and item.enabled and !item.hidden);
+        const r = t.ctx.node(item.node_index).rect;
+        try testing.expect(r.w > 0 and r.h > 0 and r.x >= 0 and r.x + r.w <= t.size.w and r.y >= 0 and r.y + r.h <= t.size.h);
+        id = item.id;
+    }
+    return id orelse error.MissingComposerAction;
+}
+
+test "journey: composer names Send, Queue, Steer and Stop and lets assistive input stop the turn" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.offscreen = true;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.device_id = try testing.allocator.dupe(u8, "d");
+    h.a.caps.queue = true;
+    h.a.caps.actions = true;
+    h.a.composer.set("Check the project");
+    h.t.settle(0.2);
+    _ = try journeyAction(&h.t, "Send message");
+
+    try journeyWorking(&h, 0);
+    h.a.settings.setText("followUpBehavior", "queue");
+    h.t.settle(0.2);
+    _ = try journeyAction(&h.t, "Queue message");
+    h.a.settings.setText("followUpBehavior", "steer");
+    h.t.settle(0.2);
+    _ = try journeyAction(&h.t, "Steer turn");
+    try testing.expectEqualStrings("Check the project", h.a.composer.text());
+
+    h.a.composer.clear();
+    h.t.settle(0.2);
+    const stop = try journeyAction(&h.t, "Stop turn");
+    const before = h.a.engine.sent.items.len;
+    h.t.ctx.a11yPress(stop);
+    h.t.frame();
+    h.t.settle(0.2);
+    var interrupts: usize = 0;
+    for (h.a.engine.sent.items[before..]) |frame| {
+        const sent = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer sent.deinit();
+        const method = sent.value.object.get("method") orelse continue;
+        if (!std.mem.eql(u8, method.string, "QueueCommand")) continue;
+        const args = sent.value.object.get("params").?.object;
+        try testing.expectEqualStrings("a", args.get("chatId").?.string);
+        try testing.expectEqualStrings("interrupt", args.get("command").?.object.get("kind").?.string);
+        interrupts += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), interrupts);
+}
+
+test "journey: a quiet turn keeps the wait reason and elapsed time inside a narrow transcript" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.view.sidebar_open = false;
+    h.t.ctx.reduced_motion = true;
+    const prompt = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Check the project"}]}]}
+    , .{});
+    defer prompt.deinit();
+    try h.a.transcript.apply(prompt.value);
+    try journeyWorking(&h, 90_000);
+    h.t.resize(320, 700);
+    h.t.settle(0.5);
+    h.snap("journey-quiet-narrow");
+    // Lead with the actual wait reason once updates stop. A rotating verb
+    // would imply that the agent is making progress.
+    try testing.expect(h.t.hasText("Waiting for the model"));
+    try testing.expect(h.t.containsText("Waiting for the model"));
+    try testing.expect(h.t.containsText("no update for 1m"));
+    const viewport = h.t.ctx.rects.get(h.a.view.jump_box) orelse return error.MissingTranscript;
+    const right = @min(h.t.size.w, viewport.x + viewport.w);
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |v| {
+            if (std.mem.indexOf(u8, v.str, "Waiting for the model") == null and std.mem.indexOf(u8, v.str, "no update for") == null) continue;
+            try testing.expect(n.rect.y >= viewport.y and n.rect.y + n.rect.h <= viewport.y + viewport.h + 1);
+            // A constrained node can be fully on screen even when a single
+            // unwrapped line paints outside its right edge.
+            if (v.lines.len == 0) {
+                try testing.expect(n.rect.x + h.t.ctx.text.width(v.str, v.style) <= right + 1);
+            } else for (v.lines) |line| {
+                try testing.expect(n.rect.x + h.t.ctx.text.width(v.str[line.start..line.end], v.style) <= right + 1);
+            }
+        },
+        else => {},
+    };
+}
+
 test "a working chat shows a trailer even before the agent publishes any parts" {
     var h: Harness = undefined;
     try h.init();
@@ -900,6 +1006,7 @@ test "Settings › Appearance: Light switches the window, an accent recolours it
     @import("view_settings.zig").open(&h.a);
     h.a.settings.section = .appearance;
     h.t.settle(1);
+    @import("tests_settings_reveal.zig").reveal(&h.t, "Light");
     try h.t.clickText("Light");
     h.t.settle(1);
     try testing.expectEqual(@as(?bool, false), h.a.dark);
@@ -1096,6 +1203,34 @@ fn splitTwo(h: *Harness) !void {
     h.t.settle(1);
     const s = h.a.tabs.layout() orelse return error.NoSplit;
     try testing.expectApproxEqAbs(@as(f32, 0.5), s.shares.items[0], 1e-4);
+}
+
+test "haptic: the Windows divider keeps its drag when pane titles wrap and return" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.windows);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try splitTwo(&h);
+    const g = try dividerGrip(&h, 400);
+    const w = h.a.view.chrome.chat_width;
+    const y = h.a.view.chrome.y;
+    h.a.haptic.log.clear();
+    h.t.down(g.x, g.y);
+    h.t.move(g.x + 0.1 * w, g.y);
+    h.t.frame();
+    try testing.expect(h.a.view.chrome.y > y);
+    try testing.expect(h.a.pane_drag != null);
+    h.t.move(g.x + 0.012 * w, g.y);
+    h.t.frame();
+    try testing.expectEqual(y, h.a.view.chrome.y);
+    try testing.expect(h.a.pane_drag != null);
+    try testing.expectEqualSlices(Pattern, &.{.alignment}, h.a.haptic.log.slice());
+    try testing.expect(h.t.hasText("50% \u{00b7} 50%"));
+    h.t.up();
+    try testing.expect(h.a.pane_drag == null);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), h.a.tabs.layout().?.shares.items[0], 1e-6);
 }
 
 test "haptic: dragging a split's divider onto the half clicks once, sits there, and stays there on release" {
@@ -2193,6 +2328,118 @@ test "Settings › Agents: session titles name the agent and model; the agent li
     try testing.expectEqual(@as(?bool, false), h.a.view.agents.title_menu);
 }
 
+// Agent names also occur in the installed-agent list above this menu.
+fn titleAgentRow(h: *Harness, name: []const u8) ?ui.Rect {
+    const top = h.t.findText("Title harness") orelse return null;
+    const bottom = h.t.findText("Title model") orelse return null;
+    for (h.t.ctx.nodes.items) |n| {
+        if (n.rect.y <= top.y or n.rect.y >= bottom.y or n.content != .text) continue;
+        if (std.mem.eql(u8, n.content.text.str, name)) return n.rect;
+    }
+    return null;
+}
+
+test "Settings › Agents: session titles offer enabled Graff and save its default model" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    openAgents(&h);
+    try agentList(&h,
+        \\[{"id":"graff","name":"Graff","installed":true,"enabled":true},
+        \\ {"id":"codex","name":"Codex","installed":true,"enabled":false},
+        \\ {"id":"claude-code","name":"Claude Code","installed":false,"enabled":true},
+        \\ {"id":"cursor","name":"Cursor","installed":true,"enabled":true}]
+    );
+    @import("view_settings_agents.zig").setTitles(&h.a, .null);
+    h.t.settle(0.3);
+    h.t.scroll(800, 700, -5000);
+    h.t.settle(0.5);
+    try h.t.clickText("Automatic (session agent when supported)");
+    h.t.settle(0.5);
+    if (std.c.getenv("NANO_SNAP_DIR") != null) {
+        inline for (.{ false, true }) |full| {
+            h.a.setFullScreen(full);
+            h.t.resize(if (full) 1440 else 1160, if (full) 960 else 786);
+            inline for (.{ false, true }) |dark| {
+                h.a.dark = dark;
+                h.t.settle(0.5);
+                h.t.scroll(800, 600, -5000);
+                h.t.settle(0.5);
+                h.snap("title-picker-" ++ (if (dark) "dark" else "light") ++ (if (full) "-full" else "-window"));
+            }
+        }
+    }
+    try testing.expect(titleAgentRow(&h, "Automatic") != null);
+    for ([_][]const u8{ "Codex", "Claude Code", "Cursor" }) |name| {
+        try testing.expect(titleAgentRow(&h, name) == null);
+    }
+    const graff = titleAgentRow(&h, "Graff") orelse return error.MissingGraffTitleChoice;
+    try testing.expect(graff.y >= 0 and graff.y + graff.h <= h.t.size.h);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"SetTitleSettings":{"harness":"graff","model":null},"ListModels":[]}
+    , .{});
+    h.t.click(graff.x + graff.w / 2, graff.y + graff.h / 2);
+    h.t.settle(0.3);
+    var saves: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "SetTitleSettings") == null) continue;
+        const request = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer request.deinit();
+        const params = request.value.object.get("params").?.object;
+        try testing.expectEqualStrings("graff", params.get("harness").?.string);
+        try testing.expect(params.get("model") == null);
+        saves += 1;
+    }
+    try testing.expectEqual(1, saves);
+    while (h.a.engine.pump()) {}
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.agents.title_menu == null);
+    try testing.expect(h.a.view.agents.title_harness == .graff);
+    try testing.expect(titleAgentRow(&h, "Graff") != null);
+    try testing.expect(!h.t.hasText("Automatic (cheapest model)"));
+    try testing.expect(h.t.containsText("Graff default"));
+}
+
+test "Settings › Agents: session titles preserve the chosen model when reselecting Graff" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    openAgents(&h);
+    try agentList(&h,
+        \\[{"id":"graff","name":"Graff","installed":true,"enabled":true}]
+    );
+    var settings = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"harness":"graff","model":"chosen-title-model"}
+    , .{});
+    defer settings.deinit();
+    @import("view_settings_agents.zig").setTitles(&h.a, settings.value);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"SetTitleSettings":{"harness":"graff","model":null},"ListModels":[]}
+    , .{});
+    h.t.settle(0.3);
+    h.t.scroll(800, 700, -5000);
+    h.t.settle(0.5);
+    const label = titleAgentRow(&h, "Graff") orelse return error.MissingGraffTitleLabel;
+    h.t.click(label.x + label.w / 2, label.y + label.h / 2);
+    h.t.settle(0.5);
+    const automatic = titleAgentRow(&h, "Automatic") orelse return error.MissingTitleMenu;
+    const bottom = h.t.findText("Title model") orelse return error.MissingTitleModel;
+    const option = for (h.t.ctx.nodes.items) |n| {
+        if (n.rect.y <= automatic.y or n.rect.y >= bottom.y or n.content != .text) continue;
+        if (std.mem.eql(u8, n.content.text.str, "Graff")) break n.rect;
+    } else return error.MissingGraffTitleChoice;
+    h.t.click(option.x + option.w / 2, option.y + option.h / 2);
+    h.t.settle(0.3);
+    while (h.a.engine.pump()) {}
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.agents.title_menu == null);
+    for (h.a.engine.sent.items) |frame| {
+        try testing.expect(std.mem.indexOf(u8, frame, "SetTitleSettings") == null);
+    }
+    try testing.expectEqualStrings("chosen-title-model", h.a.view.agents.title_model orelse return error.LostTitleModel);
+    try testing.expect(h.t.hasText("chosen-title-model"));
+}
+
 /// Settings › Accounts open, on no engine.
 fn openAccounts(h: *Harness) void {
     @import("view_settings.zig").open(&h.a);
@@ -2802,7 +3049,8 @@ test "the context ring sits at the footer's right; resting on it opens the card 
     h.t.advance(0.4);
     try testing.expect(!h.t.hasText("saved by graff"));
     // GPUI's footer hit area reaches 4 points past the pill's right edge.
-    h.t.moveTo(1068, 760);
+    const ring = h.a.view.context.anchor orelse return error.NoRing;
+    h.t.moveTo(ring.x + ring.w + 3, ring.y + ring.h / 2);
     h.t.advance(0.7);
     try testing.expect(h.t.hasText("Context"));
 }
@@ -2897,8 +3145,18 @@ test "bottom-docked checkout and ref popovers open upward above the composer foo
     try testing.expect(branch_row.y < ref_anchor.y);
     try h.t.clickText("feature/popover-upward");
     h.t.settle(1);
-    try testing.expectEqualStrings("From feature/popover-upward", if (h.t.findText("From feature/popover-upward")) |_| "From feature/popover-upward" else "");
     try testing.expectEqualStrings("feature/popover-upward", h.a.new_ref.?);
+    // A long ref can be ellipsized in the default column. Hovering the
+    // resized chip must still reveal its complete label.
+    const selected = h.a.view.ref_anchor orelse return error.MissingRefAnchor;
+    h.t.moveTo(selected.x + selected.w / 2, selected.y + selected.h / 2);
+    h.t.advance(0.8);
+    try testing.expectEqualStrings("From feature/popover-upward", h.t.tooltipText() orelse return error.MissingRefTooltip);
+    // With room to spare the label is visible without hovering.
+    h.t.moveTo(20, 400);
+    h.a.settings.setNumber("transcriptWidth", 1008);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("From feature/popover-upward"));
 
     // Populate 400 synthetic branches and confirm refMenu virtualizes rows in view
     // instead of capping at 8 or building all 400 rows at once.
@@ -3053,6 +3311,55 @@ test "Cmd+W closes an open file tab before closing a chat tab even when multiple
     try testing.expect(!h.a.panels.host_open);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
     try testing.expectEqualStrings("c2", h.a.selected.?);
+}
+
+test "Nanosans: both families ship all four weights with their own italics" {
+    // Check the embedded files themselves. Installed fonts or the system
+    // fallback can otherwise make a missing face look fine on one Mac.
+    const fonts = @import("fonts").all;
+    var used: [fonts.len]bool = @splat(false);
+    inline for (.{ "Nanosans-", "NanosansMono-" }) |family| {
+        // The TrueType PostScript names are UTF-16BE. Match italic first
+        // because Medium is a prefix of MediumItalic (and likewise for Bold).
+        inline for (.{ "Italic", "Regular", "MediumItalic", "Medium", "SemiBoldItalic", "SemiBold", "BoldItalic", "Bold" }) |style| {
+            const name = family ++ style;
+            var encoded: [name.len * 2]u8 = @splat(0);
+            for (name, 0..) |ch, i| encoded[2 * i + 1] = ch;
+            for (fonts, 0..) |font, i| {
+                if (used[i] or std.mem.indexOf(u8, font, &encoded) == null) continue;
+                used[i] = true;
+                break;
+            } else return error.MissingNanosansFace;
+        }
+    }
+}
+
+test "Nanosans: interface and code stay distinct across themes and text sizes" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    for ([_]bool{ false, true }) |dark| {
+        h.a.dark = dark;
+        // NanoUI selects the text families before constructing the view.
+        h.t.theme = @import("theme.zig").ui(dark);
+        for ([_]f32{ 12, 16, 20 }) |size| {
+            h.a.settings.setUiFontSize(size);
+            h.t.settle(0.3);
+            const c = &h.t.ctx;
+            try testing.expectEqualStrings("Nanosans", c.theme.font orelse "");
+            try testing.expectEqualStrings("Nanosans Mono", c.theme.mono_font orelse "");
+            try testing.expectApproxEqAbs(size / 16, c.access.zoom, 0.001);
+            for ([_]ui.Weight{ .regular, .medium, .semibold, .bold }) |weight| {
+                var style: ui.TextStyle = .{ .size = size, .weight = weight };
+                var family: [64]u8 = undefined;
+                try testing.expectEqualStrings("Nanosans", c.text.familyName(style, &family));
+                try testing.expect(c.text.width("WWWW", style) > c.text.width("iiii", style));
+                style.mono = true;
+                try testing.expectEqualStrings("Nanosans Mono", c.text.familyName(style, &family));
+                try testing.expectApproxEqAbs(c.text.width("WWWW", style), c.text.width("i1lI", style), 0.01);
+            }
+        }
+    }
 }
 
 test "Cmd+=, Cmd+-, and Cmd+0 step and reset interface zoom at 120Hz" {
@@ -3277,4 +3584,8 @@ test "MCP page renders URL logos, monogram fallbacks, filter pills, and expandin
     try h.t.clickText("All");
     h.t.advance(0.2);
     try testing.expect(h.t.hasText("codedb"));
+}
+
+test {
+    _ = @import("tests_ui_cua_shortcut.zig");
 }

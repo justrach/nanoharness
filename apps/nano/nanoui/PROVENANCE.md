@@ -48,6 +48,9 @@ App and window options:
   `src/ui/text_{mac,tt}.zig`.
 
 Text and selection:
+- In `src/ui/text_tt.zig`, the portable renderer skips CR and LF when
+  advancing the pen and resets kerning at line breaks. This keeps a link
+  preview that fits on two lines from wrapping onto a third line.
 - Prose multi-click selection: `text_selection.proseWordRange`,
   `sentenceRange`, `paragraphRange`, `proseRange` on top of upstream's UAX #29
   word and grapheme rules; `TextStyle.prose_selection`

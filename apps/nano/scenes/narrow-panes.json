@@ -7,7 +7,8 @@
  "steps": [
   {"press": "cmd+d"}, {"snap": "two"},
   {"press": "cmd+d"}, {"expect": "Tour this project"}, {"snap": "three"},
-  {"press": "cmd+d"}, {"snap": "four"},
-  {"composer": " "}, {"expectNot": "Plan a launch"}, {"snap": "typed-space"}
+  {"press": "cmd+d"}, {"expect": "What should Graff do?"}, {"snap": "four"},
+  {"composer": " "}, {"expect": "Plan a launch"}, {"snap": "typed-space"},
+  {"composer": "Keep this draft"}, {"click": "Plan a launch"}, {"expect": "Keep this draft"}
  ]
 }

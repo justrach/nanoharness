@@ -1366,7 +1366,7 @@ def zenSidebarTitlebarLayout (sideW : Nat) : SidebarTitlebarLayout :=
   let backX := toggleEnd + groupGap
   let fwdX := backX + 24 + 2
   let newX := fwdX + 24
-  let rightMargin := 10
+  let rightMargin := 12
   let moreX := max (fwdX + 24 + groupGap) (sideW - rightMargin - 24)
   { toggleEnd, backX, fwdX, newX, moreX }
 
@@ -1376,7 +1376,7 @@ theorem zen_sidebar_titlebar_disjoint_and_right_aligned (sideW : Nat) (h : sideW
     l.backX + 24 < l.fwdX ∧
     l.fwdX + 24 < l.moreX ∧
     l.moreX + 24 ≤ sideW ∧
-    l.moreX + 24 + 12 ≤ sideW + 3 := by
+    l.moreX + 24 + 12 ≤ sideW := by
   unfold zenSidebarTitlebarLayout
   by_cases h240 : sideW >= 240
   · simp [h240]
@@ -1384,19 +1384,17 @@ theorem zen_sidebar_titlebar_disjoint_and_right_aligned (sideW : Nat) (h : sideW
   · simp [h240]
     omega
 
-/-- Zen inter-card gutter (`sidebarTrail = 3pt` + `panelLeading = 6 - 3*t/100`)
-scaled by `100`, guaranteeing exact `6pt` (`600`) spacing when open (`tPct = 100`)
-and `0 <= gap <= 600` throughout the `Cmd+B` tween. -/
-def zenInterCardGapPct (tPct : Nat) : Nat :=
-  let t := min 100 tPct
-  300 + (600 - (300 * t) / 100)
+/-- Workspace inset in hundredths of a point, from 6pt with the sidebar
+hidden to zero at the shared divider when docked. -/
+def zenWorkspaceInsetPct (tPct : Nat) : Nat :=
+  6 * (100 - min 100 tPct)
 
-theorem zen_inter_card_gap_open_and_bounded :
-    zenInterCardGapPct 100 = 600 ∧
-    ∀ tPct, 600 ≤ zenInterCardGapPct tPct ∧ zenInterCardGapPct tPct ≤ 900 := by
-  refine ⟨by decide, ?_⟩
+theorem zen_workspace_inset_docked_and_bounded :
+    zenWorkspaceInsetPct 0 = 600 ∧ zenWorkspaceInsetPct 100 = 0 ∧
+    ∀ tPct, zenWorkspaceInsetPct tPct ≤ 600 := by
+  refine ⟨by decide, by decide, ?_⟩
   intro tPct
-  simp only [zenInterCardGapPct]
+  simp only [zenWorkspaceInsetPct]
   omega
 
 end Nano.FrameSchedule

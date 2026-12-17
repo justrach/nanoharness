@@ -182,7 +182,12 @@ pub const Window = struct {
         // A title bar the app draws: the band reclaimed before the first size.
         if (chrome.chromeless(self)) chrome.apply(hwnd);
         self.setSize(options.width, options.height);
-        if (options.x != null and options.y != null) self.setPosition(options.x.?, options.y.?) else self.center();
+        if (options.x != null and options.y != null) {
+            self.setPosition(options.x.?, options.y.?);
+        } else {
+            // Hidden and fixed-size windows keep the exact dimensions requested.
+            place.centerWindow(self, !app.flags.hidden and options.visible and options.resizable);
+        }
         // A frame kept under the name wins over the one asked for.
         if (self.autosave != null) _ = place.restore(self);
         if (options.always_on_top) self.setAlwaysOnTop(true);

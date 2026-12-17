@@ -327,6 +327,13 @@ test "bots are off until turned on in Settings, and off draws nothing" {
     h.t.resize(1200, 1400);
     h.t.settle(2);
     try testing.expect(h.t.hasText("Experimental: Bots"));
+    // Computer Use and the device's other cards can push Bots below the fold.
+    // findText also sees clipped rows, but only a visible switch takes a click.
+    const title_y = h.t.findText("Experimental: Bots").?.y;
+    if (title_y > h.t.size.h - 150) {
+        h.t.scroll(700, 400, 300 - title_y);
+        h.t.settle(1);
+    }
     h.snap("bots-off-settings");
     // The switch has no words: it is the first track under the card's title.
     const card_title = h.t.findText("Experimental: Bots").?;
@@ -335,6 +342,7 @@ test "bots are off until turned on in Settings, and off draws nothing" {
         const r = node.rect;
         if (r.w == 32 and r.h == 18 and r.y > card_title.y and (track == null or r.y < track.?.y)) track = r;
     }
+    try testing.expect(track.?.y >= 0 and track.?.y + track.?.h <= h.t.size.h);
     h.t.click(track.?.x + 16, track.?.y + 9);
     h.t.settle(2);
     try testing.expect(has(h.sent("BotAction"), "\"action\":\"enable\""));

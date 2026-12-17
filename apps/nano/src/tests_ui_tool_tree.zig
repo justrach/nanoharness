@@ -425,6 +425,96 @@ test "opening an edit preserves its structured result and actual arguments" {
     try testing.expect(h.t.hasText("+8"));
 }
 
+test "show failure opens and focuses the first failed command in reading order" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\ {"id":"old","kind":"tool","call":{"kind":"exec","command":"cat older.txt"},"resolved":true,"isError":true,"output":"older failure"},
+        \\ {"id":"cat","kind":"tool","call":{"kind":"exec","command":"cat missing.txt"},"resolved":true,"isError":true,"output":"cat: missing.txt: No such file or directory\n[exit code 1]"},
+        \\ {"id":"grep","kind":"tool","call":{"kind":"exec","command":"grep beta sample.txt"},"resolved":true,"isError":true,"output":"[exit code 1]"},
+        \\ {"id":"blocked","kind":"tool","call":{"kind":"exec","command":"touch file"},"resolved":true,"isError":true,"output":"user declined this tool call. Do not retry it."}]}]}
+    , .{});
+    defer doc.deinit();
+    try h.a.transcript.apply(doc.value);
+    h.t.settle(1);
+    const label = "Ran 4 commands · 2 failed · 1 blocked · 1 no match";
+    const output = "cat: missing.txt: No such file or directory";
+    try testing.expect(h.t.hasText(label));
+    try testing.expect(!h.t.hasText(output));
+    snap(&h, "jump-summary");
+    try h.click("Show failure");
+    try testing.expect(h.t.hasText(output));
+    try testing.expect(!h.t.hasText("older failure"));
+    try testing.expect(h.t.hasText("Blocked") and h.t.hasText("No match"));
+    try testing.expect(!h.a.view.groupOpen("detail/synthetic/reply/grep", false));
+    try testing.expect(!h.a.view.groupOpen("detail/synthetic/reply/blocked", false));
+    try testing.expect((try textRect(&h.t, "cat missing.txt")).y < (try textRect(&h.t, "cat older.txt")).y);
+    snap(&h, "jump-output");
+
+    // Collapse without losing the detail. Tab from the ordinary disclosure
+    // to the shortcut. Reopening must not toggle the already-open row shut.
+    try h.click(label);
+    h.a.dark = false;
+    h.t.resize(430, 760);
+    h.t.settle(1);
+    try testing.expect(h.t.containsText("2 failed"));
+    snap(&h, "jump-narrow");
+    const button = for (h.t.ctx.a11y_items.items) |a11y| {
+        if (std.mem.eql(u8, a11y.label, "Show first failed command")) break h.t.ctx.node(a11y.node_index).*;
+    } else return error.MissingFailureShortcut;
+    try testing.expect(button.rect.w >= 32 and button.rect.x + button.rect.w <= 430);
+    h.t.key(.tab);
+    try testing.expectEqual(button.id, h.t.ctx.focus);
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText(output));
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expect(!h.a.view.groupOpen("detail/synthetic/reply/cat", false));
+    try testing.expect(h.t.hasText("Ran"));
+}
+
+test "show failure scrolls a tall card to the command and its output" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const parts = &h.a.transcript.entries.items[1].parts;
+    for (0..24) |i| try parts.insert(h.a.gpa, 0, .{
+        .id = try std.fmt.allocPrint(h.a.gpa, "earlier-{d}", .{i}),
+        .kind = .tool,
+        .tool = .exec,
+        .resolved = true,
+    });
+    h.a.dark = true;
+    h.t.resize(1100, 640);
+    h.t.settle(1);
+    try h.click("Show failure");
+    const command = try textRect(&h.t, "zig build check");
+    const output = try textRect(&h.t, "1 failed");
+    const composer = h.a.view.composer_anchor orelse return error.ComposerMissing;
+    try testing.expect(command.y > 48 and output.y > command.y and output.y + output.h < composer.y);
+    snap(&h, "jump-scrolled");
+}
+
+test "show failure leaves blocked and no-match groups alone" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\ {"id":"grep","kind":"tool","call":{"kind":"exec","command":"rg beta"},"resolved":true,"isError":true,"output":"[exit code 1]"},
+        \\ {"id":"blocked","kind":"tool","call":{"kind":"exec","command":"touch file"},"resolved":true,"isError":true,"output":"user declined this tool call. Do not retry it."}]}]}
+    , .{});
+    defer doc.deinit();
+    try h.a.transcript.apply(doc.value);
+    h.t.settle(1);
+    for (h.t.ctx.a11y_items.items) |a11y| try testing.expect(!std.mem.eql(u8, a11y.label, "Show first failed command"));
+    try h.click("Ran 2 commands · 1 blocked · 1 no match");
+    try testing.expect(h.t.hasText("Blocked") and h.t.hasText("No match"));
+}
+
 test "desktop issues failed tool says Failed in the danger colour and keeps expandable error details" {
     // Amended for the activity card (docs/test-plans/activity-card.md):
     // colour only where it carries status, so the verb stays muted and the

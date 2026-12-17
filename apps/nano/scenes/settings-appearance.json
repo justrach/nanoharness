@@ -12,7 +12,9 @@
   "steps": [
     {"expect": "Typography"},
     {"expect": "Interface font"},
-    {"expect": "Text size"},
+    {"expect": "Interface scale"},
+    {"expect": "100%"},
+    {"expect": "Message preview · 15 px"},
     {"expect": "Conversation width"},
     {"expect": "Code and terminal use Nanosans Mono."},
     {"expectNot": "Terminal font"},

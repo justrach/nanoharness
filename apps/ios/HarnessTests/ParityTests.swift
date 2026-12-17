@@ -29,6 +29,27 @@ final class ParityTests: XCTestCase {
 
     private func optionalString(_ value: Any?) -> String? { value as? String }
 
+    // MARK: Illustration motion
+
+    func testArtMotionPlaysOnceUnlessReduced() throws {
+        struct Sample: Decodable {
+            let elapsed: Double
+            let reduced: Bool
+            let frame: Int?
+        }
+        struct Cases: Decodable { let samples: [Sample] }
+        let data = try Data(contentsOf: Self.parity.appendingPathComponent("vectors/art-motion.json"))
+        for row in try JSONDecoder().decode(Cases.self, from: data).samples {
+            XCTAssertEqual(ArtMotion.frame(at: row.elapsed, reduced: row.reduced), row.frame, "\(row)")
+        }
+    }
+
+    func testArtMotionIgnoresNonfiniteTimes() {
+        for elapsed in [Double.nan, .infinity, -.infinity] {
+            XCTAssertNil(ArtMotion.frame(at: elapsed, reduced: false))
+        }
+    }
+
     // MARK: Message queue (pure rules)
 
     func testTheImageOnlyTextMatches() throws {
@@ -499,6 +520,13 @@ final class ParityTests: XCTestCase {
 
     func testRunErrorsReadTheSameAsTheDesktop() throws {
         let v = try load("vectors/run-errors.json")
+        let closures = try rows(v, "connectionClosed")
+        XCTAssertFalse(closures.isEmpty)
+        for row in closures {
+            let message = try XCTUnwrap(row["message"] as? String)
+            let expected = try XCTUnwrap(row["expect"] as? Bool)
+            XCTAssertEqual(RunErrors.connectionClosed(message), expected, message)
+        }
         let labels = try XCTUnwrap(v["labels"] as? [String: String])
         let actionLabels = try XCTUnwrap(v["actionLabels"] as? [String: String])
         let cases = try rows(v, "cases")

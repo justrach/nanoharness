@@ -280,6 +280,8 @@ test "⌘K Switch theme toggles repeatedly and Default system theme restores sys
     h.t.settle(1);
     try testing.expect(h.t.hasText("Default system theme"));
     try testing.expect(h.t.hasText("Default System"));
+    try testing.expect(h.t.containsText("Follow your system"));
+    try testing.expect(!h.t.containsText("Follow macOS"));
     @import("tests_settings_reveal.zig").reveal(&h.t, "Use default");
     try h.t.clickText("Use default");
     h.t.settle(1);
@@ -529,7 +531,11 @@ test "the sidebar search: a click picks the result under the keys too; another p
     h.typed("sidebar");
     search.toggleArchived(null, &h.a);
     h.t.settle(1);
-    try h.t.clickText("Sidebar experiments");
+    // A narrow result fades the visible title; click its full named row.
+    const result = for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and std.mem.eql(u8, item.label, "Sidebar experiments")) break h.t.ctx.node(item.node_index).rect;
+    } else return error.MissingArchivedResult;
+    h.t.click(result.x + result.w / 2, result.y + result.h / 2);
     h.t.settle(1);
     try testing.expectEqualStrings("archived", h.selected());
     try testing.expectEqual(@as(usize, 1), h.a.view.search.cursor.active);

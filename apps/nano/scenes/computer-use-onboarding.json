@@ -1,0 +1,22 @@
+{
+  "width": 960, "height": 780, "surface": "opaque", "dark": false,
+  "harness": "graff", "harnesses": [{"id":"graff","name":"Graff","installed":true,"enabled":true}],
+  "devices": [{"id":"local","name":"Studio","platform":"macos"}],
+  "spaces": [{"id":"sample","deviceId":"local","path":"/synthetic/Sketchbook"}],
+  "replies": {},
+  "steps": [
+    {"snap":"draft"},
+    {"expect":"Computer Use"},
+    {"click":"Computer Use"},
+    {"expect":"no macOS permissions"},
+    {"expect":"Accessibility"},
+    {"expect":"Screen Recording"},
+    {"snap":"controls"},
+    {"click":"Use example"},
+    {"expectNot":"Use example"},
+    {"expect":"list_apps"},
+    {"expect":"mcp__nanocua__list_apps"},
+    {"expect":"Calculator"},
+    {"snap":"example"}
+  ]
+}

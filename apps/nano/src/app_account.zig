@@ -264,10 +264,23 @@ fn onAuth(a: *App, _: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
-/// The menu opened: the Codegraff sign-in asked again
-/// (`refresh_codegraff_status`).
+/// Check the agent login independently of the workspace's sync account.
 pub fn refresh(a: *App) void {
     a.request(requests.none("CodegraffAuthStatus"), .of(App, a, onCodegraff));
+}
+
+// Only surface known browser messages. A storage or transport error may
+// contain a private path or a sign-in URL.
+fn signInFailure(reason: []const u8) []const u8 {
+    inline for (.{
+        "Sign-in was denied in the browser.",
+        "The sign-in link expired. Try again.",
+        "This sign-in was already used. Try again.",
+        "Codegraff lost this sign-in. Try again.",
+    }) |message| {
+        if (std.mem.eql(u8, reason, message)) return "Codegraff · " ++ message;
+    }
+    return "Codegraff sign-in failed. Try again from the account menu.";
 }
 
 fn onCodegraff(a: *App, _: u64, r: rpc.Reply) void {
@@ -278,10 +291,24 @@ fn onCodegraff(a: *App, _: u64, r: rpc.Reply) void {
     const got = readCodegraff(a.gpa, v) catch return;
     var acc = &a.account;
     if (acc.codegraff.who) |w| a.gpa.free(w);
-    // A browser sign-in stays pending here until the engine says it's done.
-    const pending = acc.poll_at != null and !got.signed_in;
     acc.codegraff = got;
-    if (pending) acc.codegraff.pending = true;
+    // Setup can open after another window started the browser flow. Observe
+    // that same attempt without reopening the browser or extending a timeout.
+    if (a.view.setup != null and got.pending and !got.signed_in and acc.poll_at == null) {
+        acc.poll_at = a.now + poll_every;
+        acc.poll_until = a.now + poll_for;
+    }
+    // The engine caches its last error. Report it once, only for a browser
+    // sign-in we're still polling and only after that attempt has ended.
+    if (acc.poll_at != null and !got.signed_in) {
+        const failure = if (!got.pending and v == .object) str(v.object, "error") else null;
+        if (failure) |reason| {
+            acc.poll_at = null;
+            if (a.view.setup) |*setup| {
+                setup.sign_in_error = "Codegraff sign-in didn’t finish. Try again.";
+            } else a.setNotice(signInFailure(reason));
+        } else acc.codegraff.pending = true;
+    }
     // A sign-in just finished: the account may already have a sandbox
     // running.
     if (got.signed_in and !got.pending and acc.poll_at != null) {
@@ -359,16 +386,27 @@ fn onSignOut(a: *App, _: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
+fn signInProblem(a: *App, message: []const u8) void {
+    // Setup covers the composer where account notices normally appear.
+    if (a.view.setup) |*setup| {
+        setup.sign_in_error = message;
+    } else a.setNotice(message);
+    a.redraw();
+}
+
 fn onSignIn(a: *App, _: u64, r: rpc.Reply) void {
+    if (a.view.setup) |*setup| setup.opening_sign_in = false;
     switch (r) {
         .ok => |v| {
             const url = if (v == .object) str(v.object, "url") else null;
-            _ = nanoui.shell.openUrl(url orelse return);
+            if (url == null or url.?.len == 0 or !nanoui.shell.openUrl(url.?))
+                return signInProblem(a, "Couldn’t open the sign-in page. Try again.");
             a.account.codegraff.pending = true;
             a.account.poll_at = a.now + poll_every;
             a.account.poll_until = a.now + poll_for;
         },
         .err => |e| {
+            if (a.view.setup != null) return signInProblem(a, "Couldn’t start Codegraff sign-in. Try again.");
             var buf: [200]u8 = undefined;
             a.setNotice(std.fmt.bufPrint(&buf, "Codegraff sign-in: {s}", .{e}) catch e);
         },
@@ -532,6 +570,97 @@ test "lost Harness session notice follows the real marker and synthetic auth tra
     a.account.codegraff.signed_in = false;
     a.account.codegraff.pending = true;
     try testing.expect(!showLostSession(&a));
+}
+
+fn expectBrowserSignInFailure(reason: []const u8) !void {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.account.scope = .local;
+    // Start just after the browser opens. Deliver the same sequence the
+    // engine returns, including the cached failure on later menu opens.
+    a.account.codegraff.pending = true;
+    a.account.poll_at = 1;
+    a.account.poll_until = 600;
+    const replies = try std.json.Stringify.valueAlloc(testing.allocator, .{
+        .CodegraffAuthStatus = .{ .@"$seq" = .{
+            .{ .signedIn = false, .pending = true, .@"error" = null },
+            .{ .signedIn = false, .pending = false, .@"error" = reason },
+        } },
+    }, .{});
+    defer testing.allocator.free(replies);
+    a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator, replies, .{});
+
+    _ = tick(&a, 1);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.account.codegraff.pending);
+    try testing.expect(a.noticeText() == null);
+    _ = tick(&a, 1 + poll_every);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.account.poll_at == null);
+    try testing.expect(!a.account.codegraff.pending);
+    try testing.expect(!a.account.codegraff.signed_in);
+    const row = menu(a.account.scope, a.account.user, a.account.codegraff);
+    try testing.expect(row.codegraff == .sign_in);
+    try testing.expectEqual(@as(?Action, .enable_sync), row.action);
+    const notice = a.noticeText() orelse return error.MissingSignInNotice;
+    try testing.expect(std.mem.indexOf(u8, notice, "Codegraff") != null);
+    try testing.expect(std.mem.indexOf(u8, notice, reason) != null);
+    try testing.expect(tick(&a, 30) == null);
+    try testing.expectEqual(@as(usize, 2), a.engine.sent.items.len);
+
+    a.clearNotice();
+    refresh(&a);
+    try testing.expect(a.engine.pump());
+    try testing.expect(a.noticeText() == null);
+    try testing.expect(!a.account.codegraff.pending);
+}
+
+test "Codegraff browser sign-in denial stops polling and offers a retry" {
+    try expectBrowserSignInFailure("Sign-in was denied in the browser.");
+}
+
+test "Codegraff browser sign-in expired link stops polling and offers a retry" {
+    try expectBrowserSignInFailure("The sign-in link expired. Try again.");
+}
+
+test "Codegraff browser sign-in hides an unfamiliar terminal error" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.account.poll_at = 1;
+    const failed = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"signedIn":false,"pending":false,"error":"Sign-in was denied in the browser. https://example.invalid/?token=synthetic"}
+    , .{});
+    defer failed.deinit();
+    onCodegraff(&a, 1, .{ .ok = failed.value });
+    try testing.expect(a.account.poll_at == null);
+    try testing.expect(!a.account.codegraff.pending);
+    const notice = a.noticeText() orelse return error.MissingSignInNotice;
+    try testing.expectEqualStrings("Codegraff sign-in failed. Try again from the account menu.", notice);
+}
+
+test "Codegraff browser sign-in ignores stale errors while waiting and after approval" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.account.poll_at = 1;
+    const pending = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"signedIn":false,"pending":true,"error":"The sign-in link expired. Try again."}
+    , .{});
+    defer pending.deinit();
+    onCodegraff(&a, 1, .{ .ok = pending.value });
+    try testing.expect(a.account.poll_at != null);
+    try testing.expect(a.account.codegraff.pending);
+    try testing.expect(a.noticeText() == null);
+
+    const approved = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"signedIn":true,"pending":false,"name":"Sample","error":"The sign-in link expired. Try again."}
+    , .{});
+    defer approved.deinit();
+    onCodegraff(&a, 2, .{ .ok = approved.value });
+    try testing.expect(a.account.poll_at == null);
+    try testing.expect(!a.account.codegraff.pending);
+    try testing.expect(a.noticeText() == null);
+    const row = menu(.local, null, a.account.codegraff);
+    try testing.expectEqualStrings("Sample", row.codegraff.account);
 }
 
 test "the menu as the GPUI app's for each workspace scope" {

@@ -224,10 +224,11 @@ test "composer selection paragraph drag extends whole units in both directions" 
     try h.init(prompt);
     defer h.deinit();
     _ = try h.press("café", 4);
-    const end = try h.point("Last");
+    // Match the draft, even with “Last active” visible in the sidebar.
+    const end = try h.point("Last synthetic");
     h.t.move(end.x, end.y);
     try h.expectSelected(middle ++ "\n\n" ++ last);
-    const start = try h.point("First");
+    const start = try h.point("First synthetic");
     h.t.move(start.x, start.y);
     try h.expectSelected(first ++ "\n\n" ++ middle);
     h.t.up();

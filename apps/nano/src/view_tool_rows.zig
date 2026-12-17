@@ -95,9 +95,16 @@ pub fn title(c: *ui.Context, k: theme.Colors, full: []const u8, parts: []const t
         const n = outcome.count(parts);
         if (n.calls > 0) {
             text = "Tools";
-            for ([_]outcome.Detail{ .all, .failures, .none }) |detail| {
-                const buf = c.alloc().alloc(u8, 128) catch break;
-                const short = outcome.shortLabel(buf, n, detail);
+            const buf = c.alloc().alloc(u8, 128) catch return;
+            for ([_]outcome.Detail{ .all, .issues, .priority, .none }) |detail| {
+                // The jump button can leave room for the outcome alone.
+                // Keep its meaning in words, even beside the icon.
+                const short = if (detail == .none and n.failed > 0)
+                    c.print("{d} failed", .{n.failed})
+                else if (detail == .none and n.blocked > 0)
+                    c.print("{d} blocked", .{n.blocked})
+                else
+                    outcome.shortLabel(buf, n, detail);
                 if (c.text.width(short, st) <= max_w) {
                     text = short;
                     break;
@@ -106,7 +113,20 @@ pub fn title(c: *ui.Context, k: theme.Colors, full: []const u8, parts: []const t
         }
         box = @import("view_tooltip.zig").on(box, k, .{ .text = full });
     }
-    if (!active or c.reduced_motion or c.text.width(text, st) > max_w) return kit.ellipsisText(c, text, st, max_w);
+    if (c.text.width(text, st) > max_w) return kit.ellipsisText(c, text, st, max_w);
+    if (!active or c.reduced_motion) {
+        // Keep a single disclosure label. Only a genuine failure gets red;
+        // a blocked call deserves emphasis but did not run and fail.
+        var segments = std.mem.splitSequence(u8, text, " · ");
+        var marks: std.ArrayList(ui.Span) = .empty;
+        while (segments.next()) |segment| {
+            const color = if (std.mem.endsWith(u8, segment, " failed")) k.danger else if (std.mem.endsWith(u8, segment, " blocked")) k.text else continue;
+            const start = @intFromPtr(segment.ptr) - @intFromPtr(text.ptr);
+            marks.append(c.alloc(), .{ .start = @intCast(start), .end = @intCast(start + segment.len), .color = color }) catch break;
+        }
+        if (marks.items.len == 0) return ui.text(c, text, st);
+        return ui.richText(c, text, marks.items, st);
+    }
     const phase: f32 = @floatCast(@mod(c.time / 3.4, 1));
     var spans: std.ArrayList(ui.Span) = .empty;
     var it = std.unicode.Utf8View.initUnchecked(text).iterator();

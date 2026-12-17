@@ -92,7 +92,11 @@ struct ComposerShell<Chips: View>: View {
     @ViewBuilder var chips: Chips
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var compact: Bool { verticalSizeClass == .compact }
+    private var separatePickers: Bool {
+        expanded && !singleLine && !compact && dynamicTypeSize >= .xxLarge
+    }
     private var editorMinWidth: CGFloat? {
         if singleLine { return 0 }
         guard compact else { return nil }
@@ -215,29 +219,19 @@ struct ComposerShell<Chips: View>: View {
                 if singleLine, expanded, let token {
                     token
                 }
-                HStack(spacing: singleLine ? 12 : (expanded ? 8 : 6)) {
+                if separatePickers { pickerStrip }
+                HStack(spacing: singleLine ? 12 : 6) {
                     if expanded, !singleLine {
                         if let attachMenuView {
                             attachMenuView
                         } else if onAttach != nil {
                             attachButton
                         }
-                        // Chips scroll; the actions stay pinned.
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                chips
-                            }
+                        if separatePickers {
+                            Spacer(minLength: 0)
+                        } else {
+                            pickerStrip
                         }
-                        .scrollClipDisabled(false)
-                        .mask {
-                            HStack(spacing: 0) {
-                                Rectangle()
-                                LinearGradient(colors: [.black, .clear],
-                                               startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 24)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let transcriptScroll, transcriptScroll.showJump {
                         ComposerJumpButton(scroll: transcriptScroll)
@@ -249,12 +243,11 @@ struct ComposerShell<Chips: View>: View {
             }
         }
         .padding(.horizontal, expanded && !singleLine ? 12 : 5)
-        .padding(.vertical, expanded && !singleLine ? 12 : 5)
+        .padding(.vertical, expanded && !singleLine && !compact ? 12 : 5)
         // Pure native Liquid Glass (`FrameSchedule.lean`:
         // `native_glass_preserves_specular_refraction`): no interior opaque fill
         // and no stroke over the glass rim.
         .glassEffect(.regular.interactive(), in: surfaceShape)
-        .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
         // The whole glass surface focuses the editor, not just the TextField's
         // own text box: the collapsed pill is mostly padding, and a tap that
         // misses the text box falls through to the transcript underneath —
@@ -265,6 +258,22 @@ struct ComposerShell<Chips: View>: View {
         .contentShape(surfaceShape)
         .gesture(TapGesture().onEnded { focused = true },
                  including: focused ? .subviews : .all)
+    }
+
+    /// Chips scroll, but the actions stay pinned. At larger text sizes the
+    /// strip gets a row of its own rather than hiding the tier behind the mic.
+    private var pickerStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.spaceSM) { chips }
+        }
+        .mask {
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Theme.spaceMD)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var input: some View {
@@ -285,12 +294,12 @@ struct ComposerShell<Chips: View>: View {
                        onPasteImages: onPasteImages,
                        onManualEdit: { dictation?.userEditedDraftManually() })
             // Room for the Write button, so text never runs under it.
-            .padding(.trailing, showsExpand ? 34 : 0)
+            .padding(.trailing, showsExpand ? Theme.hitTarget : 0)
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(placeholder)
                         .font(Theme.sans(17))
-                        .foregroundStyle(Theme.text.opacity(0.3))
+                        .foregroundStyle(Theme.textMuted)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -303,15 +312,15 @@ struct ComposerShell<Chips: View>: View {
             onExpand?()
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.textMuted)
-                .frame(width: 28, height: 28)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .frame(width: 40, height: 40)
+                .frame(width: 30, height: 30)
+                .background(ink(0.06), in: Circle())
+                .frame(width: Theme.hitTarget, height: Theme.hitTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.94))
-        .offset(x: 8, y: -8)
+        .offset(x: Theme.spaceSM, y: -Theme.spaceSM)
         .transition(.opacity)
         .accessibilityLabel("Write in full screen")
         .accessibilityIdentifier("composer-expand")
@@ -848,6 +857,14 @@ struct ComposerView: View {
                     dictation.finishRecording(autoSend: true)
                 }
             ) {
+                // Keep the model and reasoning controls in the same place in both modes.
+                ZeronModelTierPill(
+                    modelLabel: currentModel.label,
+                    badgeHarness: harness,
+                    reasoningLabel: currentReasoning.map { ReasoningSlider.label($0, levels: currentModel.reasoningLevels) },
+                    onTapModel: { showModelPicker = true },
+                    onTapReasoning: { showTraitPicker = true }
+                )
                 if showsGitChrome, let pullRequest = model.changeRequest(for: chat) {
                     PullRequestBadge(
                         summary: pullRequest,
@@ -859,13 +876,6 @@ struct ComposerView: View {
                    !branch.isEmpty {
                     BranchContextChip(branch: branch)
                 }
-                ZeronModelTierPill(
-                    modelLabel: currentModel.label,
-                    badgeHarness: harness,
-                    reasoningLabel: currentReasoning.map { ReasoningSlider.label($0, levels: currentModel.reasoningLevels) },
-                    onTapModel: { showModelPicker = true },
-                    onTapReasoning: { showTraitPicker = true }
-                )
                 // The chip says what a follow-up does now: Steer only when it
                 // would steer (#432); a chosen Steer that can't says Queue.
                 ComposerSteerChip(steersNow: currentDelivery.chipLabel == "Steer") {
@@ -1845,6 +1855,7 @@ struct QuestionPanel: View {
     @State private var sentHere: QuestionPanelSend?
     @FocusState private var typing: Bool
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// The question and its options scroll inside this height, so a long
     /// question leaves the transcript above it readable and keeps the answer
@@ -1914,16 +1925,15 @@ struct QuestionPanel: View {
     }
 
     private func panel(for question: UserInputQuestion) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(question.header.uppercased())
-                    .font(Theme.sans(10.5, weight: .medium))
-                    .kerning(1)
-                    .foregroundStyle(Theme.textMuted.opacity(0.6))
+        VStack(alignment: .leading, spacing: Theme.spaceSM) {
+            HStack(spacing: Theme.spaceSM) {
+                Text(question.header)
+                    .font(Theme.sans(Theme.previewSize, weight: .semibold))
+                    .foregroundStyle(Theme.textMuted)
                 Spacer()
                 if questions.count > 1 {
                     Text("\(page + 1)/\(questions.count)")
-                        .font(Theme.sans(10))
+                        .font(Theme.numeric(Theme.metaSize))
                         .foregroundStyle(Theme.textMuted)
                         .padding(.horizontal, 6)
                         .frame(height: 20)
@@ -1935,9 +1945,10 @@ struct QuestionPanel: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.textMuted)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .background(ink(0.06), in: Circle())
-                        .contentShape(Circle())
+                        .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss question")
@@ -1952,45 +1963,58 @@ struct QuestionPanel: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(max(promptHeight, 1), promptCap))
 
-            VStack(alignment: .leading, spacing: 6) {
-                Rectangle().fill(hairline(0.06)).frame(height: 1)
-                TextField("Or type your own answer", text: Binding(
+            // Leave room for a scaled prompt and for Back on multi-page requests.
+            let stackActions = questions.count > 1 || dynamicTypeSize >= .xxLarge
+            let layout = stackActions
+                ? AnyLayout(VStackLayout(spacing: Theme.spaceXS))
+                : AnyLayout(HStackLayout(spacing: Theme.spaceSM))
+            layout {
+                let placeholder = "Or type your own answer"
+                TextField(placeholder, text: Binding(
                     get: { typed[question.id] ?? "" },
                     set: { typed[question.id] = $0 }
-                ))
+                ), prompt: Text(placeholder).foregroundStyle(Theme.textMuted))
                 .focused($typing)
                 .onSubmit { advance() }
-                .font(Theme.sans(13))
+                .font(Theme.sans(Theme.previewSize))
                 .foregroundStyle(Theme.text)
-                .padding(.top, 6)
-            }
+                .padding(.horizontal, Theme.spaceMD)
+                .frame(minHeight: Theme.hitTarget)
+                .background(ink(0.045), in: Capsule())
+                .overlay(Capsule().strokeBorder(typing ? Theme.caret : hairline(0.1)))
 
-            HStack {
-                if page > 0 {
-                    Button("Back") {
-                        page -= 1
+                HStack {
+                    if page > 0 {
+                        Button { page -= 1 } label: {
+                            Text("Back")
+                                .foregroundStyle(Theme.textMuted)
+                                .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                                .contentShape(Rectangle())
+                        }
                     }
-                    .font(Theme.sans(13, weight: .medium))
-                    .foregroundStyle(Theme.textMuted)
+                    if stackActions { Spacer() }
+                    let enabled = canAdvance(question)
+                    Button { advance() } label: {
+                        Text(page < questions.count - 1 ? "Next" : "Submit")
+                            .foregroundStyle(enabled ? Theme.onAccent : Theme.textMuted)
+                            .padding(.horizontal, Theme.spaceLG)
+                            .frame(minHeight: Theme.hitTarget)
+                            .background(enabled ? Theme.accent : ink(0.09), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .disabled(!enabled)
                 }
-                Spacer()
-                Button(page < questions.count - 1 ? "Next" : "Submit") {
-                    advance()
-                }
-                .font(Theme.sans(13, weight: .medium))
-                .foregroundStyle(Theme.bg)
-                .padding(.horizontal, 16)
-                .frame(height: 34)
-                .background(Theme.text, in: Capsule())
-                .opacity(canAdvance(question) ? 1 : 0.4)
-                .disabled(!canAdvance(question))
+                .buttonStyle(.plain)
+                .font(Theme.sans(Theme.previewSize, weight: .semibold))
+                .fixedSize(horizontal: !stackActions, vertical: true)
             }
+            .padding(.top, Theme.spaceXS)
         }
-        .padding(16)
+        .padding([.horizontal, .bottom], Theme.spaceLG)
+        .padding(.top, Theme.spaceSM)
         // On a Duo the answer bar is solid: glass is kept for the status pill and the switchers.
         .modifier(SolidOrGlass(solid: duoChat, shape: RoundedRectangle(cornerRadius: 26)))
-        .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(hairline(0.05), lineWidth: 1))
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Theme.spaceMD)
         .transition(.opacity)
     }
 
@@ -1998,7 +2022,7 @@ struct QuestionPanel: View {
     private func prompt(for question: UserInputQuestion) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(question.question)
-                .font(Theme.sans(15, weight: .medium))
+                .font(Theme.sans(Theme.nameSize, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -2033,18 +2057,20 @@ struct QuestionPanel: View {
                 Spacer(minLength: 0)
                 if ix < 9 {
                     Text("\(ix + 1)")
-                        .font(Theme.sans(11))
+                        .font(Theme.numeric(Theme.metaSize))
                         .foregroundStyle(Theme.textMuted)
                         .frame(width: 22, height: 22)
                         .background(ink(0.06), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(isPicked ? ink(0.09) : ink(0.025),
-                        in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(isPicked ? ink(0.16) : .clear, lineWidth: 1))
+            .padding(.horizontal, Theme.spaceMD)
+            .padding(.vertical, Theme.spaceSM)
+            .frame(minHeight: Theme.hitTarget)
+            .background(isPicked ? Theme.accent.opacity(0.12) : ink(0.045),
+                        in: RoundedRectangle(cornerRadius: Theme.spaceMD))
+            .overlay(RoundedRectangle(cornerRadius: Theme.spaceMD)
+                .strokeBorder(isPicked ? Theme.accent : .clear, lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isPicked ? .isSelected : [])

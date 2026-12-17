@@ -692,6 +692,8 @@ pub const App = struct {
     cloud_sandboxes: @import("app_sandboxes.zig").State = .{},
     /// Hosted CodeGraff artifacts (`artifact.codegraff.com`) cache & auto-open state.
     hosted_artifacts: @import("app_artifacts.zig").State = .{},
+    /// The Artifacts pane's per-chat memory: the shown item, what is unseen (app_artifact_viewer.zig).
+    artifact_viewer: @import("app_artifact_viewer.zig").State = .{},
     /// Active interactive SEP-1865 MCP App sessions & pending RPC calls (app_mcp_apps.zig).
     mcp_apps: @import("app_mcp_apps.zig").State = .{},
     /// Dedicated Node D Cloud Computer offer/live state (app_computer.zig).
@@ -728,6 +730,8 @@ pub const App = struct {
     preview_consumers: @import("preview_consumers_file.zig").Sink = .{},
     /// Live local dev-server previews streamed by `WatchPreviews` for the active chat.
     previews: @import("app_previews.zig").State = .{},
+    /// Embedded NanoCUA in-process server, policy, gate, and permissions.
+    cua: @import("cua_host.zig").Host,
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16) App {
         return .{
@@ -753,6 +757,7 @@ pub const App = struct {
             .run_retry = .init(gpa),
             .change_requests = .init(gpa),
             .agent_updates = .init(gpa),
+            .cua = .init(gpa),
         };
     }
 
@@ -788,6 +793,7 @@ pub const App = struct {
         // An engine started from here stays up: others may be on it now.
         a.engine.deinit();
         a.hosted_artifacts.deinit(a.gpa);
+        a.artifact_viewer.deinit(a.gpa);
         a.completion.deinit(a.gpa);
         a.external_navigation.deinit(a.gpa);
         a.reap();
@@ -871,6 +877,7 @@ pub const App = struct {
         a.graff_worktree.deinit(a.gpa);
         a.change_requests.deinit();
         a.agent_updates.deinit();
+        a.cua.deinit();
         for (a.nav_history.items) |entry| if (entry) |s| a.gpa.free(s);
         a.nav_history.deinit(a.gpa);
     }
@@ -2105,7 +2112,7 @@ pub const App = struct {
             .item => |v| {
                 const was_reset = v == .object and v.object.get("reset") != null;
                 if (a.transcript.apply(v)) |_| {
-                    @import("app_artifacts.zig").onTranscriptFrame(a, was_reset);
+                    @import("app_artifact_viewer.zig").onTranscriptFrame(a, was_reset);
                 } else |_| {
                     // Out of step: start over from a fresh reset.
                     a.engine.cancel(id);

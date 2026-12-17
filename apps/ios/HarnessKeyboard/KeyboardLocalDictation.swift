@@ -9,23 +9,7 @@ import UIKit
 @MainActor
 @Observable
 final class KeyboardLocalDictation {
-    enum Phase: Equatable {
-        case idle
-        case armed
-        case starting
-        case recording(viaWarmHost: Bool)
-        case transcribing
-        case translating
-
-        var isUIActive: Bool {
-            switch self {
-            case .starting, .recording, .transcribing, .translating:
-                true
-            case .idle, .armed:
-                false
-            }
-        }
-    }
+    typealias Phase = KeyboardCapturePhase
 
     enum BannerAction: Equatable {
         case dismiss
@@ -63,6 +47,8 @@ final class KeyboardLocalDictation {
     }
 
     @ObservationIgnored var onInsertText: ((String) -> Void)?
+    @ObservationIgnored var keyboardVisible = false
+    @ObservationIgnored private var deliveringPendingID: String?
     @ObservationIgnored var beforeCursorProvider: (() -> String?)?
     @ObservationIgnored var afterCursorProvider: (() -> String?)?
     @ObservationIgnored var responderProvider: (() -> UIResponder?)?
@@ -78,6 +64,9 @@ final class KeyboardLocalDictation {
     @ObservationIgnored private var wavWriter: StreamingWavFileWriter?
     @available(iOS 26.0, *)
     @ObservationIgnored private var liveTranscriber: AppleLiveTranscriber?
+    @ObservationIgnored private var pendingPreview = Data()
+    @ObservationIgnored private var stopTimeout: Task<Void, Never>?
+    @ObservationIgnored private var flushedBytes = 0
     @ObservationIgnored private var darwinToken: UUID?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var warmWatchdogTask: Task<Void, Never>?
@@ -92,7 +81,7 @@ final class KeyboardLocalDictation {
     init(bridge: KeyboardBridge = .shared) {
         self.bridge = bridge
         self.settings = bridge.settings
-        self.isWarmHostReady = bridge.isWarmActive()
+        self.isWarmHostReady = bridge.canStartWarmCapture()
         startObservingBridge()
     }
 
@@ -133,7 +122,7 @@ final class KeyboardLocalDictation {
 
     func refreshFromBridge(hasFullAccess: Bool) {
         settings = bridge.settings
-        isWarmHostReady = bridge.isWarmActive()
+        isWarmHostReady = bridge.canStartWarmCapture()
         consumePendingTranscriptIfAny()
         if let host = hostView {
             prepareCapture(in: host, hasFullAccess: hasFullAccess)
@@ -200,7 +189,7 @@ final class KeyboardLocalDictation {
               hasFullAccess,
               Self.isMicrophoneAllowed,
               hasMemoryToStart,
-              !(settings.preferCohereWhenWarm && bridge.isWarmActive()),
+              !bridge.canStartWarmCapture(),
               let host = hostView ?? hostViewProvider?() else {
             return
         }
@@ -268,12 +257,8 @@ final class KeyboardLocalDictation {
         guard phase == .armed else { return }
         dismissBanner()
         clearUndo()
-        if armedCaptureStarted {
-            setPhase(.recording(viaWarmHost: false))
-        } else {
-            setPhase(.starting)
-            armLocalStartWatchdog()
-        }
+        setPhase(Phase.localStartup(hasAudio: armedCaptureStarted))
+        if !armedCaptureStarted { armLocalStartWatchdog() }
     }
 
     func finishDictation() {
@@ -299,13 +284,15 @@ final class KeyboardLocalDictation {
         startWatchdogTask = nil
         stopTask?.cancel()
         stopTask = nil
-        awaitingWarmAck = false
+        stopTimeout?.cancel()
+        stopTimeout = nil
         armedCaptureStarted = false
         recordingStartedAt = nil
 
-        if case .recording(let viaWarmHost) = phase, viaWarmHost {
+        if awaitingWarmAck || phase == .recording(viaWarmHost: true) {
             KeyboardDarwinNotification.post(KeyboardDarwinNotification.cancelDictation)
         }
+        awaitingWarmAck = false
         Self.sharedCapture?.stop(discardPendingBuffer: true)
         stopLiveTranscriber()
         wavWriter?.abortAndDelete()
@@ -349,12 +336,9 @@ final class KeyboardLocalDictation {
             return
         }
 
-        if settings.preferCohereWhenWarm && bridge.isWarmActive() {
+        if bridge.canStartWarmCapture() {
             isWarmHostReady = true
             awaitingWarmAck = true
-            if case .error = bridge.state {
-                bridge.state = .warmReady
-            }
             setPhase(.starting)
             KeyboardDarwinNotification.post(KeyboardDarwinNotification.startDictation)
             startWarmPolling()
@@ -368,17 +352,20 @@ final class KeyboardLocalDictation {
     private func armWarmAckWatchdog() {
         warmWatchdogTask?.cancel()
         warmWatchdogTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.warmAckTimeout)
-            guard let self, self.awaitingWarmAck, self.phase == .starting else { return }
-            self.awaitingWarmAck = false
-            self.pollTask?.cancel()
-            self.pollTask = nil
-            self.bridge.warmHeartbeat = 0
-            self.bridge.state = .idle
-            self.isWarmHostReady = false
-            KeyboardDarwinNotification.post(KeyboardDarwinNotification.cancelDictation)
-            self.startInKeyboardCapture()
+            guard await Phase.watchdogExpired(after: Self.warmAckTimeout), !Task.isCancelled else { return }
+            self?.retryLocally()
         }
+    }
+
+    private func retryLocally() {
+        guard awaitingWarmAck, phase == .starting else { return }
+        awaitingWarmAck = false
+        warmWatchdogTask?.cancel()
+        pollTask?.cancel()
+        pollTask = nil
+        isWarmHostReady = false
+        KeyboardDarwinNotification.post(KeyboardDarwinNotification.cancelDictation)
+        startInKeyboardCapture()
     }
 
     private func startInKeyboardCapture() {
@@ -393,11 +380,13 @@ final class KeyboardLocalDictation {
             return
         }
         guard let host = hostView ?? hostViewProvider?() else {
+            setPhase(.idle)
             openDictateInHostApp()
             return
         }
         prepareCapture(in: host, hasFullAccess: true)
         guard let capture = Self.sharedCapture else {
+            setPhase(.idle)
             openDictateInHostApp()
             return
         }
@@ -421,10 +410,11 @@ final class KeyboardLocalDictation {
     private func armLocalStartWatchdog() {
         startWatchdogTask?.cancel()
         startWatchdogTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4.5))
-            guard let self, self.phase == .starting, !self.awaitingWarmAck else { return }
+            guard await Phase.watchdogExpired(after: .seconds(4.5)), !Task.isCancelled,
+                  let self, self.phase == .starting, !self.awaitingWarmAck else { return }
             self.cancel()
-            self.openDictateInHostApp()
+            self.evictCaptureOnMemoryWarning()
+            self.showBanner("Microphone didn’t start — tap to dictate in CodeGraff", action: .openDictateInApp, autoDismissAfter: 8)
         }
     }
 
@@ -445,8 +435,7 @@ final class KeyboardLocalDictation {
                 setPhase(.idle)
             }
         case .started(let sampleRate, _, _):
-            startWatchdogTask?.cancel()
-            startWatchdogTask = nil
+            guard !awaitingWarmAck, phase == .armed || phase == .starting else { return }
             Self.allowHapticsWhileRecording()
             let wavURL = KeyboardAppGroup.tempAudioDirectory
                 .appendingPathComponent("take-\(UUID().uuidString.lowercased()).wav")
@@ -459,20 +448,25 @@ final class KeyboardLocalDictation {
                 setPhase(.idle)
                 return
             }
-            recordingStartedAt = Date().timeIntervalSince1970
             startLiveTranscriberIfInstalled(sampleRate: sampleRate)
-            if phase == .armed {
-                armedCaptureStarted = true
-            } else {
-                setPhase(.recording(viaWarmHost: false))
-            }
 
         case .samples(let pcm, let peak):
-            let isCapturingSamples = (phase == .recording(viaWarmHost: false) || phase == .armed)
-            guard isCapturingSamples else { return }
-            try? wavWriter?.append(pcm16Data: pcm, peak: peak)
+            guard !pcm.isEmpty, let writer = wavWriter else { return }
+            if phase == .armed || (phase == .starting && !awaitingWarmAck) {
+                startWatchdogTask?.cancel()
+                startWatchdogTask = nil
+                if recordingStartedAt == nil { recordingStartedAt = Date().timeIntervalSince1970 }
+                if phase == .armed { armedCaptureStarted = true }
+                else { setPhase(Phase.localStartup(hasAudio: true)) }
+            }
+            let preview = phase.appendLocalSamples(to: writer, pcm16Data: pcm, peak: peak)
+            guard preview || (phase == .transcribing && stopContinuation != nil) else { return }
             if #available(iOS 26.0, *) {
-                liveTranscriber?.append(pcm)
+                if let liveTranscriber {
+                    liveTranscriber.append(pcm)
+                } else if pendingPreview.count + pcm.count <= writer.sampleRate * 2 {
+                    pendingPreview.append(pcm)
+                }
             }
             if case .recording(viaWarmHost: false) = phase {
                 let dbLevel = max(0, min(1, (20 * log10(max(Double(peak), 1e-5)) + 50) / 40))
@@ -483,6 +477,8 @@ final class KeyboardLocalDictation {
         case .stopped:
             guard let cont = stopContinuation else { return }
             stopContinuation = nil
+            stopTimeout?.cancel()
+            flushedBytes = wavWriter?.pcmByteCount ?? 0
             finishFinalizingWav(into: cont)
 
         case .failed(let message):
@@ -531,12 +527,12 @@ final class KeyboardLocalDictation {
     }
 
     private func startLiveTranscriberIfInstalled(sampleRate: Double) {
-        guard #available(iOS 26.0, *) else { return }
-        Task { @MainActor [weak self] in
+        guard #available(iOS 26.0, *), let writer = wavWriter else { return }
+        Task { @MainActor [weak self, weak writer] in
             guard let self,
                   let resolved = await KeyboardSpeech.resolveLocale(),
-                  resolved.isInstalled,
-                  self.phase == .recording(viaWarmHost: false) || self.phase == .armed else {
+                  resolved.isInstalled, let writer, self.wavWriter === writer,
+                  self.phase == .recording(viaWarmHost: false) || self.phase == .armed || self.phase == .starting else {
                 return
             }
             let live = AppleLiveTranscriber(
@@ -553,10 +549,13 @@ final class KeyboardLocalDictation {
                 }
             }
             self.liveTranscriber = live
+            live?.append(self.pendingPreview)
+            self.pendingPreview.removeAll()
         }
     }
 
     private func stopLiveTranscriber() {
+        pendingPreview.removeAll()
         if #available(iOS 26.0, *) {
             liveTranscriber?.stop()
             liveTranscriber = nil
@@ -586,42 +585,33 @@ final class KeyboardLocalDictation {
 
     private func stopLocalCaptureAndTranscribe() {
         setPhase(.transcribing)
-        let capturedLiveFallback: String = {
-            if #available(iOS 26.0, *), let live = liveTranscriber?.latestText.combined {
-                return live
-            }
-            return [liveSettledText, liveVolatileText]
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-        }()
-        stopLiveTranscriber()
-
+        let capturedLiveFallback = liveSettledText
+        flushedBytes = 0
         stopTask?.cancel()
         stopTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             do {
                 let wavURL = try await self.stopWebCaptureAndFinalizeWav()
                 defer { try? FileManager.default.removeItem(at: wavURL) }
                 let hints = DictationTextFormatter.parseReplacements(self.settings.replacements)
                     .map(\.to)
                     .filter { !$0.isEmpty }
-                let raw: String
-                do {
-                    raw = try await KeyboardSpeech.transcribeFile(at: wavURL, hints: hints)
-                } catch KeyboardSpeech.SpeechError.empty where !capturedLiveFallback.isEmpty {
-                    raw = capturedLiveFallback
-                } catch {
-                    if !capturedLiveFallback.isEmpty {
-                        raw = capturedLiveFallback
-                    } else {
-                        throw error
-                    }
+                // Always recognize the complete recording with its vocabulary hints.
+                // Only use the independent live stream if file recognition failed.
+                var streamFinal: String?
+                if #available(iOS 26.0, *), self.flushedBytes > 0 {
+                    streamFinal = await self.liveTranscriber?.finishIfComplete(expectedBytes: self.flushedBytes)
                 }
+                guard !Task.isCancelled else { return }
+                self.stopLiveTranscriber()
+                let raw = try await Phase.recognize(settled: capturedLiveFallback, primary: {
+                    try await KeyboardSpeech.transcribeFile(at: wavURL, hints: hints)
+                }, retry: { streamFinal ?? "" })
+                guard !Task.isCancelled else { return }
                 await self.deliverRawText(raw, modelLabel: "Apple Speech", alreadyTranslated: false)
-            } catch is CancellationError {
-                self.recordingStartedAt = nil
-                self.setPhase(.idle)
             } catch let speechError as KeyboardSpeech.SpeechError {
+                guard !Task.isCancelled else { return }
+                self.stopLiveTranscriber()
                 self.liveLevel = 0
                 self.recordingStartedAt = nil
                 self.setPhase(.idle)
@@ -635,6 +625,8 @@ final class KeyboardLocalDictation {
                     self.showBanner(speechError.localizedDescription, action: .dismiss, autoDismissAfter: 6)
                 }
             } catch {
+                guard !Task.isCancelled else { return }
+                self.stopLiveTranscriber()
                 self.liveLevel = 0
                 self.recordingStartedAt = nil
                 self.setPhase(.idle)
@@ -650,8 +642,9 @@ final class KeyboardLocalDictation {
         return try await withCheckedThrowingContinuation { cont in
             self.stopContinuation = cont
             capture.stop(discardPendingBuffer: false)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(450))
+            stopTimeout?.cancel()
+            stopTimeout = Task { @MainActor [weak self] in
+                guard await Phase.watchdogExpired(after: .milliseconds(450)), !Task.isCancelled else { return }
                 if let pending = self?.stopContinuation {
                     self?.stopContinuation = nil
                     self?.finishFinalizingWav(into: pending)
@@ -697,7 +690,9 @@ final class KeyboardLocalDictation {
     }
 
     private func syncStateFromWarmHost() {
-        isWarmHostReady = bridge.isWarmActive()
+        isWarmHostReady = bridge.canStartWarmCapture()
+        // A delayed host notification must not take over a local retry.
+        guard pollTask != nil else { return }
         switch bridge.state {
         case .recording:
             awaitingWarmAck = false
@@ -716,7 +711,13 @@ final class KeyboardLocalDictation {
                 setPhase(.transcribing)
             }
         case .error(let msg):
+            if awaitingWarmAck {
+                retryLocally()
+                return
+            }
             awaitingWarmAck = false
+            pollTask?.cancel()
+            pollTask = nil
             warmWatchdogTask?.cancel()
             if phase.isUIActive {
                 liveLevel = 0
@@ -729,24 +730,31 @@ final class KeyboardLocalDictation {
                 )
             }
         case .idle, .warmReady:
-            break
+            if phase == .recording(viaWarmHost: true) {
+                cancel()
+                showBanner("Microphone stopped — tap to retry", action: .dismiss, autoDismissAfter: 6)
+            }
         }
     }
 
     func consumePendingTranscriptIfAny() {
-        guard let item = bridge.consumePendingTranscript() else { return }
+        guard keyboardVisible, onInsertText != nil, deliveringPendingID == nil,
+              phase == .idle || pollTask != nil, let item = bridge.peekPendingTranscript() else { return }
+        deliveringPendingID = item.id
         awaitingWarmAck = false
         warmWatchdogTask?.cancel()
         pollTask?.cancel()
         pollTask = nil
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.deliveringPendingID = nil }
             let alreadyTranslated = item.translatedTarget != nil
             await self.deliverRawText(
                 item.text,
                 modelLabel: "Cohere",
                 alreadyTranslated: alreadyTranslated,
-                originalRaw: item.rawText
+                originalRaw: item.rawText,
+                pendingID: item.id
             )
         }
     }
@@ -755,7 +763,8 @@ final class KeyboardLocalDictation {
         _ raw: String,
         modelLabel: String,
         alreadyTranslated: Bool,
-        originalRaw: String? = nil
+        originalRaw: String? = nil,
+        pendingID: String? = nil
     ) async {
         settings = bridge.settings
         let tidied = DictationTextFormatter.tidy(raw)
@@ -812,8 +821,13 @@ final class KeyboardLocalDictation {
             return
         }
 
+        guard !Task.isCancelled, let onInsertText else { return }
+        if let pendingID, bridge.takePendingTranscript(id: pendingID, keyboardVisible: keyboardVisible) == nil {
+            setPhase(.idle)
+            return
+        }
         lastUndo = DictationUndo(text: formatted, before: before, after: after)
-        onInsertText?(formatted)
+        onInsertText(formatted)
         bridge.successfulDictationCount += 1
 
         let wordCount = formatted.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
@@ -865,6 +879,7 @@ final class KeyboardLocalDictation {
         pollTask?.cancel()
         warmWatchdogTask?.cancel()
         startWatchdogTask?.cancel()
+        stopTimeout?.cancel()
         bannerTimeoutTask?.cancel()
         stopTask?.cancel()
     }

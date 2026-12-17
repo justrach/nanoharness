@@ -50,6 +50,9 @@ test {
     _ = @import("tests_file_references.zig");
     _ = @import("tests_artifact_markdown.zig");
     _ = @import("tests_artifact_links.zig");
+    _ = @import("artifact_viewer.zig");
+    _ = @import("app_artifact_viewer.zig");
+    _ = @import("tests_artifact_viewer.zig");
     _ = @import("tests_titlebar_clearance.zig");
     _ = @import("view_before_after.zig");
     _ = @import("view_image_gallery.zig");
@@ -268,6 +271,7 @@ test {
     _ = @import("tests_ui_tool_tree.zig");
     _ = @import("tests_activity_card.zig");
     _ = @import("tests_ui_activity_card.zig");
+    _ = @import("art_motion.zig");
     _ = @import("tests_image_zoom.zig");
     _ = @import("tests_ui_image_zoom.zig");
     _ = @import("tests_ui_turn_changes.zig");
@@ -321,6 +325,9 @@ test {
     _ = @import("view_file_render.zig");
     _ = @import("view_diff_image.zig");
     _ = @import("review_export.zig");
+    _ = @import("tests_cua.zig");
+    _ = @import("tests_cua_cli.zig");
+    _ = @import("tests_ui_cua.zig");
     if (@import("builtin").os.tag != .windows) {
         _ = @import("mcp_server.zig");
         _ = @import("preview/catalog.zig");

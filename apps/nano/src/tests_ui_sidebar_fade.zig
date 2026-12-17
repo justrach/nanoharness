@@ -6,6 +6,8 @@ const App = @import("app.zig").App;
 const sidebar = @import("view_sidebar.zig");
 const theme = @import("theme.zig");
 const testing = std.testing;
+const tabs = @import("tests_ui_tab_strip.zig");
+const scene_height = 24 + 260; // Fixed heading above the full-height list.
 
 const Scene = struct {
     a: App,
@@ -14,10 +16,10 @@ const Scene = struct {
     const right = ui.Color.hex(0x142d48);
 
     fn view(s: *Scene, c: *ui.Context) void {
-        const root = ui.div(c).size(224, 260);
+        const root = ui.div(c).size(224, scene_height);
         defer root.end();
-        ui.div(c).absolute().size(112, 260).bg(left).end();
-        ui.div(c).absolute().offset(112, 0).size(112, 260).bg(right).end();
+        ui.div(c).absolute().size(112, scene_height).bg(left).end();
+        ui.div(c).absolute().offset(112, 0).size(112, scene_height).bg(right).end();
         sidebar.openWorkspaces(c, &s.a, theme.colors(true));
         if (!s.fade) for (c.nodes.items) |*node| {
             if (node.style.scroll and node.style.max_height == 260) node.style.scroll_edge_fade = 0;
@@ -51,10 +53,11 @@ test "retention 427 native workspace fade masks complete rows over a two-tone un
         var scene: Scene = .{ .a = .init(testing.allocator, testing.io, 1) };
         defer scene.a.deinit();
         scene.a.offscreen = true;
+        tabs.optInWorkspaceTree(&scene.a);
         for (0..12) |_| scene.a.newWorkspaceSession();
         scene.a.showTab(7);
         var t: ui.Tester = undefined;
-        try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 224, .height = 260, .scale = scale, .dark = true, .theme = theme.ui(true) });
+        try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 224, .height = scene_height, .scale = scale, .dark = true, .theme = theme.ui(true) });
         defer t.deinit();
         t.settle(1);
         if (@import("builtin").os.tag == .windows) {
@@ -73,6 +76,8 @@ test "retention 427 native workspace fade masks complete rows over a two-tone un
             scroller = node.id;
         };
         const id = scroller orelse return error.NoWorkspaceScroller;
+        const bounds = try tabs.workspaceTreeBounds(&t, 224);
+        try testing.expectEqual(@as(f32, 260), bounds.h);
         const max = t.ctx.scroll_max.get(id) orelse 0;
         try testing.expect(max > 120);
         for ([_]f32{ 0, 120, max }, 0..) |offset, position| {
@@ -100,8 +105,10 @@ test "retention 427 native workspace fade masks complete rows over a two-tone un
                 // Independent expected mask, applied to the already composited
                 // reference frame. At fully visible edges it must remain 1.
                 var alpha: f32 = 1;
-                if (position != 0) alpha = @min(alpha, std.math.clamp(py / 12, 0, 1));
-                if (position != 2) alpha = @min(alpha, std.math.clamp((260 - py) / 12, 0, 1));
+                if (py >= bounds.y and py < bounds.y + bounds.h) {
+                    if (position != 0) alpha = @min(alpha, std.math.clamp((py - bounds.y) / 12, 0, 1));
+                    if (position != 2) alpha = @min(alpha, std.math.clamp((bounds.y + bounds.h - py) / 12, 0, 1));
+                }
                 const end: usize = @intFromFloat(208 * scale); // exclude the native scrollbar
                 for (0..end) |x| {
                     const px = (@as(f32, @floatFromInt(x)) + 0.5) / scale;
@@ -132,11 +139,13 @@ test "retention 427 fitting workspace rows have no fade or compositing layer" {
     var scene: Scene = .{ .a = .init(testing.allocator, testing.io, 1) };
     defer scene.a.deinit();
     scene.a.offscreen = true;
+    tabs.optInWorkspaceTree(&scene.a);
     scene.a.newWorkspaceSession();
     var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 224, .height = 260, .scale = 2, .dark = true, .theme = theme.ui(true) });
+    try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 224, .height = scene_height, .scale = 2, .dark = true, .theme = theme.ui(true) });
     defer t.deinit();
     t.settle(1);
+    _ = try tabs.workspaceTreeBounds(&t, 224);
     for (t.ctx.nodes.items) |node| if (node.style.scroll and node.style.max_height == 260) {
         try testing.expectEqual(@as(f32, 0), t.ctx.scroll_max.get(node.id) orelse 0);
     };

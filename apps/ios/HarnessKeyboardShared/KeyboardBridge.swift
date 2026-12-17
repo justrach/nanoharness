@@ -368,6 +368,15 @@ final class KeyboardBridge: @unchecked Sendable {
         return (now - hb) <= Self.warmLifetimeSeconds
     }
 
+    func canStartWarmCapture(now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        // The three-minute session lifetime is not a liveness check. The host
+        // renews every five seconds; tolerate one missed beat plus scheduling jitter.
+        let beat = warmHeartbeat
+        guard beat > 0, (0...12).contains(now - beat), state == .warmReady else { return false }
+        let options = settings
+        return options.keepWarmSession && options.preferCohereWhenWarm
+    }
+
     var lastObservedFullAccess: Bool {
         get { defaults.bool(forKey: Keys.fullAccess) }
         set { defaults.set(newValue, forKey: Keys.fullAccess) }
@@ -476,6 +485,12 @@ final class KeyboardBridge: @unchecked Sendable {
 
     func peekPendingTranscript() -> KeyboardPendingTranscript? {
         decode(KeyboardPendingTranscript.self, forKey: Keys.pendingTranscript)
+    }
+
+    func takePendingTranscript(id: String, keyboardVisible: Bool) -> KeyboardPendingTranscript? {
+        guard keyboardVisible, let item = peekPendingTranscript(), item.id == id else { return nil }
+        defaults.removeObject(forKey: Keys.pendingTranscript)
+        return item
     }
 
     @discardableResult

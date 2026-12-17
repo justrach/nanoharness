@@ -1,0 +1,19 @@
+{
+  "navigation": [
+    { "count": 0, "at": 0, "previous": null, "next": null },
+    { "count": 1, "at": 0, "previous": null, "next": null },
+    { "count": 2, "at": 0, "previous": null, "next": 1 },
+    { "count": 2, "at": 1, "previous": 0, "next": null },
+    { "count": 3, "at": 1, "previous": 0, "next": 2 },
+    { "count": 3, "at": 3, "previous": null, "next": null },
+    { "count": 26, "at": 17, "previous": 16, "next": 18 }
+  ],
+  "zoom": [
+    { "fit": 1, "scale": 1, "out": 1, "toggle": 1, "in": 1.5 },
+    { "fit": 0.5, "scale": 0.5, "out": 0.5, "toggle": 1, "in": 0.75 },
+    { "fit": 0.5, "scale": 0.75, "out": 0.5, "toggle": 0.5, "in": 1.125 },
+    { "fit": 0.25, "scale": 1, "out": 0.66666667, "toggle": 0.25, "in": 1.5 },
+    { "fit": 0.5, "scale": 3, "out": 2, "toggle": 0.5, "in": 4 },
+    { "fit": 1, "scale": 4, "out": 2.66666667, "toggle": 1, "in": 4 }
+  ]
+}

@@ -39,7 +39,7 @@ const Harness = struct {
         h.a.device_id = try testing.allocator.dupe(u8, "here");
         try replace(&h.a.chats, chats);
         try replace(&h.a.devices, devices);
-        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true });
+        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true, .theme = @import("theme.zig").ui(true) });
         h.t.settle(1);
     }
 
@@ -215,10 +215,285 @@ test "an error signing in doesn't fix keeps its plain chip, with no Log in" {
     }
 }
 
+const closed_message = "The connection closed before the response finished.";
+const long_message = "The server could not finish importing the reading list. The final chapter “Café by the sea” is missing from this edition.";
+
+fn feedbackTurn(comptime message: []const u8) []const u8 {
+    return failed("{\"kind\":\"error\",\"id\":\"e\",\"message\":\"" ++ message ++ "\"}");
+}
+
+fn feedbackText(t: *ui.Tester, text: []const u8) !u32 {
+    for (t.ctx.nodes.items, 0..) |node, i| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) return @intCast(i);
+    }
+    return error.FeedbackTextMissing;
+}
+
+fn feedbackButton(t: *ui.Tester, label: []const u8) !u32 {
+    var found: ?u32 = null;
+    for (t.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, label)) continue;
+        try testing.expect(found == null and item.role == .button and item.enabled and !item.hidden);
+        const r = t.ctx.node(item.node_index).rect;
+        try testing.expect(r.w >= 32 and r.h >= 32);
+        try testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= t.size.w and r.y + r.h <= t.size.h);
+        found = item.node_index;
+    }
+    return found orelse error.MissingFeedbackButton;
+}
+
+test "chat feedback: name a closed connection without diagnosing unrelated failures" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.show("graff-here", feedbackTurn(closed_message));
+    try testing.expect(h.t.hasText("Connection closed"));
+    try testing.expect(h.t.hasText(closed_message));
+    try testing.expect(!h.t.hasText("Error") and !h.t.hasText("Log in") and !h.t.hasText("Retry"));
+    try h.show("graff-here", feedbackTurn("Could not open the connection settings."));
+    try testing.expect(h.t.hasText("Error") and !h.t.hasText("Connection closed"));
+    try testing.expect(!h.t.hasText("Log in") and !h.t.hasText("Update key"));
+}
+
+// Composite ancestor fills so a title tinted against a tinted card still
+// has to clear the contrast threshold in the rendered appearance.
+fn feedbackBackground(t: *ui.Tester, i: u32, base: ui.Color) ui.Color {
+    if (i == std.math.maxInt(u32)) return base;
+    const node = t.ctx.node(i);
+    const bg = feedbackBackground(t, node.parent, base);
+    return @import("surface_palette.zig").flatten(node.style.background orelse .transparent, bg);
+}
+
+test "chat feedback: a narrow notice has a legible text column in both themes" {
+    const surfaces = @import("surface_palette.zig");
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.settings.setText("surface", "opaque");
+        h.t.resize(600, 740);
+        try h.show("graff-here", feedbackTurn(long_message));
+        const title = h.t.ctx.node(try feedbackText(&h.t, "Error"));
+        const body = h.t.ctx.node(try feedbackText(&h.t, long_message));
+        try testing.expectApproxEqAbs(title.rect.x, body.rect.x, 1);
+        try testing.expect(body.rect.y >= title.rect.y + title.rect.h and body.rect.x + body.rect.w <= h.t.size.w);
+        try testing.expect(body.content.text.style.wrap and body.rect.h >= 32);
+        try testing.expectEqual(@as(f32, 13), title.content.text.style.size);
+        try testing.expectEqual(ui.Weight.medium, title.content.text.style.weight);
+        try testing.expectEqual(@as(f32, 12), body.content.text.style.size);
+        for ([_]@TypeOf(title){ title, body }) |node| {
+            const bg = feedbackBackground(&h.t, node.parent, @import("theme.zig").colors(dark).background);
+            const fg = node.content.text.style.color orelse h.t.ctx.theme.text;
+            try testing.expect(surfaces.contrast(fg, bg) >= 4.5);
+        }
+    }
+}
+
+test "chat feedback: a short sign-in heading stays level with Copy at every width" {
+    const message = "Your session expired. Please sign in again to continue.";
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.settings.applyUiMode(.developer);
+        h.a.settings.setText("surface", "opaque");
+        h.t.moveTo(0, 0);
+        for ([_]f32{ 390, 1160 }) |width| {
+            // Match the compact screenshot, where the chat occupies the full window.
+            h.a.view.sidebar_open = width > 390;
+            h.t.resize(width, 684);
+            try h.show("graff-here", feedbackTurn(message));
+            const title = h.t.findText("Signed out") orelse return error.MissingSignInTitle;
+            const body = h.t.findText(message) orelse return error.MissingDiagnostic;
+            const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+            // A one-line title must never reserve a line for each character,
+            // even when the explanation itself needs several lines.
+            try testing.expect(title.h <= 24);
+            try testing.expectApproxEqAbs(title.y + title.h / 2, copy.y + copy.h / 2, 2);
+            const gap = body.y - (title.y + title.h);
+            try testing.expect(gap >= 0 and gap <= 12);
+        }
+    }
+}
+
+test "chat feedback: Copy works at its edge and keeps the entire diagnostic" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.resize(600, 740);
+    try h.show("graff-here", feedbackTurn(long_message));
+    const r = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+    const title = h.t.findText("Error") orelse return error.MissingError;
+    try testing.expect(r.x >= title.x + title.w);
+    const message = h.t.findText(long_message) orelse return error.MissingDiagnostic;
+    try testing.expectEqual(@as(f32, 0), r.intersect(message).w * r.intersect(message).h);
+    h.t.click(r.x + r.w - 3, r.y + r.h / 2);
+    h.t.frame();
+    try testing.expectEqualStrings(long_message, h.t.clipboard.items);
+    try testing.expectEqual(r, h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect);
+}
+
+test "chat feedback: restart and update keep a neutral hierarchy" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    inline for (.{
+        .{ "Restart", "Harness restarted — picking this run back up" },
+        .{ "Update", "Harness updated to v0.2.190 — picking this run back up" },
+    }) |example| {
+        try h.show("graff-here", feedbackTurn(example[1]));
+        const title = h.t.ctx.node(try feedbackText(&h.t, example[0]));
+        const body = h.t.ctx.node(try feedbackText(&h.t, example[1]));
+        try testing.expectEqual(@as(f32, 13), title.content.text.style.size);
+        try testing.expectApproxEqAbs(title.rect.x, body.rect.x, 1);
+        const k = @import("theme.zig").colors(true);
+        const color = title.content.text.style.color orelse k.text;
+        try testing.expect(std.meta.eql(color, k.muted) or std.meta.eql(color, k.text));
+        try testing.expect(!h.t.hasText("Error") and !h.t.hasText("Log in") and !h.t.hasText("Retry"));
+    }
+}
+
+test "chat feedback: a named recovery action opens the correct account settings" {
+    inline for (.{
+        .{ "Signed out", "Your session expired. Please sign in again to continue.", "Log in", "Update key" },
+        .{ "API key rejected", "The API key was rejected. Your sign-in is not affected.", "Update key", "Log in" },
+    }) |example| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.t.resize(600, 740);
+        try h.show("graff-here", feedbackTurn(example[1]));
+        try testing.expect(h.t.hasText(example[0]) and !h.t.hasText(example[3]));
+        const action = h.t.ctx.node(try feedbackButton(&h.t, example[2]));
+        const message = h.t.findText(example[1]) orelse return error.MissingDiagnostic;
+        try testing.expect(action.rect.y >= message.y + message.h);
+        h.t.ctx.a11yPress(action.id);
+        h.t.frame();
+        h.t.settle(0.4);
+        try testing.expect(h.a.view.settings_open and h.a.settings.section == .agents);
+        try testing.expect(h.a.view.accounts.target == null and h.a.view.accounts.login.flow == null);
+    }
+}
+
+test "chat feedback: interrupted replies keep their text and a distinct inline status" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.resize(600, 740);
+    try h.show("graff-here",
+        \\[{"id":"a","role":"assistant","status":"aborted","parts":[{"id":"p","kind":"text","text":"I found two import formats."}]}]
+    );
+    try testing.expect(h.t.containsText("I found two import formats."));
+    try testing.expect(!h.t.hasText("Error") and !h.t.hasText("Copy answer"));
+    const label = h.t.findText("Response interrupted") orelse return error.MissingInterruption;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content != .image) continue;
+        const icon = node.rect;
+        const gap = label.x - (icon.x + icon.w);
+        if (gap >= 0 and gap <= 12 and @abs((icon.y + icon.h / 2) - (label.y + label.h / 2)) <= 2) return;
+    }
+    return error.MissingInterruptionIcon;
+}
+
 const reauth_part =
     \\{"kind":"error","id":"e","message":"ChatGPT needs you to sign in again.","reauth":"chatgpt-new"}
 ;
 const reauth_error = failed(reauth_part);
+
+/// Inspect the actual embedded illustration, separately from tinted SVG controls.
+/// The atlas also needs a distinct key or a previous notice can reappear.
+fn recoveryArt(t: *ui.Tester, name: []const u8, clear: []const ui.Rect) !?u64 {
+    var hash: ?u64 = null;
+    for (t.ctx.nodes.items) |n| {
+        if (n.content != .image) continue;
+        const im = n.content.image;
+        if (im.tint != null or im.source != .encoded) continue;
+        const bytes = im.source.encoded;
+        if (!std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n") and
+            !(bytes.len >= 12 and std.mem.eql(u8, bytes[8..12], "WEBP"))) continue;
+        try testing.expect(hash == null and im.opacity > 0);
+        try testing.expectEqual(@TypeOf(t.ctx.text.images).key(name), im.key);
+        const r = n.rect;
+        try testing.expect(r.w >= 24 and r.h >= 24 and r.w <= 128 and r.h <= 128);
+        try testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= t.size.w and r.y + r.h <= t.size.h);
+        for (clear) |other| try testing.expectEqual(@as(f32, 0), r.intersect(other).w * r.intersect(other).h);
+        hash = std.hash.Wyhash.hash(0, bytes);
+    }
+    return hash;
+}
+
+test "recovery art: connection, key and restart have distinct pictures across chat changes" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    for ([_]bool{ false, true }) |dark| {
+        h.a.dark = dark;
+        var seen: [3]?u64 = @splat(null);
+        inline for (.{
+            .{ 0, "recovery-connection", "Connection closed", closed_message },
+            .{ 1, "recovery-key", "API key rejected", "The API key was rejected. Your sign-in is not affected." },
+            .{ 2, "recovery-restart", "Restart", "Harness restarted — picking this run back up" },
+            .{ 2, "recovery-restart", "Update", "Harness updated to v0.2.190 — picking this run back up" },
+            .{ 0, "recovery-connection", "Connection closed", closed_message },
+        }) |example| {
+            try h.show("graff-here", feedbackTurn(example[3]));
+            const title = h.t.ctx.node(try feedbackText(&h.t, example[2])).rect;
+            const message = h.t.ctx.node(try feedbackText(&h.t, example[3])).rect;
+            const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+            const hash = try recoveryArt(&h.t, example[1], &.{ title, message, copy }) orelse return error.MissingRecoveryIllustration;
+            for (seen, 0..) |prior, i| if (prior) |p| try testing.expectEqual(i == example[0], p == hash);
+            seen[example[0]] = hash;
+        }
+    }
+}
+
+test "art motion recovery glint never covers Copy and stops while the notice remains" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.view.sidebar_open = false;
+    try h.show("graff-here", feedbackTurn(closed_message));
+    h.t.advance(0.38);
+    for ([_]bool{ true, false }) |playing| {
+        const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+        _ = try recoveryArt(&h.t, "recovery-connection", &.{copy}) orelse return error.NoConnectionArt;
+        var found = false;
+        for (h.t.ctx.nodes.items, 0..) |n, i| {
+            if (n.content != .canvas or n.content.canvas.shapes.items.len == 0 or i == 0) continue;
+            const prev = h.t.ctx.nodes.items[i - 1];
+            if (prev.content != .image or prev.content.image.key != @TypeOf(h.t.ctx.text.images).key("recovery-connection")) continue;
+            try testing.expectEqual(prev.rect, n.rect);
+            found = true;
+        }
+        try testing.expectEqual(playing, found);
+        if (playing) h.t.advance(1);
+    }
+}
+
+test "recovery art: sign-in controls stay clear of the illustration through resize" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.view.sidebar_open = false;
+    try h.show("graff-here", reauth_error);
+    for ([_]f32{ 1160, 390, 1160 }) |width| {
+        h.t.moveTo(0, 0);
+        h.t.resize(width, 840);
+        h.t.settle(0.5);
+        const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+        const action = h.t.ctx.node(try feedbackButton(&h.t, "Continue with ChatGPT")).rect;
+        try testing.expect(action.y >= copy.y + copy.h);
+        const art = try recoveryArt(&h.t, "recovery-key", &.{ copy, action });
+        if (width > 390 and art == null) return error.MissingSignInIllustration;
+        if (width == 390) {
+            h.t.click(copy.x + copy.w / 2, copy.y + copy.h / 2);
+            h.t.frame();
+            try testing.expectEqualStrings("ChatGPT needs you to sign in again.", h.t.clipboard.items);
+        }
+    }
+}
 
 fn key(host: []const u8) rr.Key {
     return .{ .host = host, .provider = .chatgpt_new };
@@ -236,13 +511,22 @@ test "the reconnect card: Offer, a start with no engine, Starting and Cancel, Wa
     defer h.deinit();
     try h.show("graff-here", reauth_error);
     for ([_][]const u8{
-        "ChatGPT sign-in required",
-        "ChatGPT needs you to sign in again.",
         "Reconnect ChatGPT",
         "Sign in again on this computer to keep going in this chat.",
         "Continue with ChatGPT",
         "If you recently reset your password",
     }) |want| try h.expectText(want);
+    var headings: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, "Reconnect ChatGPT")) headings += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), headings);
+    try testing.expect(!h.t.containsText("ChatGPT sign-in required"));
+    try testing.expect(!h.t.containsText("ChatGPT needs you to sign in again."));
+    const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+    h.t.click(copy.x + copy.w / 2, copy.y + copy.h / 2);
+    h.t.frame();
+    try testing.expectEqualStrings("ChatGPT needs you to sign in again.", h.t.clipboard.items);
     // Never "Log in": the typed error has its own card.
     try testing.expect(!h.t.hasText("Log in"));
     h.snap("reauth-offer");
@@ -292,6 +576,22 @@ test "the reconnect card: Offer, a start with no engine, Starting and Cancel, Wa
     h.t.advance(1.6);
     h.t.settle(0.1);
     try h.expectText("Couldn't check the sign-in: not connected");
+}
+
+test "the reconnect card: a specific provider explanation remains visible and copyable" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.show("graff-here", failed(
+        \\{"kind":"error","id":"e","message":"ChatGPT needs you to sign in again. Your account changed.","reauth":"chatgpt-new"}
+    ));
+    const detail = "ChatGPT needs you to sign in again. Your account changed.";
+    try h.expectText(detail);
+    try h.expectText("Continue with ChatGPT");
+    const copy = h.t.ctx.node(try feedbackButton(&h.t, "Copy")).rect;
+    h.t.click(copy.x + copy.w / 2, copy.y + copy.h / 2);
+    h.t.frame();
+    try testing.expectEqualStrings(detail, h.t.clipboard.items);
 }
 
 test "the reconnect card: an unsupported start, then Reconnected with Resume, busy and history" {
@@ -801,4 +1101,56 @@ test "one run for a chat: Retry, Resume and an ordinary send carry the same agen
             try testing.expectEqualStrings(want, got);
         }
     }
+}
+
+test "chat feedback: only a direct closure report gets the connection heading" {
+    const closed = @import("run_errors.zig").connectionClosed;
+    for ([_][]const u8{
+        "CONNECTION CLOSED",
+        "The connection was closed by the service.",
+        "Connection closed unexpectedly.",
+        "The connection closed before any text arrived.",
+    }) |report| try testing.expect(closed(report));
+    for ([_][]const u8{
+        "",
+        "Failed to find ‘Connection closed’ in the document.",
+        "Connection closedown failed.",
+        "خطأ في الملف “connection closed”.",
+    }) |other| try testing.expect(!closed(other));
+}
+
+test "chat feedback: the device-code actions stack when narrow and Cancel is reachable" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.view.sidebar_open = false;
+    try h.show("codex-away", failed(
+        \\{"kind":"error","id":"e","message":"Codex needs you to sign in again.","reauth":"codex"}
+    ));
+    try h.a.reauth.rec.set(.{ .host = "away", .provider = .codex }, .{ .waiting = .{ .start = .{
+        .login_id = "login",
+        .url = "https://example.invalid/device",
+        .mode = .device_code,
+        .code = "WXYZ-1234",
+    } } });
+    for ([_]f32{ 1160, 300 }) |width| {
+        h.t.resize(width, 940);
+        h.t.settle(0.5);
+        const open = h.t.ctx.node(try feedbackButton(&h.t, "Open the sign-in page")).rect;
+        const cancel = h.t.ctx.node(try feedbackButton(&h.t, "Cancel")).rect;
+        const code = h.t.findText("WXYZ-1234") orelse return error.MissingCode;
+        try testing.expect(open.y >= code.y + code.h);
+        if (width == 300) {
+            try testing.expect(cancel.y >= open.y + open.h);
+            try testing.expectApproxEqAbs(open.x, cancel.x, 1);
+        } else {
+            try testing.expect(cancel.x >= open.x + open.w);
+            try testing.expectApproxEqAbs(open.y, cancel.y, 1);
+        }
+    }
+    const cancel = h.t.ctx.node(try feedbackButton(&h.t, "Cancel"));
+    h.t.ctx.a11yPress(cancel.id);
+    h.t.frame();
+    h.t.settle(0.3);
+    try testing.expect(!h.t.hasText("Waiting for approval") and h.t.hasText("Reconnect ChatGPT"));
 }

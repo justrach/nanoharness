@@ -221,6 +221,11 @@ extension Theme {
         projectTints[projectTintIndex(key)]
     }
 
+    /// Small project labels in the session list and the conversation header.
+    static func projectLabel(_ key: String) -> Color {
+        projectTint(key).mix(with: text, by: 0.35, in: .device)
+    }
+
     /// Which of the tints a project gets (the Live Activity draws its own copy).
     static func projectTintIndex(_ key: String) -> Int {
         Int(fnv1a(key) % UInt64(projectTints.count))

@@ -104,6 +104,39 @@ final class SessionCompanionsTests: XCTestCase {
 
     // MARK: - TerminalScreenBuffer
 
+    func testScreenBufferKeepsPromptWhenKeyboardShrinksGrid() {
+        let buffer = TerminalScreenBuffer(cols: 48, rows: 12)
+        buffer.feed("first\r\nsecond\r\nthird\r\nfourth\r\nfifth\r\nType help, git status, or ls.\r\nhost % ")
+        buffer.resize(cols: 48, rows: 6)
+        buffer.feed("exit")
+        XCTAssertEqual(buffer.cursorRow, 5)
+        XCTAssertEqual(buffer.cursorCol, 11)
+        XCTAssertEqual(buffer.lineText(row: 4), "Type help, git status, or ls.")
+        XCTAssertEqual(buffer.lineText(row: 5), "host % exit")
+        XCTAssertEqual(buffer.scrollback.count, 1)
+        buffer.resize(cols: 48, rows: 12)
+        XCTAssertEqual(buffer.plainText(includeScrollback: true),
+                       "first\nsecond\nthird\nfourth\nfifth\nType help, git status, or ls.\nhost % exit")
+    }
+
+    func testScreenBufferRestoresPromptAfterAlternateScreenResize() {
+        let buffer = TerminalScreenBuffer(cols: 20, rows: 5)
+        buffer.feed("one\r\ntwo\r\nthree\r\nhost % ")
+        buffer.feed("\u{1B}[?1049halt")
+        buffer.resize(cols: 20, rows: 2)
+        buffer.feed("\u{1B}[?1049lpwd")
+        XCTAssertEqual(buffer.lineText(row: 1), "host % pwd")
+        XCTAssertEqual(buffer.plainText(includeScrollback: true), "one\ntwo\nthree\nhost % pwd")
+    }
+
+    func testScreenBufferRetainsPendingWrapOnHeightChange() {
+        let buffer = TerminalScreenBuffer(cols: 4, rows: 4)
+        buffer.feed("abcd")
+        buffer.resize(cols: 4, rows: 2)
+        buffer.feed("e")
+        XCTAssertEqual(buffer.plainText(), "abcd\ne")
+    }
+
     func testScreenBufferSgrColorsAndAttributes() {
         let buffer = TerminalScreenBuffer(cols: 40, rows: 10)
         buffer.feed("\u{1B}[1;31;44mRed\u{1B}[0m \u{1B}[38;5;196m256\u{1B}[0m \u{1B}[38;2;12;34;56;48;2;200;150;100mTC")

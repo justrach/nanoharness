@@ -1,8 +1,11 @@
 # Windows development
 
-Windows supports native x64 source builds and portable release ZIPs. Release
-packages offer in-app updates through GitHub; keep `harness-update.json` beside
-`harness.exe`. Installers and background services are not supported yet.
+For Windows x64, run `CodeGraff-windows-x86_64.exe` from the
+[latest release](https://github.com/justrach/nanoharness/releases/latest)
+and open **CodeGraff** from Start. Setup installs for the current user.
+Use **Settings → Devices** to check for updates and restart the installed app.
+The portable ZIP also works without installation. Update portable copies
+manually. Keep `harness-update.json` beside `harness.exe` in both cases.
 
 ## Build and run
 
@@ -22,7 +25,7 @@ engine answers, and `harness.exe` finds `harness-engine.exe` beside it or in the
 repository's `target\debug` (or `release`, `dist`, `app-dev`). Close the app
 before rebuilding.
 
-The portable package is built by the release script:
+Install Inno Setup 6.3 or newer, then build both packages with PowerShell 7.
 
 ```powershell
 ./scripts/package-windows.ps1 -ReleasesUrl https://github.com/justrach/nanoharness/releases/latest/download
@@ -33,6 +36,8 @@ It builds the engine with the `headless` profile and the app with
 writes `target/package/harness-<version>-windows-x86_64.zip` holding
 `harness.exe`, `harness-nano.exe`, `harness-engine.exe`, `WebView2Loader.dll`,
 `harness-update.json` and the license notices.
+The script builds the corresponding `.exe` installer from the same files.
+The release publishes a copy as `CodeGraff-windows-x86_64.exe`.
 
 ## Configuration and agent support
 

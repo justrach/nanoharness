@@ -131,14 +131,23 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
         const body = ui.div(c).column().wFull().px(16).pt(16).pb(12);
         defer body.end();
         {
-            const head = ui.div(c).row().gap(10).itemsCenter().control();
+            const title = if (q.header.len > 0) q.header else "Question";
+            const label = tracked(c, title);
+            const style: ui.TextStyle = .{ .size = 10.5, .weight = .medium, .color = k.muted.alpha(0.6) };
+            const count_style: ui.TextStyle = .{ .tabular = true, .size = 10, .weight = .medium, .color = k.muted.alpha(0.6) };
+            const count = if (wz.questions.len > 1) c.print("{d}/{d}", .{ wz.page + 1, wz.questions.len }) else "";
+            // Leave the counter, its padding and the gap outside the header budget.
+            const count_w = if (count.len > 0) @ceil(c.text.width(count, count_style)) + 12 + 10 else 0;
+            const label_w = @max(0, w - 2 * 16 - count_w);
+            var head = ui.div(c).row().gap(10).itemsCenter().control();
+            if (c.text.width(label, style) > label_w) head = @import("view_tooltip.zig").on(head, k, .{ .text = title });
             defer head.end();
             pinned += laidHeight(c, head.index, 14);
-            ui.text(c, tracked(c, if (q.header.len > 0) q.header else "Question"), .{ .size = 10.5, .weight = .medium, .color = k.muted.alpha(0.6) });
-            if (wz.questions.len > 1) {
+            kit.ellipsisText(c, label, style, label_w);
+            if (count.len > 0) {
                 const counter = ui.div(c).row().h(20).px(6).rounded(6).itemsCenter().bg(k.ink(0.06));
                 defer counter.end();
-                ui.text(c, c.print("{d}/{d}", .{ wz.page + 1, wz.questions.len }), .{ .tabular = true, .size = 10, .weight = .medium, .color = k.muted.alpha(0.6) });
+                ui.text(c, count, count_style);
             }
         }
         {
@@ -214,7 +223,12 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
         a.view.composer_id = field_id;
         a.view.composer_frame = c.frame;
         const r = ui.textField(c, &a.composer, .{
-            .placeholder = if (any_pick) "Type your own answer, or leave this blank to use the selected option" else "Type your own answer, or pick an option above",
+            .placeholder = if (q.options.len == 0)
+                "Type your answer"
+            else if (any_pick)
+                "Type your own answer, or leave this blank to use the selected option"
+            else
+                "Type your own answer, or pick an option above",
             .width = .fill,
             .bare = true,
             .size = 14,
@@ -379,6 +393,9 @@ fn keys(c: *ui.Context, a: *App, options: usize, typed_empty: bool) PanelAction 
 
 /// A header as the desktop sets it: upper case, hair spaces between letters.
 fn tracked(c: *ui.Context, s: []const u8) []const u8 {
+    // Byte-wise tracking is safe only for ASCII. Keep other scripts and
+    // composed characters together for the platform text shaper.
+    for (s) |ch| if (ch >= 0x80) return s;
     var out: std.ArrayList(u8) = .empty;
     for (s, 0..) |ch, i| {
         if (i > 0) out.appendSlice(c.alloc(), "\u{200A}") catch {};

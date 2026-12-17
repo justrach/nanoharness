@@ -258,7 +258,7 @@ pub fn results(c: *ui.Context, a: *App, k: theme.Colors) bool {
         defer h.end();
         ui.text(c, c.print("{d} {s}", .{ found.len, if (found.len == 1) "result" else "results" }), .{ .size = 11, .line_height = 11 * 1.618, .color = k.muted });
     }
-    var style: ui.Style = .{ .grow = 1, .width = .fill, .direction = .column, .gap = 2 };
+    var style: ui.Style = .{ .grow = 1, .width = .fill, .direction = .column, .gap = 2, .scroll_edge_fade = 16 };
     if (@hasField(ui.Style, "scrollbar")) style.scrollbar = .{ .overlay = k.faint.alpha(0.5) };
     const at = c.nodes.items.len;
     ui.scroll(c, style);
@@ -273,7 +273,7 @@ pub fn results(c: *ui.Context, a: *App, k: theme.Colors) bool {
         const device = deviceName(a, ch.device_id);
         const where = if (device) |d| c.print("{s} @ {s}", .{ project, d }) else project;
         const folder = if (ch.archived) c.print("Archived · {s}", .{where}) else where;
-        const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = i == s.cursor.active, .query = query, .inner = sidebar.widthOf(a) - 16 - 16, .follow_compact = true });
+        const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = i == s.cursor.active, .query = query, .inner = sidebar.cardInnerW(a) - 16 - 16, .follow_compact = true });
         if (hit.pressed) s.cursor.pick(i, ch.id);
         if (hit.clicked) chosen = i;
         if (s.reveal and i == s.cursor.active) revealRow(c, s.scroll_id, w);

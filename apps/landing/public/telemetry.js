@@ -64,8 +64,10 @@
       if (event.defaultPrevented) return;
       let url;
       try { url = new URL(link.href); } catch { return; }
-      const release = url.pathname.match(/^\/releases\/harness-(\d+\.\d+\.\d+)-(macos-arm64\.dmg|windows-x86_64\.zip|linux-(?:x86_64|aarch64)\.tar\.gz)$/);
-      if (url.origin !== "https://edge.codegraff.com" || !release) return;
+      const release = url.origin === "https://edge.codegraff.com"
+        ? url.pathname.match(/^\/releases\/harness-(\d+\.\d+\.\d+)-(macos-arm64\.dmg|windows-x86_64\.(?:zip|exe)|linux-(?:x86_64|aarch64)\.tar\.gz)$/)
+        : url.origin === "https://github.com" && url.pathname.match(/^\/justrach\/nanoharness\/releases\/download\/v(\d+\.\d+\.\d+)\/CodeGraff-(windows-x86_64\.exe)$/);
+      if (!release) return;
       capture("download_clicked", {
         placement,
         version: release[1],

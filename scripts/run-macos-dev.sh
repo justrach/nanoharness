@@ -41,6 +41,10 @@ GRAFF_SRC="${GRAFF_BINARY:-$(command -v graff || true)}"
 if [[ -n "$GRAFF_SRC" ]]; then
   mkdir -p "$CONTENTS/Resources/bin"
   install -m 755 "$GRAFF_SRC" "$CONTENTS/Resources/bin/graff"
+  # Keep unrelated UI development usable with an older Graff on PATH.
+  if ! python3 "$ROOT/scripts/check-graff-computer-use.py" --stage "$APP"; then
+    echo "warning: Computer Use may be unavailable in this development build." >&2
+  fi
 fi
 for chime in done request attention; do
   cp "$ROOT/apps/nano/assets/sounds/$chime.wav" "$CONTENTS/Resources/harness-$chime.wav"
@@ -89,7 +93,15 @@ OPEN_ENV=(
   --env "HARNESS_AUTO_UPDATE=0"
   --env "HARNESS_DATA_DIR=$DATA_DIR"
   --env "HARNESS_IPC_PORT=$IPC_PORT"
+  --env "NANOCUA_SOCKET=${NANOCUA_SOCKET:-$DATA_DIR/cua.sock}"
 )
+# A managed copy searches the Applications folders. The staged executable
+# can find its sibling harness in target/macos-dev even on a clean Mac.
+if [[ -n "${GRAFF_EXECUTABLE:-}" ]]; then
+  OPEN_ENV+=(--env "GRAFF_EXECUTABLE=$GRAFF_EXECUTABLE")
+elif [[ -n "${GRAFF_BINARY:-}" ]]; then
+  OPEN_ENV+=(--env "GRAFF_EXECUTABLE=$CONTENTS/Resources/bin/graff")
+fi
 if [[ -n "${HARNESS_OPEN_ROUTE:-}" ]]; then
   OPEN_ENV+=(--env "HARNESS_OPEN_ROUTE=$HARNESS_OPEN_ROUTE")
 fi

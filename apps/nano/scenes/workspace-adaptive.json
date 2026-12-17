@@ -1,0 +1,19 @@
+{
+  "width": 960, "height": 736, "scale": 2, "surface": "opaque", "uiMode": "developer",
+  "devices": [{"id":"studio","name":"Studio"}],
+  "spaces": [{"id":"desk","deviceId":"studio","path":"/synthetic/Fieldnotes"}],
+  "chats": [
+    {"id":"a","deviceId":"studio","spaceId":"desk","title":"Check publishing permissions","config":{"harness":"graff"}},
+    {"id":"b","deviceId":"studio","spaceId":"desk","title":"Check publishing permissions","config":{"harness":"graff"}},
+    {"id":"c","deviceId":"studio","spaceId":"desk","title":"Review the latest draft of desktop release notes","config":{"harness":"graff"}},
+    {"id":"d","deviceId":"studio","spaceId":"desk","title":"Review the latest draft of mobile release notes","config":{"harness":"graff"}}
+  ],
+  "open": "a", "splitChat": "b",
+  "replies": {"ListProjectActions":{"actions":[]}, "FocusChat":{}, "MarkChatSeen":{}, "Mutate":{}},
+  "steps": [
+    {"wait":1}, {"expectExact":"Open panes"}, {"expect":"desktop"}, {"expect":"mobile"},
+    {"expectExact":"Pane 1"}, {"expectExact":"Pane 2"}, {"snap":"window"},
+    {"click":"Pane 2"}, {"wait":0.5}, {"press":"ctrl+cmd+f"}, {"press":"cmd+b"},
+    {"wait":1}, {"expectExact":"Pane 1"}, {"expectExact":"Pane 2"}, {"snap":"fullscreen"}
+  ]
+}

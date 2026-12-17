@@ -1,0 +1,16 @@
+{
+  "width": 1220, "height": 840, "scale": 2, "dark": false,
+  "devices": [{"id":"d","name":"Studio"}],
+  "spaces": [{"id":"s","deviceId":"d","path":"/work/fieldnotes"}],
+  "chats": [
+    {"id":"a","deviceId":"d","spaceId":"s","title":"Recover missing edits","archived":false},
+    {"id":"b","deviceId":"d","spaceId":"s","title":"Review the release notes","archived":false},
+    {"id":"c","deviceId":"d","spaceId":"s","title":"Preview on a smaller screen","archived":false}
+  ],
+  "open":"a",
+  "transcripts":{"a":[
+    {"id":"u","role":"user","parts":[{"id":"p1","kind":"text","text":"Did I lose my edits when I switched branches?"}]},
+    {"id":"a","role":"assistant","status":"complete","parts":[{"id":"p2","kind":"text","text":"**Your edits are safe.** I found the missing lines in the local history. The editor was saving each change, but the preview kept showing the first version of the file. That made it look like the last few lines had disappeared.\n\nWhen you switch between branches, the preview now waits for the new file before it draws the next frame. The cursor stays where you left it, even if the lines above it have moved.\n\n### How to check\n\n1. Open `notes.md` and add a sentence to the last paragraph.\n2. Switch to another branch, then come back. The sentence should still be there, and the editor and preview should agree.\n\nI also checked the split view at a narrower width. Both panes kept their place when the text wrapped onto a new line."}]}
+  ]},
+  "steps":[{"expect":"Your edits are safe"},{"expectNot":"Final answer"},{"snap":"reply"},{"press":"cmd+d"},{"wait":0.5},{"expect":"What should Graff do?"},{"expect":"How to check"},{"snap":"split"}]
+}

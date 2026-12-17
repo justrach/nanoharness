@@ -500,13 +500,32 @@ test "image zoom ui Tab stays inside the enlarged view while it is up" {
     defer f.deinit();
     try openFromThumb(&f, shot_name);
     const d = f.state().drawn;
-    for (0..6) |_| {
+    const prev = button(&f, "Previous image") orelse return error.NoPreviousImage;
+    const prev_id = f.node(prev.node_index).id;
+    const close = button(&f, "Close") orelse return error.NoClose;
+    const close_id = f.node(close.node_index).id;
+    try testing.expectEqual(close_id, f.t.ctx.focus);
+    var reached_arrow = false;
+    var reached_bar = false;
+    for (0..12) |_| {
         f.t.key(.tab);
-        const focused = for (f.t.ctx.nodes.items) |n| {
-            if (n.id == f.t.ctx.focus) break n.rect;
+        const focused = for (f.t.ctx.a11y_items.items) |item| {
+            if (f.node(item.node_index).id == f.t.ctx.focus) break item;
         } else return error.NothingFocused;
-        try testing.expect(inside(d.close.?, focused) or inside(d.bar.?, focused));
+        try testing.expect(focused.enabled);
+        const rect = f.node(focused.node_index).rect;
+        if (f.t.ctx.focus == prev_id) {
+            reached_arrow = true;
+        } else if (f.t.ctx.focus == close_id) {
+            try testing.expect(inside(d.close.?, rect));
+            try testing.expect(reached_arrow and reached_bar);
+            return;
+        } else {
+            try testing.expect(inside(d.bar.?, rect));
+            reached_bar = true;
+        }
     }
+    return error.FocusDidNotReturnToClose;
 }
 
 test "image zoom ui the close control is a labelled 32 px disc in the top right that names Esc" {
@@ -564,6 +583,35 @@ test "image zoom ui the bar names the picture with its size" {
     const cap = textInside(&f, "240 × 120 · 548 bytes", bar) orelse return error.NoCaption;
     try testing.expect(f.node(cap).content.text.style.tabular);
     try testing.expect(f.node(name).rect.x < f.node(cap).rect.x);
+}
+
+test "image gallery arrows switch the opened picture and reset the zoom without leaving the group" {
+    var f: Fixture = undefined;
+    try f.init(.{});
+    defer f.deinit();
+    try openFromThumb(&f, shot_name);
+    try testing.expect(button(&f, "Next image") == null);
+    try pressButton(&f, "Zoom in");
+    f.t.settle(0.2);
+    try testing.expect(f.state().scale > 1);
+    const left = button(&f, "Previous image") orelse return error.NoPreviousImage;
+    const left_rect = f.node(left.node_index).rect;
+    try testing.expect(inside(f.window(), left_rect) and center(left_rect).x < f.window().w / 2);
+    press(&f, left_rect);
+    f.t.settle(1);
+    try testing.expectStringEndsWith(shownPath(&f) orelse return error.NoImage, flow_name);
+    try testing.expect(f.t.hasText("100%"));
+    try testing.expect(button(&f, "Previous image") == null);
+    const right = button(&f, "Next image") orelse return error.NoNextImage;
+    const right_rect = f.node(right.node_index).rect;
+    try testing.expect(inside(f.window(), right_rect) and center(right_rect).x > f.window().w / 2);
+    press(&f, right_rect);
+    f.t.settle(1);
+    try testing.expectStringEndsWith(shownPath(&f) orelse return error.NoImage, shot_name);
+    try testing.expect(button(&f, "Next image") == null);
+    f.t.key(.escape);
+    try expectClosed(&f);
+    try testing.expect(button(&f, "Previous image") == null and button(&f, "Next image") == null);
 }
 
 test "image zoom ui left and right step through the card's pictures" {
@@ -715,6 +763,14 @@ test "image zoom state fullscreen is the same design: the whole screen, the same
 }
 
 // ------------------------------------------------------------------- themes
+
+test "image gallery keeps background text quiet in both appearances" {
+    for ([_]bool{ false, true }) |dark| {
+        const pal = zv.palette(theme.colors(dark));
+        // At most a tenth of the page beneath the viewer should show through.
+        try testing.expectApproxEqAbs(@as(f32, 0.90), pal.scrim.a, 0.001);
+    }
+}
 
 test "image zoom themes the close control and the bar read over any picture in Light and Dark" {
     for ([_]bool{ true, false }) |dark| {

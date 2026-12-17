@@ -2,7 +2,6 @@
 // while input is requested, replacing the composer like the desktop). Reading
 // marks the chat seen (the synced LWW marker behind the green dot everywhere).
 
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -50,7 +49,7 @@ struct SessionView: View {
 
     /// Reserve the back button and native bar margins. Anchor the rest to the
     /// trailing edge so the title can use the space before the controls.
-    private static let headerChromeInset: CGFloat = 100
+    private static let headerChromeInset: CGFloat = 2 * Theme.spaceLG + Theme.hitTarget + Theme.spaceSM
     private static let topFadeHeight: CGFloat = 28
 
     /// The view's own width, the only reliable basis for capping the principal
@@ -63,7 +62,7 @@ struct SessionView: View {
     @State private var attachmentDraft = AttachmentDraft()
     @State private var imageRecovery: SessionStore.ImageRecovery?
     @State private var pickingReplacementImages = false
-    @State private var replacementImages: [PhotosPickerItem] = []
+    @State private var replacementImages: [PickedPhoto] = []
     @State private var recoveryError: String?
     /// When the question panel last gave way to the composer (`StopGuard`).
     @State private var questionClosedAtMs: Int64?
@@ -87,6 +86,12 @@ struct SessionView: View {
         DuoChat.usesPaneHeader(splitScreen: splitScreen != nil,
                                foldPaneHeader: foldPaneHeader != nil,
                                flatSplit: flatSplit)
+    }
+
+    // Reuse the 44 pt pane controls without moving the composer to another
+    // branch of the view tree when an iPhone rotates with its keyboard up.
+    private var compactPhoneHeader: Bool {
+        !paneChrome && !duoChat && verticalSizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone
     }
 
     /// Rename and paging are sibling controls: tapping an arrow must never rename.
@@ -132,15 +137,15 @@ struct SessionView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(chat.displayTitle)
-                            .font(Theme.sans(16, weight: .semibold))
+                            .font(Theme.sans(Theme.nameSize, weight: .semibold))
                             .foregroundStyle(Theme.text)
                             // A Duo wraps a long title to a second line instead of cutting it.
                             .lineLimit(duoChat ? 2 : 1)
                             .truncationMode(.tail)
                             .fixedSize(horizontal: false, vertical: duoChat)
                         sessionHeaderLocation(chat: chat, model: model)
-                            .font(Theme.sans(duoChat ? DuoType.small : 12))
-                            .foregroundStyle(Theme.textMuted.opacity(0.6))
+                            .font(Theme.sans(duoChat ? DuoType.small : Theme.metaSize))
+                            .foregroundStyle(Theme.textMuted)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -172,9 +177,10 @@ struct SessionView: View {
                     }
                 } label: {
                     Image(systemName: mode.symbol)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(mode == .developer ? Theme.text : Theme.textMuted)
-                        .frame(width: 28, height: 44)
+                        .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                        .glassEffect(.regular.interactive(), in: Circle())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -220,7 +226,7 @@ struct SessionView: View {
     /// Swipe it to page to a neighbouring session.
     private func paneHeader(_ chat: Chat, controls: SplitScreenControls) -> some View {
         HStack(spacing: 8) {
-            if foldPaneHeader != nil || flatSplit {
+            if foldPaneHeader != nil || flatSplit || compactPhoneHeader {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.left")
                         .frame(width: Theme.hitTarget, height: Theme.hitTarget)
@@ -230,7 +236,7 @@ struct SessionView: View {
                 .foregroundStyle(Theme.text)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
-                .accessibilityIdentifier(flatSplit && foldPaneHeader == nil ? "duo-flat-back" : "fold-back")
+                .accessibilityIdentifier(compactPhoneHeader ? "session-back" : (flatSplit && foldPaneHeader == nil ? "duo-flat-back" : "fold-back"))
             }
             if flatSplit, let toggleFlatList {
                 Button(action: toggleFlatList) {
@@ -351,6 +357,12 @@ struct SessionView: View {
                         }
                         .clipped()
                     } else {
+                        if compactPhoneHeader {
+                            // The table draws outside its bounds for the portrait
+                            // bar fade. Keep the opaque landscape bar above it.
+                            paneHeader(chat, controls: SplitScreenControls())
+                                .zIndex(1)
+                        }
                         // Not clipped: the content's background and header cover reach under the status bar.
                         content(chat: chat, store: store)
                     }
@@ -376,7 +388,7 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)  // the leading header owns the bar
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(paneChrome ? .hidden : .automatic, for: .navigationBar)  // a Max draws its own header
+        .toolbar(paneChrome || compactPhoneHeader ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             if !paneChrome, let toggleCoverSessions {
                 ToolbarItem(placement: .topBarLeading) {
@@ -663,7 +675,7 @@ struct SessionView: View {
                     .id(chat.id)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, compactPhoneHeader ? 2 : 8)
     }
 
     @ViewBuilder
@@ -851,7 +863,7 @@ struct SessionView: View {
                         .init(color: page.opacity(0.45), location: 0.7),
                         .init(color: page.opacity(0), location: 1),
                     ], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.topFadeHeight)
+                        .frame(height: compactPhoneHeader ? 0 : Self.topFadeHeight)
                 }
                 .offset(y: -geometry.safeAreaInsets.top)
             }
@@ -866,8 +878,8 @@ struct SessionView: View {
                 Color.clear.frame(width: chatColumnWidth).seam(.trailing, chrome: Theme.surface)
             }
         }
-        .photosPicker(isPresented: $pickingReplacementImages, selection: $replacementImages,
-                      maxSelectionCount: imageRecovery?.refs.count, selectionBehavior: .ordered, matching: .images)
+        .themedPhotosPicker(isPresented: $pickingReplacementImages, selection: $replacementImages,
+                            orderedLimit: imageRecovery?.refs.count)
         .onChange(of: replacementImages) { _, selected in
             guard !selected.isEmpty, let recovery = imageRecovery else { return }
             replacementImages = []
@@ -1001,22 +1013,22 @@ struct SessionView: View {
                     case .offline:
                         Circle().fill(Theme.warning).frame(width: 5, height: 5)
                         Text("Offline — sends are saved")
-                            .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                            .font(Theme.sans(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                     case .reconnecting:
                         ProgressView().controlSize(.mini).tint(Theme.textMuted)
                         Text(reconnectingLabel)
-                            .font(Theme.sans(11)).foregroundStyle(Theme.textFaint).monospacedDigit()
+                            .font(Theme.numeric(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                     case .connected:
                         let hostId = store.hostDeviceId ?? chat.deviceId
                         if model.hostStatus(hostId) == .offline {
                             Circle().fill(Theme.warning).frame(width: 5, height: 5)
                             Text("\(model.deviceName(hostId)) is offline")
-                                .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                                .font(Theme.sans(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                                 .lineLimit(1)
                         } else if model.connectivity.degradedChats.contains(chat.id) {
                             ProgressView().controlSize(.mini).tint(Theme.textMuted)
                             Text("Reconnecting…")
-                                .font(Theme.sans(11)).foregroundStyle(Theme.textFaint)
+                                .font(Theme.sans(Theme.metaSize)).foregroundStyle(Theme.textMuted)
                         } else {
                             normalStatus(chat: chat, status: status, store: store)
                         }
@@ -1045,7 +1057,9 @@ struct SessionView: View {
         ).effectiveMode == .developer
         CompanionStripView(
             state: state,
-            showNewTerminalButton: isDeveloper && state.terminals == 0,
+            // In phone landscape the keyboard can leave only a line for
+            // the reply. The header menu still offers Host Terminal.
+            showNewTerminalButton: isDeveloper && state.terminals == 0 && verticalSizeClass != .compact,
             onSelect: { section in companionsSection = section },
             onNewTerminal: {
                 companionsSection = .terminals
@@ -1088,9 +1102,8 @@ struct SessionView: View {
                         .font(Theme.sans(12))
                         .foregroundStyle(Theme.textMuted)
                     Text(Motion.formatElapsed(elapsed))
-                        .font(Theme.sans(11))
-                        .foregroundStyle(Theme.textFaint)
-                        .monospacedDigit()
+                        .font(Theme.numeric(Theme.metaSize))
+                        .foregroundStyle(Theme.textMuted)
                     // The timer counts the run; a prompt that sat waiting
                     // for its host says how long, after it (#413).
                     if let waited = turnWaitSecs(entries: store.entries, turnStartedAt: turnStartedAt(chat: chat)) {

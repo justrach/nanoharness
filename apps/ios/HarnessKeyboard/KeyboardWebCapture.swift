@@ -31,6 +31,7 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private var startWhenLoaded = false
     private var voiceIsolation = true
     private var capturing = false
+    private var take = 0
     private var stopWaiters: [() -> Void] = []
     private(set) var isTornDown = false
     private(set) var capability: Capability?
@@ -69,17 +70,19 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
     func start(voiceIsolation: Bool = true) {
         guard !isTornDown else { return }
+        take += 1
         capturing = true
         self.voiceIsolation = voiceIsolation
         guard isLoaded else {
             startWhenLoaded = true
             return
         }
-        webView.evaluateJavaScript("window.cgStart && window.cgStart(\(voiceIsolation ? "true" : "false"));", completionHandler: nil)
+        webView.evaluateJavaScript("window.cgStart && window.cgStart(\(voiceIsolation ? "true" : "false"), \(take));", completionHandler: nil)
     }
 
     func stop(discardPendingBuffer: Bool = false) {
         startWhenLoaded = false
+        if discardPendingBuffer { take += 1; didStop() }
         guard !isTornDown else {
             didStop()
             return
@@ -164,6 +167,7 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
     private func handleMessage(_ body: [String: Any]?) {
         guard !isTornDown, let body, let type = body["type"] as? String else { return }
+        guard type == "capability" || (capturing && body["take"] as? Int == take) else { return }
         switch type {
         case "capability":
             let cap = Capability(
@@ -205,7 +209,7 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     (function() {
       let ctx = null, stream = null, source = null, node = null;
       let running = false, generation = 0, revive = null;
-      let flushed = null, stopping = null, mutedAt = 0;
+      let flushed = null, stopping = null, startupTimer = null;
 
       const post = (m) => {
         try { window.webkit.messageHandlers.cgAudio.postMessage(m); } catch (_) {}
@@ -226,28 +230,35 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         return stream && stream.getAudioTracks ? stream.getAudioTracks()[0] : null;
       }
 
-      function listenTrack(t) {
-        if (!t) return;
-        t.onmute = () => { if (t === currentTrack()) mutedAt = Date.now(); };
+      function disconnect() {
+        clearTimeout(startupTimer);
+        startupTimer = null;
+        clearInterval(revive);
+        revive = null;
+        try { if (node) node.disconnect(); if (source) source.disconnect(); } catch (_) {}
+        release(stream, ctx);
+        stream = ctx = source = node = null;
       }
 
       function heal() {
         if (!running || !ctx) return;
-        if (ctx.state === "suspended") {
+        if (ctx.state === "suspended" || ctx.state === "interrupted") {
           ctx.resume().catch(() => {});
         }
       }
 
-      window.cgStart = async function(voiceIsolation) {
+      let activeTake = 0;
+      window.cgStart = async function(voiceIsolation, take) {
         while (stopping) await stopping;
         if (running) return;
         running = true;
+        activeTake = take;
         const startGen = ++generation;
         const stale = () => startGen !== generation;
 
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           running = false;
-          post({ type: "error", message: "In-keyboard microphone API is unavailable (check Lockdown Mode)." });
+          post({ type: "error", take, message: "In-keyboard microphone API is unavailable (check Lockdown Mode)." });
           return;
         }
 
@@ -262,20 +273,27 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
           const AC = window.AudioContext || window.webkitAudioContext;
           try { c = new AC({ sampleRate: 16000 }); } catch (_) { c = new AC(); }
-          if (c.state === "suspended") await c.resume();
-          if (stale()) return release(s, c);
-
           stream = s;
           ctx = c;
-          mutedAt = Date.now();
-          listenTrack(currentTrack());
+          // A pending resume must not prevent stop from releasing the input.
+          heal();
+          const track = currentTrack();
+          let receivedAudio = false;
 
           source = ctx.createMediaStreamSource(stream);
           const bufferFrames = ctx.sampleRate <= 24000 ? 1024 : 4096;
           node = ctx.createScriptProcessor(bufferFrames, 1, 1);
           node.onaudioprocess = (event) => {
-            if (!running && !flushed) return;
+            if (take !== activeTake || ctx !== c || (!running && !flushed)) return;
+            if (!track || track.muted || track.enabled === false || track.readyState !== "live" || c.state !== "running") return;
             const input = event.inputBuffer.getChannelData(0);
+            if (!input.length) return;
+            if (!receivedAudio) {
+              receivedAudio = true;
+              clearTimeout(startupTimer);
+              startupTimer = null;
+              post({ type: "started", take, rate: c.sampleRate, frames: bufferFrames, device: track.label || "Microphone" });
+            }
             const pcm = new Int16Array(input.length);
             let peak = 0;
             for (let i = 0; i < input.length; i++) {
@@ -289,7 +307,7 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             for (let i = 0; i < bytes.length; i += 0x8000) {
               binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
             }
-            post({ type: "pcm", data: btoa(binary), peak: peak });
+            post({ type: "pcm", take, data: btoa(binary), peak: peak });
             if (flushed) flushed();
           };
 
@@ -297,20 +315,24 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
           node.connect(ctx.destination);
           revive = setInterval(heal, 250);
 
-          const track = currentTrack();
-          post({
-            type: "started",
-            rate: ctx.sampleRate || 16000,
-            frames: bufferFrames,
-            device: (track && track.label) || "Microphone"
-          });
+          // A granted stream can stay muted or deliver no callbacks. Reopen once
+          // without processing, within the original native startup deadline.
+          if (voiceIsolation) {
+            startupTimer = setTimeout(() => {
+              if (stale() || !running || receivedAudio) return;
+              running = false;
+              disconnect();
+              return window.cgStart(false, take);
+            }, 1500);
+          }
         } catch (error) {
           if (stale()) return release(s, c);
           running = false;
-          if (s !== stream) release(s, c);
+          if (stream) disconnect();
+          else release(s, c);
           const name = (error && error.name) ? error.name : "";
           const msg = (error && error.message) ? error.message : String(error || "Microphone unavailable");
-          post({ type: "error", message: name ? (name + ": " + msg) : msg });
+          post({ type: "error", take, message: name ? (name + ": " + msg) : msg });
         }
       };
 
@@ -318,7 +340,8 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         generation++;
         const wasRunning = running;
         running = false;
-        if (revive) { clearInterval(revive); revive = null; }
+        clearTimeout(startupTimer);
+        startupTimer = null;
         if (flushed) flushed();
 
         let done = () => {};
@@ -337,13 +360,8 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
           });
         }
 
-        try { if (node) node.disconnect(); if (source) source.disconnect(); } catch (_) {}
-        release(stream, ctx);
-        ctx = null;
-        stream = null;
-        source = null;
-        node = null;
-        post({ type: "stopped" });
+        disconnect();
+        post({ type: "stopped", take: activeTake });
         if (wasRunning) stopping = null;
         done();
       };

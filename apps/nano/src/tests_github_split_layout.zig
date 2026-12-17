@@ -285,7 +285,7 @@ test "github split layout githubRow: all fit, nearest stay, focus stays, outlet 
 
 test "github split layout frame: kept panes share the rest, rails keep their place" {
     for ([_]f32{ 0, 224 }) |sidebar| for ([_]f32{ 900, 1024, 1280, 1440, 1512, 1728, 2560 }) |w| for (1..5) |n| for (0..n) |parent| {
-        const f = chrome.zenGithubFrame(w, 900, sidebar, 224, chrome.header_height, n, true, false, 520, parent, parent);
+        const f = chrome.zenGithubFrame(w, 900, sidebar, 224, .windowed, n, true, false, 520, parent, parent);
         if (f.compact_host) continue;
         try testing.expect(f.host_width >= chrome.github_min_width);
         try testing.expect(!chrome.yields(f.yielded, parent));

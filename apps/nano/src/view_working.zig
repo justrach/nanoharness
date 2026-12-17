@@ -112,7 +112,7 @@ pub fn buildWaitLabel(buf: []u8, wait: ?@import("app_tool_progress.zig").BuildWa
         std.fmt.bufPrint(buf, "Queued for a build slot: {s} and {d} more", .{ command, w.queued - 1 }) catch build_wait_label;
 }
 
-pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t: *const tr.Transcript) void {
+pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t: *const tr.Transcript, width: f32) void {
     const id = chat_id orelse return;
     const pending = @import("app_send_feedback.zig").active(a, id, t);
     const session = workspace.sessionOf(a.sessions.items, id);
@@ -148,28 +148,43 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     const box = ui.div(c).column().wFull().pt(16).gap(5).control();
     defer box.end();
     const live = activity(t);
+    var buf_time: [48]u8 = undefined;
+    const timer = c.print("{s}", .{elapsedLabel(&buf_time, elapsed)});
+    const label_style = kit.style(c, 12, 18, .{ .color = k.muted });
+    const time_style = kit.style(c, 11, 18, .{ .tabular = true, .color = k.faint });
+    // Five points for the spinner and eight between each pair of items.
+    const label_budget = width - 5 - 2 * 8 - @ceil(c.text.width(timer, time_style));
+    const waiting = "Waiting for the model";
+    const tight = quiet and @ceil(c.text.width(waiting, label_style)) > label_budget;
+    const label = if (quiet)
+        (if (tight) "Waiting…" else waiting)
+    else
+        wait_label orelse c.print("{s}…", .{word(id, elapsed)});
+    const note = if (quiet) blk: {
+        var updated_buf: [48]u8 = undefined;
+        const silent = @divTrunc(@max(now - session.?.updated_ms, 0), 1000);
+        break :blk c.print("{s}no update for {s}", .{ if (tight) waiting ++ " · " else "", elapsedLabel(&updated_buf, silent) });
+    } else if (wait_label == null and live.now == null and live.plan == null and live.thought == null)
+        "Working out the next step"
+    else
+        "";
+    const note_style = kit.style(c, 11, 18, .{ .tabular = quiet, .color = if (quiet) k.muted else k.faint, .wrap = true });
+    const inline_note = if (note.len > 0) c.print("· {s}", .{note}) else "";
+    const fits = note.len != 0 and @ceil(c.text.width(label, label_style)) + 8 + @ceil(c.text.width(inline_note, note_style)) <= label_budget;
     {
         const row = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer row.end();
         kit.snake(c, k);
-        ui.text(c, wait_label orelse c.print("{s}…", .{word(id, elapsed)}), kit.style(c, 12, 18, .{ .color = k.muted }));
-        var buf: [48]u8 = undefined;
-        ui.text(c, c.print("{s}", .{elapsedLabel(&buf, elapsed)}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.faint }));
-        if (quiet) {
-            var updated_buf: [48]u8 = undefined;
-            const updated = session.?.updated_ms;
-            const silent = @divTrunc(@max(now - updated, 0), 1000);
-            ui.text(c, c.print("· Waiting for the model · no update for {s}", .{elapsedLabel(&updated_buf, silent)}), kit.style(c, 11, 18, .{ .tabular = true, .color = k.faint }));
-        } else if (wait_label == null and live.now == null and live.plan == null and live.thought == null) {
-            // Before the turn reports a plan, tool or thought, say that it is
-            // still deciding what to do without taking another row.
-            ui.text(c, "· Working out the next step", kit.style(c, 11, 18, .{ .color = k.faint }));
-        }
+        kit.ellipsisText(c, label, label_style, label_budget);
+        ui.text(c, timer, time_style);
+        if (fits) ui.text(c, inline_note, note_style);
     }
+    if (note.len > 0 and !fits) ui.text(c, note, note_style);
     if (live.now) |p| {
         var buf: [192]u8 = undefined;
-        const detail = if (p.text.items.len > 0) p.text.items else p.chip;
-        detailLine(c, k, "Now", c.print("{s} · {s}", .{ p.chip, preview(&buf, detail, 160) }), k.muted);
+        const detail = preview(&buf, p.text.items, 160);
+        const current = if (detail.len == 0 or std.mem.eql(u8, p.chip, detail)) p.chip else c.print("{s} · {s}", .{ p.chip, detail });
+        detailLine(c, k, "Now", current, k.muted);
     }
     if (live.plan) |step| {
         var buf: [192]u8 = undefined;
@@ -186,7 +201,7 @@ fn detailLine(c: *ui.Context, k: theme.Colors, label: []const u8, text: []const 
     const row = ui.div(c).row().wFull().gap(7).itemsStart();
     defer row.end();
     ui.text(c, label, kit.style(c, 11, 18, .{ .weight = .medium, .color = k.faint }));
-    const body = ui.div(c).column().wFull();
+    const body = ui.div(c).column().grow().w(0);
     defer body.end();
     ui.text(c, text, kit.style(c, 12, 18, .{ .wrap = true, .color = color }));
 }

@@ -1,0 +1,221 @@
+{
+  "width": 1440,
+  "height": 900,
+  "dark": false,
+  "surface": "opaque",
+  "transcriptCompactMode": false,
+  "spaces": [
+    {
+      "id": "synthetic-space",
+      "deviceId": "synthetic-device",
+      "path": "/synthetic",
+      "gitDetected": true,
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "chats": [
+    {
+      "id": "synthetic",
+      "deviceId": "synthetic-device",
+      "title": "Synthetic dashboard",
+      "cwd": "/synthetic",
+      "spaceId": "synthetic-space",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "synthetic-model",
+        "reasoning": null,
+        "modelOptions": {},
+        "sandbox": "workspace-write"
+      },
+      "createdAt": "2026-11-01T00:00:00Z",
+      "lastMessageAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "synthetic",
+  "replies": {
+    "ReadAttachmentChunk": {
+      "mimeType": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAAB4CAIAAABD1OhwAAAB60lEQVR4nO3SMRGDQAAAwfdCnToNdWzEAcIiAjmUdPRx8cwcO3MObsf5WTWh5ffVhMbtpx/S7acfEtBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVOO9HZrQtb80IaCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOhXQQKcCGuhUQAOdCmigUwENdCqggU4FNNCpgAY6FdBApwIa6FRAA50KaKBTAQ10KqCBTgU00KmABjoV0ECnAhroVEADnQpooFMBDXQqoIFOBTTQqYAGOtUf3zeOyGGEcn4AAAAASUVORK5CYII=",
+      "done": true,
+      "nextOffset": 732
+    }
+  },
+  "transcripts": {
+    "synthetic": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "createdAt": 1793491200000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "text",
+            "kind": "text",
+            "text": "Check the synthetic dashboard layout"
+          }
+        ]
+      },
+      {
+        "id": "reply",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 4000,
+        "createdAt": 1793491204000,
+        "deviceId": "synthetic-device",
+        "parts": [
+          {
+            "id": "source",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "src/dashboard.zig"
+            },
+            "resolved": true,
+            "output": "fn layout() void {}"
+          },
+          {
+            "id": "tests",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "zig build test"
+            },
+            "resolved": true,
+            "output": "48 passed; 0 failed"
+          },
+          {
+            "id": "bottom",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "assets/synthetic-bottom.png"
+            },
+            "resolved": true,
+            "output": "[synthetic image]"
+          },
+          {
+            "id": "middle",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "assets/synthetic-middle.png"
+            },
+            "resolved": true,
+            "output": "[synthetic image]"
+          },
+          {
+            "id": "shot",
+            "kind": "tool",
+            "call": {
+              "kind": "readFile",
+              "path": "assets/synthetic-dashboard.png"
+            },
+            "resolved": true,
+            "output": "[synthetic image]"
+          },
+          {
+            "id": "answer",
+            "kind": "text",
+            "text": "The synthetic dashboard lays out as planned."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "clickPrefix": "Ran 1 command"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "click": "Read"
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "row"
+    },
+    {
+      "clickPicture": [
+        100,
+        100
+      ]
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expectExact": "100%"
+    },
+    {
+      "snap": "first"
+    },
+    {
+      "key": "right"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expectExact": "100%"
+    },
+    {
+      "snap": "middle"
+    },
+    {
+      "key": "right"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "snap": "last"
+    },
+    {
+      "key": "left"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "key": "escape"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expectNotExact": "100%"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "clickPicture": [
+        100,
+        100
+      ]
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "key": "right"
+    },
+    {
+      "wait": 0.6
+    },
+    {
+      "expectExact": "100%"
+    },
+    {
+      "snap": "fullscreen-middle"
+    }
+  ]
+}

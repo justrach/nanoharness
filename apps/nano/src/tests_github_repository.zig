@@ -210,12 +210,20 @@ test "github child vertical layout bounds the child to its parent row and hides 
         try testing.expect(parent.x < child.x and child.x < sibling.x);
         const title = textRect(&h, "demo/fieldnotes") orelse return error.NoRepositoryTitle;
         try testing.expect(title.x > h.a.view.chrome.x + h.a.view.chrome.chat_width);
+        // Identify the repository body by its position and width. Docked
+        // panels have square corners, and only the first row owns the body.
+        const frame = h.a.view.chrome;
+        const chrome = @import("panel_chrome.zig");
+        const host_x = frame.x + frame.chat_width + chrome.zen_gutter;
+        const row_height = (frame.height - chrome.tab_top) / 2;
         var bounded = false;
         for (h.t.ctx.nodes.items) |node| {
-            if (node.style.radius == @import("panel_chrome.zig").zen_radius and node.rect.x > h.a.view.chrome.x + h.a.view.chrome.chat_width and node.rect.y < 50) {
-                bounded = node.rect.h < h.a.view.chrome.height * 0.6;
-                if (bounded) break;
-            }
+            const r = node.rect;
+            if (node.style.background == null or @abs(r.x - host_x) > 1 or @abs(r.w - frame.host_width) > 1 or @abs(r.y - frame.y) > 1) continue;
+            if (title.y < r.y or title.y + title.h > r.y + r.h) continue;
+            try testing.expectApproxEqAbs(row_height, r.h, 1);
+            bounded = true;
+            break;
         }
         try testing.expect(bounded);
         try screenshot(&h, if (dark) "child-vertical-dark" else "child-vertical-light");

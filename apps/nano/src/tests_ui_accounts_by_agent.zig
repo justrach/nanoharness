@@ -987,8 +987,13 @@ test "accounts by agent ui: Tab and Shift+Tab visit every Settings page's contro
             return error.TabStopsTwice;
         };
         if (ids.len < 2) continue;
+        // Settings opens focused on search. Reach Back by keyboard so the
+        // previous frame's text-field state matches the focused control.
+        h.t.ctx.input.shift = true;
+        h.t.key(.tab);
+        h.t.ctx.input.shift = false;
+        try testing.expectEqual(ids[0], h.t.ctx.focus);
         // From the first stop, Tab moves every time; Shift+Tab comes back.
-        h.t.ctx.focus = ids[0];
         var seen: std.ArrayList(u64) = .empty;
         defer seen.deinit(testing.allocator);
         try seen.append(testing.allocator, ids[0]);

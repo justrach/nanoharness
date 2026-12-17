@@ -19,9 +19,9 @@ struct MessageFooterView: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Text(Self.timestampLabel(timestamp))
-                .font(Theme.sans(12))
+                .font(Theme.numeric(Theme.metaSize))
                 .accessibilityIdentifier("message-timestamp-\(entryID)")
             if let copyText {
                 Button {
@@ -31,7 +31,7 @@ struct MessageFooterView: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "square.on.square")
                         .font(.system(size: 14))
-                        .frame(width: 44, height: 44, alignment: .leading)
+                        .frame(width: Theme.hitTarget, height: Theme.hitTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -46,7 +46,7 @@ struct MessageFooterView: View {
             }
         }
         .foregroundStyle(Theme.textMuted)
-        .frame(minHeight: 44)
+        .frame(minHeight: Theme.hitTarget)
         .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
         .accessibilityElement(children: .contain)
     }

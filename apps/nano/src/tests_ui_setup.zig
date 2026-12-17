@@ -45,6 +45,615 @@ const Harness = struct {
     }
 };
 
+fn journeyText(t: *ui.Tester, fragment: []const u8) bool {
+    for (t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.ascii.findIgnoreCasePos(tx.str, 0, fragment) != null) return true,
+        else => {},
+    };
+    return false;
+}
+
+fn journeyButton(t: *ui.Tester, label: []const u8) ?ui.A11yItem {
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and !item.hidden and std.mem.eql(u8, label, item.label)) return item;
+    }
+    return null;
+}
+
+fn journeyCalls(a: *const App, method: []const u8) usize {
+    var count: usize = 0;
+    for (a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, method) != null) count += 1;
+    }
+    return count;
+}
+
+test "journey: synced workspace still needs its own explicit Codegraff sign-in" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.account.scope = .synced;
+    h.a.account.user = .{ .name = try testing.allocator.dupe(u8, "Synthetic Reader") };
+    // No URL in the mock sign-in reply. The test can never launch a browser.
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"GetAutonomy":{"autonomy":"workspace"},"ListModels":{"models":[]},"CodegraffAuthStatus":{"signedIn":false},"CodegraffSignIn":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    setup.open(&h.a, 0);
+    h.t.settle(1);
+    const label = "Sign in with Codegraff";
+    try testing.expect(!journeyText(&h.t, "already connected"));
+    try testing.expect(!journeyText(&h.t, "connected with Codegraff"));
+    try testing.expect(!journeyText(&h.t, "ready locally"));
+    try testing.expect(h.t.hasText(label));
+    const button = journeyButton(&h.t, label) orelse return error.MissingSignInButton;
+    try testing.expect(button.enabled);
+    try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffSignIn"));
+    try h.t.clickText(label);
+    h.t.settle(0.3);
+    try testing.expectEqual(1, journeyCalls(&h.a, "CodegraffSignIn"));
+    try testing.expect(h.a.view.setup.?.step == 0);
+}
+
+test "journey: a sign-in reply without a browser link leaves a visible retry in setup" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"GetAutonomy":{"autonomy":"workspace"},"ListModels":{"models":[]},"CodegraffAuthStatus":{"signedIn":false},"CodegraffSignIn":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    setup.open(&h.a, 0);
+    h.t.settle(1);
+    const label = "Sign in with Codegraff";
+    try testing.expect(!journeyText(&h.t, "try again"));
+    for (1..3) |attempt| {
+        try h.t.clickText(label);
+        h.t.settle(0.5);
+        try testing.expectEqual(attempt, journeyCalls(&h.a, "CodegraffSignIn"));
+        try testing.expect(h.a.view.setup != null and h.a.view.setup.?.step == 0);
+        try testing.expect(journeyText(&h.t, "try again"));
+        try testing.expect(!h.a.account.codegraff.pending and !h.a.account.codegraff.signed_in);
+        try testing.expect(h.a.account.poll_at == null);
+        const retry = journeyButton(&h.t, label) orelse return error.MissingRetryAction;
+        try testing.expect(retry.enabled);
+    }
+}
+
+test "journey: replaying setup protects an existing draft from starter clicks and arrow keys" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const draft = "Keep this draft through setup.";
+    h.a.composer.set(draft);
+    setup.open(&h.a, setup.questions);
+    h.t.settle(1);
+    const label = "Tour this project";
+    try testing.expect(h.t.hasText(label));
+    const starter = journeyButton(&h.t, label) orelse return error.MissingSetupStarter;
+    try testing.expect(!starter.enabled);
+    try h.t.clickText(label);
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.setup.?.starter == null);
+    h.press(.{ .key = S.right });
+    try testing.expect(h.a.view.setup.?.starter == null);
+    h.press(.{ .key = S.enter });
+    try testing.expect(h.a.view.setup == null);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expectEqual(0, journeyCalls(&h.a, "CreateChat"));
+}
+
+test "journey: local setup refreshes the agent login once after a cold engine connection" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.account.scope = .local;
+    h.a.engine.state = .disconnected;
+    setup.open(&h.a, 0);
+    h.t.settle(0.3);
+    try testing.expect(journeyButton(&h.t, "Sign in with Codegraff") == null);
+    try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffAuthStatus"));
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"GetAutonomy":{"autonomy":"workspace"},"ListModels":{"models":[]},"CodegraffAuthStatus":{"signedIn":true}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.t.settle(1);
+    while (h.a.engine.pump()) {}
+    h.t.settle(1);
+    try testing.expectEqual(1, journeyCalls(&h.a, "CodegraffAuthStatus"));
+    try testing.expect(h.a.account.user == null and h.a.account.codegraff.signed_in);
+    try testing.expect(journeyText(&h.t, "Signed in") and journeyText(&h.t, "Codegraff"));
+    try testing.expect(!journeyText(&h.t, "Sign in with Codegraff"));
+    try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffSignIn"));
+}
+
+test "journey: pending browser approval is neither a login nor a new sign-in" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.account.codegraff.pending = true;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"GetAutonomy":{"autonomy":"workspace"},"ListModels":{"models":[]},"CodegraffAuthStatus":{"pending":true}}
+    , .{});
+    h.a.engine.state = .connected;
+    setup.open(&h.a, 0);
+    h.t.settle(1);
+    try testing.expect(journeyText(&h.t, "browser"));
+    try testing.expect(!journeyText(&h.t, "already connected") and !journeyText(&h.t, "signed in"));
+    try testing.expect(journeyButton(&h.t, "Sign in with Codegraff") == null);
+    try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffSignIn"));
+}
+
+test "journey: opening setup during an existing browser sign-in observes completion without a second request" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    // The engine already has a browser sign-in in flight. This window did
+    // not start it, so there is no local polling timer yet.
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"GetAutonomy":{"autonomy":"workspace"},"ListModels":{"models":[]},
+        \\ "CodegraffAuthStatus":{"$seq":[{"signedIn":false,"pending":true},{"signedIn":true,"pending":false}]}}
+    , .{});
+    h.a.engine.state = .connected;
+    setup.open(&h.a, 0);
+    h.t.settle(0.3);
+    while (h.a.engine.pump()) {}
+    h.t.settle(0.3);
+    try testing.expect(journeyText(&h.t, "browser"));
+    try testing.expect(h.a.account.codegraff.pending and !h.a.account.codegraff.signed_in);
+    try testing.expectEqual(1, journeyCalls(&h.a, "CodegraffAuthStatus"));
+    h.t.advance(2);
+    while (h.a.engine.pump()) {}
+    h.t.settle(0.3);
+    try testing.expect(h.a.account.codegraff.signed_in and !h.a.account.codegraff.pending);
+    try testing.expect(journeyText(&h.t, "Signed in") and !journeyText(&h.t, "browser"));
+    try testing.expect(h.a.account.poll_at == null);
+    h.t.advance(2);
+    try testing.expectEqual(2, journeyCalls(&h.a, "CodegraffAuthStatus"));
+    try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffSignIn"));
+}
+
+test "journey: projectless setup explains the editable draft and where to sign in" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, setup.questions);
+    h.t.settle(1);
+    try testing.expect(!journeyText(&h.t, "Graff is live"));
+    try testing.expect(h.t.hasText("Your first session"));
+    try testing.expect(journeyText(&h.t, "draft") and journeyText(&h.t, "No project"));
+    try testing.expect(journeyText(&h.t, "account menu") and journeyText(&h.t, "Sign in with Codegraff"));
+    try h.t.clickText("Tour this project");
+    h.press(.{ .key = S.enter });
+    try testing.expect(std.mem.startsWith(u8, h.a.composer.text(), "Tour this project"));
+    try testing.expect(h.a.selected == null and h.a.newChatSpace() == null);
+    try testing.expectEqual(0, journeyCalls(&h.a, "CreateChat"));
+}
+
+fn journeyArt(t: *ui.Tester) ?ui.Rect {
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .image => |im| {
+            if (im.source != .encoded or !std.mem.startsWith(u8, im.source.encoded, "\x89PNG\r\n\x1a\n")) continue;
+            if (n.rect.w >= 100 and n.rect.h >= 40 and im.tint == null) return n.rect;
+        },
+        else => {},
+    };
+    return null;
+}
+
+test "journey: welcome illustration stays clear of setup actions and the new chat composer" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.settle(1);
+    const art = journeyArt(&h.t) orelse return error.MissingWelcomeArt;
+    const next = h.t.findText("Next") orelse return error.NoNextAction;
+    try testing.expect(art.x >= 0 and art.x + art.w <= setup.layoutMetrics(1200).left_w);
+    try testing.expect(art.y >= 0 and art.y + art.h <= next.y);
+    setup.finish(&h.a, false);
+    h.t.settle(1);
+    const draft_art = journeyArt(&h.t) orelse return error.MissingDraftArt;
+    const heading = h.t.findText("What should Graff do?") orelse return error.NoDraftHeading;
+    const starter = h.t.findText("Build something new") orelse return error.NoDraftStarter;
+    const composer = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    try testing.expect(draft_art.y >= 0 and draft_art.y + draft_art.h <= heading.y);
+    try testing.expect(heading.y + heading.h <= starter.y and starter.y + starter.h <= composer.y);
+    h.t.resize(607, 440);
+    h.t.settle(1);
+    try testing.expect(journeyArt(&h.t) == null);
+    try testing.expect(h.t.hasText("Build something new") and h.a.view.composer_anchor != null);
+}
+
+test "new chat centers each painted greeting line over the composer" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    setup.finish(&h.a, false);
+    h.a.view.full_screen = true;
+    h.t.resize(1600, 900);
+    h.t.settle(1);
+    try expectGreetingCentered(&h, "What should Graff do?", false);
+
+    h.a.view.full_screen = false;
+    h.a.account.user = .{ .name = try testing.allocator.dupe(u8, "Alexandria Example") };
+    h.t.resize(460, 720);
+    h.t.settle(1);
+    try expectGreetingCentered(&h, "Hi Alexandria. What should Graff do?", true);
+}
+
+fn expectGreetingCentered(h: *Harness, greeting: []const u8, wrapped: bool) !void {
+    const composer = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    const center = composer.x + composer.w / 2;
+    if (!wrapped) {
+        const art = journeyArt(&h.t) orelse return error.MissingDraftArt;
+        try testing.expectApproxEqAbs(center, art.x + art.w / 2, 1);
+    }
+    const heading = for (h.t.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, greeting)) break node;
+    } else return error.NoDraftHeading;
+    const lines = heading.content.text.lines.len;
+    try testing.expect(lines > 0 and (lines > 1) == wrapped);
+    // The wrapping text box fills the column even when its glyphs hug the left edge.
+    var line = heading.rect;
+    line.h /= @floatFromInt(lines);
+    for (0..lines) |_| {
+        var left: f32 = std.math.inf(f32);
+        var right: f32 = 0;
+        for (h.t.instances.items) |inst| {
+            if (inst.kind != 1) continue; // gpu.Kind.text
+            const x, const y, const w, const height = inst.rect;
+            if (!line.contains(.{ .x = x + w / 2, .y = y + height / 2 })) continue;
+            left = @min(left, x);
+            right = @max(right, x + w);
+        }
+        try testing.expect(left < right);
+        try testing.expectApproxEqAbs(center, (left + right) / 2, 3);
+        line.y += line.h;
+    }
+}
+
+const IllustrationId = struct { png_hash: u64, cache_key: u64 };
+
+fn illustrationAbove(t: *ui.Tester, heading: []const u8, action: []const u8) !IllustrationId {
+    const title = t.findText(heading) orelse return error.MissingIllustratedHeading;
+    const button = t.findText(action) orelse return error.MissingIllustratedAction;
+    var result: ?IllustrationId = null;
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .image => |im| {
+            if (im.source != .encoded or !std.mem.startsWith(u8, im.source.encoded, "\x89PNG\r\n\x1a\n")) continue;
+            if (n.rect.w < 100 or n.rect.h < 40 or im.tint != null) continue;
+            try testing.expect(result == null and im.opacity > 0);
+            try testing.expect(n.rect.x >= 0 and n.rect.x + n.rect.w <= t.size.w);
+            try testing.expect(n.rect.y >= 0 and n.rect.y + n.rect.h <= title.y);
+            try testing.expect(title.y + title.h <= button.y and button.y + button.h <= t.size.h);
+            // Both matter. Distinct bytes under one atlas key can paint a previous step.
+            result = .{ .png_hash = std.hash.Wyhash.hash(0, im.source.encoded), .cache_key = im.key };
+        },
+        else => {},
+    };
+    return result orelse error.MissingStepIllustration;
+}
+
+const headings: [setup.questions + 1][]const u8 = [_][]const u8{
+    "Start with Graff",
+    "How hard should it think?",
+    "How much can it do without asking?",
+    "Ping you when it needs you?",
+} ++ (if (@import("dictation_local.zig").supported) [_][]const u8{"Voice dictation on your Mac"} else [_][]const u8{}) ++ [_][]const u8{"Your first session"};
+
+test "journey: each setup step and new chat have distinct illustrations stable across Back and resize" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.settle(1);
+    var art: [headings.len]IllustrationId = undefined;
+    for (headings, 0..) |heading, step| {
+        const action = if (step == setup.questions) "Start a session" else "Next";
+        art[step] = try illustrationAbove(&h.t, heading, action);
+        for (art[0..step]) |earlier| {
+            try testing.expect(earlier.png_hash != art[step].png_hash);
+            try testing.expect(earlier.cache_key != art[step].cache_key);
+        }
+        if (step > 0) {
+            try h.t.clickText("Back");
+            h.t.settle(0.4);
+            try testing.expectEqual(art[step - 1], try illustrationAbove(&h.t, headings[step - 1], "Next"));
+            h.press(.{ .key = S.enter });
+        }
+        h.t.resize(960, 720);
+        h.t.settle(0.4);
+        try testing.expectEqual(art[step], try illustrationAbove(&h.t, heading, action));
+        h.t.resize(1200, 780);
+        h.t.settle(0.4);
+        h.press(.{ .key = S.enter });
+    }
+    const chat = try illustrationAbove(&h.t, "What should Graff do?", "Build something new");
+    for (art) |step| {
+        try testing.expect(step.png_hash != chat.png_hash);
+        try testing.expect(step.cache_key != chat.cache_key);
+    }
+    h.t.resize(607, 440);
+    h.t.settle(0.4);
+    try testing.expect(journeyArt(&h.t) == null);
+    h.t.resize(1200, 780);
+    h.t.settle(0.4);
+    try testing.expectEqual(chat, try illustrationAbove(&h.t, "What should Graff do?", "Build something new"));
+}
+
+fn activeArt(t: *ui.Tester) !bool {
+    for (t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .canvas or n.content.canvas.shapes.items.len == 0 or i == 0) continue;
+        const previous = t.ctx.nodes.items[i - 1];
+        if (previous.content != .image or previous.rect.w < 100) continue;
+        try testing.expectEqual(previous.rect, n.rect);
+        return true;
+    }
+    return false;
+}
+
+test "art motion overlays setup without shifting actions and respects reduced motion" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    h.t.advance(0.42);
+    try testing.expect(try activeArt(&h.t));
+    const action = h.t.findText("Next") orelse return error.NoNext;
+    h.t.advance(1.1);
+    try testing.expect(!try activeArt(&h.t));
+    try testing.expectEqual(action, h.t.findText("Next").?);
+    try h.t.clickText("Next");
+    h.t.advance(0.36);
+    try testing.expect(try activeArt(&h.t));
+    h.t.ctx.reduce_motion = true;
+    h.t.frame();
+    try testing.expect(!try activeArt(&h.t));
+    try h.t.clickText("Back");
+    h.t.advance(0.36);
+    try testing.expect(!try activeArt(&h.t));
+    _ = try illustrationAbove(&h.t, headings[0], "Next");
+}
+
+test "art motion skips a reduced appearance until the plane returns" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    h.t.ctx.reduced_motion = true;
+    setup.finish(&h.a, false);
+    h.t.advance(0.3);
+    _ = try illustrationAbove(&h.t, "What should Graff do?", "Build something new");
+    try testing.expect(!try activeArt(&h.t));
+    h.t.ctx.reduced_motion = false;
+    h.t.advance(0.2);
+    try testing.expect(!try activeArt(&h.t));
+
+    h.t.resize(607, 440);
+    try testing.expect(journeyArt(&h.t) == null);
+    h.t.resize(1200, 780);
+    h.t.advance(0.3);
+    try testing.expect(try activeArt(&h.t));
+    // The plane's dotted trail starts in the lower left. Setup glints stay above it.
+    const key = @TypeOf(h.t.ctx.text.images).key("welcome-plane");
+    for (h.t.ctx.nodes.items, 0..) |n, i| {
+        if (n.content != .canvas or i == 0) continue;
+        const previous = h.t.ctx.nodes.items[i - 1];
+        if (previous.content != .image or previous.content.image.key != key) continue;
+        for (n.content.canvas.shapes.items) |shape| {
+            if (shape.rect[0] < n.rect.w / 2 and shape.rect[1] > n.rect.h / 2) return;
+        }
+    }
+    return error.MissingFlightTrail;
+}
+
+test "art motion flight keeps the new chat composer stationary" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    h.t.frame();
+    setup.finish(&h.a, false);
+    h.t.frame();
+    h.t.advance(0.45);
+    try testing.expect(try activeArt(&h.t));
+    const composer = h.a.view.composer_anchor orelse return error.NoDraftComposer;
+    h.t.advance(1.0);
+    try testing.expect(!try activeArt(&h.t));
+    try testing.expectEqual(composer, h.a.view.composer_anchor.?);
+}
+
+test "journey: narrow setup pairs each progress label with its own thumbnail when height permits" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 0);
+    for (headings, 0..) |heading, step| {
+        var buf: [32]u8 = undefined;
+        const progress = if (step == setup.questions) "Review your choices" else try std.fmt.bufPrint(&buf, "{d} of {d}", .{ step + 1, setup.questions });
+        h.t.resize(1200, 780);
+        h.t.settle(0.4);
+        const full = try illustrationAbove(&h.t, heading, if (step == setup.questions) "Start a session" else "Next");
+        h.t.resize(390, 684);
+        h.t.settle(0.4);
+        const label = h.t.findText(progress) orelse return error.MissingProgressLabel;
+        const title = h.t.findText(heading) orelse return error.MissingIllustratedHeading;
+        var found = false;
+        for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .image => |im| {
+                if (im.source != .encoded or !std.mem.startsWith(u8, im.source.encoded, "\x89PNG\r\n\x1a\n")) continue;
+                if (im.tint != null or n.rect.w < 65 or n.rect.h < 40) continue;
+                try testing.expect(!found and im.opacity > 0);
+                try testing.expectEqual(full.cache_key, im.key);
+                try testing.expectEqual(full.png_hash, std.hash.Wyhash.hash(0, im.source.encoded));
+                const r = n.rect;
+                try testing.expect(label.x >= 24 and label.x + label.w <= r.x);
+                try testing.expect(r.x + r.w <= h.t.size.w - 24);
+                try testing.expect(r.y >= 0 and r.y + r.h <= title.y);
+                const mid = label.y + label.h / 2;
+                try testing.expect(r.y <= mid and mid <= r.y + r.h);
+                found = true;
+            },
+            else => {},
+        };
+        try testing.expect(found);
+        h.t.resize(607, 440);
+        h.t.settle(0.4);
+        try testing.expect(h.t.hasText(progress) and h.t.hasText(heading));
+        for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .image => |im| {
+                try testing.expect(im.key != full.cache_key);
+                if (im.source == .encoded and im.tint == null and std.mem.startsWith(u8, im.source.encoded, "\x89PNG\r\n\x1a\n"))
+                    return error.UnexpectedShortSetupArt;
+            },
+            else => {},
+        };
+        if (step < setup.questions) h.press(.{ .key = S.enter });
+    }
+}
+
+test "journey: coding greeting follows the selected agent" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const catalog = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"codex","name":"Codex","installed":true,"enabled":true}]
+    , .{});
+    defer catalog.deinit();
+    try h.a.harnesses.replace(catalog.value);
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("What should Codex do?"));
+    try testing.expect(!h.t.hasText("What should Graff do?"));
+}
+
+test "workspace polish: enabled starters read as actions and the footer keeps solid ink" {
+    const theme = @import("theme.zig");
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.dark = dark;
+        h.a.settings.applyUiMode(.developer);
+        h.a.settings.setText("surface", "opaque");
+        h.t.settle(1);
+        const k = theme.colors(dark);
+        const composer = h.a.view.composer_anchor orelse return error.NoComposer;
+        var starters: usize = 0;
+        var footer: usize = 0;
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text) continue;
+            const tx = node.content.text;
+            if (std.mem.eql(u8, tx.str, "Build something new") or std.mem.eql(u8, tx.str, "Research a topic")) {
+                try testing.expectEqual(k.text, tx.style.color.?);
+                try testing.expectEqual(theme.ui_medium_weight, tx.style.weight);
+                starters += 1;
+            }
+            if (node.rect.y > composer.y and (std.mem.eql(u8, tx.str, "Queue") or std.mem.eql(u8, tx.str, "No project"))) {
+                const ink = tx.style.color.?;
+                try testing.expectEqual(@as(f32, 1), ink.a);
+                try testing.expect(theme.contrast(ink, k.column()) >= 4.5);
+                footer += 1;
+            }
+        }
+        try testing.expectEqual(@as(usize, 2), starters);
+        try testing.expect(footer > 0);
+        const before = h.t.findText("Build something new") orelse return error.MissingStarter;
+        try h.t.hoverText("Build something new");
+        h.t.advance(0.4);
+        try testing.expectEqual(before, h.t.findText("Build something new").?);
+    }
+}
+
+test "adaptive starters keep every wrapped action visible on hover" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.view.sidebar_open = true;
+    for ([_]f32{ 674, 440 }) |height| {
+        h.t.resize(662, height);
+        h.t.moveTo(10, 20);
+        h.t.settle(1);
+        const first = h.t.findText("Build something new") orelse return error.MissingStarter;
+        const last = h.t.findText("Plan a launch") orelse return error.MissingStarter;
+        try testing.expect(last.y > first.y);
+        try h.t.hoverText("Build something new");
+        h.t.advance(0.85);
+        const shown = h.t.ctx.tooltip.shown orelse return error.MissingStarterHint;
+        try testing.expect(std.mem.indexOf(u8, shown.text, "Describe an idea") != null);
+        const rect = h.t.ctx.rects.get(shown.id) orelse return error.MissingStarterHint;
+        const composer = h.a.view.composer_anchor orelse return error.MissingComposer;
+        try testing.expect(rect.y + rect.h <= first.y or rect.y >= last.y + last.h);
+        try testing.expect(rect.y + rect.h <= composer.y);
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content != .text or !std.mem.startsWith(u8, node.content.text.str, "What should ")) continue;
+            try testing.expect(rect.y + rect.h <= node.rect.y or rect.y >= node.rect.y + node.rect.h);
+            break;
+        } else return error.MissingGreeting;
+        try testing.expectEqual(last, h.t.findText("Plan a launch").?);
+    }
+}
+
+test "adaptive starters keep a single row hint clear of the composer at minimum height" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.applyUiMode(.developer);
+    h.a.view.sidebar_open = true;
+    h.t.resize(800, 480);
+    h.t.settle(1);
+    const first = h.t.findText("Build something new") orelse return error.MissingStarter;
+    const last = h.t.findText("Plan a launch") orelse return error.MissingStarter;
+    try testing.expectEqual(first.y, last.y);
+    try h.t.hoverText("Plan a launch");
+    h.t.advance(0.85);
+    const shown = h.t.ctx.tooltip.shown orelse return error.MissingStarterHint;
+    try testing.expect(std.mem.indexOf(u8, shown.text, "Positioning") != null);
+    const rect = h.t.ctx.rects.get(shown.id) orelse return error.MissingStarterHint;
+    const composer = h.a.view.composer_anchor orelse return error.MissingComposer;
+    try testing.expect(rect.y + rect.h <= composer.y);
+}
+
+test "journey: existing text and project survive a starter click" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"sample","deviceId":"local","path":"/work/Sketchbook"}]
+    , .{});
+    defer spaces.deinit();
+    try h.a.spaces.replace(spaces.value);
+    const label = "Build something new";
+    const draft = "Keep this draft for review.";
+    h.a.composer.set(draft);
+    h.t.settle(0.5);
+    try testing.expect(h.a.newChatSpace() != null and h.t.hasText(label));
+    try h.t.clickText(label);
+    h.t.settle(0.3);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expect(!h.a.new_no_project);
+    try testing.expectEqualStrings("sample", h.a.newChatSpace().?.id);
+    const disabled = journeyButton(&h.t, label) orelse return error.MissingStarter;
+    try testing.expect(!disabled.enabled);
+    // A press dismisses help until the pointer leaves the press point.
+    h.t.moveTo(0, 0);
+    try h.t.hoverText(label);
+    h.t.advance(0.5);
+    const hint = h.t.tooltipText() orelse return error.NoDraftHint;
+    try testing.expect(std.ascii.findIgnoreCasePos(hint, 0, "draft") != null);
+    h.a.composer.set("");
+    h.t.settle(0.3);
+    const enabled = journeyButton(&h.t, label) orelse return error.MissingStarter;
+    try testing.expect(enabled.enabled);
+    try h.t.clickText(label);
+    h.t.settle(0.3);
+    try testing.expect(h.a.new_no_project and std.mem.endsWith(u8, h.a.composer.text(), "My idea: "));
+}
+
 test "setup starts on Graff, picked and recommended, with the extras as this device has them" {
     var h: Harness = undefined;
     try h.init();
@@ -61,12 +670,86 @@ test "setup starts on Graff, picked and recommended, with the extras as this dev
     try testing.expect(h.t.hasText(try std.fmt.bufPrint(&step_buf, "1 of {d}", .{setup.questions})));
 }
 
+test "journey: both notification descriptions keep clear of compact selection controls" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    setup.open(&h.a, 3);
+    for ([_]f32{ 320, 390, 860 }) |width| {
+        h.t.resize(width, 812);
+        h.t.settle(1);
+        var descriptions: usize = 0;
+        for (h.t.ctx.nodes.items) |n| {
+            if (n.content != .text) continue;
+            const v = n.content.text;
+            if (!std.mem.startsWith(u8, v.str, "When a session") and !std.mem.startsWith(u8, v.str, "Sessions still")) continue;
+            descriptions += 1;
+            // The right-hand padding, indicator and gap need 48 points.
+            const end = n.rect.x + setup.layoutMetrics(width).right_w - 96;
+            if (v.lines.len == 0) {
+                try testing.expect(n.rect.x + h.t.ctx.text.width(v.str, v.style) <= end + 1);
+            } else for (v.lines) |line| {
+                try testing.expect(n.rect.x + h.t.ctx.text.width(v.str[line.start..line.end], v.style) <= end + 1);
+            }
+            try testing.expect(n.rect.h < 90);
+        }
+        try testing.expectEqual(2, descriptions);
+    }
+}
+
+test "journey: compact review spells out notification status" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.resize(320, 812);
+    setup.open(&h.a, setup.questions);
+    h.a.view.setup.?.notify = true;
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Desktop banners on"));
+}
+
+const missing_clis =
+    \\[{"id":"graff","name":"graff","installed":true,"enabled":true,"reasoningLevels":["low","medium","high"]},
+    \\ {"id":"claude-code","name":"Claude Code","installed":false,"enabled":false,"canInstall":true},
+    \\ {"id":"codex","name":"Codex","installed":false,"enabled":false,"canInstall":true}]
+;
+
+test "journey: narrow setup keeps agent names, install status and actions separate" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    var missing = try std.json.parseFromSlice(std.json.Value, testing.allocator, missing_clis, .{});
+    defer missing.deinit();
+    try h.a.harnesses.replace(missing.value);
+    setup.open(&h.a, 0);
+    for ([_]f32{ 390, 320, 448, 860 }) |width| {
+        h.t.resize(width, 830);
+        h.t.settle(1);
+        const refresh = h.t.findText("Check again") orelse return error.MissingRefresh;
+        try testing.expect(refresh.x + refresh.w <= width - 24);
+        var buttons: usize = 0;
+        for (h.t.ctx.nodes.items) |n| {
+            if (n.content != .text or !std.mem.eql(u8, n.content.text.str, "Install CLI")) continue;
+            buttons += 1;
+            const action = n.rect;
+            const title = h.t.findText(if (buttons == 1) "Claude Code" else "ChatGPT · OpenAI Codex") orelse return error.MissingAgent;
+            try testing.expect(@abs(action.y - title.y) <= 90);
+            try testing.expect(action.x >= 24 and action.x + action.w <= width - 24);
+            for (h.t.ctx.nodes.items) |other| {
+                if (other.content != .text) continue;
+                const str = other.content.text.str;
+                if (!(std.mem.eql(u8, str, "Not installed on this computer") or
+                    std.mem.eql(u8, str, "Claude Code") or std.mem.eql(u8, str, "ChatGPT · OpenAI Codex"))) continue;
+                const r = other.rect;
+                try testing.expect(r.y + r.h <= action.y or action.y + action.h <= r.y or r.x + r.w + 12 <= action.x);
+            }
+        }
+        try testing.expectEqual(2, buttons);
+    }
+}
+
 test "first-run setup with neither Claude Code nor ChatGPT CLI installed offers one-click install, copyable commands, and enables after install" {
-    const missing =
-        \\[{"id":"graff","name":"graff","installed":true,"enabled":true,"reasoningLevels":["low","medium","high"]},
-        \\ {"id":"claude-code","name":"Claude Code","installed":false,"enabled":false,"canInstall":true},
-        \\ {"id":"codex","name":"Codex","installed":false,"enabled":false,"canInstall":true}]
-    ;
+    const missing = missing_clis;
     const after_install =
         \\[{"id":"graff","name":"graff","installed":true,"enabled":true,"reasoningLevels":["low","medium","high"]},
         \\ {"id":"claude-code","name":"Claude Code","installed":true,"enabled":true,"canInstall":false},
@@ -160,7 +843,7 @@ test "Return walks the questions; Escape goes back; the answers land" {
     h.t.settle(1);
     h.press(.{ .key = S.enter });
     if (setup.questions > 4) h.press(.{ .key = S.enter });
-    try testing.expect(h.t.hasText("Your first agent is ready"));
+    try testing.expect(h.t.hasText("Your first session"));
     try testing.expect(h.t.hasText("Read only"));
     try h.t.clickText("Tour this project");
     h.t.settle(1);
@@ -263,7 +946,7 @@ test "Ready shortcut hints show the three platform defaults underneath both star
     for (ready_shortcut_names) |name| try testing.expect(!h.t.hasText(name));
 
     h.press(.{ .key = S.enter });
-    try testing.expect(h.t.hasText("Your first agent is ready"));
+    try testing.expect(h.t.hasText("Your first session"));
     try expectReadyShortcuts(&h.t, new_chat_default, split_right_default);
 }
 
@@ -499,7 +1182,8 @@ test "onboarding stays within narrow and short window bounds without clipping co
     try testing.expect(setup.layoutMetrics(760).stacked);
     try testing.expect(t.hasText("Skip setup"));
     try testing.expect(t.hasText("Next"));
-    try testing.expect(t.hasText("Ready locally — sign in to CodeGraff anytime in Settings"));
+    try testing.expect(journeyText(&t, "account menu"));
+    try testing.expect(!journeyText(&t, "Ready locally"));
     for (t.ctx.nodes.items) |node| {
         if (node.rect.w > 0 and node.rect.h > 0) {
             try testing.expect(node.rect.x + node.rect.w <= 760.5);
@@ -654,7 +1338,7 @@ test "onboarding voice step previews dictation styles and persists settings" {
     try testing.expect(h.a.view.setup.?.voice_enabled);
 
     h.press(.{ .key = S.enter });
-    try testing.expect(h.t.hasText("Your first agent is ready"));
+    try testing.expect(h.t.hasText("Your first session"));
     try testing.expect(h.t.hasText("Option dictation on"));
 
     h.press(.{ .key = S.enter });

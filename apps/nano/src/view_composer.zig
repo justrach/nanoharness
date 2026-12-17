@@ -56,6 +56,18 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
+    // The session footer clips to its own budget. Reserve the full Stop
+    // target outside it, and keep the draft's project pickers intact.
+    const computer = @import("view_cua_chip.zig").measure(c, a, k, w);
+    // Budget 320 points each for the regular footer and the longest status.
+    // Choosing a row from the live label would move Stop as a call begins.
+    const stacked = a.selected == null or a.wizard != null or w < 640;
+    if (computer != null and stacked) {
+        ui.key(c, "cua-dock-row");
+        const row = ui.div(c).row().w(w).justifyEnd();
+        defer row.end();
+        computer.?.draw(c, a, k);
+    }
     ui.key(c, "composer");
     if (a.wizard != null) {
         const q = ui.div(c).column();
@@ -92,7 +104,19 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer anchor.end();
         const f = ui.div(c).row().absolute().offset(0, footer_view.gap);
         defer f.end();
-        if (a.selected == null) @import("view_newchat.zig").footer(c, a, k, w) else footer_view.footer(c, a, k, w);
+        if (a.selected == null) {
+            @import("view_newchat.zig").footer(c, a, k, w);
+        } else if (computer != null and !stacked) {
+            _ = f.h(footer_view.height).itemsCenter();
+            footer_view.footer(c, a, k, w - computer.?.width);
+            computer.?.draw(c, a, k);
+        } else if (@import("view_cua_chip.zig").sessionShortcut(a, w)) |shortcut| {
+            _ = f.h(footer_view.height).itemsCenter();
+            footer_view.footer(c, a, k, w - shortcut.width(c));
+            shortcut.draw(c, a, k);
+        } else {
+            footer_view.footer(c, a, k, w);
+        }
     }
 }
 
@@ -322,7 +346,8 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
             ui.div(c).row().wFull();
         if (shape == .expanded) c.node(area.index).style.min_height = textarea_min;
         defer area.end();
-        if (shape == .compact) attachButtons(c, a, k, dictate.shown(a));
+        const compact_mic = shape == .compact and dictate.shown(a);
+        if (shape == .compact) attachButtons(c, a, k, compact_mic);
         {
             ui.key(c, "composer-text-inner");
             const base = ui.div(c).column().grow().w(0);
@@ -330,7 +355,10 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
             const text_gutter: f32 = if (w < 160) 10 else 16;
             const inner = if (shape == .compact) base else base.px(text_gutter - ui.TextFieldRangeWash.side_padding).pt(16 - 1.5).pb(4 + 1.5 - 4);
             defer inner.end();
-            input(c, a, k, shape);
+            // Compact capacity excludes an 8pt expansion reserve. Expanded
+            // gutters already include the field's range-wash side padding.
+            const text_w = if (shape == .compact) compactCapacity(w, compact_mic) + 8 else w - 2 - 2 * text_gutter;
+            input(c, a, k, shape, text_w);
         }
         if (shape == .compact) send(c, a, k, 8);
     }
@@ -531,16 +559,38 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     }
 }
 
-fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape) void {
+// nanoui draws even a multiline field's placeholder as one unwrapped line.
+// Use the current pane's writing width, not the window or last frame's rect.
+fn promptHint(c: *ui.Context, a: *const App, full: []const u8, width: f32) []const u8 {
+    const style: ui.TextStyle = .{ .size = text_size, .line_height = line_height };
+    if (c.text.width(full, style) <= width) return full;
+    const shorter: [2][]const u8 = if (a.engine.state != .connected) switch (a.engine_start.status) {
+        .idle => .{ "Connecting…", "Wait…" },
+        .starting => .{ "Starting engine…", "Starting…" },
+        .missing => .{ "Install CodeGraff", "Not installed" },
+        .failed => .{ "Engine failed", "Failed" },
+    } else if (a.queue_edit != null) .{ "Edit message…", "Edit…" } else .{ "Message…", "Ask…" };
+    for (shorter) |hint| if (c.text.width(hint, style) <= width) return hint;
+    return "";
+}
+
+fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) void {
     // Compact, GPUI's line sits half a point lower than nano's centred one.
     const box = if (shape == .compact) ui.div(c).row().wFull().px(8 - ui.TextFieldRangeWash.side_padding).pt(1).itemsCenter() else ui.div(c).column().wFull();
     defer box.end();
-    const placeholder = if (a.engine.state != .connected)
+    const full_hint = if (a.engine.state != .connected)
         @import("engine_start.zig").waiting(a)
     else if (a.queue_edit != null)
         "Edit queued message…"
+    else if (transcript_view.canFollowUp(a))
+        "Ask a follow-up…"
     else
         "Do anything…";
+    const placeholder = promptHint(c, a, full_hint, text_w);
+    // Keep installation instructions and the log path available when elided.
+    if (placeholder.len != full_hint.len and a.composer.text().len == 0 and a.engine.state != .connected and
+        (a.engine_start.status == .missing or a.engine_start.status == .failed))
+        _ = @import("view_tooltip.zig").on(box, k, .{ .text = full_hint });
     attachments.paste(c, a);
     const field_id = c.peekId(null);
     keepFocus(c, a, field_id);
@@ -791,7 +841,7 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_label = if (!m.unresolved and !m.label_loading) a.modelLabel(live_t.model) else m.label_text;
     const live_suffix: ?[]const u8 = if (!m.unresolved and !m.label_loading) (if (live_t.reasoning) |level| rules.reasoningLabel(level) else null) else m.suffix_text;
     const label_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = if (b.hovered()) k.text else k.text.alpha(0.9) };
-    const suffix_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = k.muted.alpha(0.7) };
+    const suffix_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = k.metadata(0.7) };
     const text_room = @max(0, m.max_chip_w - (12 + m.glyph_w + 6));
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
@@ -834,7 +884,7 @@ pub fn followUpChip(c: *ui.Context, a: *App, k: theme.Colors, glyph_only: bool) 
     b = @import("view_tooltip.zig").on(b, k, .{ .text = hint });
     defer b.end();
     const hot = b.hovered();
-    const color = if (hot) k.text.alpha(0.85) else if (is_steer) k.text.alpha(0.78) else k.muted.alpha(0.7);
+    const color = if (hot) k.text else if (is_steer) k.text.alpha(0.78) else k.metadata(0.7);
     icons.icon(c, if (is_steer) .@"fast-tier" else .@"queue-drag-handle", 12, color, 0);
     if (!glyph_only) ui.text(c, followUpLabel(a), .{
         .size = 12,
@@ -917,19 +967,50 @@ test "the send button says Send, or Stop running session mid-run" {
 /// Send (or queue, while a run goes); Stop with nothing typed mid-run.
 fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
-    const state = sendButton(.{
+    const facts: SendFacts = .{
         .empty = empty,
         .running = a.selectedStatus() == .working,
         .stopping = a.optimistic.isStopping(a.selected),
         .chat_blocked = @import("app_agent.zig").chatSendBlocked(a),
         .uploads_ready = attachments.ready(a),
         .connected = a.engine.state == .connected,
-    });
+    };
+    var state = sendButton(facts);
     const stop = state.stop;
+    const saving = !stop and a.queue_edit != null and a.queue_edit.?.saving;
+    if (saving) {
+        state.dimmed = true;
+        state.acts = false;
+    }
+    const label: []const u8 = if (state.stopping)
+        "Stopping…"
+    else if (stop)
+        "Stop turn"
+    else if (a.queue_edit != null)
+        "Save changes"
+    else if (!a.queues())
+        "Send message"
+    else if (@import("app_queue.zig").followUpBehavior(a) == .steer)
+        "Steer turn"
+    else
+        "Queue message";
+    const hint = if (stop)
+        label
+    else if (saving)
+        "Saving changes…"
+    else if (!facts.connected)
+        "Waiting for the engine to reconnect"
+    else if (facts.chat_blocked)
+        @import("app_agent.zig").chatNote(a) orelse "Waiting for an Auto model"
+    else if (!facts.uploads_ready)
+        "Finish or remove the pending attachments"
+    else
+        label;
     const pad = ui.div(c).row().pl(pad_left);
     defer pad.end();
-    const label: []const u8 = if (state.stopping) "Stopping…" else if (stop) "Stop" else "Send";
-    if (sendCircle(c, k, state, sendTip(stop), label)) {
+    // A release meant for Send must never activate a newly appeared Stop.
+    ui.key(c, label);
+    if (sendCircle(c, k, state, hint, label)) {
         if (stop) a.interrupt() else a.send();
     }
 }

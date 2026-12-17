@@ -43,6 +43,51 @@ final class ThemeStoreTests: XCTestCase {
         XCTAssertNil(store.preferredScheme, "System mode leaves the scheme to the device")
     }
 
+    func testLaunchFollowsSystemCodegraffBackground() throws {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let name = style == .light ? ThemeStore.defaultLight : ThemeStore.defaultDark
+            let variant = try XCTUnwrap(ThemeCatalog.builtin.variant(name))
+            let launch = try XCTUnwrap(UIColor(named: "LaunchBackground", in: .main, compatibleWith: traits))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            XCTAssertTrue(launch.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a))
+            XCTAssertEqual(Double(r), variant.colors.background.red, accuracy: 0.5 / 255, name)
+            XCTAssertEqual(Double(g), variant.colors.background.green, accuracy: 0.5 / 255, name)
+            XCTAssertEqual(Double(b), variant.colors.background.blue, accuracy: 0.5 / 255, name)
+            XCTAssertEqual(a, 1)
+        }
+    }
+
+    func testTerminalPaintUsesEveryDesktopANSISlot() throws {
+        for variant in ThemeCatalog.builtin.variants {
+            let palette = ThemePalette(variant)
+            let slots = variant.terminal.ansi
+            XCTAssertEqual(slots.count, 16, variant.id)
+            for (index, color) in slots.enumerated() {
+                let ansi = TerminalColor.ansi(UInt8(index))
+                let indexed = TerminalColor.indexed(UInt8(index))
+                XCTAssertEqual(ansi.resolvedUIColor(in: palette), UIColor(color.color), "\(variant.id) ANSI \(index)")
+                XCTAssertEqual(indexed.resolvedUIColor(in: palette), UIColor(color.color), "\(variant.id) indexed \(index)")
+            }
+            // Programs can still request an explicit xterm color or true RGB.
+            XCTAssertEqual(TerminalColor.indexed(196).resolvedUIColor(in: palette),
+                           TerminalColor.rgb(255, 0, 0).resolvedUIColor(in: palette))
+        }
+    }
+
+    func testCodegraffLightUsesDesktopContrastForInlineCode() throws {
+        let variant = try XCTUnwrap(ThemeCatalog.builtin.variant("codegraff-light"))
+        let palette = ThemePalette(variant)
+        let ground = variant.colors.raised.overlaid(with: variant.accent.wash)
+        XCTAssertEqual(palette.inlineCodeWash, variant.accent.wash.color)
+        XCTAssertEqual(palette.accent, variant.accent.primary.color)
+        XCTAssertGreaterThanOrEqual(Theme.contrastRatio(UIColor(palette.inlineCodeText), UIColor(ground.color)), 4.8)
+        // Desktop takes the first passing 5% increment toward black.
+        let base = variant.accent.primary
+        XCTAssertEqual(palette.inlineCodeText, HexColor(red: base.red * 0.7, green: base.green * 0.7,
+                                                      blue: base.blue * 0.7).color)
+    }
+
     func testCodegraffDarkPaintsTintedWarmChips() {
         let codegraff = ThemeCatalog.builtin.variant("codegraff-dark")!
         XCTAssertEqual(codegraff.colors.background, HexColor("#000000")!)

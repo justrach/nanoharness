@@ -7,6 +7,8 @@ import SwiftUI
 
 struct BringYourAgentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var readiness: AgentReadiness?
     @State private var phoneCloudSandboxId: String?
     @State private var phoneCloudRate: String?
@@ -36,10 +38,20 @@ struct BringYourAgentView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("onboarding-agents")
             } else {
-                Text("No sessions yet — start one with +")
-                    .font(Theme.sans(12))
-                    .foregroundStyle(Theme.textFaint)
-                    .accessibilityIdentifier("home-empty")
+                VStack(spacing: Theme.spaceSM) {
+                    WelcomeArt.plane.image(height: compactHeader ? 64 : 128)
+                        .padding(.bottom, Theme.spaceSM)
+                    Text("No sessions yet")
+                        .font(Theme.sans(Theme.nameSize, weight: .semibold, relativeTo: .headline))
+                        .foregroundStyle(Theme.text)
+                        .accessibilityIdentifier("home-empty")
+                    Text("Tap + to start a session.")
+                        .font(Theme.sans(Theme.previewSize, relativeTo: .subheadline))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, compactHeader ? 8 : Theme.gutter * 2)
             }
         }
         .alert("Start a cloud sandbox?", isPresented: $confirmPhoneCloudStart) {
@@ -188,16 +200,25 @@ struct BringYourAgentView: View {
         phoneCloudFailure = "It is safe to check again; this phone will not create another sandbox."
     }
 
+    private var compactHeader: Bool {
+        typeSize.isAccessibilitySize || verticalSizeClass == .compact
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 6) {
+            WelcomeArt.bridge.image(height: compactHeader ? 56 : 96)
             Text("Bring in your agent")
-                .font(Theme.sans(22, weight: .semibold))
+                .font(Theme.sans(22, weight: .semibold, relativeTo: .title2))
                 .foregroundStyle(Theme.text)
+                .accessibilityAddTraits(.isHeader)
             Text("CodeGraff runs your agent on your computer, and this app is the remote. Add one of these there, then start a session from here.")
                 .font(Theme.sans(14))
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 440)
+        .frame(maxWidth: .infinity)
     }
 
     /// No computer online: the link that gets Harness onto one, ready to AirDrop, message or mail to yourself.
@@ -211,7 +232,10 @@ struct BringYourAgentView: View {
                     .font(Theme.sans(13))
                     .foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
                     ShareLink(item: downloadURL, message: Text("Get CodeGraff for your computer")) {
                         Label("Send the link to your computer", systemImage: "square.and.arrow.up")
                             .font(Theme.sans(14, weight: .semibold))
@@ -230,6 +254,7 @@ struct BringYourAgentView: View {
                             .foregroundStyle(Theme.text)
                             .padding(.horizontal, 12)
                             .frame(minHeight: 44)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .accessibilityIdentifier("onboarding-copy-link")
                 }

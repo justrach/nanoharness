@@ -172,7 +172,7 @@ fn bundled(ps: []const u8) ?[]const u8 {
 
 const styles = [_][]const u8{ "Regular", "Italic", "Medium", "MediumItalic", "SemiBold", "SemiBoldItalic", "Bold", "BoldItalic" };
 
-test "font: bundled Nanosans and Nanosans Mono are version 0.0.3, Geist Mono is gone" {
+test "font: bundled Nanosans is 0.0.4, Mono stays 0.0.3 and Geist Mono is gone" {
     for ([_][]const u8{ "Nanosans", "NanosansMono" }) |fam| for (styles) |s| {
         var ps: [64]u8 = undefined;
         const name = try std.fmt.bufPrint(&ps, "{s}-{s}", .{ fam, s });
@@ -181,7 +181,8 @@ test "font: bundled Nanosans and Nanosans Mono are version 0.0.3, Geist Mono is 
             return error.MissingFace;
         };
         var buf: [64]u8 = undefined;
-        try testing.expectEqualStrings("Version 0.0.3", nameRecord(f, 5, &buf) orelse "");
+        const version = if (std.mem.eql(u8, fam, "Nanosans")) "Version 0.0.4" else "Version 0.0.3";
+        try testing.expectEqualStrings(version, nameRecord(f, 5, &buf) orelse "");
     };
     // Nothing selects Geist Mono any more; Geist stays for the interface choice.
     for (@import("fonts").all) |f| {
@@ -270,9 +271,9 @@ test "interface font picker renders accessible Nanosans, Geist, and System choic
 
     const header = h.t.findText("Interface font") orelse return error.MissingInterfaceFontHeading;
     try testing.expect(h.t.hasText("Menus, sidebars, and conversation text."));
-    // The size is a stepper showing the size in use; code and terminal
-    // faces are a caption, not rows that can't be changed.
-    try testing.expect(h.t.hasText("16 px"));
+    try testing.expect(h.t.hasText("Interface scale"));
+    try testing.expect(h.t.hasText("100%"));
+    try testing.expect(h.t.hasText("Message preview · 15 px"));
     try testing.expect(h.t.hasText("Code and terminal use Nanosans Mono."));
     try testing.expect(!h.t.containsText("can't be changed"));
 

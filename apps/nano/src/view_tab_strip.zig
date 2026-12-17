@@ -55,6 +55,9 @@ pub const State = struct {
     /// The windowed side-by-side split whose workspace tabs are revealed.
     workspace_peek: ?usize = null,
     workspace_edge_inside: bool = false,
+    /// A keyboard or assistive press need not move the pointer to the bar.
+    workspace_wait_for_hover: bool = false,
+    workspace_left_at: ?f64 = null,
     /// The computer chip's own anchor, so a folder menu or the footer cannot
     /// move the device popover while it is open.
     device_anchor: ?ui.Rect = null,
@@ -629,7 +632,7 @@ pub fn title(a: *const App, panel: Panel) []const u8 {
     };
 }
 pub fn hostTitle(a: *const App, tab: panels.Tab) []const u8 {
-    return if (tab.kind == .git) "Git history" else if (tab.kind == .github) "GitHub" else if (tab.kind == .design_canvas) "Design Canvas" else if (tab.kind == .tool_access) "Tool access" else if (tab.agent) |agent| agent.title else if (tab.browser) |browser| browser.title.text() else if (tab.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(tab.path);
+    return if (tab.kind == .git) "Git history" else if (tab.kind == .github) "GitHub" else if (tab.kind == .design_canvas) "Design Canvas" else if (tab.kind == .tool_access) "Tool access" else if (tab.kind == .artifacts) "Artifacts" else if (tab.agent) |agent| agent.title else if (tab.browser) |browser| browser.title.text() else if (tab.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(tab.path);
 }
 pub fn glyph(a: *const App, panel: Panel) icons.Name {
     return switch (panel) {
@@ -644,6 +647,7 @@ pub fn glyph(a: *const App, panel: Panel) icons.Name {
             .subagent => .bot,
             .design_canvas => .@"palette-search",
             .tool_access => .widget,
+            .artifacts => .@"file-code",
         } else .plus,
     };
 }
@@ -755,12 +759,14 @@ pub fn tabCount(a: *const App, panel: Panel) usize {
 /// flipping on `sidebar_open` at the ⌘B press, so opening the sidebar can
 /// never teleport the lane backwards before the first tween frame.
 pub fn leftInset(a: *const App) f32 {
-    return @import("motion_rules.zig").stripLeftInset(
+    const controls = @import("motion_rules.zig").stripLeftInset(
         a.view.sidebar_width,
         a.settings.sidebarWidth(),
         a.view.settings_open,
-        @import("view_updates.zig").titlebarVisible(a),
+        false, // Updates use the trailing toolbar, never the navigation cluster.
     );
+    // Match the clearance above the selected tab at the rounded sidebar edge.
+    return @max(chrome.zen_gutter, controls);
 }
 
 pub const rendering = @import("view_tab_strip_render.zig");

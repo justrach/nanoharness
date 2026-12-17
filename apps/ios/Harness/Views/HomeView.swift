@@ -607,9 +607,8 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         .toolbar {
-            // The project choice moved down beside the grouping (#419): the
-            // leading side holds only the connection state, and only while
-            // there is one to show, or an empty item draws an empty bubble.
+            // Use the existing bar, not another row above the list. A connection
+            // problem takes precedence over the heading, even on a narrow phone.
             if showsConnectionStatus {
                 ToolbarItem(placement: .topBarLeading) {
                     // In the bar, not the list: as a list row it appeared
@@ -670,6 +669,18 @@ struct HomeView: View {
                             }
                         }
                     }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .topBarLeading) {
+                    Text("Sessions")
+                        .font(Theme.sans(Theme.titleSize, weight: .semibold, relativeTo: .title))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.leading, Theme.spaceXS)
+                        .accessibilityAddTraits(.isHeader)
                 }
                 .sharedBackgroundVisibility(.hidden)
             }
@@ -800,7 +811,7 @@ struct HomeView: View {
     /// Which project's sessions the list shows and how it groups them, side by
     /// side above the list as a matched pair of pills (#419). The project
     /// choice used to sit alone in the nav bar as "All", the grouping alone on
-    /// this row as "Time". At large text sizes the pair stacks.
+    /// this row as "Time". Long labels and large type can scroll horizontally.
     @ViewBuilder private func listControls(showsGrouping: Bool) -> some View {
         let showFilters = hierarchyProfile.showsMultiAxisFilters
         let hasProjectScope = selectedSpace != nil || projectlessSelected
@@ -849,7 +860,7 @@ struct HomeView: View {
                 .foregroundStyle(customized ? Theme.text : Theme.textMuted)
                 .frame(width: Theme.chipHeight, height: Theme.chipHeight)
                 .glassEffect(.regular.interactive(), in: Circle())
-                .frame(minHeight: Theme.hitTarget)
+                .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -886,7 +897,7 @@ struct HomeView: View {
             }
         } label: {
             // The owning device lives on the menu rows ("@ mac"), not here.
-            HomeControlPill(symbol: "folder", title: title, active: selectedSpace != nil || projectlessSelected)
+            HomeControlPill(title: title, active: selectedSpace != nil || projectlessSelected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Filter by space")
@@ -926,8 +937,7 @@ struct HomeView: View {
                       systemImage: "clock.arrow.circlepath")
             }
         } label: {
-            HomeControlPill(symbol: grouping.symbol, title: pillTitle,
-                            active: grouping != .status || activityWindow != .all)
+            HomeControlPill(title: pillTitle, active: grouping != .status || activityWindow != .all)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1225,8 +1235,8 @@ struct HomeView: View {
 // MARK: - Rows
 
 /// A session row, laid out like a messages list: the agent's avatar, then the
-/// session name with its time or status word in the corner, the project and
-/// device under it, and the branch below that. The Working spinner rides the
+/// session name on its own line, then the project and device opposite the
+/// time or status, and the branch below that. The Working spinner rides the
 /// bottom-right. A finished run with an unread reply shows its time and a dot in
 /// the accent color, never red.
 ///
@@ -1236,12 +1246,13 @@ struct HomeView: View {
 /// can't be driven at all, so the line under the name reads "space @ device".
 struct ChatRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chat: Chat
     var showLocation: Bool
     var showsCodeDetails: Bool = false
     let onSelect: () -> Void
 
-    private var subline: Color { Theme.textMuted.opacity(0.7) }
+    private var subline: Color { Theme.textMuted }
 
     var body: some View {
         // The 1Hz pulse (live only while something is degraded or pending)
@@ -1292,10 +1303,10 @@ struct ChatRow: View {
                          reservesPullRequest: Bool) -> some View {
         let badge = sendState.flatMap(sendBadge)
         let unread = indicator == .completed && badge == nil
-        return HStack(alignment: .top, spacing: 12) {
-            AgentAvatar(harness: chat.config?.harness, spaceId: chat.spaceId, size: Theme.rowAvatar)
+        return HStack(alignment: .top, spacing: Theme.spaceMD) {
+            AgentAvatar(harness: chat.config?.harness, size: Theme.rowAvatar)
             VStack(alignment: .leading, spacing: 3) {
-                // Line 1: the session name, and its time or status in the corner.
+                // Keep the full width for the name, even when the status changes.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if model.isPinned(chatId: chat.id) {
                         Image(systemName: "pin.fill")
@@ -1306,12 +1317,14 @@ struct ChatRow: View {
                     Text(chat.displayTitle)
                         .font(Theme.sans(Theme.nameSize, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    corner(indicator: indicator, badge: badge, unread: unread)
                 }
 
-                // Line 2: space @ device, and the unread dot.
+                // Metadata yields space to the status, never the other way round.
                 HStack(spacing: 8) {
                     if showLocation {
                         location
@@ -1326,15 +1339,14 @@ struct ChatRow: View {
                     if unread {
                         Circle()
                             .fill(Theme.accent)
-                            .frame(width: 10, height: 10)
+                            .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                     }
+                    corner(indicator: indicator, badge: badge, unread: unread)
                 }
 
-                // Line 3: the branch when the engine stamped one; the Working
-                // spinner rides bottom-right. Always laid out, so every row is
-                // the same height. Left out while rows show less: the corner
-                // already says Working.
+                // Developer rows reserve a line for the branch, spinner and PR
+                // even when there is no branch, keeping the badges separate.
                 if showsCodeDetails {
                 HStack(spacing: 4) {
                     if showsCodeDetails,
@@ -1344,7 +1356,7 @@ struct ChatRow: View {
                             .font(Theme.sans(Theme.metaSize))
                             .foregroundStyle(subline)
                             .lineLimit(1)
-                            .truncationMode(.tail)
+                            .truncationMode(.middle)
                     } else {
                         Text(" ").font(Theme.sans(Theme.metaSize)).accessibilityHidden(true)
                     }
@@ -1353,6 +1365,7 @@ struct ChatRow: View {
                         MiniSpinner()
                     }
                 }
+                .padding(.top, Theme.spaceXS)
                 .padding(.trailing, reservesPullRequest ? 46 : 0)
                 }
             }
@@ -1394,18 +1407,14 @@ struct ChatRow: View {
 /// Sessions with no agent recorded yet get a neutral mark.
 struct AgentAvatar: View {
     let harness: String?
-    var spaceId: String? = nil
     var size: CGFloat = Theme.rowAvatar
 
     var body: some View {
         ZStack {
-            Circle().fill(ink(0.06))
-            Circle().strokeBorder(
-                spaceId.map { Theme.projectTint($0).opacity(0.32) } ?? hairline(0.06),
-                lineWidth: spaceId != nil ? 1.5 : 0.5
-            )
+            Circle().fill(Theme.surfaceRaised)
+            Circle().strokeBorder(hairline(0.08), lineWidth: 0.5)
             if let harness {
-                HarnessBadge(harness: harness, size: size * 0.46, neutral: Theme.text)
+                HarnessBadge(harness: harness, size: size * 0.52, neutral: Theme.text)
             } else {
                 Image(systemName: "sparkle")
                     .font(.system(size: size * 0.38, weight: .semibold))
@@ -1477,7 +1486,7 @@ func projectLocation(chat: Chat, model: AppModel) -> Text {
     let project = model.space(for: chat)?.displayName
         ?? chat.cwd.map { ($0 as NSString).lastPathComponent }
         ?? "?"
-    return Text("\(Text(project).foregroundStyle(Theme.projectTint(spaceId))) @ \(device)")
+    return Text("\(Text(project).foregroundStyle(Theme.projectLabel(spaceId))) @ \(device)")
 }
 
 /// The split layout's detail column before a session is picked.

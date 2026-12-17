@@ -8,6 +8,29 @@ const testing = std.testing;
 
 const window: zoom.Rect = .{ .x = 0, .y = 0, .w = 1440, .h = 900 };
 
+test "image gallery shared neighbours and zoom limits" {
+    const Cases = struct {
+        navigation: []const struct { count: usize, at: usize, previous: ?usize, next: ?usize },
+        zoom: []const struct { fit: f32, scale: f32, out: f32, toggle: f32, in: f32 },
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = try std.fs.path.join(alloc, &.{ @import("parity_options").vectors_dir, "image-gallery.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, alloc, .limited(1 << 20));
+    const cases = try std.json.parseFromSliceLeaky(Cases, alloc, text, .{});
+    for (cases.navigation) |row| {
+        try testing.expect(row.count <= @import("view_image_gallery.zig").max_items);
+        try testing.expectEqual(row.previous, zoom.step(row.count, row.at, .previous));
+        try testing.expectEqual(row.next, zoom.step(row.count, row.at, .next));
+    }
+    for (cases.zoom) |row| {
+        try testing.expectApproxEqAbs(row.out, zoom.clampScale(row.scale / zoom.zoom_step, row.fit), 1e-5);
+        try testing.expectApproxEqAbs(row.toggle, zoom.toggleScale(row.scale, row.fit), 1e-5);
+        try testing.expectApproxEqAbs(row.in, zoom.clampScale(row.scale * zoom.zoom_step, row.fit), 1e-5);
+    }
+}
+
 fn expectRect(want: zoom.Rect, got: zoom.Rect, tol: f32) !void {
     try testing.expectApproxEqAbs(want.x, got.x, tol);
     try testing.expectApproxEqAbs(want.y, got.y, tol);

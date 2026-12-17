@@ -159,6 +159,13 @@ struct HostTerminalSessionInfo: Identifiable, Equatable, Hashable, Sendable {
     var lastSeq: UInt64
 
     var isLive: Bool { !exited }
+    var showsInputControls: Bool { isLive }
+    var exitLabel: String? {
+        guard exited else { return nil }
+        let status = exitCode.map { "Exited \($0)" } ?? "Exited"
+        guard let signal, !signal.isEmpty else { return status }
+        return "\(status) · \(signal)"
+    }
 }
 
 // MARK: - Terminal Color, Attributes, Glyphs & Screen Buffer
@@ -170,16 +177,16 @@ enum TerminalColor: Equatable, Hashable, Sendable {
     case indexed(UInt8)
     case rgb(UInt8, UInt8, UInt8)
 
-    func resolvedUIColor(isDark: Bool, isForeground: Bool) -> UIColor {
+    func resolvedUIColor(in palette: ThemePalette) -> UIColor {
         switch self {
         case .defaultForeground:
-            return UIColor(Theme.text)
+            return UIColor(palette.text)
         case .defaultBackground:
-            return UIColor(Theme.bg)
+            return UIColor(palette.bg)
         case .ansi(let index):
-            return Self.ansiColor(index, isDark: isDark)
+            return Self.ansiColor(index, in: palette)
         case .indexed(let index):
-            if index < 16 { return Self.ansiColor(index, isDark: isDark) }
+            if index < 16 { return Self.ansiColor(index, in: palette) }
             if index < 232 {
                 let n = Int(index) - 16
                 let r = n / 36
@@ -195,24 +202,10 @@ enum TerminalColor: Equatable, Hashable, Sendable {
         }
     }
 
-    private static func ansiColor(_ index: UInt8, isDark: Bool) -> UIColor {
-        let darkTable: [(UInt8, UInt8, UInt8)] = [
-            (0x27, 0x27, 0x2A), (0xEF, 0x44, 0x44), (0x22, 0xC5, 0x5E), (0xEA, 0xB3, 0x08),
-            (0x3B, 0x82, 0xF6), (0xA8, 0x55, 0xF7), (0x06, 0xB6, 0xD4), (0xE4, 0xE4, 0xE7),
-            (0x71, 0x71, 0x7A), (0xF8, 0x71, 0x71), (0x4A, 0xDE, 0x80), (0xFA, 0xCC, 0x15),
-            (0x60, 0xA5, 0xFA), (0xC0, 0x84, 0xFC), (0x22, 0xD3, 0xEE), (0xFF, 0xFF, 0xFF),
-        ]
-        let lightTable: [(UInt8, UInt8, UInt8)] = [
-            (0x18, 0x18, 0x1B), (0xDC, 0x26, 0x26), (0x16, 0xA3, 0x4A), (0xCA, 0x8A, 0x04),
-            (0x25, 0x63, 0xEB), (0x93, 0x33, 0xEA), (0x08, 0x91, 0xB2), (0x52, 0x52, 0x5B),
-            (0x71, 0x71, 0x7A), (0xEF, 0x44, 0x44), (0x22, 0xC5, 0x5E), (0xD9, 0x77, 0x06),
-            (0x3B, 0x82, 0xF6), (0xA8, 0x55, 0xF7), (0x06, 0xB6, 0xD4), (0x09, 0x09, 0x0B),
-        ]
-        let entry = (isDark ? darkTable : lightTable)[Int(index % 16)]
-        return UIColor(red: CGFloat(entry.0) / 255.0,
-                       green: CGFloat(entry.1) / 255.0,
-                       blue: CGFloat(entry.2) / 255.0,
-                       alpha: 1)
+    private static func ansiColor(_ index: UInt8, in palette: ThemePalette) -> UIColor {
+        let slot = Int(index % 16)
+        guard palette.terminalANSI.indices.contains(slot) else { return UIColor(palette.text) }
+        return palette.terminalANSI[slot]
     }
 }
 
@@ -334,6 +327,15 @@ final class TerminalScreenBuffer {
         let targetRows = max(1, min(300, newRows))
         guard targetCols != cols || targetRows != rows else { return }
 
+        // When the keyboard takes rows away, keep the prompt under the cursor.
+        // Only rows displaced above the viewport belong in scrollback.
+        let displaced = max(0, cursorRow + 1 - targetRows)
+        if displaced > 0 {
+            scrollUp(top: 0, bottom: rows - 1, count: displaced)
+            cursorRow -= displaced
+            savedCursor.row = max(0, savedCursor.row - displaced)
+        }
+        if cols != targetCols { pendingWrap = false }
         var nextGrid = Self.makeGrid(cols: targetCols, rows: targetRows)
         let copyRows = min(rows, targetRows)
         let copyCols = min(cols, targetCols)
@@ -349,7 +351,6 @@ final class TerminalScreenBuffer {
         scrollBottom = targetRows - 1
         cursorRow = min(max(0, cursorRow), targetRows - 1)
         cursorCol = min(max(0, cursorCol), targetCols - 1)
-        pendingWrap = false
     }
 
     func feed(_ string: String) {
@@ -715,6 +716,13 @@ final class TerminalScreenBuffer {
     private func exitAlternateScreen() {
         guard isAlternateScreen else { return }
         isAlternateScreen = false
+        pendingWrap = false
+        if let savedCur = primaryCursor {
+            // Size the restored grid relative to its own cursor, not the alternate one.
+            cursorRow = savedCur.row
+            cursorCol = savedCur.col
+            currentAttributes = savedCur.attrs
+        }
         if let saved = primaryGrid {
             grid = saved
             if grid.count != rows || (grid.first?.count ?? 0) != cols {
@@ -724,14 +732,8 @@ final class TerminalScreenBuffer {
                 resize(cols: targetCols, rows: targetRows)
             }
         }
-        if let savedCur = primaryCursor {
-            cursorRow = min(rows - 1, max(0, savedCur.row))
-            cursorCol = min(cols - 1, max(0, savedCur.col))
-            currentAttributes = savedCur.attrs
-        }
         primaryGrid = nil
         primaryCursor = nil
-        pendingWrap = false
     }
 
     private func eraseDisplay(mode: Int) {
@@ -1377,15 +1379,10 @@ final class HostTerminalStore {
     // MARK: Demo Shell
 
     private func seedDemoBanner(_ managed: ManagedHostTerminal, chat: Chat) {
-        let cwd = managed.info.cwd
         let branch = chat.branch ?? "main"
         let banner = """
-        \u{1B}[36m┌──────────────────────────────────────────────┐\u{1B}[0m\r
-        \u{1B}[36m│\u{1B}[0m \u{1B}[1mHarness Host Shell\u{1B}[0m  \u{1B}[32m● live\u{1B}[0m                  \u{1B}[36m│\u{1B}[0m\r
-        \u{1B}[36m│\u{1B}[0m \u{1B}[2mcwd:\u{1B}[0m \(cwd)\r
-        \u{1B}[36m│\u{1B}[0m \u{1B}[2mgit:\u{1B}[0m \(branch)\r
-        \u{1B}[36m└──────────────────────────────────────────────┘\u{1B}[0m\r
-        Type \u{1B}[33mhelp\u{1B}[0m, \u{1B}[33mgit status\u{1B}[0m, \u{1B}[33mls\u{1B}[0m, or \u{1B}[33mcargo test\u{1B}[0m.\r\n
+        \u{1B}[1mDemo shell\u{1B}[0m  \u{1B}[36m\(branch)\u{1B}[0m\r
+        Type \u{1B}[33mhelp\u{1B}[0m for commands.\r\n
         """
         managed.screen.feed(banner)
         writeDemoPrompt(managed)
@@ -1540,8 +1537,11 @@ struct TerminalKeyBar: View {
                                     in: RoundedRectangle(cornerRadius: Theme.controlRadius))
                         .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius)
                             .strokeBorder(ctrlActive ? Theme.accent : Theme.border, lineWidth: 1))
+                        .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                .accessibilityAddTraits(ctrlActive ? .isSelected : [])
                 .accessibilityIdentifier("term-key-ctrl")
 
                 keyButton("↑") { onSendBytes(Data([0x1B, 0x5B, 0x41])) }
@@ -1564,13 +1564,14 @@ struct TerminalKeyBar: View {
                                         in: RoundedRectangle(cornerRadius: Theme.controlRadius))
                             .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius)
                                 .strokeBorder(Theme.border, lineWidth: 1))
+                            .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel("Hide keyboard")
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
         }
         .background(Theme.surface)
         .overlay(alignment: .top) {
@@ -1588,10 +1589,12 @@ struct TerminalKeyBar: View {
                 .font(Theme.mono(12, weight: .medium))
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 9)
-                .frame(minWidth: 32)
+                .frame(minWidth: Theme.hitTarget)
                 .frame(height: 30)
                 .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
                 .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.border, lineWidth: 1))
+                .frame(height: Theme.hitTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
     }
@@ -1628,7 +1631,7 @@ struct TerminalMetrics {
 private final class TerminalCanvasUIView: UIView {
     var screen: TerminalScreenBuffer?
     var metrics = TerminalMetrics()
-    var isDark = true
+    var palette = ThemeStore.shared.palette
     var showCursor = true
     var onGridSizeChange: ((Int, Int) -> Void)?
     var onTap: (() -> Void)?
@@ -1681,7 +1684,7 @@ private final class TerminalCanvasUIView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let bgColor = UIColor(Theme.bg)
+        let bgColor = UIColor(palette.bg)
         ctx.setFillColor(bgColor.cgColor)
         ctx.fill(bounds)
 
@@ -1713,8 +1716,8 @@ private final class TerminalCanvasUIView: UIView {
                 let x = padX + CGFloat(c) * cw
                 let cellRect = CGRect(x: x, y: y, width: cw, height: ch)
                 let attrs = cell.attributes
-                var fg = attrs.foreground.resolvedUIColor(isDark: isDark, isForeground: true)
-                var bg = attrs.background.resolvedUIColor(isDark: isDark, isForeground: false)
+                var fg = attrs.foreground.resolvedUIColor(in: palette)
+                var bg = attrs.background.resolvedUIColor(in: palette)
                 if attrs.inverse { swap(&fg, &bg) }
                 if attrs.dim { fg = fg.withAlphaComponent(0.6) }
 
@@ -1882,7 +1885,8 @@ private final class TerminalKeyInputUIView: UIView, UIKeyInput {
     var onText: ((String) -> Void)?
     var onDeleteBackward: (() -> Void)?
 
-    override var canBecomeFirstResponder: Bool { true }
+    var acceptsInput = false
+    override var canBecomeFirstResponder: Bool { acceptsInput }
     var hasText: Bool { true }
 
     var autocorrectionType: UITextAutocorrectionType = .no
@@ -1905,7 +1909,7 @@ private final class TerminalKeyInputUIView: UIView, UIKeyInput {
 private struct TerminalSurfaceRepresentable: UIViewRepresentable {
     let managed: ManagedHostTerminal
     let renderTick: UInt64
-    let isDark: Bool
+    let palette: ThemePalette
     @Binding var focusToken: Int
     @Binding var blurToken: Int
     let onGridSizeChange: (Int, Int) -> Void
@@ -1946,14 +1950,23 @@ private struct TerminalSurfaceRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         let coordinator = context.coordinator
+        let acceptsInput = managed.info.showsInputControls
+        coordinator.keyInput?.acceptsInput = acceptsInput
         coordinator.keyInput?.onText = onText
         coordinator.keyInput?.onDeleteBackward = onDeleteBackward
         if let canvas = coordinator.canvas {
             canvas.screen = managed.screen
-            canvas.isDark = isDark
-            canvas.showCursor = !managed.info.exited
+            canvas.palette = palette
+            canvas.showCursor = acceptsInput
             canvas.onGridSizeChange = onGridSizeChange
             canvas.setNeedsDisplay()
+        }
+        // Keep the canvas scrollable after exit, but never reopen its keyboard on tap.
+        guard acceptsInput else {
+            if coordinator.keyInput?.isFirstResponder == true {
+                coordinator.keyInput?.resignFirstResponder()
+            }
+            return
         }
         if focusToken != coordinator.lastFocusToken {
             coordinator.lastFocusToken = focusToken
@@ -2002,7 +2015,6 @@ struct TerminalHostNotice: View {
 
 struct HostTerminalView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.colorScheme) private var colorScheme
 
     let store: HostTerminalStore
     let terminalId: String
@@ -2021,7 +2033,7 @@ struct HostTerminalView: View {
                 TerminalSurfaceRepresentable(
                     managed: managed,
                     renderTick: managed.renderTick,
-                    isDark: colorScheme == .dark,
+                    palette: ThemeStore.shared.palette,
                     focusToken: $focusToken,
                     blurToken: $blurToken,
                     onGridSizeChange: { cols, rows in
@@ -2039,17 +2051,21 @@ struct HostTerminalView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.bg)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Terminal output")
                 .accessibilityIdentifier("host-terminal-surface")
 
-                TerminalKeyBar(
-                    ctrlActive: $ctrlActive,
-                    onSendBytes: { bytes in
-                        store.sendBytes(bytes, to: terminalId, model: model)
-                    },
-                    onDismissKeyboard: {
-                        blurToken += 1
-                    }
-                )
+                if managed.info.showsInputControls {
+                    TerminalKeyBar(
+                        ctrlActive: $ctrlActive,
+                        onSendBytes: { bytes in
+                            store.sendBytes(bytes, to: terminalId, model: model)
+                        },
+                        onDismissKeyboard: {
+                            blurToken += 1
+                        }
+                    )
+                }
             }
         } else {
             ContentUnavailableView(
@@ -2082,13 +2098,15 @@ struct HostTerminalView: View {
     }
 
     private func statusBar(_ managed: ManagedHostTerminal) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Circle()
                 .fill(managed.info.exited ? Theme.textFaint : Theme.statusCompleted)
                 .frame(width: 7, height: 7)
             Text(managed.info.shell)
                 .font(Theme.mono(12, weight: .medium))
                 .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .truncationMode(.head)
             Text(managed.info.cwd)
                 .font(Theme.mono(11))
                 .foregroundStyle(Theme.textMuted)
@@ -2102,43 +2120,54 @@ struct HostTerminalView: View {
                     .font(Theme.sans(11, weight: .medium))
                     .foregroundStyle(Theme.textMuted)
                     .accessibilityIdentifier("host-terminal-closing")
+            } else if let status = managed.info.exitLabel {
+                Text(status)
+                    .font(Theme.sans(12, weight: .semibold))
+                    .foregroundStyle(Theme.textMuted)
+                    .layoutPriority(1)
             } else if managed.connecting {
                 ProgressView()
                     .controlSize(.mini)
             } else if let error = managed.error {
-                Button("Retry") {
+                Button {
                     store.reconnect(terminalId: terminalId, model: model)
+                } label: {
+                    Text("Retry")
+                        .font(Theme.sans(12, weight: .semibold))
+                        .foregroundStyle(Theme.warning)
+                        .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                        .contentShape(Rectangle())
                 }
-                .font(Theme.sans(11, weight: .semibold))
-                .foregroundStyle(Theme.warning)
                 .help(error)
-            } else if managed.info.exited {
-                Text("Exited \(managed.info.exitCode ?? 0)")
-                    .font(Theme.sans(11, weight: .medium))
-                    .foregroundStyle(Theme.textFaint)
             }
             Button {
                 UIPasteboard.general.string = managed.screen.plainText(includeScrollback: true)
                 copied = true
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 12))
+                    .font(.system(size: 15))
                     .foregroundStyle(Theme.textMuted)
+                    .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Copy terminal output")
-            Button {
-                focusToken += 1
-            } label: {
-                Image(systemName: "keyboard")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textMuted)
+            if managed.info.showsInputControls {
+                Button {
+                    focusToken += 1
+                } label: {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.textMuted)
+                        .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Focus keyboard")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Focus keyboard")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
         .background(Theme.surface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.border).frame(height: 1)

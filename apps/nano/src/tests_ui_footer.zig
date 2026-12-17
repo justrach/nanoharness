@@ -124,8 +124,8 @@ test "the footer sits in its 24-point slot 8 under the pill, and follows the pil
         const slot_top = pill.y + pill.h + 8;
         try testing.expect(label.y >= slot_top);
         try testing.expect(label.y + label.h <= slot_top + 24);
-        // As wide as the conversation column: 736.
-        try testing.expectEqual(@as(f32, 736), pill.w);
+        // As wide as the conversation column.
+        try testing.expectEqual(@import("view_settings_appearance.zig").default_transcript_width, pill.w);
     }
 }
 

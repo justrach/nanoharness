@@ -162,6 +162,25 @@ test "WM_NCHITTEST: the edges' grips, the caption, the maximize button and the v
     try testing.expectEqual(chrome.HTCAPTION, hit(h, screenAt(h, 100, top_band * 0.5)));
 }
 
+test "top border and caption deliver hover while Windows keeps resizing and dragging" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const win = try chromeless(app, &bar, .hidden);
+    defer win.destroyNow();
+    const h = win.hwnd orelse return error.SkipZigTest;
+    loop.runFor(0.05);
+    const input = &win.surface.?.ctx.input;
+    for ([_]u32{ chrome.HTTOP, chrome.HTCAPTION }, [_]f32{ 1, 20 }) |code, y| {
+        const p = screenAt(h, 100, y);
+        try testing.expect(chrome.handle(win, h, chrome.WM_NCMOUSEMOVE, code, lparam(p.x, p.y)) == null);
+        try testing.expectApproxEqAbs(@as(f32, 100), input.mouse.x, 0.6);
+        try testing.expectApproxEqAbs(y, input.mouse.y, 0.6);
+        try testing.expect(chrome.handle(win, h, chrome.WM_NCLBUTTONDOWN, code, lparam(p.x, p.y)) == null);
+        try testing.expect(!input.down);
+    }
+}
+
 test "the pointer over the maximize button reaches the view: hover and click" {
     const gpa = testing.allocator;
     const app = try makeApp(gpa);

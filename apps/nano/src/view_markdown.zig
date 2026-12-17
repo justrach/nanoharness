@@ -19,8 +19,9 @@ const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
 const veil_mod = @import("veil.zig");
 
-/// Prose: 15 points on 22.5-point lines (`typography.rs`), set per frame.
-var body: ui.TextStyle = .{ .size = 15, .leading = 1.5, .wrap = true };
+/// Share the prose line box with the transcript's cold-row estimates.
+pub const prose_line: f32 = 24;
+var body: ui.TextStyle = .{ .size = 15, .line_height = prose_line, .wrap = true };
 
 /// The colors of the Markdown being drawn (the UI thread draws one at a time).
 var k: theme.Colors = theme.fallback(true);
@@ -213,7 +214,7 @@ fn veilElemId(block_ix: usize, kind: u8, row_ix: usize, col_ix: usize) usize {
 /// Draws the Markdown `src`.
 pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback: *kit.CopyFeedback) void {
     k = colors;
-    body = kit.style(c, 15, 22.5, .{ .wrap = true });
+    body = kit.style(c, 15, prose_line, .{ .wrap = true });
     const palette = inlinePalette(k);
     const blocks = if (active_stream) |s| streamBlocks(c, s, src, palette) else blk: {
         const src_in = if (active_streaming) veil_mod.balanceStreamingMarkdown(c.alloc(), src) else src;
@@ -412,6 +413,7 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
             ui.key(c, c.print("link-{d}-{d}", .{ li, row }));
             const hit = @import("view_tooltip.zig").on(ui.div(c).absolute().offset(rect.x - origin.x + x, rect.y - origin.y + @as(f32, @floatFromInt(row)) * line_h).size(@max(right - x, 1), line_h), k, .{ .text = link.url });
             defer hit.end();
+            if (!local_artifact) fitLinkTooltip(c, hit, origin);
             const action = c.interact(hit.index, .{ .focusable = true });
             @import("control_behavior.zig").indicate(c, hit, k, action.focused);
             c.addA11y(hit.index, .link, in.text[link.start..link.end], link.url, false, true);
@@ -429,6 +431,71 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
             }
         }
     }
+}
+
+/// Only measure the link whose hover delay has elapsed. Keep the bubble
+/// below its line, clamped to the prose column even near a split divider.
+fn fitLinkTooltip(c: *ui.Context, hit: ui.Div, column: ui.Rect) void {
+    const req = if (c.tooltip.request) |*r| r else return;
+    const anchor = if (req.anchor) |*r| r else return;
+    if (!std.meta.eql(anchor.*, c.rects.get(hit.id()) orelse return)) return;
+    const opts = &req.opts;
+    const pad = opts.padding.horizontal() + 2 * opts.border_width;
+    // A tiny table cell can be narrower than a readable host. Let the
+    // minimum width borrow space equally from the two sides of the cell.
+    const room = @max(80, @floor(column.w - pad));
+    const preview = linkPreview(c, req.text, opts.text, room);
+    req.text = preview.text;
+    opts.max_width = preview.width + pad;
+    const left = anchor.x + (anchor.w - opts.max_width) / 2;
+    const spare = column.w - opts.max_width;
+    anchor.x = if (spare < 0) column.x + spare / 2 else std.math.clamp(left, column.x, column.x + spare);
+    anchor.w = opts.max_width;
+}
+
+/// The URL has passed allowedNavigation. Keep the actual authority (port
+/// included) intact, even if a very long host has to wrap. Slashes inside
+/// a query or fragment never supply the file name.
+fn linkPreview(c: *ui.Context, url: []const u8, st: ui.TextStyle, room: f32) struct { text: []const u8, width: f32 } {
+    const natural = @ceil(c.text.width(url, st));
+    if (natural <= room) return .{ .text = url, .width = natural };
+    const start = (std.mem.indexOf(u8, url, "://") orelse return .{ .text = url, .width = room }) + 3;
+    const end = std.mem.indexOfAnyPos(u8, url, start, "/?#") orelse url.len;
+    var origin = url[0..end];
+    if (c.text.width(origin, st) > room) {
+        origin = if (std.ascii.eqlIgnoreCase(url[0..start], "https://"))
+            url[start..end]
+        else
+            c.print("{s}\n{s}", .{ url[0..start], url[start..end] });
+    }
+    var detail = url[end..];
+    if (c.text.width(detail, st) > room) {
+        const fragment = std.mem.indexOfScalar(u8, detail, '#') orelse detail.len;
+        const query = std.mem.indexOfScalar(u8, detail[0..fragment], '?') orelse fragment;
+        const path = std.mem.trimEnd(u8, detail[0..query], "/");
+        const last = std.mem.lastIndexOfScalar(u8, path, '/') orelse 0;
+        const prefix = if (last > 0) "/…" else "";
+        if (query < fragment and c.text.width(detail[last..], st) > room - c.text.width(prefix, st)) {
+            detail = c.print("{s}{s}?…{s}", .{ prefix, detail[last..query], detail[fragment..] });
+        } else if (last > 0) {
+            detail = c.print("{s}{s}", .{ prefix, detail[last..] });
+        }
+        // Shorten a long source range before sacrificing the file extension.
+        if (std.mem.indexOfScalar(u8, detail, '#')) |hash| {
+            const head = detail[0 .. hash + 1];
+            const remaining = @max(1, room - c.text.width(head, st));
+            const tail = kit.ellipsized(c, detail[hash + 1 ..], st, remaining);
+            detail = c.print("{s}{s}", .{ head, tail });
+        }
+        detail = @import("view_tool_rows.zig").middleEllipsized(c, detail, st, room);
+    }
+    const compact = c.print("{s}{s}", .{ origin, detail });
+    const width = @ceil(c.text.width(compact, st));
+    if (width <= room or detail.len == 0) return .{ .text = compact, .width = @min(width, room) };
+    return .{
+        .text = c.print("{s}\n{s}", .{ origin, detail }),
+        .width = @min(room, @ceil(@max(c.text.width(origin, st), c.text.width(detail, st)))),
+    };
 }
 
 /// The same styled runs used by richText, including bold labels and code.
@@ -932,6 +999,55 @@ test "a label column beside multi-sentence prose columns keeps its word floor in
     try std.testing.expectApproxEqAbs(@as(f32, 460), widths[0] + widths[1] + widths[2], 0.5);
 }
 
+test "markdown link tooltip keeps the host and file together inside a narrow split pane" {
+    const testing = std.testing;
+    const url = "https://github.com/example/project/blob/main/apps/nano/src/window.zig#L2";
+    const Fixture = struct {
+        feedback: kit.CopyFeedback = .{},
+        width: f32 = 164,
+        fn view(f: *@This(), c: *ui.Context) void {
+            const pane = ui.div(c).absolute().offset(200, 30).column().w(f.width);
+            defer pane.end();
+            markdown(c, theme.fallback(true), "[Source](" ++ url ++ ")", &f.feedback);
+        }
+    };
+    theme.registerFonts();
+    var f: Fixture = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.view), .{ .width = 900, .height = 180 });
+    defer t.deinit();
+    t.settle(1);
+    const label = t.findText("Source") orelse return error.MissingLink;
+    t.moveTo(label.x + 4, label.y + label.h / 2);
+    t.advance(0.7);
+    const rect = t.tooltipRect() orelse return error.MissingLinkTooltip;
+    try testing.expectEqualStrings("https://github.com\n/…/window.zig#L2", t.tooltipText().?);
+    try testing.expect(rect.x >= 200 and rect.x + rect.w <= 364);
+    try testing.expectEqual(@as(f32, 2 * 18 + 12), rect.h);
+    for (t.ctx.a11y_items.items) |entry| {
+        if (entry.role == .link) {
+            try testing.expectEqualStrings(url, entry.value);
+            break;
+        }
+    } else return error.MissingAccessibleLink;
+
+    const st = @import("view_tooltip.zig").options(theme.fallback(true), .text, 0).text;
+    const redirect = "http://docs.test:8080/path/to/map.zig?from=https://other.test/file#L2";
+    try testing.expectEqualStrings("http://docs.test:8080\n/…/map.zig?…#L2", linkPreview(&t.ctx, redirect, st, 164).text);
+    const anchor = "https://example.test/trails/offline/maps/guide#one/two";
+    try testing.expectEqualStrings("https://example.test\n/…/guide#one/two", linkPreview(&t.ctx, anchor, st, 150).text);
+    const source = "https://example.test/fieldnotes/library/blob/main/handbook/guides/offline-maps.md#L13-L20";
+    const room = @ceil(t.ctx.text.width("/…/offline-maps.md#L13…", st));
+    const clipped = linkPreview(&t.ctx, source, st, room);
+    try testing.expect(std.mem.startsWith(u8, clipped.text, "https://example.test\n/…/offline-maps.md#"));
+    try testing.expect(std.mem.endsWith(u8, clipped.text, "…"));
+    try testing.expect(clipped.width <= room);
+    f.width = 640;
+    t.advance(0.2);
+    try testing.expectEqualStrings(url, t.tooltipText() orelse return error.MissingLinkTooltip);
+    try testing.expectEqual(@as(f32, 18 + 12), t.tooltipRect().?.h);
+}
+
 test "narrow pane markdown table preserves readable column widths and scrolls horizontally" {
     const testing = std.testing;
     // Rendered UI check: inside a 210pt narrow split pane, the table renders
@@ -1046,7 +1162,7 @@ test "a markdown list hangs its text about an em in, on one edge, and sits with 
         }
     };
     const em: f32 = 15;
-    const line_h: f32 = 22.5;
+    const line_h: f32 = 24;
     const lead = try Find.text(&tester, "I left three");
     const first = try Find.text(&tester, "#11 Alpha");
     const second = try Find.text(&tester, "#12 Beta");
@@ -1135,11 +1251,11 @@ test "list items sit 8 apart and 8 below their lead-in; other blocks 12" {
     try testing.expectEqual(@as(f32, 12), blockGap(code, li));
 }
 
-test "inline code is accent on the accent wash and list markers are accent; task boxes muted and success" {
+test "inline code keeps contrast on the accent wash and list markers are accent; task boxes muted and success" {
     const testing = std.testing;
     const colors = theme.builtin(false);
     const pal = inlinePalette(colors);
-    try testing.expect(std.meta.eql(pal.code, colors.accent));
+    try testing.expect(theme.contrast(pal.code, @import("themes.zig").over(colors.raised, pal.code_bg)) >= 4.5);
     try testing.expect(std.meta.eql(pal.code_bg, colors.accent_wash));
     try testing.expect(std.meta.eql(pal.link, colors.text));
     const paint = listPaint(colors);

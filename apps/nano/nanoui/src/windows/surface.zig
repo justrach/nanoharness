@@ -517,7 +517,7 @@ pub const Surface = struct {
             w.WM_MOUSELEAVE => {
                 self.tracking = false;
                 self.ctx.input.mouse = .{ .x = -1e6, .y = -1e6 };
-                if (self.ctx.hot != 0) {
+                if (self.ctx.hot != 0 or self.ctx.wants_moves) {
                     self.ctx.updateHot();
                     self.frame();
                 }

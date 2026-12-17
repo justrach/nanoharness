@@ -69,11 +69,17 @@ pub fn control(c: *ui.Context, a: *App, k: theme.Colors) void {
 const toolbar_h: f32 = 36;
 const dock_h: f32 = 280;
 
-/// The toolbar's height in the conversation panel: none until a project's
-/// actions are known.
+/// Only the focused pane draws the toolbar. Keep split transcripts aligned
+/// when the row would contain just "Add action".
 pub fn toolbarHeight(a: *const App) f32 {
-    const status = a.actions.status;
-    return if (status == .idle or status == .loading or status == .unsupported) 0 else toolbar_h;
+    switch (a.actions.status) {
+        .idle, .loading, .unsupported => return 0,
+        .unavailable => return toolbar_h,
+        .ready => if (a.actions.list.len > 0) return toolbar_h,
+    }
+    const s = a.tabs.layout() orelse return toolbar_h;
+    const split = s.panes.items.len > 1 and !s.zoomed and @import("view_tab_strip.zig").layoutExpanded(a) == null;
+    return if (split) 0 else toolbar_h;
 }
 
 /// The run dock's height under the chat, with its hairline: none while shut.
@@ -454,21 +460,129 @@ fn sendTyped(c: *ui.Context, a: *App, r: *actions.Run, text: []const u8) void {
 }
 
 fn handoffNotice(a: *const App) bool {
-    return actions.visibleHandoff(a) != null or (!a.actions.dock_open and actions.lastAgentRun(a) != null);
+    return actions.visibleHandoff(a) != null or (!a.actions.dock_open and actions.agentNoticeRun(a) != null);
+}
+
+fn terminalStatus(c: *ui.Context, k: theme.Colors, run: *const actions.Run, room: f32) void {
+    const ink = if (run.exited) |code| (if (code == 0) k.success_muted else k.danger) else k.text;
+    ui.text(c, run.agentStatus(), kit.style(c, 12, 16, .{ .weight = .medium, .color = ink }));
+    // A negative sentinel means launching failed. There is no exit code.
+    if (run.exited) |code| {
+        if (code > 0) {
+            const exit = c.print("Exit {d}", .{code});
+            const style = kit.style(c, 11, 16, .{ .tabular = true, .color = k.muted });
+            if (room >= c.text.width(exit, style)) ui.text(c, exit, style);
+        }
+    }
+}
+
+fn rule(c: *ui.Context, k: theme.Colors) void {
+    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
 }
 
 fn agentNotice(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (!handoffNotice(a)) return;
-    const bar = ui.div(c).row().wFull().h(34).px(12).gap(8).itemsCenter();
+    const w = @import("view_transcript.zig").paneWidth(c, a);
+    rule(c, k);
+    const bar = ui.div(c).row().wFull().h(33).pl(14).pr(8).gap(6).itemsCenter();
     defer bar.end();
-    icons.icon(c, .terminal, 14, k.muted, 0);
     if (actions.visibleHandoff(a) != null) {
-        ui.text(c, "Agent terminal · Waiting for approval", .{ .size = 11.5, .color = k.text });
-        if (commandReviewButton(c, k, "Review terminal request", false, false)) actions.reviewHandoff(a);
-    } else if (actions.lastAgentRun(a)) |i| {
-        ui.text(c, a.actions.runs.items[i].agentStatus(), .{ .size = 11.5, .color = k.text });
-        if (commandReviewButton(c, k, "Open agent terminal", false, false)) actions.showRun(a, i);
+        icons.icon(c, .terminal, 15, k.muted, 0);
+        if (w >= 360) ui.text(c, "Waiting for approval", kit.style(c, 12, 16, .{ .color = k.text }));
+        ui.spacer(c);
+        if (kit.actionButton(c, k, "Review terminal request", .{ .kind = .quiet })) actions.reviewHandoff(a);
+    } else if (actions.agentNoticeRun(a)) |i| {
+        const run = &a.actions.runs.items[i];
+        const done = run.exited != null;
+        ui.key(c, run.agent.?.id);
+        if (w >= 260) icons.icon(c, .terminal, 15, k.muted, 0);
+        if (done or w >= 330) terminalStatus(c, k, run, w - 254);
+        ui.spacer(c);
+        if (done) {
+            if (kit.actionButton(c, k, "View output", .{ .kind = .quiet, .trailing = if (w >= 290) .@"alt-arrow-up" else null })) actions.showRun(a, i);
+            if (kit.iconButton(c, k, .close, .{
+                .size = kit.hit_target,
+                .icon = 14,
+                .label = "Dismiss terminal notice",
+            })) {
+                run.agent.?.notice_dismissed = true;
+                a.redraw();
+            }
+        } else if (kit.actionButton(c, k, "Open agent terminal", .{ .kind = .quiet })) actions.showRun(a, i);
     }
+}
+
+/// Reveal a newly selected terminal once layout knows its position. Leave
+/// the strip alone when the user scrolls back to inspect an older tab.
+const TabReveal = struct {
+    last: u64 = 0,
+    selected: u64 = 0,
+    width: f32 = 0,
+
+    fn show(self: *TabReveal, c: *ui.Context, strip_id: u64, tab_id: u64) void {
+        const viewport = c.rects.get(strip_id);
+        const tab = c.rects.get(tab_id);
+        if (viewport == null or tab == null) {
+            self.* = .{};
+            c.animationFrame();
+            return;
+        }
+        const box = viewport.?;
+        const r = tab.?;
+        const changed = self.selected != tab_id or self.width != box.w or c.frame > self.last + 1;
+        self.* = .{ .last = c.frame, .selected = tab_id, .width = box.w };
+        if (!changed or box.w <= 0) return;
+        const delta = if (r.x + r.w > box.x + box.w) r.x + r.w - (box.x + box.w) else @min(0, r.x - box.x);
+        if (delta != 0) ui.setScrollOffset(c, strip_id, .x, ui.scrollOffset(c, strip_id, .x) + delta);
+    }
+};
+
+/// Keep the panel toggle outside the scrolling strip. Each run owns a
+/// separate close target, so closing a background tab never focuses it.
+fn runTabs(c: *ui.Context, a: *App, k: theme.Colors) ?usize {
+    const x = &a.actions;
+    const strip = ui.div(c).row().wFull().h(40).px(8).gap(6).itemsCenter();
+    defer strip.end();
+    var close: ?usize = null;
+    {
+        const list = c.open(.{ .direction = .row, .width = .fill, .height = .{ .px = 32 }, .scroll_x = true, .gap = 4 }, "terminal-tabs");
+        var active_tab: ?u64 = null;
+        defer ui.end(c);
+        for (x.runs.items, 0..) |r, i| {
+            if (!r.visible(a.selected)) continue;
+            ui.key(c, c.print("run-{d}", .{i}));
+            const on = i == x.dock_active;
+            const tab = ui.div(c).row().h(32).itemsCenter().rounded(7).bg(if (on) k.selected else .transparent);
+            defer tab.end();
+            if (on) active_tab = c.node(tab.index).id;
+            {
+                const tab_button = ui.div(c).row().h(32).pl(9).pr(4).gap(6).itemsCenter().rounded(6).hover(k.hover).control();
+                defer tab_button.end();
+                if (@import("control_behavior.zig").activate(c, tab_button, k, r.name, true, on)) {
+                    x.dock_active = i;
+                    x.runs.items[i].want_focus = r.interactive() and r.exited == null;
+                }
+                const ink = if (on) k.text else k.muted;
+                const icon: icons.Name = if (r.exited) |code| (if (code == 0) .check else .@"danger-triangle") else .terminal;
+                const color = if (r.exited) |code| (if (code == 0) k.success_muted else k.danger) else ink;
+                icons.icon(c, icon, 14, color, 0);
+                kit.ellipsisText(c, r.name, kit.style(c, 12, 16, .{ .color = ink, .weight = if (on) .medium else .regular }), 146);
+            }
+            if (r.opening == null and kit.iconButton(c, k, .close, .{
+                .size = kit.hit_target,
+                .icon = 12,
+                .label = c.print("Close {s}", .{r.name}),
+            })) close = i;
+        }
+        if (active_tab) |id| c.state(TabReveal, "reveal-run").show(c, c.node(list).id, id);
+    }
+    if (kit.iconButton(c, k, .@"alt-arrow-down", .{
+        .size = kit.hit_target,
+        .icon = 16,
+        .label = "Hide terminal",
+        .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Hide terminal", "toggleTerminal") },
+    })) x.dock_open = false;
+    return close;
 }
 
 /// The dock under the chat: a tab per run, its output as a log.
@@ -476,59 +590,30 @@ pub fn dock(c: *ui.Context, a: *App, k: theme.Colors) void {
     const x = &a.actions;
     agentNotice(c, a, k);
     if (!x.dock_open or !actions.hasVisibleRun(x, a.selected)) return;
-    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    rule(c, k);
     const bg = @import("view_panel_chrome.zig").zenPageBg(k);
     const d = ui.div(c).column().wFull().h(dock_h).bg(bg);
     defer d.end();
-    {
-        const strip = ui.div(c).row().wFull().h(32).px(8).gap(4).itemsCenter();
-        defer strip.end();
-        var close: ?usize = null;
-        if (!x.runs.items[x.dock_active].visible(a.selected)) {
-            for (x.runs.items, 0..) |r, i| if (r.visible(a.selected)) {
-                x.dock_active = i;
-                break;
-            };
-        }
-        for (x.runs.items, 0..) |r, i| {
-            if (!r.visible(a.selected)) continue;
-            ui.key(c, c.print("run-{d}", .{i}));
-            const on = i == x.dock_active;
-            var t = ui.div(c).row().h(24).px(8).gap(6).itemsCenter().rounded(6).opacity(if (r.exited != null) 0.55 else 1);
-            t = if (on) t.bg(k.wash(0.10)) else t.hover(k.wash(0.06));
-            defer t.end();
-            if (t.clicked()) {
-                x.dock_active = i;
-                x.runs.items[i].want_focus = r.interactive();
-            }
-            icons.icon(c, .terminal, 12, k.muted, 0);
-            ui.text(c, r.name, .{ .size = 11.5, .color = if (on) k.text else k.muted });
-            if (r.opening == null) {
-                const xb = ui.div(c).row().size(16, 16).center().rounded(4).hover(k.wash(0.12));
-                defer xb.end();
-                if (xb.clicked()) close = i;
-                icons.icon(c, .close, 10, k.muted, 0);
-            }
-        }
-        if (close) |i| return actions.closeRun(a, i);
-        ui.spacer(c);
-        if (kit.iconButton(c, k, .close, .{
-            .size = 24,
-            .icon = 12,
-            .label = "Close terminal & action runs",
-            .tip = .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Close terminal & action runs", "toggleTerminal") },
-        })) x.dock_open = false;
+    if (!x.runs.items[x.dock_active].visible(a.selected)) {
+        for (x.runs.items, 0..) |run, i| if (run.visible(a.selected)) {
+            x.dock_active = i;
+            break;
+        };
     }
+    if (runTabs(c, a, k)) |i| return actions.closeRun(a, i);
+    rule(c, k);
     const r = &x.runs.items[x.dock_active];
     if (r.agent) |agent| {
-        const header = ui.div(c).column().wFull().px(10).gap(2).clip();
+        const header = ui.div(c).row().wFull().px(14).py(8).gap(8).itemsStart().bg(k.ink(0.025));
         defer header.end();
-        ui.text(c, r.agentStatus(), .{ .size = 11.5, .color = k.text });
-        ui.scroll(c, .{ .width = .fill, .height = .{ .px = 36 } });
-        defer ui.end(c);
-        ui.text(c, agent.command, kit.style(c, 11, 15, .{ .wrap = true, .mono = true, .color = k.muted }));
+        {
+            ui.scroll(c, .{ .width = .fill, .height = .{ .px = 32 } });
+            defer ui.end(c);
+            ui.text(c, agent.command, kit.style(c, 12, 16, .{ .wrap = true, .mono = true, .color = k.text }));
+        }
+        terminalStatus(c, k, r, @import("view_transcript.zig").paneWidth(c, a) - 288);
     }
-    if (r.interactive()) terminalKeys(c, a, k, r);
+    if (r.interactive() and r.exited == null) terminalKeys(c, a, k, r);
     ui.key(c, c.print("terminal-output-{d}", .{x.dock_active}));
     ui.scroll(c, .{ .grow = 1, .width = .fill, .padding = .{ .left = 14, .right = 14, .top = 4, .bottom = 10 }, .follow_end = true });
     defer ui.end(c);

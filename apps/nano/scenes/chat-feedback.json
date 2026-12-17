@@ -1,0 +1,51 @@
+{
+  "width": 1160, "height": 786, "dark": false, "surface": "opaque", "uiMode": "developer",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "harnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/work/Bookends"}],
+  "selectedSpace": "s",
+  "chats": [
+    {"id": "lost", "deviceId": "local", "title": "Reading lists", "spaceId": "s", "lastMessageAt": "2026-12-14T02:00:00Z", "config": {"harness": "graff", "model": "auto", "reasoning": "high"}},
+    {"id": "signed", "deviceId": "local", "title": "Library search", "spaceId": "s", "lastMessageAt": "2026-12-13T02:00:00Z", "config": {"harness": "graff", "model": "auto", "reasoning": "high"}},
+    {"id": "rejected", "deviceId": "local", "title": "Book covers", "spaceId": "s", "lastMessageAt": "2026-12-12T02:00:00Z", "config": {"harness": "graff", "model": "auto", "reasoning": "high"}},
+    {"id": "restart", "deviceId": "local", "title": "Bookmarks", "spaceId": "s", "lastMessageAt": "2026-12-11T02:00:00Z", "config": {"harness": "graff", "model": "auto", "reasoning": "high"}},
+    {"id": "interrupted", "deviceId": "local", "title": "Import notes", "spaceId": "s", "lastMessageAt": "2026-12-10T02:00:00Z", "config": {"harness": "graff", "model": "auto", "reasoning": "high"}}
+  ],
+  "replies": {
+    "ListModels": {"models": [{"id": "auto", "label": "Auto"}]},
+    "FocusChat": {}, "MarkChatSeen": {}, "WatchDocMessages": {}, "WatchQueue": {}, "WatchToolProgress": {},
+    "ListProjectActions": [], "Mutate": {}
+  },
+  "open": "lost",
+  "transcripts": {
+    "lost": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Where does this project save the reading list?"}]},
+      {"id": "a", "role": "assistant", "status": "aborted", "parts": [{"id": "e", "kind": "error", "message": "The connection closed before the response finished."}]}
+    ],
+    "signed": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Can I search for books by author?"}]},
+      {"id": "a", "role": "assistant", "status": "aborted", "parts": [{"id": "e", "kind": "error", "message": "Your session expired. Please sign in again to continue."}]}
+    ],
+    "rejected": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Where are the cover images cached?"}]},
+      {"id": "a", "role": "assistant", "status": "aborted", "parts": [{"id": "e", "kind": "error", "message": "The API key was rejected. Your sign-in is not affected."}]}
+    ],
+    "restart": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Check how the bookmarks are sorted."}]},
+      {"id": "a", "role": "assistant", "status": "complete", "parts": [{"id": "e", "kind": "error", "message": "Harness restarted — picking this run back up"}]}
+    ],
+    "interrupted": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "How can I import my notes?"}]},
+      {"id": "a", "role": "assistant", "status": "aborted", "parts": [{"id": "p", "kind": "text", "text": "I found two import formats in the library settings."}]}
+    ]
+  },
+  "steps": [
+    {"expect": "The connection closed before the response finished."}, {"expectNot": "Log in"}, {"snap": "lost"},
+    {"click": "Library search"}, {"expect": "Signed out"}, {"expect": "Log in"}, {"snap": "signed"},
+    {"click": "Book covers"}, {"expect": "API key rejected"}, {"expect": "Update key"}, {"expectNot": "Log in"}, {"snap": "rejected"},
+    {"click": "Bookmarks"}, {"expect": "Restart"}, {"expectNot": "Error"}, {"snap": "restart"},
+    {"click": "Import notes"}, {"expect": "Response interrupted"}, {"expectNot": "Copy answer"}, {"snap": "interrupted"},
+    {"click": "Reading lists"}, {"press": "ctrl+cmd+f"}, {"snap": "lost-fullscreen"}, {"expect": "Connection closed"}
+  ]
+}

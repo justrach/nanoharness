@@ -1,5 +1,25 @@
 import SwiftUI
 
+enum KeyboardNudgeKind: Equatable {
+    case hidden
+    case introduction
+    case resumeSetup
+
+    static func resolve(
+        isDemo: Bool,
+        dismissed: Bool,
+        isKeyboardEnabled: Bool,
+        hasObservedFullAccess: Bool,
+        isMicrophoneAllowed: Bool,
+        lastSeenAt: TimeInterval
+    ) -> Self {
+        guard !isDemo, !dismissed,
+              !(isKeyboardEnabled && hasObservedFullAccess && isMicrophoneAllowed)
+        else { return .hidden }
+        return !isKeyboardEnabled && lastSeenAt == 0 ? .introduction : .resumeSetup
+    }
+}
+
 struct KeyboardSetupNudgeCard: View {
     @Environment(AppModel.self) private var model
     @AppStorage("kb.setupNudgeDismissed.v1") private var dismissed = false
@@ -8,73 +28,25 @@ struct KeyboardSetupNudgeCard: View {
 
     private let cardRadius: CGFloat = 12
 
-    var shouldShow: Bool {
-        model.demo == nil &&
-        !dismissed &&
-        !(monitor.isKeyboardEnabled && monitor.hasObservedFullAccess && monitor.isMicrophoneAllowed)
+    private var kind: KeyboardNudgeKind {
+        KeyboardNudgeKind.resolve(
+            isDemo: model.demo != nil,
+            dismissed: dismissed,
+            isKeyboardEnabled: monitor.isKeyboardEnabled,
+            hasObservedFullAccess: monitor.hasObservedFullAccess,
+            isMicrophoneAllowed: monitor.isMicrophoneAllowed,
+            lastSeenAt: monitor.lastSeenAt
+        )
     }
 
     var body: some View {
-        if shouldShow {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "keyboard")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 20, height: 20)
-                        .offset(y: 1)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Finish setting up CodeGraff Keyboard")
-                            .font(Theme.sans(15, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                        Text(subtitleText)
-                            .font(Theme.sans(13))
-                            .foregroundStyle(Theme.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Button {
-                        dismissed = true
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.textMuted)
-                            .frame(width: Theme.hitTarget, height: Theme.hitTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, -10)
-                    .padding(.trailing, -10)
-                    .accessibilityLabel("Dismiss keyboard setup prompt")
-                    .accessibilityIdentifier("keyboard-setup-nudge-dismiss")
-                }
-
-                HStack(spacing: 12) {
-                    Button {
-                        model.showKeyboardSetup = true
-                    } label: {
-                        Text("Finish Setup")
-                            .font(Theme.sans(13.5, weight: .semibold))
-                            .foregroundStyle(Theme.bg)
-                            .padding(.horizontal, 14)
-                            .frame(height: 32)
-                            .background(Theme.text, in: Capsule())
-                            .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .padding(.vertical, -6)
-                    .accessibilityIdentifier("keyboard-setup-nudge-cta")
-
-                    let remaining = monitor.stepsLeft(speechReady: speechPrep.isReady)
-                    if remaining > 0 {
-                        Text("\(remaining) step\(remaining == 1 ? "" : "s") left")
-                            .font(Theme.numeric(12.5, weight: .medium))
-                            .foregroundStyle(Theme.textMuted)
-                    }
+        let kind = self.kind
+        if kind != .hidden {
+            Group {
+                if kind == .introduction {
+                    introduction
+                } else {
+                    resumeSetup
                 }
             }
             .padding(14)
@@ -92,6 +64,103 @@ struct KeyboardSetupNudgeCard: View {
                 monitor.refresh()
             }
         }
+    }
+
+    private var introduction: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Meet CodeGraff Keyboard")
+                        .font(Theme.sans(16, weight: .semibold, relativeTo: .headline))
+                        .foregroundStyle(Theme.text)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Swipe to type or tap the mic to dictate in apps like Notes and Messages.")
+                        .font(Theme.sans(13, relativeTo: .subheadline))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: 0)
+                dismissButton
+            }
+
+            KeyboardIntroductionHero()
+            setupButton("Try the keyboard", font: Theme.sans(13.5, weight: .semibold, relativeTo: .subheadline))
+        }
+    }
+
+    private var resumeSetup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "keyboard")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 20, height: 20)
+                    .offset(y: 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Finish setting up CodeGraff Keyboard")
+                        .font(Theme.sans(15, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Text(subtitleText)
+                        .font(Theme.sans(13))
+                        .foregroundStyle(Theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+                dismissButton
+            }
+
+            HStack(spacing: 12) {
+                setupButton("Finish Setup", font: Theme.sans(13.5, weight: .semibold))
+                    .padding(.vertical, -6)
+
+                let remaining = monitor.stepsLeft(speechReady: speechPrep.isReady)
+                if remaining > 0 {
+                    Text("\(remaining) step\(remaining == 1 ? "" : "s") left")
+                        .font(Theme.numeric(12.5, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+        }
+    }
+
+    private var dismissButton: some View {
+        Button {
+            dismissed = true
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textMuted)
+                .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, -10)
+        .padding(.trailing, -10)
+        .accessibilityLabel("Dismiss keyboard setup prompt")
+        .accessibilityIdentifier("keyboard-setup-nudge-dismiss")
+    }
+
+    private func setupButton(_ title: LocalizedStringKey, font: Font) -> some View {
+        Button {
+            model.showKeyboardSetup = true
+        } label: {
+            Text(title)
+                .font(font)
+                .foregroundStyle(Theme.bg)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .frame(minHeight: 32)
+                .background(Theme.text, in: Capsule())
+                .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityIdentifier("keyboard-setup-nudge-cta")
     }
 
     private var subtitleText: String {

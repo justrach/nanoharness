@@ -1,8 +1,8 @@
 //! The open chat's transcript, as the GPUI transcript draws it
-//! (crates/ui/src/transcript.rs): a centred column 736 points wide, the
+//! (crates/ui/src/transcript.rs): a centred reading column, the
 //! user's messages as bubbles on the right, the agent's Markdown, its tool
 //! calls and reasoning folded into groups ("Ran 2 commands"), errors as
-//! chips, and under each message a lane whose copy button shows on hover.
+//! chips, and a copy button under the latest answer or a hovered message.
 //! An error signing in fixes says so and offers "Log in" (run_errors.zig);
 //! a typed ChatGPT sign-in error carries its reconnect card
 //! (view_reauth.zig).
@@ -25,11 +25,13 @@ const reply_images = @import("view_reply_images.zig");
 const sidebar = @import("view_sidebar.zig");
 const quote_view = @import("view_quotes.zig");
 const App = @import("app.zig").App;
+const run_errors = @import("run_errors.zig");
 const rows_st = @import("view_settings_accounts_rows.zig").st;
+const Notice = @import("view_notice.zig");
 
 /// The column's width: Settings › Appearance's conversation width
-/// (`transcript_width`, 736 unless set), as of this frame.
-pub var column_w: f32 = 736;
+/// (`transcriptWidth`), as of this frame.
+pub var column_w: f32 = @import("view_settings_appearance.zig").default_transcript_width;
 
 /// The chat area's width at the narrower end of the sidebar's slide, as of
 /// this frame; null while nothing slides.
@@ -168,8 +170,8 @@ pub const Drawn = struct {
 };
 
 /// A transcript `w` wide: the open chat's, or a split pane's neighbor's.
-/// The first row sits `top` points down. Live turns keep a top reading
-/// anchor; untouched completed history opens at its normal end position.
+/// Live turns keep a top reading anchor. Completed history follows its
+/// end, with short side-by-side conversations starting at a shared inset.
 pub fn entries(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f32, loading: bool, top: f32) Drawn {
     const frame = ui.div(c).column().grow().wFull().h(0);
     defer frame.end();
@@ -290,6 +292,13 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 c.node(scroll).style.justify = .start;
             }
         }
+    }
+    // Only the focused pane has a composer. Put spare height below both
+    // histories so their first rows stay level when focus changes. Long
+    // histories still follow the end and live turns keep their own anchor.
+    if (anchor == null and subagent == null and @import("view_tab_strip_render.zig").paneRowShown(a)) {
+        c.node(scroll).style.justify = .start;
+        c.node(scroll).style.padding.top = 16;
     }
     // Just sent: past the end, which layout clamps to it, and moving the
     // offset there makes the box follow its end again (`follow_end`).
@@ -590,7 +599,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             _ = user(c, a, k, &entry, col, chat_id);
             pending_count += 1;
         };
-        @import("view_working.zig").trailer(c, a, k, chat_id, t);
+        @import("view_working.zig").trailer(c, a, k, chat_id, t, col);
     }
     if (sel_pin.scanning) {
         var trailer_hit = false;
@@ -928,7 +937,7 @@ fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, 
                 for (parsed.paths, parsed.kinds, 0..) |path, kind, index| {
                     ui.key(c, c.print("user-attachment-{s}-{d}", .{ p.id, index }));
                     switch (kind) {
-                        .image => sentAttachment(c, a, k, chat_id, path),
+                        .image => sentAttachment(c, a, k, chat_id, c.node(wrap.index).id, path),
                         .file => sentFile(c, k, path),
                     }
                 }
@@ -937,7 +946,7 @@ fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, 
             else => {},
         };
     }
-    lane(c, a, k, e, hovered, true);
+    lane(c, a, k, e, hovered, .{ .right = true });
     return c.rects.get(c.node(wrap.index).id);
 }
 
@@ -950,7 +959,7 @@ fn peerMessage(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, mes
     // Coordination is not a right-aligned human prompt. Keep its body
     // selectable, while the sender label is not part of cross-message Copy.
     @import("view_markdown.zig").markdown(c, k, message.body, &a.view.copy_feedback);
-    lane(c, a, k, e, box.hovered(), false);
+    lane(c, a, k, e, box.hovered(), .{});
     return c.rects.get(c.node(box.index).id);
 }
 
@@ -976,7 +985,8 @@ fn sentQuoteChips(c: *ui.Context, a: *App, k: theme.Colors, refs: []const @impor
     }
 }
 
-fn sentAttachment(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, path: []const u8) void {
+fn sentAttachment(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, picture_group: u64, path: []const u8) void {
+    const viewer = @import("view_image_zoom.zig");
     const tiles = @import("view_composer_attachments.zig");
     const name = @import("app_attachments.zig").displayName(path);
     const image = attachment_images.get(a, chat_id, path);
@@ -991,7 +1001,9 @@ fn sentAttachment(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8
             const leaf = c.nodes.items.len - 1;
             if (c.nodes.items[leaf].content == .image) {
                 const picture = @import("preview_focus.zig").action(c, @intCast(leaf), k, c.print("Enlarge {s}", .{name}));
-                if (picture or thumb.clicked()) @import("view_image_zoom.zig").open(c, a, chat_id, loaded, .{ .node = @intCast(leaf), .radius = 8 });
+                const origin: viewer.Origin = .{ .node = @intCast(leaf), .radius = 8, .group = picture_group };
+                viewer.observe(c, a, chat_id, loaded, origin);
+                if (picture or thumb.clicked()) viewer.open(c, a, chat_id, loaded, origin);
             }
         };
     }
@@ -1042,25 +1054,95 @@ fn underLastRow(c: *ui.Context, a: *const App, row: ?ui.Rect, scroll: ?ui.Rect) 
     return m.x >= pane.x and m.x < pane.x + pane.w and m.y >= r.y + r.h and m.y < c.size.h;
 }
 
-/// Under a message: 32 points held for its time and copy button, shown on
-/// hover (`strip`).
-fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: bool, right: bool) void {
+/// The same trailing answer drives the divider, copy range and follow-up hint.
+/// A failed turn can include text after its diagnostic.
+fn completedAnswer(e: *const tr.Entry) ?usize {
+    const start = compact.finalAnswerPart(e) orelse return null;
+    for (e.parts.items[0..start]) |p| if (p.kind == .@"error") return null;
+    return start;
+}
+
+pub fn canFollowUp(a: *App) bool {
+    const chat = a.selected orelse return false;
+    const items = a.transcript.entries.items;
+    if (items.len == 0 or a.selectedStatus() != .idle) return false;
+    const last = items.len - 1;
+    // A message steering a run can precede the visible answer but follow
+    // its owner in storage. Only count the part drawn after that message.
+    if (items[last].role == .user) {
+        const tail = steer_order.tailAfter(&a.view.steer, steer_order.hash(chat), items, last) orelse return false;
+        if (tail.start >= tail.end) return false;
+        const piece = steer_order.piece(&items[tail.owner], "", tail.start, tail.end);
+        return completedAnswer(&piece) != null;
+    }
+    return completedAnswer(&items[last]) != null;
+}
+
+fn interrupted(e: *const tr.Entry) bool {
+    if (e.status != .aborted) return false;
+    for (e.parts.items) |p| {
+        if (p.kind == .@"error" or (p.kind == .input and !p.resolved)) return false;
+    }
+    return true;
+}
+
+const Lane = struct {
+    right: bool = false,
+    interrupted: bool = false,
+    answer_start: ?usize = null,
+    width: f32 = 0,
+};
+
+/// Reserve the same 32 points even when hovering reveals a timestamp.
+fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: bool, opts: Lane) void {
     var l = ui.div(c).row().wFull().h(32).pt(8).gap(8).itemsCenter().control();
-    if (right) l = l.justifyEnd();
+    if (opts.right) l = l.justifyEnd();
     defer l.end();
-    if (!hovered) return;
-    if (e.created_ms != 0) {
+    if (opts.interrupted) {
+        const status = ui.div(c).row().gap(6).itemsCenter();
+        defer status.end();
+        const mark = ui.div(c).row().size(16, 16).center().roundedFull().bg(k.muted.alpha(0.12));
+        icons.icon(c, .minus, 12, k.muted, 0);
+        mark.end();
+        ui.text(c, "Response interrupted", kit.style(c, 12, 18, .{ .color = k.muted }));
+    }
+    const latest = opts.answer_start != null;
+    if (!hovered and !latest) return;
+    if (e.created_ms != 0 and !opts.interrupted and (!latest or opts.width >= 260)) {
         const buf = c.alloc().alloc(u8, 32) catch return;
-        ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted.alpha(0.55) });
+        ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.metadata(0.55) });
     }
-    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .radius = 6, .icon = 14, .label = "Copy message" })) {
-        var text: std.ArrayList(u8) = .empty;
-        for (e.parts.items) |*p| if (p.kind == .text) {
-            if (text.items.len > 0) text.appendSlice(c.alloc(), "\n\n") catch {};
-            text.appendSlice(c.alloc(), p.text.items) catch {};
-        };
-        c.clipboard.write(c.clipboard.ctx, text.items);
+    const parts = e.parts.items[opts.answer_start orelse 0 ..];
+    if (!latest) {
+        for (parts) |*p| {
+            if (p.kind == .text and std.mem.trim(u8, p.text.items, " \t\r\n").len > 0) break;
+        } else return;
     }
+    const clicked = if (latest and opts.width >= 120)
+        copyAnswerButton(c, k, &a.view.copy_feedback)
+    else
+        kit.copyButton(c, k, &a.view.copy_feedback, .{ .icon = 14, .tip = .{ .text = if (latest) "Copy answer" else "Copy message" } });
+    if (!clicked) return;
+    var text: std.ArrayList(u8) = .empty;
+    for (parts) |*p| if (p.kind == .text and p.text.items.len != 0) {
+        if (text.items.len > 0) text.appendSlice(c.alloc(), "\n\n") catch return;
+        text.appendSlice(c.alloc(), p.text.items) catch return;
+    };
+    c.clipboard.write(c.clipboard.ctx, text.items);
+}
+
+fn copyAnswerButton(c: *ui.Context, k: theme.Colors, feedback: *kit.CopyFeedback) bool {
+    const label = "Copy answer";
+    const b = kit.pressFeedback(ui.div(c).row().h(24).px(6).gap(5).itemsCenter().rounded(6).hover(k.hover).control());
+    defer b.end();
+    const clicked = @import("control_behavior.zig").activate(c, b, k, label, true, false);
+    const id = c.node(b.index).id;
+    if (clicked) feedback.confirm(c, id);
+    const copied = feedback.shown(c, id);
+    const color = if (copied) k.success_muted else k.muted;
+    icons.icon(c, if (copied) .check else .copy, 14, color, 0);
+    ui.text(c, label, kit.style(c, 12, 18, .{ .color = color }));
+    return clicked;
 }
 
 /// Where an entry is: its chat, its place among the entries, the column.
@@ -1092,7 +1174,8 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
     // Its parts 12 apart; the lane right under the last (the row's
     // `strip`, with no gap of its own).
     const parts_box = ui.div(c).column().wFull().gap(12);
-    const answer: Answer = .{ .part = if (!at.closes) null else if (compact.finalAnswerPart(e)) |i| &e.parts.items[i] else null };
+    const start = if (at.closes) completedAnswer(e) else null;
+    const answer: Answer = .{ .part = if (start) |i| &e.parts.items[i] else null };
     if (a.settings.get(.transcript_compact_mode))
         compactParts(c, a, k, e, at, answer)
     else
@@ -1102,7 +1185,11 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
     if (e.status != .streaming and at.closes) {
         // What the turn changed, once, under its last reply.
         @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
-        lane(c, a, k, e, hovered, false);
+        lane(c, a, k, e, hovered, .{
+            .interrupted = interrupted(&at.entries[at.index]),
+            .answer_start = if (last) start else null,
+            .width = at.col,
+        });
     }
 }
 
@@ -1280,6 +1367,9 @@ fn part(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const 
 /// divider, 12 points over the answer, under a muted "Worked for …" (or
 /// "Final answer") unless compact mode's work line already says it.
 fn answerHeading(c: *ui.Context, k: theme.Colors, e: *const tr.Entry, label: bool) void {
+    // A single untimed text reply has no work to separate from its answer.
+    // Keep the divider after a compact work line, even when its label is hidden.
+    if (label and e.parts.items.len == 1 and compact.workedSecs(e) == null) return;
     const h = ui.div(c).column().wFull().pb(12).control();
     defer h.end();
     if (label) {
@@ -1485,12 +1575,12 @@ fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part) []const u8 {
         has_tools = true;
         break;
     };
-    if (!has_tools) return tools.label(lb, work);
+    if (!has_tools) return tools.desktopLabel(lb, work);
     var filtered = std.ArrayList(tr.Part).empty;
     for (work) |p| if (p.kind == .tool) {
-        filtered.append(c.alloc(), p) catch return tools.label(lb, work);
+        filtered.append(c.alloc(), p) catch return tools.desktopLabel(lb, work);
     };
-    return tools.label(lb, filtered.items);
+    return tools.desktopLabel(lb, filtered.items);
 }
 
 fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At) void {
@@ -1641,8 +1731,8 @@ fn errorPart(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *c
     const later = for (at.entries[at.index + 1 ..]) |x| {
         if (x.role == .user) break true;
     } else false;
-    if (p.reauth == null) if (p.error_class) |class| return classCard(c, a, k, at.chat_id, row_id, class, message, later);
-    const provider = p.reauth orelse return errorChip(c, a, k, at.chat_id, message);
+    if (p.reauth == null) if (p.error_class) |class| return classCard(c, a, k, at.chat_id, row_id, class, message, later, at.col);
+    const provider = p.reauth orelse return errorChip(c, a, k, at.chat_id, message, at.col);
     @import("view_reauth.zig").card(c, a, k, .{ .chat_id = at.chat_id, .row_id = row_id, .message = message, .provider = provider, .later_activity = later, .col = at.col });
 }
 
@@ -1657,62 +1747,39 @@ fn singleLine(c: *ui.Context, s: []const u8) []const u8 {
     return out.items;
 }
 
-/// `notice_chip` with its tile (notice.rs): the danger triangle, `label`,
-/// Copy, then the message wrapped. The caller adds what goes under it and
-/// ends it.
-pub fn noticeChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, label: []const u8, message: []const u8) ui.Div {
-    return messageChip(c, feedback, k, label, message, false);
-}
-
-fn messageChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, label: []const u8, message: []const u8, calm: bool) ui.Div {
-    return messageChipCopying(c, feedback, k, label, message, calm, message);
-}
-
-/// `messageChip` whose Copy copies `copy_text` rather than the words shown.
-fn messageChipCopying(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, label: []const u8, message: []const u8, calm: bool, copy_text: []const u8) ui.Div {
-    const tone = if (calm) k.muted else k.danger;
-    const ink = if (calm) k.muted else k.danger_muted;
-    // GPUI's edge insets what's inside it; here it's drawn over the box.
-    const chip = ui.div(c).column().wFull().rounded(10).px(10 + 1).py(8 + 1).gap(6).border(tone.alpha(0.16)).borderW(1).bg(tone.alpha(0.05));
-    {
-        const h = ui.div(c).row().wFull().gap(8).itemsCenter().control();
-        defer h.end();
-        const tile = ui.div(c).row().size(20, 20).center().rounded(6).bg(tone.alpha(0.12));
-        icons.icon(c, if (calm) .restart else .@"danger-triangle", 12, ink.alpha(0.8), 0);
-        tile.end();
-        ui.text(c, label, .{ .size = 12, .weight = .medium, .color = ink.alpha(0.8) });
-        ui.spacer(c);
-        var copy_colors = k;
-        copy_colors.hover = tone.alpha(0.12);
-        if (kit.copyButton(c, copy_colors, feedback, .{ .size = 20, .icon = 12, .color = ink.alpha(0.8), .label = "Copy message" })) c.clipboard.write(c.clipboard.ctx, copy_text);
-    }
-    // GPUI's line height (phi), as the GPUI renderer draws the chip.
-    ui.text(c, message, rows_st(c, 12, .{ .wrap = true, .color = k.text.alpha(0.8) }));
-    return chip;
+pub fn noticeChip(c: *ui.Context, feedback: *kit.CopyFeedback, k: theme.Colors, label: []const u8, message: []const u8) Notice {
+    const box = Notice.begin(c, k, 0, .warning);
+    Notice.heading(c, k, feedback, label, message);
+    Notice.diagnostic(c, k, message);
+    return box;
 }
 
 /// `error_chip`: the message wraps; a refusal the provider account fixes says
 /// so in the label, and with a chat to route it carries its button under the
 /// message: "Log in" (`sign_in_for_chat`) or "Update key" (`update_key_for_chat`).
-fn errorChip(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, message: []const u8) void {
-    const run_errors = @import("run_errors.zig");
+fn errorChip(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, message: []const u8, col: f32) void {
     // The ChatGPT plan's own limit has its plan-usage card in the GPUI app,
     // never "Log in".
     const notice = run_errors.restartNotice(message);
     const problem = if (notice != null or run_errors.isPlanUsageLimit(message)) null else run_errors.providerProblem(message);
     const outer = ui.div(c).column().wFull().py(4);
     defer outer.end();
-    const chip = messageChip(c, &a.view.copy_feedback, k, if (notice) |n| n.label() else if (problem) |p| p.label() else "Error", message, notice != null);
+    const closed = notice == null and problem == null and run_errors.connectionClosed(message);
+    const label = if (notice) |n| n.label() else if (problem) |p| p.label() else if (closed) "Connection closed" else "Error";
+    const kind: Notice.Kind = if (notice != null) .restart else if (problem) |p| switch (p) {
+        .signed_out => .sign_in,
+        .limit_reached => .limit,
+        .key_rejected => .key,
+    } else if (closed) .connection else .warning;
+    const chip = Notice.begin(c, k, col, kind);
     defer chip.end();
+    Notice.heading(c, k, &a.view.copy_feedback, label, message);
+    Notice.diagnostic(c, k, message);
     const p = problem orelse return;
     const id = chat_id orelse return;
-    const r = ui.div(c).row().pt(2).control();
+    const r = ui.div(c).row().wFull().pt(10).control();
     defer r.end();
-    // `btn_primary` at px(10) py(5) rounded(7), 12 points.
-    const b = ui.div(c).row().px(10).py(5).rounded(7).bg(k.solid);
-    defer b.end();
-    ui.text(c, p.actionLabel(), rows_st(c, 12, .{ .weight = .medium, .color = k.on_solid }));
-    if (b.clicked()) switch (p) {
+    if (@import("view_reauth.zig").primary(c, k, p.actionLabel())) switch (p) {
         .key_rejected => @import("app_reauth.zig").updateKeyForChat(a, id),
         else => @import("app_reauth.zig").signInForChat(a, id),
     };
@@ -1723,13 +1790,15 @@ fn errorChip(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, mes
 /// kept, and retrying can succeed, so it isn't drawn as a failure), then
 /// Retry where it applies and the agent's own text folded behind Details.
 /// Copy copies the summary and that text.
-fn classCard(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, row_id: []const u8, class: @import("run_errors.zig").RunErrorClass, detail: []const u8, later: bool) void {
+fn classCard(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, row_id: []const u8, class: @import("run_errors.zig").RunErrorClass, detail: []const u8, later: bool, col: f32) void {
     const retry = @import("app_run_retry.zig");
     const outer = ui.div(c).column().wFull().py(4);
     defer outer.end();
     const copy_text = c.print("{s}\n\n{s}", .{ class.summary(), detail });
-    const chip = messageChipCopying(c, &a.view.copy_feedback, k, class.label(), class.summary(), true, copy_text);
+    const chip = Notice.begin(c, k, col, .connection);
     defer chip.end();
+    Notice.heading(c, k, &a.view.copy_feedback, class.label(), copy_text);
+    Notice.diagnostic(c, k, class.summary());
     const key = c.print("{s}/{s}/run-error-details", .{ chat_id orelse "", row_id });
     const open = a.view.groupOpen(key, false);
     {
@@ -1780,7 +1849,7 @@ pub fn estimateEntryHeight(e: *const tr.Entry, col_w: f32) f32 {
             var h: f32 = 44;
             const bubble_cpl = @max(18.0, @min(eff_w * 0.78, 520.0) / 7.8);
             for (e.parts.items) |*p| switch (p.kind) {
-                .text => h += estimateMarkdownHeight(p.text.items, bubble_cpl, 22.5, false),
+                .text => h += estimateMarkdownHeight(p.text.items, bubble_cpl, @import("view_markdown.zig").prose_line, false),
                 .image => h += 96,
                 else => {},
             };
@@ -1792,7 +1861,7 @@ pub fn estimateEntryHeight(e: *const tr.Entry, col_w: f32) f32 {
             for (e.parts.items) |*p| switch (p.kind) {
                 .text => {
                     in_tools = false;
-                    h += 12 + estimateMarkdownHeight(p.text.items, chars_per_line, 22.5, true);
+                    h += 12 + estimateMarkdownHeight(p.text.items, chars_per_line, @import("view_markdown.zig").prose_line, true);
                 },
                 .tool, .delegation => {
                     if (!in_tools) {

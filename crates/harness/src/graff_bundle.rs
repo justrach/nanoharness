@@ -39,6 +39,22 @@ pub fn bundled() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Released Graff looks for this relative entry point next to itself. A
+/// standalone app or a different executable must never count as our host.
+#[cfg(target_os = "macos")]
+pub fn computer_use_alias(program: &Path) -> Option<PathBuf> {
+    let bundled = bundled()?;
+    if program != bundled {
+        return None;
+    }
+    let alias = bundled.parent()?.join("nanocua.app/Contents/MacOS/nanocua");
+    let host = bundled.ancestors().nth(3)?.join("MacOS/harness");
+    (alias.read_link().ok()? == Path::new("../../../../../MacOS/harness")
+        && alias.canonicalize().ok()? == host
+        && host.is_file())
+    .then_some(alias)
+}
+
 /// Where the app keeps its own graff (whether or not it exists yet).
 pub fn managed_path() -> Option<PathBuf> {
     crate::executable::home_dir().map(|home| home.join(".harness").join("bin").join(GRAFF_EXE))
@@ -419,21 +435,7 @@ pub fn maybe_check_soon() {
     });
 }
 
-fn missing_nanocua_in(home: &Path) -> bool {
-    cfg!(target_os = "macos")
-        && !home
-            .join("Applications/nanocua.app/Contents/MacOS/nanocua")
-            .is_file()
-}
-
-fn stable_already_current(
-    managed: &Path,
-    home: Option<&Path>,
-    latest: &[u64],
-) -> Option<UpdateOutcome> {
-    if home.is_some_and(missing_nanocua_in) {
-        return None;
-    }
+fn stable_already_current(managed: &Path, latest: &[u64]) -> Option<UpdateOutcome> {
     let current = version_of(managed)?;
     (current.as_slice() >= latest).then(|| UpdateOutcome::AlreadyCurrent {
         version: display_version(&current),
@@ -450,8 +452,7 @@ pub async fn check_and_update_managed() -> anyhow::Result<UpdateOutcome> {
     }
     let client = release_client()?;
     let (tag, latest) = latest_stable_release(&client).await?;
-    let home = crate::executable::home_dir();
-    if let Some(outcome) = stable_already_current(&managed, home.as_deref(), &latest) {
+    if let Some(outcome) = stable_already_current(&managed, &latest) {
         return Ok(outcome);
     }
     let outcome = install_release(&client, &tag, false, false).await?;
@@ -553,15 +554,7 @@ async fn install_release(
                 work.join(GRAFF_EXE)
             };
             anyhow::ensure!(binary.is_file(), "{asset} has no graff binary");
-            let home = crate::executable::home_dir();
-            install_unpacked_release(
-                &binary,
-                &managed,
-                home.as_deref(),
-                &tag,
-                beta,
-                allow_channel_switch,
-            )
+            install_unpacked_release(&binary, &managed, &tag, beta, allow_channel_switch)
         })();
         let _ = std::fs::remove_dir_all(&work);
         result
@@ -578,7 +571,6 @@ async fn install_release(
 fn install_unpacked_release(
     binary: &Path,
     managed: &Path,
-    home: Option<&Path>,
     tag: &str,
     beta: bool,
     allow_channel_switch: bool,
@@ -613,32 +605,11 @@ fn install_unpacked_release(
     }
     if !beta && current_is_at_least_target(current.as_deref(), old_beta.as_deref(), &fetched, None)
     {
-        // Even when graff itself is current, an install updated before nanocua
-        // handling existed still needs the app from the unpacked tarball (#1819).
-        if let (Some(home), Some(dir)) = (home, binary.parent()) {
-            let apps = home.join("Applications");
-            let installed = if missing_nanocua_in(home) {
-                crate::nanocua_bundle::install(dir, &apps)
-            } else {
-                crate::nanocua_bundle::seed(dir, &apps)
-            };
-            if let Err(error) = installed {
-                tracing::warn!(%error, "could not install nanocua");
-            }
-        }
         return Ok(UpdateOutcome::AlreadyCurrent {
             version: display_version(current.as_deref().unwrap_or(&fetched)),
         });
     }
     install_file(binary, managed)?;
-    // The computer-use app graff ships beside itself. It has its own
-    // uses, so failing to place it doesn't undo graff's update.
-    if !beta
-        && let (Some(home), Some(dir)) = (home, binary.parent())
-        && let Err(error) = crate::nanocua_bundle::install(dir, &home.join("Applications"))
-    {
-        tracing::warn!(%error, "could not install nanocua");
-    }
     Ok(UpdateOutcome::Updated {
         from: current.as_deref().map(display_version),
         to: if beta {
@@ -877,75 +848,39 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn fake_nanocua(dir: &Path, version: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let macos = dir.join("nanocua.app/Contents/MacOS");
-        std::fs::create_dir_all(&macos).unwrap();
-        std::fs::write(
-            dir.join("nanocua.app/Contents/Info.plist"),
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
-            ),
-        )
-        .unwrap();
-        let exe = macos.join("nanocua");
-        std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
     #[test]
-    fn current_managed_graff_still_installs_missing_nanocua() {
+    fn current_managed_graff_short_circuits_without_standalone_nanocua() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let managed = home.join(".harness/bin/graff");
         fake_graff(&managed, "graff 0.302.71");
 
-        // Managed graff is already at 0.302.71, but ~/Applications/nanocua.app is missing:
-        // the pre-download check must not short-circuit as AlreadyCurrent (#1819).
-        assert!(missing_nanocua_in(&home));
+        // Computer Use lives inside Harness.app now, so a current managed graff
+        // must short-circuit even with no standalone ~/Applications/nanocua.app.
         assert_eq!(
-            stable_already_current(&managed, Some(&home), &[0, 302, 71]),
-            None
+            stable_already_current(&managed, &[0, 302, 71]),
+            Some(UpdateOutcome::AlreadyCurrent {
+                version: "0.302.71".into()
+            })
         );
 
         let unpacked = dir.path().join("unpacked");
         let unpacked_graff = unpacked.join("graff");
         fake_graff(&unpacked_graff, "graff 0.302.71");
-        fake_nanocua(&unpacked, "0.302.71");
-
-        let outcome = install_unpacked_release(
-            &unpacked_graff,
-            &managed,
-            Some(&home),
-            "v0.302.71",
-            false,
-            false,
-        )
-        .unwrap();
+        let outcome =
+            install_unpacked_release(&unpacked_graff, &managed, "v0.302.71", false, false).unwrap();
         assert_eq!(
             outcome,
             UpdateOutcome::AlreadyCurrent {
                 version: "0.302.71".into()
             }
         );
-        assert!(
-            home.join("Applications/nanocua.app/Contents/MacOS/nanocua")
-                .is_file()
-        );
-        assert!(!missing_nanocua_in(&home));
-        assert_eq!(
-            stable_already_current(&managed, Some(&home), &[0, 302, 71]),
-            Some(UpdateOutcome::AlreadyCurrent {
-                version: "0.302.71".into()
-            })
-        );
+        assert!(!home.join("Applications").exists());
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn stable_update_installs_nanocua_while_beta_leaves_applications_alone() {
+    fn beta_and_stable_updates_replace_only_managed_graff() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let managed = home.join(".harness/bin/graff");
@@ -954,35 +889,16 @@ mod tests {
         let beta_unpacked = dir.path().join("beta");
         let beta_graff = beta_unpacked.join("graff");
         fake_graff(&beta_graff, "graff 0.302.72-beta.4.1");
-        fake_nanocua(&beta_unpacked, "0.302.72");
-        let beta_outcome = install_unpacked_release(
-            &beta_graff,
-            &managed,
-            Some(&home),
-            "v0.302.72-beta.4.1",
-            true,
-            true,
-        )
-        .unwrap();
+        let beta_outcome =
+            install_unpacked_release(&beta_graff, &managed, "v0.302.72-beta.4.1", true, true)
+                .unwrap();
         assert!(matches!(beta_outcome, UpdateOutcome::Updated { .. }));
-        assert!(
-            !home.join("Applications/nanocua.app").exists(),
-            "beta channel does not overwrite ~/Applications/nanocua.app"
-        );
 
         let stable_unpacked = dir.path().join("stable");
         let stable_graff = stable_unpacked.join("graff");
         fake_graff(&stable_graff, "graff 0.302.73");
-        fake_nanocua(&stable_unpacked, "0.302.73");
-        let stable_outcome = install_unpacked_release(
-            &stable_graff,
-            &managed,
-            Some(&home),
-            "v0.302.73",
-            false,
-            true,
-        )
-        .unwrap();
+        let stable_outcome =
+            install_unpacked_release(&stable_graff, &managed, "v0.302.73", false, true).unwrap();
         assert_eq!(
             stable_outcome,
             UpdateOutcome::Updated {
@@ -990,9 +906,7 @@ mod tests {
                 to: "0.302.73".into(),
             }
         );
-        assert!(
-            home.join("Applications/nanocua.app/Contents/MacOS/nanocua")
-                .is_file()
-        );
+        assert_eq!(version_of(&managed), Some(vec![0, 302, 73]));
+        assert!(!home.join("Applications").exists());
     }
 }

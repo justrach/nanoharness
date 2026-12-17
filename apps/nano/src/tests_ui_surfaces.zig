@@ -334,7 +334,9 @@ test "only a saved MCP App shows the offline browser notice" {
     );
     try h.t.clickText("render_html");
     h.t.settle(0.1);
-    try testing.expect(h.t.hasText("graff-view://html/0123456789abcdef0123456789abcdef"));
+    // The generated page is open (in the chat's Artifacts tab, which says it
+    // is a page on this computer), and it shows no offline notice.
+    try testing.expect(h.t.hasText("Generated page · On this computer"));
     try testing.expect(!h.t.hasText(notice));
 
     try h.t.clickText("synthetic_app");

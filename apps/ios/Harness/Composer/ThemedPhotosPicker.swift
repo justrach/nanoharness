@@ -32,9 +32,10 @@ extension View {
     /// Photos supplies its own selection and prominent-confirmation palette.
     /// Keep both on the native semantic tint and the active theme's appearance,
     /// without changing the composer's or other sheets' theme-text tint.
-    func themedPhotosPicker(isPresented: Binding<Bool>, selection: Binding<[PickedPhoto]>) -> some View {
+    func themedPhotosPicker(isPresented: Binding<Bool>, selection: Binding<[PickedPhoto]>,
+                            orderedLimit: Int? = nil) -> some View {
         background {
-            PhotoPicker(selection: selection, isPresented: isPresented)
+            PhotoPicker(selection: selection, isPresented: isPresented, orderedLimit: orderedLimit)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
         }
@@ -44,6 +45,7 @@ extension View {
 @objc private protocol PickerConfigurationAPI: NSObjectProtocol {
     init()
     var selectionLimit: Int { get set }
+    var selection: Int { get set }
     var filter: AnyObject? { get set }
 }
 
@@ -59,23 +61,27 @@ extension View {
 struct PhotoPicker: UIViewControllerRepresentable {
     @Binding var selection: [PickedPhoto]
     @Binding var isPresented: Bool
+    var orderedLimit: Int? = nil
 
     static let maxSelection = 8
 
     /// Nil until PhotosUI is loaded.
-    static func configuration() -> NSObject? {
+    static func configuration(orderedLimit: Int? = nil) -> NSObject? {
         guard let configurationClass = NSClassFromString("PHPickerConfiguration"),
               let filterClass = NSClassFromString("PHPickerFilter") else { return nil }
         let api = unsafeBitCast(configurationClass, to: PickerConfigurationAPI.Type.self)
         let configuration = api.init()
-        configuration.selectionLimit = maxSelection
+        configuration.selectionLimit = orderedLimit ?? maxSelection
+        if orderedLimit != nil {
+            configuration.selection = 1 // PHPickerConfigurationSelectionOrdered
+        }
         configuration.filter = unsafeBitCast(filterClass, to: PickerFilterAPI.Type.self).imagesFilter
         return configuration as? NSObject
     }
 
-    static func makePicker(delegate: AnyObject) -> UIViewController? {
+    static func makePicker(delegate: AnyObject, orderedLimit: Int? = nil) -> UIViewController? {
         guard let pickerClass = NSClassFromString("PHPickerViewController"),
-              let configuration = configuration() else { return nil }
+              let configuration = configuration(orderedLimit: orderedLimit) else { return nil }
         let picker = unsafeBitCast(pickerClass, to: PickerViewControllerAPI.Type.self).init(configuration: configuration)
         picker.delegate = delegate
         return picker as? UIViewController
@@ -88,7 +94,7 @@ struct PhotoPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ anchor: UIViewController, context: Context) {
         context.coordinator.selection = $selection
         context.coordinator.isPresented = $isPresented
-        context.coordinator.sync(from: anchor)
+        context.coordinator.sync(from: anchor, orderedLimit: orderedLimit)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection, isPresented: $isPresented) }
@@ -107,7 +113,7 @@ struct PhotoPicker: UIViewControllerRepresentable {
             LateFramework.adopt("PHPickerViewControllerDelegate", on: Coordinator.self)
         }
 
-        func sync(from anchor: UIViewController) {
+        func sync(from anchor: UIViewController, orderedLimit: Int? = nil) {
             if !isPresented.wrappedValue {
                 if let picker {
                     self.picker = nil
@@ -123,7 +129,7 @@ struct PhotoPicker: UIViewControllerRepresentable {
                 // Closed while loading, or by now somewhere that can't present.
                 guard isPresented.wrappedValue else { return }
                 guard loaded, let anchor, anchor.view.window != nil,
-                      let picker = PhotoPicker.makePicker(delegate: self) else {
+                      let picker = PhotoPicker.makePicker(delegate: self, orderedLimit: orderedLimit) else {
                     isPresented.wrappedValue = false
                     return
                 }

@@ -334,6 +334,14 @@ pub fn handle(win: *Window, hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) 
             return @intCast(mine);
         },
         WM_NCMOUSEMOVE, WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONUP => {
+            // Windows owns the resize border and caption. Mirror hover so a
+            // top-edge reveal can start even when no client control is hot.
+            // Leave the message and all drag/resize presses to DefWindowProc.
+            if (msg == WM_NCMOUSEMOVE and (wp == HTTOP or wp == HTCAPTION)) {
+                forward(win, hwnd, msg, lp);
+                if (win.surface) |s| s.requestFrame();
+                return null;
+            }
             if (wp != HTMAXBUTTON) return null;
             forward(win, hwnd, msg, lp);
             return 0;
@@ -409,8 +417,7 @@ fn heldFlags() w.WPARAM {
     return f;
 }
 
-/// The pointer over the maximize button (or a middle press over the
-/// caption), as the view's own mouse input.
+/// Mirror non-client pointer input in the view's coordinate system.
 fn forward(win: *Window, hwnd: w.HWND, msg: u32, lp: w.LPARAM) void {
     const s = win.surface orelse return;
     var p = screenPoint(lp);

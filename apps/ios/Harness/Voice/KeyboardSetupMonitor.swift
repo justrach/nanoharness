@@ -103,7 +103,7 @@ final class KeyboardSetupMonitor {
         }
 
         hasObservedFullAccess = bridge.lastObservedFullAccess
-        isWarmSessionActive = bridge.isWarmActive()
+        isWarmSessionActive = bridge.canStartWarmCapture(now: now)
         isKeyboardPresentOnScreen = bridge.isKeyboardCurrentlyShown(now: now)
         lastSeenAt = bridge.lastKeyboardSeenAt
     }
@@ -111,7 +111,7 @@ final class KeyboardSetupMonitor {
     func refreshPresence(now: TimeInterval = Date().timeIntervalSince1970) {
         hasObservedFullAccess = bridge.lastObservedFullAccess
         isKeyboardPresentOnScreen = bridge.isKeyboardCurrentlyShown(now: now)
-        isWarmSessionActive = bridge.isWarmActive()
+        isWarmSessionActive = bridge.canStartWarmCapture(now: now)
         lastSeenAt = bridge.lastKeyboardSeenAt
     }
 

@@ -236,6 +236,7 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
     const black: Color = .{};
     // `wash`: near-white (hsl 0.92) in dark, near-black (0.10) in light.
     const wash: Color = if (dark) Color.hex(0xebebeb) else Color.hex(0x1a1a1a);
+    const codegraff = curated and (std.mem.eql(u8, str(o, "id"), "codegraff-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light"));
     const shell = col.get(cs, "shell");
     const background = col.get(cs, "background");
     const raised = col.get(cs, "raised");
@@ -293,8 +294,9 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
     const base = theme.fallback(dark).syntax;
     return .{
         .dark = dark,
-        .is_harp = curated and (std.mem.eql(u8, str(o, "id"), "harp-light") or std.mem.eql(u8, str(o, "id"), "harp-dark") or std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light") or std.mem.eql(u8, str(o, "id"), "codegraff-dark")),
-        .is_warm_harp = curated and (std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark") or std.mem.eql(u8, str(o, "id"), "codegraff-light") or std.mem.eql(u8, str(o, "id"), "codegraff-dark")),
+        .is_codegraff = codegraff,
+        .is_harp = codegraff or (curated and (std.mem.eql(u8, str(o, "id"), "harp-light") or std.mem.eql(u8, str(o, "id"), "harp-dark") or std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark"))),
+        .is_warm_harp = codegraff or (curated and (std.mem.eql(u8, str(o, "id"), "warm-harp-light") or std.mem.eql(u8, str(o, "id"), "warm-harp-dark"))),
         .active = col.get(cs, "active"),
         .recommended_frosted = std.mem.eql(u8, str(o, "recommendedSurfaceTreatment"), "frosted"),
         .input_tint = col.get(cs, "input"),
@@ -308,7 +310,7 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         .text = text,
         .muted = muted,
         .faint = col.get(cs, "textFaint"),
-        .subline = over(shell, muted.alpha(0.5)),
+        .subline = if (codegraff) col.get(cs, "textFaint") else over(shell, muted.alpha(0.5)),
         .accent = accent,
         .accent_strong = blk: {
             const strong = col.get(acc, "strong");
@@ -319,7 +321,7 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
             break :blk if (on.a > 0) on else white;
         },
         .accent_wash = accent_wash,
-        .chip = chip,
+        .chip = if (codegraff and !dark) theme.ensureContrast(chip, over(raised, chip_wash), 4.8) else chip,
         .chip_wash = chip_wash,
         .selection = selection,
         .caret = caret,
@@ -333,8 +335,10 @@ fn derive(o: json.ObjectMap, dark: bool, curated: bool) ?theme.Colors {
         .border_strong = col.get(cs, "borderStrong"),
         .hover = col.get(cs, "hover"),
         .selected = selection,
-        .user_bubble = wash.alpha(if (dark) 0.08 else 0.04),
-        .composer = over(background, col.get(cs, "input")),
+        // Separate the prompt and writing area from the reply by tone,
+        // reserving the brighter amber for actions and focus.
+        .user_bubble = if (codegraff and dark) text.alpha(0.115) else wash.alpha(if (dark) 0.08 else 0.04),
+        .composer = if (codegraff and dark) over(raised, text.alpha(0.045)) else over(background, col.get(cs, "input")),
         .code_bg = (if (dark) white else black).alpha(0.035),
         .code_header = (if (dark) white else black).alpha(0.02),
         .tone = if (dark) white else black,
@@ -384,7 +388,7 @@ test "Codegraff uses the desktop palette rather than the mobile palette" {
     try testing.expect(same(dark.accent, .hex(0xed8723)));
     try testing.expect(same(light.shell, .hex(0xeae5dc)));
     try testing.expect(same(light.accent, .hex(0xb57931)));
-    try testing.expect(same(light.chip, light.accent));
+    try testing.expect(theme.contrast(light.chip, over(light.raised, light.chip_wash)) >= 4.5);
     try testing.expect(same(light.chip_wash, light.accent_wash));
     try testing.expectEqual(dark.shell, dark.sidebar);
     try testing.expectEqual(light.shell, light.sidebar);
@@ -526,8 +530,9 @@ test "Codegraff Dark's lit sidebar row keeps its time readable on the row's fill
     const k = (find("codegraff-dark") orelse return error.Missing).colors;
     const sidebar = @import("view_sidebar.zig");
     const selected = over(k.shell, k.selected);
-    // The shell-baked subline all but vanished on the selected wash.
-    try testing.expect(t.contrast(k.subline, selected) < 3);
+    // Unselected rows are still small text, not decorative marks.
+    try testing.expect(t.contrast(sidebar.sublineInk(k, false), k.shell) >= 4.5);
+    try testing.expect(t.contrast(sidebar.sublineInk(k, false), k.raised) >= 4.5);
     try testing.expect(t.contrast(sidebar.sublineInk(k, true), selected) >= 4.5);
     try testing.expect(t.contrast(sidebar.sublineInk(k, true), k.hover) >= 4.5);
     try testing.expect(t.contrast(k.text, selected) >= 7);

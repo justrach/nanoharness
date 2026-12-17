@@ -19,7 +19,8 @@ const Harness = struct {
         defer spaces.deinit();
         try h.a.spaces.replace(spaces.value);
         const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-            \\[{"id":"c","spaceId":"p","deviceId":"synthetic","title":"Synthetic actions"}]
+            \\[{"id":"c","spaceId":"p","deviceId":"synthetic","title":"Synthetic actions"},
+            \\ {"id":"d","spaceId":"p","deviceId":"synthetic","title":"Second chat"}]
         , .{});
         defer chats.deinit();
         try h.a.chats.replace(chats.value);
@@ -86,6 +87,54 @@ test "project actions toolbar opens the real action editor" {
     try h.t.clickText("Add action");
     h.t.settle(0.3);
     try testing.expect(h.a.actions.editor != null);
+}
+
+test "project actions leave no empty toolbar in either focused split pane" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, "d");
+    h.t.settle(0.3);
+    try testing.expectEqualStrings("d", h.a.selected.?);
+    try testing.expectEqual(2, h.a.tabs.layout().?.panes.items.len);
+    try testing.expect(!h.t.hasText("Add action"));
+    try testing.expectEqual(0, @import("view_actions.zig").toolbarHeight(&h.a));
+
+    h.a.focusPane(0);
+    h.t.settle(0.3);
+    try testing.expectEqualStrings("c", h.a.selected.?);
+    try testing.expect(!h.t.hasText("Add action"));
+
+    // Expanding one chat restores its normal way to add the first action.
+    @import("view_tab_strip.zig").queue(&h.a, .{ .zoom = .{ .chat = 0 } });
+    h.t.settle(0.3);
+    try h.t.clickText("Add action");
+    h.t.settle(0.3);
+    try testing.expect(h.a.actions.editor != null);
+}
+
+test "project actions keep Retry and configured commands in a split" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.splitOpening(.vertical, "d");
+    h.t.settle(0.3);
+    try testing.expectEqual(2, h.a.tabs.layout().?.panes.items.len);
+    const anchor = h.a.actions.anchor orelse return error.MissingActionsToolbar;
+    h.t.click(anchor.x + anchor.w / 2, anchor.y + anchor.h / 2);
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Synthetic action failure"));
+    try setScene(&h.a,
+        \\{"ListProjectActions":{"actions":[{"id":"act-1","name":"Run checks","command":"echo ok","icon":"test"}]}}
+    );
+    try h.t.clickText("Retry");
+    pump(&h);
+    // Only the toolbar should supply the commands once the menu is closed.
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+    h.t.settle(0.3);
+    try testing.expect(!h.a.actions.menu);
+    try testing.expect(h.t.hasText("Run checks"));
+    try testing.expect(h.t.hasText("Add action"));
 }
 
 test "project actions recover on reconnect after a disconnected restore gap (#45)" {

@@ -73,6 +73,7 @@ const AgentRun = struct {
     tail_len: usize = 0,
     waiting: bool = false,
     prompt_seen: bool = false,
+    notice_dismissed: bool = false,
     sending_answer: bool = false,
     last_seq: ?u64 = null,
 
@@ -545,12 +546,15 @@ pub fn canReview(a: *const App, review: *const CommandReview) bool {
     return std.mem.eql(u8, cwd, review.cwd);
 }
 
-pub fn lastAgentRun(a: *const App) ?usize {
+/// Only the latest agent run for this chat owns the notice. Dismissing
+/// its result must not uncover an older result or remove any dock tabs.
+pub fn agentNoticeRun(a: *const App) ?usize {
     var i = a.actions.runs.items.len;
     while (i != 0) {
         i -= 1;
         const r = a.actions.runs.items[i];
-        if (r.agent != null and r.visible(a.selected)) return i;
+        const agent = r.agent orelse continue;
+        if (r.visible(a.selected)) return if (agent.notice_dismissed) null else i;
     }
     return null;
 }

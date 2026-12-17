@@ -21,6 +21,23 @@ pub fn description(section: Section) []const u8 {
     };
 }
 
+pub const computer_use_turn_label = "Allow clicking and typing";
+const computer_use = if (@import("builtin").os.tag == .macos)
+    "computer use accessibility screen recording input whole screen screenshots permissions nanocua type " ++ computer_use_turn_label
+else
+    "";
+
+/// A direct result for specific tasks. Short fragments like “a” still show Agents.
+pub fn matchesComputerUse(query: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, query, " \t\r\n");
+    var specific = false;
+    while (words.next()) |word| {
+        if (!contains(computer_use, word)) return false;
+        if (word.len >= 3 and !std.ascii.eqlIgnoreCase(word, "and")) specific = true;
+    }
+    return specific;
+}
+
 fn keywords(section: Section) []const u8 {
     return switch (section) {
         .account => "profile member card join date sign in out cloud sync avatar",
@@ -29,7 +46,7 @@ fn keywords(section: Section) []const u8 {
         .shortcuts => "keys hotkey enter return slash commands suggestions stop escape",
         .files => "hidden ignored directory starting folder editor save wrap",
         .browsing => "browser native internal external GitHub pull request PR issue transcript URL link opening",
-        .harnesses => "models context compaction titles installed agent nanoattention flint inkling qwen4 local metal transcription parakeet cohere dictation voice",
+        .harnesses => "models context compaction titles installed agent nanoattention flint inkling qwen4 local metal transcription parakeet cohere dictation voice " ++ computer_use,
         .agents => "login authentication credentials account token subscription billing",
         .mcp => "integration tools protocol server",
         .extensions => "plugins extensions native panels controls callbacks github runners workers",
