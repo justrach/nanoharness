@@ -282,6 +282,41 @@ test "sidebar first sync: a provider login alone explains where to sync" {
     try testing.expect(!h.t.hasText("Settings → Account"));
 }
 
+test "sidebar first sync: reconnect waits for a fresh snapshot after an empty local list" {
+    for ([_][]const u8{ "inOneList", "byStatus" }) |organization| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.settings.setText("sidebarOrganization", organization);
+        h.a.account.scope = .local;
+        h.a.account.codegraff.signed_in = true;
+        h.a.chats_synced = true;
+        try sidebarChats(&h, 0);
+        try testing.expect(h.t.hasText("Local sessions only"));
+
+        // The new engine reports synced scope before WatchChats answers.
+        h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
+        h.a.engine.hold = true;
+        h.a.engine.state = .connected;
+        App.stateChanged(&h.a, .connected);
+        h.a.account.scope = .synced;
+        h.t.settle(1);
+        try testing.expect(h.a.chats_synced);
+        try testing.expect(h.t.hasText("Loading sessions…"));
+        try testing.expect(!h.t.hasText("Local sessions only"));
+        try testing.expect(!h.t.hasText("No sessions yet"));
+        try testing.expect(!h.t.hasText("Send a message to start."));
+
+        const watch = h.a.w_chats.id orelse return error.MissingChatWatch;
+        var buf: [64]u8 = undefined;
+        try h.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":[]}}", .{watch}));
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("Loading sessions…"));
+        try testing.expect(h.t.hasText("No sessions yet"));
+        try testing.expect(h.t.hasText("Send a message to start."));
+    }
+}
+
 test "sidebar first sync: only a synced account waiting for rows shows loading" {
     for ([_][]const u8{ "inOneList", "byStatus" }) |organization| {
         var h: Harness = undefined;

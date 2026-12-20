@@ -11,5 +11,8 @@ Use synthetic chats with all projects and dates visible. Exercise both **In one 
 | FS-5 | Sign in to the provider but not the workspace | Local-only guidance directs the user to Settings → Account and clears in a synced workspace. | UI tree | `sidebar first sync: a provider login alone explains where to sync` |
 | FS-6 | Start browser sign-in | The workspace stays local until the replacement engine reports its scope. | RPC handler | `sidebar first sync: starting browser sign-in cannot change workspace scope` |
 | FS-7 | Complete sign-in from local and relaunch the engine on the same port | The registry delivers a synthetic project and its chat from another Mac through the sidebar watches. | Engine + loopback | `signing_in_from_a_local_runtime_stops_it_so_a_synced_engine_can_start` |
+| FS-8 | Reconnect to a synced workspace after the local engine confirmed an empty list | Show “Loading sessions…” instead of local guidance or the start cue until the new `WatchChats` reply confirms the list is empty. | UI tree + RPC | `sidebar first sync: reconnect waits for a fresh snapshot after an empty local list` |
+
+Mutation pass: 2 tried, 2 killed, 0 surviving. FS-1 caught removal of the synced-scope check. Dropping `awaiting_chat_snapshot` initially survived; FS-8 caught it by delaying the new snapshot while `chats_synced` was already true.
 
 Run the scene once per theme (`dark: false` and `dark: true`) with separate output directories. It also runs on the original renderer, where the pending list is blank. The synthetic link marks the chat list complete in `snap.zig`; without a workspace locator it cannot open a conversation.
