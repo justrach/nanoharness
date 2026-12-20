@@ -202,6 +202,20 @@ test "github state chips in the list, the detail header and the footer badge sha
     }
 }
 
+test "github pull request identity precedes section navigation" {
+    for ([_]f32{ 320, 720 }) |width| {
+        var f: Fixture = undefined;
+        try f.init(width, 1000, many, detailPage("open", false));
+        defer f.deinit();
+        const title = f.node(items[0].title) orelse return error.MissingTitle;
+        const number = f.node("#212") orelse return error.MissingNumber;
+        const tabs = f.node("Summary") orelse return error.MissingTabs;
+        const description = f.node("Description") orelse return error.MissingDescription;
+        try testing.expect(title.y < tabs.y and number.y < tabs.y);
+        try testing.expect(tabs.y < description.y);
+    }
+}
+
 test "github panes keep every control at the 32 point target" {
     const pages = [_]struct { list: flow.Page, shown: ?flow.Page }{
         .{ .list = many, .shown = null },

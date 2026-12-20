@@ -542,6 +542,9 @@ pub const App = struct {
     chats: workspace.Chats,
     /// A missing owner revokes callbacks only after an authoritative snapshot.
     chats_synced: bool = false,
+    /// The previous engine's empty snapshot says nothing about the new
+    /// workspace. Keep chats_synced intact for tab and navigation ownership.
+    awaiting_chat_snapshot: bool = false,
     sessions: workspace.Sessions,
     /// Last status seen per chat, so a finish chimes once (`sound.zig`).
     sound_seen: std.StringHashMapUnmanaged(struct { status: workspace.Status, seen: bool = false }) = .empty,
@@ -975,6 +978,7 @@ pub const App = struct {
                 a.request(requests.none("EngineInfo"), .of(App, a, onEngineInfo));
                 a.loadAgents();
                 a.request(requests.none("EngineReady"), .of(App, a, onNotice));
+                a.awaiting_chat_snapshot = true;
                 a.watchSidebar();
                 change_requests.reconcile(a);
                 account.watch(a);
@@ -2077,6 +2081,7 @@ pub const App = struct {
                 a.chats.replace(v) catch return;
                 @import("app_optimistic.zig").reconcileChats(a);
                 a.chats_synced = true;
+                a.awaiting_chat_snapshot = false;
                 a.resort();
                 a.restoreTabs();
                 // The MCP app tabs the last run had open, fetched on first show.

@@ -39,9 +39,11 @@ fn platformIcon(p: []const u8) icons.Name {
     return .monitor;
 }
 
-/// The devices by when they were added, then id.
+/// The computers by when they were added, then id.
 pub fn sortedDevices(alloc: Allocator, devices: []const workspace.Device) []workspace.Device {
-    const out = alloc.dupe(workspace.Device, devices) catch return &.{};
+    var kept: std.ArrayList(workspace.Device) = .empty;
+    for (devices) |d| if (workspace.canHost(d)) kept.append(alloc, d) catch {};
+    const out = kept.items;
     std.sort.insertion(workspace.Device, out, {}, struct {
         fn lt(_: void, x: workspace.Device, y: workspace.Device) bool {
             if (x.created_ms != y.created_ms) return x.created_ms < y.created_ms;

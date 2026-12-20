@@ -326,8 +326,7 @@ pub fn signIn(a: *App) void {
     a.request(requests.none("CodegraffSignIn"), .of(App, a, onSignIn));
 }
 
-/// "Enable sync": starts workspace sync sign-in (`SignIn`) and refreshes
-/// `EngineInfo` / `AuthStatus`.
+/// "Enable sync": start workspace sign-in and watch `AuthStatus`.
 pub fn enableSync(a: *App) void {
     a.view.account_menu = false;
     a.request(requests.none("SignIn"), .of(App, a, onEnableSync));
@@ -336,9 +335,8 @@ pub fn enableSync(a: *App) void {
 fn onEnableSync(a: *App, _: u64, r: rpc.Reply) void {
     switch (r) {
         .ok => |v| {
-            // Opening the browser is not yet a recovered session. Keep the
-            // marker's local-workspace explanation until AuthStatus signs in.
-            if (!a.account.lost_session) a.account.scope = .synced;
+            // The browser can still be cancelled. The replacement engine's
+            // EngineInfo, not the authorization URL, establishes its scope.
             if (v == .object) {
                 if (str(v.object, "url")) |url| {
                     if (url.len > 0) _ = nanoui.shell.openUrl(url);
@@ -521,6 +519,18 @@ test "lost Harness session notice survives a local restart and uses workspace si
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "signed-out.notice", .{}));
     onAuth(&a, 1, .{ .item = auth.value });
     try testing.expect(!showLostSession(&a));
+}
+
+test "sidebar first sync: starting browser sign-in cannot change workspace scope" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.account.scope = .local;
+    onEnableSync(&a, 1, .{ .ok = .null });
+    try testing.expectEqual(@as(?Scope, .local), a.account.scope);
+    const info = try json.parseFromSlice(json.Value, testing.allocator, "{\"workspaceScope\":\"synced\"}", .{});
+    defer info.deinit();
+    a.onEngineInfo(2, .{ .ok = info.value });
+    try testing.expectEqual(@as(?Scope, .synced), a.account.scope);
 }
 
 test "lost Harness session notice follows the real marker and synthetic auth transitions" {

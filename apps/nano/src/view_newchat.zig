@@ -228,7 +228,7 @@ fn computeFooterLayout(c: *ui.Context, a: *const App, w: f32, model_w: f32) Foot
     const git_chrome = a.settings.hierarchyProfile().shows_git_checkout_chrome;
     // In a split the pane header has the project and computer pickers.
     const targets = rules.footerHasTargets(strip.chatCount(a));
-    const show_computer = targets and (git_chrome or a.devices.items.len > 0 or a.view.full_screen);
+    const show_computer = targets and (git_chrome or @import("workspace.zig").hostCount(a.devices.items) > 0 or a.view.full_screen);
     var labels: [control_count]?[]const u8 = @splat(null);
     labels[ix(.mode)] = modeLabel(a.new_chat_mode);
     if (composer.followUpShown(a)) labels[ix(.follow)] = composer.followUpLabel(a);

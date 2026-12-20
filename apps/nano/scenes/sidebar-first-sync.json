@@ -1,0 +1,19 @@
+{
+  "width": 960, "height": 780, "scale": 2, "surface": "opaque", "uiMode": "developer",
+  "dark": false, "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "workspaceScope": "synced",
+  "auth": {"state": "signedIn", "user": {"id": "synthetic", "name": "Sample account"}},
+  "chats": [],
+  "steps": [
+    {"hover": [610, 400]}, {"expect": "All projects"},
+    {"expectNot": "No sessions yet"}, {"expectNot": "Send a message to start."},
+    {"snap": "pending-window"},
+    {"resize": [1440, 960]}, {"fullScreen": true}, {"press": "cmd+b"},
+    {"expect": "All projects"}, {"snap": "pending-fullscreen"},
+    {"openURL": "harness://open/chat/synthetic?workspace=0000000000000000"},
+    {"expectNot": "Loading sessions…"}, {"expect": "No sessions yet"},
+    {"expect": "Send a message to start."}, {"snap": "empty-fullscreen"},
+    {"fullScreen": false}, {"resize": [960, 780]},
+    {"expect": "No sessions yet"}, {"snap": "empty-window"}
+  ]
+}

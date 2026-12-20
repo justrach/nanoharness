@@ -8,6 +8,7 @@ const icons = @import("icons.zig");
 const flow = @import("app_project_setup.zig");
 const paths = @import("project_paths.zig");
 const rules = @import("rules.zig");
+const workspace = @import("workspace.zig");
 const App = @import("app.zig").App;
 
 const Row = struct { label: []const u8, index: usize, path: ?[]const u8 = null, git: bool = false };
@@ -17,6 +18,7 @@ fn rows(a: *App, alloc: std.mem.Allocator) []const Row {
     switch (s.step) {
         .details => {},
         .devices => for (a.devices.items, 0..) |d, ix| {
+            if (!workspace.canHost(d)) continue;
             all.append(alloc, .{ .label = d.name, .index = ix }) catch {};
         },
         .locations => {
@@ -43,7 +45,7 @@ fn activate(a: *App, row: Row) void {
     const s = &a.view.project_setup;
     switch (s.step) {
         .details => {},
-        .devices => if (row.index < a.devices.items.len) {
+        .devices => if (row.index < a.devices.items.len and workspace.canHost(a.devices.items[row.index])) {
             flow.pickDevice(a, a.devices.items[row.index]);
         },
         .locations => {
