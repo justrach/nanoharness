@@ -265,6 +265,58 @@ test "perceived speed: the sidebar claims no empty list before the first chat sy
     }
 }
 
+test "sidebar first sync: a provider login alone explains where to sync" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.chats_synced = true;
+    h.a.account.scope = .local;
+    h.a.account.codegraff.signed_in = true;
+    try sidebarChats(&h, 0);
+    try testing.expect(h.t.hasText("Local sessions only"));
+    try testing.expect(h.t.hasText("Settings → Account"));
+    try testing.expect(!h.t.hasText("Loading sessions…"));
+    h.a.account.scope = .synced;
+    h.t.settle(1);
+    try testing.expect(!h.t.hasText("Local sessions only"));
+    try testing.expect(!h.t.hasText("Settings → Account"));
+}
+
+test "sidebar first sync: only a synced account waiting for rows shows loading" {
+    for ([_][]const u8{ "inOneList", "byStatus" }) |organization| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.settings.setText("sidebarOrganization", organization);
+        h.a.account.scope = .local;
+        h.a.chats_synced = false;
+        try sidebarChats(&h, 0);
+        try testing.expect(!h.t.hasText("Loading sessions…"));
+        try testing.expect(!h.t.hasText("No sessions yet"));
+        try testing.expect(!h.t.hasText("Send a message to start."));
+
+        h.a.account.scope = .synced;
+        h.t.settle(1);
+        const loading = h.t.findText("Loading sessions…") orelse return error.MissingSidebarLoading;
+        try testing.expect(loading.x >= 0 and loading.x + loading.w <= h.a.view.sidebar_width);
+        try testing.expect(!h.t.hasText("No sessions yet"));
+        try testing.expect(!h.t.hasText("Send a message to start."));
+
+        // A real row takes precedence even before the first full snapshot.
+        try sidebarChats(&h, 1);
+        try testing.expect(h.t.hasText("Synthetic session 0"));
+        try testing.expect(!h.t.hasText("Loading sessions…"));
+        try testing.expect(!h.t.hasText("No sessions yet"));
+        try testing.expect(!h.t.hasText("Send a message to start."));
+
+        h.a.chats_synced = true;
+        try sidebarChats(&h, 0);
+        try testing.expect(!h.t.hasText("Loading sessions…"));
+        try testing.expect(h.t.hasText("No sessions yet"));
+        try testing.expect(h.t.hasText("Send a message to start."));
+    }
+}
+
 test "By status, the default: Needs you above Today above Earlier, under the project filter alone" {
     var h: Harness = undefined;
     try h.init();

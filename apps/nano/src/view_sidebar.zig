@@ -8,7 +8,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const controls = @import("control_behavior.zig");
-const empty_height = 104;
+const empty_height = 148;
 const tip = @import("view_tooltip.zig");
 const rules = @import("rules.zig");
 const workspace = @import("workspace.zig");
@@ -727,22 +727,60 @@ fn projectSelector(c: *ui.Context, a: *App, k: theme.Colors, show_device: bool) 
     icons.icon(c, .@"alt-arrow-down", 12, k.muted, 0);
 }
 
-fn emptySessions(c: *ui.Context, a: *const App, k: theme.Colors, filtered: bool, archived: bool) void {
-    const quick_filters = a.settings.uiMode() != .zen and a.settings.hierarchyProfile().shows_multi_axis_filters;
-    const title = if (filtered) "No recent sessions" else if (archived) "No active sessions" else "No sessions yet";
-    const hint = if (!filtered)
-        "Send a message to start."
-    else if (quick_filters)
-        "Choose All to see older chats."
-    else
-        "Set Last activity to All.";
+const EmptyState = enum { loading, local, first, filtered, archived };
+
+fn emptyState(a: *const App, filtered: bool, archived: bool) ?EmptyState {
+    if (filtered) return .filtered;
+    if (archived) return .archived;
+    if (a.account.scope == .synced and (!a.chats_synced or a.awaiting_chat_snapshot)) return .loading;
+    if (!a.chats_synced) return null;
+    // A provider login lets Graff run, but doesn't enable workspace sync.
+    if (a.account.scope == .local and a.account.codegraff.signed_in and a.account.user == null and !a.account.lost_session) return .local;
+    return .first;
+}
+
+fn emptySessions(c: *ui.Context, a: *const App, k: theme.Colors, state: EmptyState) void {
+    const title: []const u8 = switch (state) {
+        .loading => "Loading sessions…",
+        .local => "Local sessions only",
+        .filtered => "No recent sessions",
+        .archived => "No active sessions",
+        .first => "No sessions yet",
+    };
     const box = ui.div(c).column().wFull().h(empty_height).center().gap(4);
     defer box.end();
-    const glyph = ui.div(c).size(24, 24).center();
-    icons.icon(c, if (filtered) .@"clock-circle" else .@"chat-round-line", 19, k.muted, 0);
-    glyph.end();
-    ui.text(c, title, .{ .size = 13, .line_height = 17, .weight = theme.ui_medium_weight, .color = k.text });
-    ui.text(c, hint, .{ .size = 12, .line_height = 16, .color = k.muted });
+    // Two offset sheets, with a single mark for the current list state.
+    {
+        const mark = ui.div(c).size(54, 48);
+        defer mark.end();
+        ui.div(c).absolute().offset(4, 0).size(38, 33).rounded(10).bg(k.accent_wash).border(k.accent.alpha(0.24)).borderW(1).end();
+        const front = ui.div(c).absolute().offset(12, 7).size(38, 33).rounded(10).center().bg(k.raised).border(k.border).borderW(1);
+        defer front.end();
+        if (state == .loading) {
+            kit.gradientSpinner(c);
+        } else {
+            icons.icon(c, switch (state) {
+                .local => .laptop,
+                .filtered => .@"clock-circle",
+                .archived => .@"archive-minimalistic",
+                else => .@"chat-round-line",
+            }, 20, k.accent, 0);
+        }
+    }
+    ui.text(c, title, .{ .size = 14, .line_height = 19, .weight = .semibold, .color = k.text });
+    const hint_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .color = k.muted };
+    switch (state) {
+        .loading => {},
+        .local => {
+            ui.text(c, "Sign in to sync chats.", hint_style);
+            ui.text(c, "Settings → Account", .{ .size = 12, .line_height = 16, .weight = theme.ui_medium_weight, .color = k.text });
+        },
+        .filtered => {
+            const quick = a.settings.uiMode() != .zen and a.settings.hierarchyProfile().shows_multi_axis_filters;
+            ui.text(c, if (quick) "Choose All to see older chats." else "Set Last activity to All.", hint_style);
+        },
+        .archived, .first => ui.text(c, "Send a message to start.", hint_style),
+    }
 }
 
 const RowLookup = struct {
@@ -1145,6 +1183,7 @@ const group_header = 32;
 const group_inset = 4;
 
 const ListStats = struct {
+    placeholder: ?EmptyState,
     total_height: f32,
     active: usize,
     archived: usize,
@@ -1170,9 +1209,9 @@ fn measureList(_: *ui.Context, a: *const App, p: *const Prepared) ListStats {
     const archived = p.archived_heights.len - 1;
     const archived_full_h = p.archived_heights[@min(archived, a.view.archived_limit)];
     const show_more_h: f32 = if (archived > a.view.archived_limit) (if (a.settings.get(.sidebar_compact)) @as(f32, 29) else 36) + 2 else 0;
-    if (p.active == 0 and p.pins.len == 0) {
-        if (a.chats_synced or p.filtered or archived > 0) height += empty_height + 2;
-    } else if (!grouped and p.active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
+    const placeholder = if (p.active == 0 and p.pins.len == 0) emptyState(a, p.filtered, archived > 0) else null;
+    if (placeholder != null) height += empty_height + 2;
+    if (!grouped and p.active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
     const zen = a.settings.uiMode() == .zen;
     const arch_open = if (zen) a.view.zen_archived_open else a.view.archived_open;
     if ((!zen or arch_open) and archived > 0 and a.settings.get(.sidebar_show_archived)) {
@@ -1180,6 +1219,7 @@ fn measureList(_: *ui.Context, a: *const App, p: *const Prepared) ListStats {
         if (arch_open) height += 2 + archived_full_h + show_more_h;
     }
     return .{
+        .placeholder = placeholder,
         .total_height = height + 6,
         .active = p.active,
         .archived = archived,
@@ -1299,8 +1339,8 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
     if (active == 0 and moving == null) {
         a.view.sessions_header = null;
         a.view.session_rows = null;
-        if (pins.len == 0 and (a.chats_synced or prep.filtered or archived > 0)) {
-            emptySessions(c, a, k, prep.filtered, archived > 0);
+        if (stats.placeholder) |state| {
+            emptySessions(c, a, k, state);
             window.y += empty_height + 2;
         }
     } else if (grouped) {

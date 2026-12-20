@@ -74,6 +74,10 @@ struct DaemonEdge {
 
 impl DaemonEdge {
     async fn start() -> Self {
+        Self::with_registry_rows(Vec::new()).await
+    }
+
+    async fn with_registry_rows(rows: Vec<serde_json::Value>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let active = Arc::new(Mutex::new(HashMap::new()));
@@ -87,9 +91,10 @@ impl DaemonEdge {
                 };
                 let active = active_for_task.clone();
                 let offline = offline_for_task.clone();
+                let rows = rows.clone();
                 tokio::spawn(async move {
                     if !offline.load(Ordering::SeqCst) {
-                        serve_daemon_edge(stream, active).await;
+                        serve_daemon_edge(stream, active, rows).await;
                     }
                 });
             }
@@ -143,6 +148,7 @@ impl Drop for ActiveSocket {
 async fn serve_daemon_edge(
     mut stream: tokio::net::TcpStream,
     active: Arc<Mutex<HashMap<String, usize>>>,
+    rows: Vec<serde_json::Value>,
 ) {
     let mut peeked = [0u8; 8192];
     let request_len = loop {
@@ -251,10 +257,10 @@ async fn serve_daemon_edge(
             {
                 let state = serde_json::json!({
                     "t": "state",
-                    "seq": 0,
+                    "seq": rows.len(),
                     "full": true,
                     "gcFloor": 0,
-                    "rows": [],
+                    "rows": rows,
                     "presence": {}
                 });
                 if sink
@@ -711,45 +717,47 @@ async fn headless_sign_out_closes_joined_edge_rooms_and_stops_daemon() {
         .expect("headless IPC port remained occupied after sign-out");
 }
 
+async fn connect_desktop(config: &EngineConfig) -> harness_rpc::RpcClient {
+    let path = ipc_token_path(&config.data_dir, config.ipc_port);
+    let url = format!("ws://127.0.0.1:{}", config.ipc_port);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            // A replacement daemon can rotate the token on the same port.
+            if let Ok(token) = std::fs::read_to_string(&path)
+                && let Ok(client) = connect_ws_with_bearer(&url, Some(token.trim())).await
+            {
+                return client;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("headless IPC did not start")
+}
+
 #[tokio::test]
 async fn signing_in_from_a_local_runtime_stops_it_so_a_synced_engine_can_start() {
+    use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
-    let edge = DaemonEdge::start().await;
+    let edge = DaemonEdge::with_registry_rows(vec![
+        json!({"kind":"spaces", "id":"garden", "seq":1, "fields":{
+            "id":"garden", "deviceId":"other-mac", "name":"Garden",
+            "path":"/demo/garden", "createdAt":1000, "gitDetected":false
+        }}),
+        json!({"kind":"chats", "id":"seeds", "seq":2, "fields":{
+            "id":"seeds", "deviceId":"other-mac", "spaceId":"garden",
+            "title":"Plan the garden", "createdAt":1000, "archived":false
+        }}),
+    ])
+    .await;
     let port = {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()
     };
     let mut engine_config = config(dir.path(), edge.url.clone(), Some("client_test"), None);
     engine_config.ipc_port = port;
-    let daemon = tokio::spawn(Engine::new(engine_config).run());
-
-    let token_path = ipc_token_path(dir.path(), port);
-    let token = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Ok(raw) = std::fs::read_to_string(&token_path) {
-                let t = raw.trim().to_string();
-                if !t.is_empty() {
-                    break t;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("headless IPC token file was not written");
-
-    let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Ok(client) =
-                connect_ws_with_bearer(&format!("ws://127.0.0.1:{port}"), Some(&token)).await
-            {
-                break client;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("headless IPC did not start");
+    let daemon = tokio::spawn(Engine::new(engine_config.clone()).run());
+    let client = connect_desktop(&engine_config).await;
 
     // A clean signed-out install boots the local profile; no Edge traffic.
     let info = client
@@ -786,17 +794,48 @@ async fn signing_in_from_a_local_runtime_stops_it_so_a_synced_engine_can_start()
         .expect("local runtime must stop after sign-in")
         .expect("headless task panicked")
         .expect("headless shutdown failed");
-    let auth = Engine::build_auth(&config(
-        dir.path(),
-        edge.url.clone(),
-        Some("client_test"),
-        None,
-    ))
-    .await;
+    let auth = Engine::build_auth(&engine_config).await;
     assert_eq!(
         Engine::initial_workspace_scope(&auth),
         WorkspaceScope::Synced
     );
+    drop(auth);
+    drop(client);
+
+    // Model the supervisor relaunch on the same port and data directory. A
+    // stored login alone doesn't guarantee the sidebar sees any remote rows.
+    let replacement = tokio::spawn(Engine::new(engine_config.clone()).run());
+    let client = connect_desktop(&engine_config).await;
+    let info = client.call(methods::ENGINE_INFO, json!({})).await.unwrap();
+    assert_eq!(info["workspaceScope"], "synced");
+    for (method, id) in [
+        (methods::WATCH_SPACES, "garden"),
+        (methods::WATCH_CHATS, "seeds"),
+    ] {
+        let mut snapshots = client.subscribe(method, json!({})).await.unwrap();
+        let row = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows = snapshots.recv().await.expect("sidebar watch closed");
+                if let Some(row) = rows.as_array().unwrap().iter().find(|row| row["id"] == id) {
+                    return row.clone();
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{method} never delivered {id}"));
+        assert_eq!(row["deviceId"], "other-mac");
+        if method == methods::WATCH_CHATS {
+            assert_eq!(row["title"], "Plan the garden");
+            assert_eq!(row["spaceId"], "garden");
+        }
+    }
+    assert!(edge.active_matching("/registry/org_1/") > 0);
+    client.call(methods::STOP_ENGINE, json!({})).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), replacement)
+        .await
+        .expect("replacement engine did not stop")
+        .unwrap()
+        .unwrap();
 }
 
 /// Replacing a synced/online runtime must be a real ownership boundary: after
