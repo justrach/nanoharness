@@ -192,10 +192,13 @@ pub mod methods {
     /// app foregrounded). No params; IPC-only. Each room ignores the hint
     /// unless it has been broadcast-quiet ≥30s, so this is cheap to spam.
     pub const PROBE_SYNC: &str = "ProbeSync";
+    /// Pull fresh session metadata into the signed-in workspace, returning
+    /// workspace-only status after application. Local app only.
+    pub const SYNC_WORKSPACE_NOW: &str = "SyncWorkspaceNow";
     /// Live sync introspection (`harness sync` / debug surfaces): per-room
     /// connection state, last pushed-frame/ack ages, rejoin/probe/resync
-    /// counters for the workspace room and every open chat doc. No params;
-    /// IPC-only.
+    /// counters for the workspace room and every open chat doc. Optional
+    /// `{workspaceOnly: true}` skips chat and resource collection. IPC-only.
     pub const SYNC_STATUS: &str = "SyncStatus";
     /// Pushed edge-connectivity posture (`harness_proto::Connectivity`):
     /// current value first, then every change — the connection pill /

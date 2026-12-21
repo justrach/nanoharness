@@ -1000,6 +1000,7 @@ pub const App = struct {
                 @import("engine_start.zig").connectionChanged(a);
                 for (a.peers.items) |*p| p.* = .{ .id = p.id, .transcript = p.transcript };
                 a.account.w_auth = null;
+                a.account.sync = .{};
                 // Every stream ended with the socket; they open on reconnect.
                 a.w_devices = .{};
                 a.w_spaces = .{};
@@ -2138,6 +2139,7 @@ pub const App = struct {
         };
         if (v != .object) return;
         a.account.scope = account.readScope(v.object);
+        if (a.account.scope != .synced) a.account.sync = .{};
         if (v.object.get("capabilities")) |caps| if (caps == .array) {
             a.caps = queue_mod.readCaps(caps.array.items);
             @import("agent_updates.zig").readEngineCaps(a, caps.array.items);

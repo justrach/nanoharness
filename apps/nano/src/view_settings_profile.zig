@@ -17,7 +17,12 @@ const phi: f32 = 1.618;
 
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.header(c, k, "Account", null);
-    set.subtitle(c, k, "Sign in with CodeGraff to sync sessions across devices and unlock your numbered CodeGraff member card.", true);
+    set.subtitle(c, k, if (a.account.user == null)
+        "Sign in with CodeGraff to sync sessions across devices and unlock your numbered CodeGraff member card."
+    else if (a.account.scope == .synced)
+        "Sessions sync automatically. If a chat is missing, refresh the list from your other devices."
+    else
+        "This workspace keeps sessions on this device.", true);
     set.space(c, 24);
 
     const wide = set.inner_w >= 560;
@@ -38,8 +43,6 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         else
             ui.div(c).column().wFull().gap(24);
         defer layout.end();
-
-        if (!wide) drawSignedInAside(c, a, k, seed_str, shown_name, u, card_zoom, false, aside_w, card_caption);
 
         // Left column: profile settings group card + external Sign out / Provider accounts bar.
         {
@@ -104,11 +107,6 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                     c.print("{s}", .{ascii.formatSinceDate(&dbuf, ts)})
                 else
                     "Active member";
-                const scope_label = switch (a.account.scope orelse .local) {
-                    .synced => "Synced across devices",
-                    .local => "Local workspace",
-                    .development => "Development mode",
-                };
 
                 const sc_title = member_card.title(traits.scene);
                 const is_founder = if (u.member_number) |mn| (mn >= 1 and mn <= 1000) else false;
@@ -117,10 +115,14 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 else
                     c.print("{s} \u{00b7} {s}", .{ sc_title, traits.holo.label() });
 
+                if (a.account.scope == .synced) {
+                    syncRow(c, a, k, if (wide) set.inner_w - 28 - aside_w else set.inner_w);
+                    infoRow(c, k, "Registered devices", c.print("{d}", .{a.devices.items.len}));
+                } else {
+                    infoRow(c, k, "Workspace", if (a.account.scope == .development) "Development mode" else "Local workspace");
+                }
                 infoRow(c, k, "Started", started_label);
                 infoRow(c, k, "Card edition", edition_label);
-                infoRow(c, k, "Workspace", scope_label);
-                infoRow(c, k, "Connected devices", c.print("{d}", .{a.devices.items.len}));
             }
 
             {
@@ -144,7 +146,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             }
         }
 
-        if (wide) drawSignedInAside(c, a, k, seed_str, shown_name, u, card_zoom, true, aside_w, card_caption);
+        drawSignedInAside(c, a, k, seed_str, shown_name, u, card_zoom, wide, aside_w, card_caption);
     } else {
         // Signed-out state (`profile.luau`): 3-row Settings group + outside Sign in on left,
         // floating interactive preview card ("You" / "000·000") outside on right (or above when narrow).
@@ -207,6 +209,47 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     set.space(c, 32);
     ui.text(c, "CodeGraff by Standard Harness", set.st(c, 11, .{ .color = k.muted }));
+}
+
+fn syncRow(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
+    const s = a.account.sync;
+    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+    const row = if (width >= 310)
+        ui.div(c).row().wFull().px(18).py(15).gap(10).itemsCenter()
+    else
+        ui.div(c).column().wFull().px(18).py(15).gap(10).itemsStart();
+    defer row.end();
+    {
+        const words = if (width >= 310) ui.div(c).column().grow().w(0).gap(3) else ui.div(c).column().wFull().gap(3);
+        defer words.end();
+        ui.text(c, "Session sync", set.st(c, 14, .{ .weight = .semibold, .color = k.text }));
+        const detail = if (s.manual)
+            "Refreshing sessions…"
+        else if (s.failed)
+            "Couldn't sync. Check your connection."
+        else if (s.age_seconds) |age|
+            if (age < 60) "Last sync just now" else if (age < 3600) c.print("Last sync {d} min ago", .{@divTrunc(age, 60)}) else if (age < 86400) c.print("Last sync {d} hr ago", .{@divTrunc(age, 3600)}) else c.print("Last sync {d} days ago", .{@divTrunc(age, 86400)})
+        else if (s.connected != null)
+            "Waiting for first sync"
+        else if (s.request != null)
+            "Checking sync status…"
+        else
+            "Sync status unavailable";
+        ui.text(c, detail, set.st(c, 12, .{ .color = if (s.failed) k.danger else k.muted, .wrap = true }));
+        if (s.pending > 0 or s.connected == false) {
+            ui.text(c, if (s.pending > 0) c.print("{d} pending", .{s.pending}) else "Reconnecting…", set.st(c, 12, .{ .color = k.muted }));
+        }
+    }
+    ui.key(c, "account-session-sync");
+    const btn = ui.div(c).row().h(34).px(13).gap(6).center().rounded(10).bg(if (s.manual) k.accent_wash else k.text);
+    if (!s.manual) _ = btn.hover(k.text.alpha(0.86)).control();
+    {
+        defer btn.end();
+        const ink = if (s.manual) k.text else k.on_solid;
+        icons.icon(c, .refresh, 14, ink, 0);
+        ui.text(c, if (s.manual) "Syncing…" else if (s.failed) "Retry" else "Sync now", set.st(c, 13, .{ .weight = .medium, .color = ink }));
+    }
+    if (!s.manual and btn.clicked()) account.syncNow(a);
 }
 
 fn drawSignedInAside(

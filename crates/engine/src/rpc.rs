@@ -4057,6 +4057,32 @@ impl EngineRpc {
                 self.doc_host.probe_edge_reachability();
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::SYNC_WORKSPACE_NOW | methods::SYNC_STATUS
+                if method == methods::SYNC_WORKSPACE_NOW || params["workspaceOnly"] == true =>
+            {
+                if method == methods::SYNC_WORKSPACE_NOW {
+                    if self.arrival != Arrival::LocalApp
+                        || self.engine_info.workspace_scope != WorkspaceScope::Synced
+                        || !self
+                            .auth
+                            .as_ref()
+                            .is_some_and(|auth| auth.state().is_signed_in())
+                    {
+                        return Err(RpcError::Failed("Sign in to sync this workspace".into()));
+                    }
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(15),
+                        self.workspace.sync_now(),
+                    )
+                    .await
+                    .map_err(|_| RpcError::Failed("Session sync timed out".into()))?
+                    .map_err(|_| RpcError::Failed("Could not refresh sessions".into()))?;
+                }
+                RpcReply::value(&serde_json::json!({
+                    "nowMs": crate::now_ms(),
+                    "workspace": self.workspace.workspace_status(),
+                }))
+            }
             methods::SYNC_STATUS => {
                 fn room_json(s: &harness_sync::RoomStatsSnapshot) -> serde_json::Value {
                     serde_json::json!({
