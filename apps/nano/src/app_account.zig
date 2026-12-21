@@ -58,6 +58,7 @@ pub const Codegraff = struct {
 pub const Account = struct {
     scope: ?Scope = null,
     user: ?User = null,
+    sync: SessionSync = .{},
     codegraff: Codegraff = .{},
     w_auth: ?u64 = null,
     /// The engine's rejected-refresh marker, not a provider login failure or
@@ -236,6 +237,69 @@ fn flag(o: json.ObjectMap, key: []const u8) bool {
     return v == .bool and v.bool;
 }
 
+pub const SessionSync = struct {
+    request: ?u64 = null,
+    manual: bool = false,
+    failed: bool = false,
+    next: f64 = 0,
+    connected: ?bool = null,
+    pending: i64 = 0,
+    age_seconds: ?i64 = null,
+
+    fn read(self: *SessionSync, v: json.Value) bool {
+        if (v != .object) return false;
+        const workspace = v.object.get("workspace") orelse return false;
+        if (workspace != .object) return false;
+        const w = workspace.object;
+        const now = intVal(v.object, "nowMs") orelse return false;
+        const last = intVal(w, "lastSyncMs") orelse return false;
+        self.connected = flag(w, "connected");
+        self.pending = intVal(w, "pending") orelse 0;
+        if (flag(w, "synced") and last > 0 and now >= last) {
+            self.age_seconds = @divTrunc(now - last, 1000);
+        }
+        return true;
+    }
+};
+
+fn onSessionSync(a: *App, id: u64, r: rpc.Reply) void {
+    const s = &a.account.sync;
+    if (s.request != id or a.account.user == null or a.account.scope != .synced) return;
+    const manual = s.manual;
+    s.* = .{ .next = a.now + 10 };
+    const valid = r == .ok and s.read(r.ok);
+    s.failed = manual and (!valid or s.age_seconds == null);
+    a.redraw();
+}
+
+pub fn syncNow(a: *App) void {
+    const s = &a.account.sync;
+    if (s.manual or a.account.user == null or a.account.scope != .synced) return;
+    // A late status snapshot must never overwrite the outcome of a click.
+    if (s.request) |id| a.engine.cancel(id);
+    const id = a.send_(requests.none("SyncWorkspaceNow"), .of(App, a, onSessionSync));
+    s.* = .{ .request = id, .manual = id != null, .failed = id == null, .next = a.now + 20 };
+    a.redraw();
+}
+
+fn tickSync(a: *App, now: f64) ?f64 {
+    const s = &a.account.sync;
+    if (a.account.user == null or a.account.scope != .synced) return null;
+    if (s.request) |id| {
+        if (now < s.next) return s.next;
+        a.engine.cancel(id);
+        s.* = .{ .failed = s.manual, .next = now + 10 };
+        a.redraw();
+    }
+    if (!a.view.settings_open or a.settings.section != .account or s.failed) return null;
+    if (now >= s.next) {
+        s.request = a.send_(requests.workspaceSyncStatus(), .of(App, a, onSessionSync));
+        s.next = now + 10;
+        if (s.request == null) s.connected = null;
+    }
+    return s.next;
+}
+
 /// On connect: the Harness account, watched.
 pub fn watch(a: *App) void {
     if (a.account.w_auth != null) return;
@@ -248,6 +312,9 @@ fn onAuth(a: *App, _: u64, r: rpc.Reply) void {
             const user = readUser(a.gpa, v) catch return;
             a.external_navigation.authChanged(v);
             const recovered = a.account.lost_session and user != null;
+            if (user == null or a.account.user == null or
+                !std.mem.eql(u8, user.?.id, a.account.user.?.id) or
+                !std.mem.eql(u8, user.?.email, a.account.user.?.email)) a.account.sync = .{};
             if (a.account.user) |*u| u.deinit(a.gpa);
             a.account.user = user;
             if (user == null) clearAvatar(&a.account, a.gpa) else maybeFetchAvatar(a);
@@ -369,6 +436,7 @@ fn onSignOut(a: *App, _: u64, r: rpc.Reply) void {
         .ok => {
             if (a.account.user) |*u| u.deinit(a.gpa);
             a.account.user = null;
+            a.account.sync = .{};
             clearAvatar(&a.account, a.gpa);
             a.account.scope = .local;
             a.account.lost_session = false;
@@ -421,6 +489,7 @@ pub fn tick(a: *App, now: f64) ?f64 {
         a.account.lost_check_at = null;
         next = null;
     };
+    if (tickSync(a, now)) |t| next = if (next) |n| @min(n, t) else t;
     const at = a.account.poll_at orelse return next;
     if (now >= a.account.poll_until) {
         a.account.poll_at = null;
