@@ -149,18 +149,31 @@ impl RuntimeConfig {
 
     /// `steers_attachments`: the harness delivers a steer's images to the
     /// live run ([`Harness::steers_attachments`]); otherwise images replace it.
-    fn can_route(
+    fn route(
         &self,
         harness_id: HarnessId,
         request: &RunRequest,
         steers_attachments: bool,
-    ) -> bool {
-        (steers_attachments || request.attachments.is_empty())
-            && Self {
-                mcp: String::new(),
-                mcp_generation: 0,
-                ..self.clone()
-            } == Self::from_request(harness_id, request)
+        steerable: bool,
+        current_mcp: Option<&str>,
+    ) -> Route {
+        // Compare borrowed fields under the run lock, without cloning either
+        // configuration. MCP is observed separately at the turn boundary.
+        let same = self.harness_id == harness_id
+            && self.model == request.model
+            && self.reasoning == request.reasoning
+            && self.model_options == request.model_options
+            && self.cwd == request.cwd
+            && self.sandbox == request.sandbox
+            && self.auto_approve == request.auto_approve
+            && self.worktree == request.worktree;
+        fire_turn::route(
+            same,
+            !request.attachments.is_empty(),
+            steers_attachments,
+            steerable,
+            self.same_mcp(current_mcp),
+        )
     }
 }
 
@@ -293,43 +306,20 @@ const RESTART_BACKGROUND_NOTE: &str = "CodeGraff restarted (quit or update) whil
 /// The interrupt reason a graceful shutdown stops runs with.
 const SHUTDOWN_REASON: &str = "engine shutdown";
 
-/// Auto-resume budget shared by crash and restart recovery: at most this many
-/// revivals in a row (a completed turn resets it), so a run that crashes the
-/// engine can't revive itself in a boot loop.
-const MAX_AUTO_RESUME: u32 = 3;
-/// Only work cut short within this window is picked back up on its own.
-const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
+use crate::fire_turn::{
+    self, Clock, End, Orphan, Recovery as CrashRecovery, Route, Stream, Window,
+    recovery as crash_recovery_plan,
+};
+#[cfg(test)]
+use crate::fire_turn::{MAX_AUTO_RESUME, RESUME_FRESH_MS};
 
-/// What boot recovery does with a run that died mid-stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrashRecovery {
-    /// Re-send the last prompt on the same harness session.
-    Resume,
-    /// The run was parked on a question still open in the transcript: leave
-    /// it answerable. Re-sending would only ask the same question again.
-    AwaitAnswer,
-    /// Too old, out of revivals, or nothing to re-send: settle it.
-    Settle,
-}
-
-/// Boot recovery's decision for one crashed run. `abandoned_age_ms` is the age
-/// of its streaming entry (`None`: none was left streaming);
-/// `awaiting_answer`: that entry holds an open question.
-fn crash_recovery_plan(
-    abandoned_age_ms: Option<i64>,
-    awaiting_answer: bool,
-    has_prompt: bool,
-    attempts: u32,
-) -> CrashRecovery {
-    if awaiting_answer {
-        CrashRecovery::AwaitAnswer
-    } else if abandoned_age_ms.is_some_and(|age| age < RESUME_FRESH_MS)
-        && has_prompt
-        && attempts < MAX_AUTO_RESUME
-    {
-        CrashRecovery::Resume
-    } else {
-        CrashRecovery::Settle
+fn turn_end(status: DoneStatus) -> End {
+    match status {
+        DoneStatus::Completed => End::Completed,
+        DoneStatus::Errored => End::Errored,
+        DoneStatus::Interrupted => End::Interrupted,
+        DoneStatus::Cancelled => End::Cancelled,
+        DoneStatus::Disconnected => End::Disconnected,
     }
 }
 
@@ -688,9 +678,13 @@ impl SessionsEngine {
         let mut request = request.clone();
         self.inner.registry.autonomy().apply(&mut request);
         lock(&self.inner.runs).get(chat_id).is_some_and(|h| {
-            !(h.steerable
-                && h.runtime_config
-                    .can_route(harness_id, &request, h.steers_attachments))
+            h.runtime_config.route(
+                harness_id,
+                &request,
+                h.steers_attachments,
+                h.steerable,
+                None,
+            ) != Route::Steer
         })
     }
 
@@ -873,17 +867,20 @@ impl SessionsEngine {
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
-                h.steerable,
-                h.runtime_config
-                    .can_route(harness_id, &request, h.steers_attachments)
-                    && h.runtime_config.same_mcp(current_mcp.as_deref()),
+                h.runtime_config.route(
+                    harness_id,
+                    &request,
+                    h.steers_attachments,
+                    h.steerable,
+                    current_mcp.as_deref(),
+                ),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
             )
         });
-        if let Some((run_id, steerable, same_runtime, steer_tx, ledger)) = routed {
+        if let Some((run_id, route, steer_tx, ledger)) = routed {
             let user_id = message_id.clone().unwrap_or_else(new_id);
-            let accepted = if steerable && same_runtime {
+            let accepted = if route == Route::Steer {
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
                 let mut ledger = lock(&ledger);
@@ -980,7 +977,7 @@ impl SessionsEngine {
             // changed beyond what the text-only mailbox can carry: replace it.
             let reason = if accepted {
                 "replace: run died around the send"
-            } else if !same_runtime {
+            } else if route == Route::Replace {
                 "replace: run configuration changed"
             } else {
                 "replace: mailbox closed"
@@ -1093,7 +1090,7 @@ impl SessionsEngine {
                 });
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
-                tokio::spawn(async move {
+                crate::spawn_worker(async move {
                     tokio::select! {
                         // A dropped resolver stays an error for the harness, as before.
                         answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
@@ -1174,7 +1171,7 @@ impl SessionsEngine {
             titles.maybe_generate(chat_id, harness_id, &request.prompt, &request.cwd);
         }
 
-        tokio::spawn(drive_run(
+        crate::spawn_worker(drive_run(
             self.inner.clone(),
             chat_id.to_string(),
             run_id.clone(),
@@ -1885,7 +1882,7 @@ impl SessionsEngine {
         what: &'static str,
     ) {
         let sessions = self.clone();
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             let Some(host) = sessions.inner.doc_host() else {
                 return;
             };
@@ -1961,8 +1958,6 @@ impl SessionsEngine {
     /// crash recovery: fresh (< 12 h) and at most 3 revivals in a row.
     pub fn resume_after_restart(&self) -> usize {
         use crate::run_journal::RestartResume;
-        const RESUME_FRESH: std::time::Duration =
-            std::time::Duration::from_millis(RESUME_FRESH_MS as u64);
         let mut resumed = 0;
         for (chat_id, kind, at) in self.inner.journal.take_restart_resumes() {
             if lock(&self.inner.runs).contains_key(&chat_id) {
@@ -2017,9 +2012,13 @@ impl SessionsEngine {
                 }
                 continue;
             }
-            let fresh = at.elapsed().is_ok_and(|age| age < RESUME_FRESH);
-            if !fresh || self.inner.journal.resume_attempts(&chat_id) >= MAX_AUTO_RESUME {
-                tracing::info!(chat = %chat_id, ?kind, fresh, "restart resume skipped");
+            let age = at
+                .elapsed()
+                .ok()
+                .and_then(|t| i64::try_from(t.as_millis()).ok());
+            let attempts = self.inner.journal.resume_attempts(&chat_id);
+            if crash_recovery_plan(age, false, true, attempts) != CrashRecovery::Resume {
+                tracing::info!(chat = %chat_id, ?kind, ?age, "restart resume skipped");
                 if kind == RestartResume::Turn {
                     let _ = handle.note_restart(harness_doc::restart_note::NOT_RESUMED, false);
                 }
@@ -2417,6 +2416,7 @@ impl Inner {
         chat_id: &str,
         run_id: &str,
         status: SessionStatus,
+        interrupted: bool,
     ) -> Vec<RoutedSteer> {
         let orphans: Vec<RoutedSteer> = lock(&self.runs)
             .get(chat_id)
@@ -2424,8 +2424,14 @@ impl Inner {
             .and_then(|h| lock(&h.routed_steers).take())
             .unwrap_or_default()
             .into();
-        if status != SessionStatus::Errored || orphans.is_empty() {
-            return orphans;
+        match fire_turn::orphan(
+            status == SessionStatus::Errored,
+            interrupted,
+            !orphans.is_empty(),
+        ) {
+            Orphan::Retry => return orphans,
+            Orphan::Discard => return Vec::new(),
+            Orphan::Hold => {}
         }
         let held: Vec<_> = orphans
             .into_iter()
@@ -2514,11 +2520,14 @@ impl Inner {
                     awaiting.remove(chat_id)
                 }
             };
-            match status {
-                SessionStatus::Working if fresh_start || !was_active => {
-                    entry.started_at = Some(now);
-                }
-                SessionStatus::Working => {
+            match fire_turn::clock(
+                status == SessionStatus::Working,
+                status == SessionStatus::AwaitingInput,
+                fresh_start,
+                was_active,
+            ) {
+                Clock::Start => entry.started_at = Some(now),
+                Clock::Resume => {
                     // Back to work after a question (answered, or steered past
                     // it): skip the timer base over the wait.
                     if let (Some(since), Some(started)) = (waited_since, entry.started_at) {
@@ -2526,10 +2535,8 @@ impl Inner {
                             Some((started + (now - since).max(chrono::Duration::zero())).min(now));
                     }
                 }
-                SessionStatus::AwaitingInput => {}
-                SessionStatus::Idle | SessionStatus::Errored => {
-                    entry.started_at = None;
-                }
+                Clock::Hold => {}
+                Clock::Clear => entry.started_at = None,
             }
             let session = entry.clone();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
@@ -2847,45 +2854,47 @@ impl Inner {
     /// the cwd of the `SessionStarted` that governs it. `Done.session_id`
     /// inherits the cwd of the most recent `SessionStarted` (same run).
     fn journal_harness_session(&self, chat_id: &str) -> Option<(String, String)> {
-        let events = match self.journal.replay(chat_id, 0) {
-            Ok(events) => events,
-            Err(err) => {
-                tracing::warn!(chat = %chat_id, error = %err, "journal scan for harness session failed");
-                return None;
-            }
-        };
-        let mut current_cwd = String::new();
-        let mut found: Option<(String, String)> = None;
-        for (_, event) in events {
+        // Walking backwards, the first nonempty Done id wins. Its cwd comes
+        // from the first SessionStarted before it, even if that id is empty.
+        let mut id = None;
+        let mut directory = String::new();
+        let result = self.journal.visit_recent(chat_id, |event| {
             match event {
-                AgentEvent::SessionStarted {
-                    session_id, cwd, ..
-                } => {
-                    current_cwd = cwd;
-                    if !session_id.is_empty() {
-                        found = Some((session_id, current_cwd.clone()));
-                    }
-                }
                 AgentEvent::Done {
                     session_id: Some(session_id),
                     ..
-                } if !session_id.is_empty() => {
-                    found = Some((session_id, current_cwd.clone()));
+                } if id.is_none() && !session_id.is_empty() => id = Some(session_id),
+                AgentEvent::SessionStarted {
+                    session_id, cwd, ..
+                } if id.is_some() || !session_id.is_empty() => {
+                    id.get_or_insert(session_id);
+                    directory = cwd;
+                    return true;
                 }
                 _ => {}
             }
+            false
+        });
+        if let Err(err) = result {
+            tracing::warn!(chat = %chat_id, error = %err, "journal scan for harness session failed");
+            return None;
         }
-        found
+        id.map(|id| (id, directory))
     }
 
     /// The harness the chat's journal last started a session on: which agent
     /// a recovered run belongs to when the chat row has no config yet.
     fn journal_harness(&self, chat_id: &str) -> Option<HarnessId> {
-        let events = self.journal.replay(chat_id, 0).ok()?;
-        events.into_iter().rev().find_map(|(_, event)| match event {
-            AgentEvent::SessionStarted { harness, .. } => Some(harness),
-            _ => None,
-        })
+        let mut found = None;
+        self.journal
+            .visit_recent(chat_id, |event| {
+                if let AgentEvent::SessionStarted { harness, .. } = event {
+                    found = Some(harness);
+                }
+                found.is_some()
+            })
+            .ok()?;
+        found
     }
 
     fn remove_run(&self, chat_id: &str, run_id: &str) {
@@ -3354,8 +3363,8 @@ async fn check_visual_script(script: String) -> Result<(), EngineError> {
 
 /// How long a run of streaming deltas may sit in [`DeltaCoalescer`] before
 /// it is journaled, and how large it may grow.
-const JOURNAL_DELTA_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
-const JOURNAL_DELTA_MAX_BYTES: usize = 32 * 1024;
+const JOURNAL_DELTA_WINDOW: std::time::Duration =
+    std::time::Duration::from_millis(fire_turn::DELTA_MS);
 
 /// Journals consecutive text or reasoning deltas as one row (#341). Agents
 /// stream a delta per token, and a long turn was thousands of journal rows,
@@ -3374,25 +3383,34 @@ impl DeltaCoalescer {
     /// Journal and broadcast `event`, or hold it if it is a delta. Returns the
     /// journal seq, or 0 for a delta still held.
     fn publish(&mut self, inner: &Inner, chat_id: &str, event: &AgentEvent) -> u64 {
-        if delta_text(event).is_none() {
-            self.flush(inner, chat_id);
-            return inner.publish(chat_id, event);
-        }
-        if let Some(pending) = self.pending.as_mut()
-            && append_delta(pending, event)
-        {
-            let full = delta_text(pending).map_or(0, str::len) >= JOURNAL_DELTA_MAX_BYTES;
-            let stale = self
+        let delta = delta_text(event).is_some();
+        let appended = delta
+            && self
+                .pending
+                .as_mut()
+                .is_some_and(|p| append_delta(p, event));
+        let bytes = self
+            .pending
+            .as_ref()
+            .and_then(delta_text)
+            .map_or(0, str::len);
+        let stale = appended
+            && self
                 .since
-                .is_some_and(|since| since.elapsed() >= JOURNAL_DELTA_WINDOW);
-            if full || stale {
+                .is_some_and(|s| s.elapsed() >= JOURNAL_DELTA_WINDOW);
+        match fire_turn::stream(delta, appended, bytes, stale) {
+            Stream::Publish => {
                 self.flush(inner, chat_id);
+                return inner.publish(chat_id, event);
             }
-            return 0;
+            Stream::Replace => {
+                self.flush(inner, chat_id);
+                self.pending = Some(event.clone());
+                self.since = Some(tokio::time::Instant::now());
+            }
+            Stream::Commit => self.flush(inner, chat_id),
+            Stream::Hold => {}
         }
-        self.flush(inner, chat_id);
-        self.pending = Some(event.clone());
-        self.since = Some(tokio::time::Instant::now());
         0
     }
 
@@ -3504,9 +3522,11 @@ impl SelfContinueChain {
         resume_cap: Option<u32>,
         active_cap: Option<std::time::Duration>,
     ) -> bool {
-        if resume_cap.is_some_and(|cap| self.resumes >= cap)
-            || active_cap.is_some_and(|cap| self.elapsed(now) >= cap)
-        {
+        if !fire_turn::within_limits(
+            false,
+            resume_cap.is_some_and(|cap| self.resumes >= cap),
+            active_cap.is_some_and(|cap| self.elapsed(now) >= cap),
+        ) {
             return false;
         }
         self.resumes += 1;
@@ -3519,7 +3539,12 @@ impl SelfContinueChain {
         now: tokio::time::Instant,
         active_cap: Option<std::time::Duration>,
     ) -> bool {
-        self.turn_started.is_some() && active_cap.is_some_and(|cap| self.elapsed(now) >= cap)
+        self.turn_started.is_some()
+            && !fire_turn::within_limits(
+                true,
+                false,
+                active_cap.is_some_and(|cap| self.elapsed(now) >= cap),
+            )
     }
 }
 
@@ -3634,7 +3659,7 @@ async fn drive_run(
                     session_id: None,
                 },
             );
-            inner.recover_orphaned_steers(&chat_id, &run_id, SessionStatus::Errored);
+            inner.recover_orphaned_steers(&chat_id, &run_id, SessionStatus::Errored, false);
             inner.remove_run(&chat_id, &run_id);
             inner.set_status(&chat_id, SessionStatus::Errored, false);
             return;
@@ -3919,6 +3944,37 @@ async fn drive_run(
         let mut event: AgentEvent = if let Some(event) = prepared_events.pop_front() {
             event
         } else {
+            let watchdog = quiesce_after.and_then(|normal| {
+                if !fire_turn::watch(
+                    idle_since.is_some(),
+                    interrupted,
+                    steerable,
+                    self_continued_turn,
+                    authoritative_prompt_end,
+                ) {
+                    return None;
+                }
+                let question = folded.iter().any(|p| {
+                    matches!(
+                        p,
+                        MessagePart::Input {
+                            resolved: false,
+                            ..
+                        }
+                    )
+                });
+                match fire_turn::window(
+                    self_continued_turn,
+                    question,
+                    open_tool(&folded),
+                    self_open_tool_quiesce.is_some(),
+                ) {
+                    Window::Off => None,
+                    Window::Normal => Some(normal),
+                    Window::Short => Some(normal.min(self_quiesce_after.unwrap_or(normal))),
+                    Window::OpenTool => self_open_tool_quiesce,
+                }
+            });
             let raw_event = tokio::select! {
                 biased;
                 changed = async {
@@ -4244,28 +4300,8 @@ async fn drive_run(
                 // fold still arms — a Steered boundary that no output ever
                 // follows is one of the wedge shapes — it just parks without
                 // writing a segment (an empty finalize would leave a stub entry).
-                _ = tokio::time::sleep_until({
-                    let mut window = quiesce_after.unwrap_or_default();
-                    if self_continued_turn && let Some(short) = self_quiesce_after {
-                        window = window.min(short);
-                    }
-                    if self_continued_turn
-                        && open_tool(&folded)
-                        && let Some(long) = self_open_tool_quiesce
-                    {
-                        window = long;
-                    }
-                    last_stream_activity + window
-                }), if quiesce_after.is_some()
-                    && (self_continued_turn || !authoritative_prompt_end)
-                    && idle_since.is_none()
-                    && !interrupted
-                    && steerable
-                    && !folded
-                        .iter()
-                        .any(|p| matches!(p, MessagePart::Input { resolved: false, .. }))
-                    && (!open_tool(&folded)
-                        || (self_continued_turn && self_open_tool_quiesce.is_some())) =>
+                _ = tokio::time::sleep_until(last_stream_activity + watchdog.unwrap_or_default()),
+                    if watchdog.is_some() =>
                 {
                     // A self-continued turn parked past an open row: nothing
                     // will close it now, so it must not spin on in the doc.
@@ -4276,7 +4312,7 @@ async fn drive_run(
                     }
                     tracing::warn!(
                         chat = %chat_id,
-                        quiet_ms = quiesce_after.unwrap_or_default().as_millis() as u64,
+                        quiet_ms = watchdog.unwrap_or_default().as_millis() as u64,
                         "turn quiesced: stream silent after completed output with no \
                          turn-end; parking (suspected missing harness Done)"
                     );
@@ -4285,8 +4321,11 @@ async fn drive_run(
                     // completion notice, but never notify for an empty boundary
                     // or while an accepted steer still awaits delivery.
                     let pending_steer = inner.has_pending_steers(&chat_id, &run_id);
-                    let completed_turn = ((!folded.is_empty() || writer.is_some()) && !pending_steer)
-                        .then(|| (entry_id.clone(), turn_origin));
+                    let end = fire_turn::finish(
+                        End::Completed, interrupted, !folded.is_empty() || writer.is_some(),
+                        pending_steer, false, steerable,
+                    );
+                    let completed_turn = end.notify.then(|| (entry_id.clone(), turn_origin));
                     carry_human_work = pending_steer && turn_origin == TurnOrigin::Human;
                     deltas.flush(&inner, &chat_id);
                     if !folded.is_empty() || writer.is_some() {
@@ -5053,14 +5092,14 @@ async fn drive_run(
             deltas.flush(&inner, &chat_id);
             // The retry owns only the original prompt. Preserve anything this
             // failed runtime accepted while starting, without replaying it.
-            inner.recover_orphaned_steers(&chat_id, &run_id, SessionStatus::Errored);
+            inner.recover_orphaned_steers(&chat_id, &run_id, SessionStatus::Errored, false);
             inner.remove_run(&chat_id, &run_id);
             let engine = SessionsEngine {
                 inner: inner.clone(),
             };
             let chat = chat_id.clone();
             let message_id = resume_state.user_message_id.clone();
-            tokio::spawn(async move {
+            crate::spawn_worker(async move {
                 // The user entry write inside dispatch is idempotent by
                 // message id; `startup_retry` makes this attempt final.
                 if let Err(err) = engine
@@ -5333,11 +5372,15 @@ async fn drive_run(
                     let _ = entry.tx.send(Vec::new());
                 }
             }
-            let message_status = match status {
-                DoneStatus::Interrupted | DoneStatus::Cancelled | DoneStatus::Disconnected => {
-                    MessageStatus::Aborted
-                }
-                DoneStatus::Completed | DoneStatus::Errored => MessageStatus::Complete,
+            // Seal the entry before sampling the live steer ledger. New steers
+            // can arrive while the document commits, so don't cache that bit.
+            let end = turn_end(*status);
+            let entry =
+                fire_turn::finish(end, interrupted, turn_was_active, false, false, steerable);
+            let message_status = if entry.aborted {
+                MessageStatus::Aborted
+            } else {
+                MessageStatus::Complete
             };
             // A turn that stops with an answered question as its last part
             // never acted on the answer. Say so, and why, or the transcript
@@ -5396,14 +5439,14 @@ async fn drive_run(
                 }
                 inner.note_message(&chat_id, &folded_text(&folded));
             }
-            if *status == DoneStatus::Completed {
+            if entry.success {
                 // A cleanly completed turn resets the auto-resume revival
                 // budget: only consecutive crash-revive-crash cycles spend it.
                 inner.journal.clear_resume_attempts(&chat_id);
             }
             // Exchange completed on an untitled chat → name it (fire-and-forget;
             // interrupted/errored turns never trigger naming).
-            if *status == DoneStatus::Completed
+            if entry.success
                 && let Some(titles) = inner.titles.get()
             {
                 titles.maybe_generate(&chat_id, harness_id, &user_prompt, &run_cwd);
@@ -5412,11 +5455,6 @@ async fn drive_run(
             // the previous Done is an internal handoff, not a completion ping.
             // Ordinary queued rows are not in this ledger and still notify.
             let pending_steer = inner.has_pending_steers(&chat_id, &run_id);
-            let completed_turn = (*status == DoneStatus::Completed
-                && !interrupted
-                && turn_was_active
-                && !pending_steer)
-                .then(|| (entry_id.clone(), turn_origin));
             carry_human_work = pending_steer && turn_origin == TurnOrigin::Human;
             // A turn the engine interrupted on its own (Stop, send-now) ends
             // like a completed one: the agent process and its background
@@ -5434,7 +5472,16 @@ async fn drive_run(
             // turn on a steerable harness PARKS instead of ending — child +
             // mailbox stay warm for the next routed dispatch; per-turn state
             // resets for it.
-            if (*status == DoneStatus::Completed || turn_interrupted) && steerable && !interrupted {
+            let action = fire_turn::finish(
+                end,
+                interrupted,
+                turn_was_active,
+                pending_steer,
+                turn_interrupted,
+                steerable,
+            );
+            let completed_turn = action.notify.then(|| (entry_id.clone(), turn_origin));
+            if action.park {
                 folded.clear();
                 dirty = false;
                 entry_id = new_id();
@@ -5454,9 +5501,10 @@ async fn drive_run(
                 continue;
             }
             final_completed_turn = completed_turn;
-            break match status {
-                DoneStatus::Errored => SessionStatus::Errored,
-                _ => SessionStatus::Idle,
+            break if action.errored {
+                SessionStatus::Errored
+            } else {
+                SessionStatus::Idle
             };
         }
 
@@ -5519,10 +5567,10 @@ async fn drive_run(
     // Claim any accepted-but-unconfirmed steers BEFORE the handle goes away:
     // a routed send that raced this exit either finds its entry gone (we own
     // it — re-dispatched below) or reclaims it and starts a fresh run itself.
-    let orphans = inner.recover_orphaned_steers(&chat_id, &run_id, final_status);
+    let orphans = inner.recover_orphaned_steers(&chat_id, &run_id, final_status, interrupted);
     inner.remove_run(&chat_id, &run_id);
     inner.set_status_with_completion(&chat_id, final_status, false, final_completed_turn);
-    if !interrupted && !orphans.is_empty() {
+    if !orphans.is_empty() {
         // The dying run accepted these into its mailbox but never confirmed a
         // Steered boundary (idle-reaper race or a parked child death). Error
         // exits were held for explicit retry above. Their user entries
@@ -5533,7 +5581,7 @@ async fn drive_run(
             inner: inner.clone(),
         };
         let chat = chat_id.clone();
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             for steer in orphans {
                 let Some(mut request) = engine.last_request(&chat) else {
                     tracing::warn!(chat = %chat, "orphaned steer lost: no run config to re-dispatch");
@@ -5878,8 +5926,76 @@ mod tests {
         assert_eq!(doc.read_entries().unwrap().len(), 4);
     }
 
-    use super::{RuntimeConfig, subagent_doc_id};
+    use super::{Route, RuntimeConfig, subagent_doc_id};
     use harness_proto::{HarnessId, RunRequest, SandboxLevel};
+
+    #[tokio::test]
+    async fn journal_resume_looks_up_metadata_without_loading_old_turns() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(RunJournal::open(dir.path()).unwrap());
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            journal.clone(),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let mut history = std::io::BufWriter::new(
+            std::fs::File::create(dir.path().join("resume.jsonl")).unwrap(),
+        );
+        use std::io::Write as _;
+        for seq in 1..=32_768 {
+            writeln!(
+                history,
+                r#"{{"seq":{seq},"event":{{"type":"textDelta","text":"old"}}}}"#
+            )
+            .unwrap();
+        }
+        history.flush().unwrap();
+        drop(history);
+        let start = |id: &str, cwd: &str| AgentEvent::SessionStarted {
+            harness: HarnessId::Mock,
+            model: "test".into(),
+            tools: vec![],
+            cwd: cwd.into(),
+            session_id: id.into(),
+            assistant_message_id: "a".into(),
+        };
+        let done = |id: &str| AgentEvent::Done {
+            status: harness_proto::DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: Some(id.into()),
+        };
+        for event in [
+            start("first", "dir"),
+            done("earlier"),
+            done("latest"),
+            start("", "other"),
+        ] {
+            journal.append("resume", &event).unwrap();
+        }
+        let now = std::time::Instant::now();
+        let full = journal.replay("resume", 0).unwrap();
+        let all = now.elapsed();
+        assert_eq!(full.len(), 32_772);
+        let now = std::time::Instant::now();
+        assert_eq!(
+            sessions.inner.journal_harness_session("resume"),
+            Some(("latest".into(), "dir".into()))
+        );
+        assert_eq!(
+            sessions.inner.journal_harness("resume"),
+            Some(HarnessId::Mock)
+        );
+        let recent = now.elapsed();
+        eprintln!("resume: full {all:?}, both lookups {recent:?}");
+        assert!(recent * 5 < all);
+        journal.append("orphan", &done("standalone")).unwrap();
+        assert_eq!(
+            sessions.inner.journal_harness_session("orphan"),
+            Some(("standalone".into(), String::new()))
+        );
+    }
 
     #[tokio::test]
     async fn time_spent_on_a_question_stays_out_of_the_turn_timer() {
@@ -6002,20 +6118,23 @@ mod tests {
         let mut follow_up = initial.clone();
         follow_up.prompt = "second".into();
         follow_up.resume = Some("session-1".into());
-        assert!(config.can_route(HarnessId::Grok, &follow_up, false));
+        let route = |request: &RunRequest, images| {
+            config.route(HarnessId::Grok, request, images, true, None)
+        };
+        assert_eq!(route(&follow_up, false), Route::Steer);
 
         follow_up.model = Some("grok-4.5".into());
-        assert!(!config.can_route(HarnessId::Grok, &follow_up, false));
+        assert_eq!(route(&follow_up, false), Route::Replace);
         follow_up.model = initial.model.clone();
 
         follow_up.reasoning = Some(harness_proto::ReasoningLevel::Medium);
-        assert!(!config.can_route(HarnessId::Grok, &follow_up, false));
+        assert_eq!(route(&follow_up, false), Route::Replace);
         follow_up.reasoning = initial.reasoning;
 
         follow_up.attachments.push("/tmp/image.png".into());
-        assert!(!config.can_route(HarnessId::Grok, &follow_up, false));
+        assert_eq!(route(&follow_up, false), Route::Replace);
         // A harness whose steers carry images takes the send live.
-        assert!(config.can_route(HarnessId::Grok, &follow_up, true));
+        assert_eq!(route(&follow_up, true), Route::Steer);
     }
 
     #[test]

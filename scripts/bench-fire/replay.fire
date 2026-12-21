@@ -1,0 +1,66 @@
+-- Size experiment, not a JSON parser. Input: seekable, canonical synthetic
+-- journal with ascending positive sequence numbers and rows up to 64 KiB.
+-- Output: whole original records after the supplied cursor, in order.
+partial def decimal(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= byteLen(s) then n else
+  let ch := byteGet(s, i);
+  if ch = 44 then n else
+  if ch < 48 || ch > 57 || n > 99999999999999999 then 0 else
+  decimal(s, i + 1, n * 10 + (ch - 48))
+
+partial def complete(s: Bytes, end: u64) : u64 :=
+  if end = 0 || end > byteLen(s) then 0 else
+  if byteGet(s, end - 1) = 10 then end else complete(s, end - 1)
+
+partial def nextRow(s: Bytes, i: u64) : u64 :=
+  if i >= byteLen(s) then i else
+  if byteGet(s, i) = 10 then i + 1 else nextRow(s, i + 1)
+
+-- A result one past the window means the cursor is still ahead of us.
+partial def first(s: Bytes, i: u64, cursor: u64) : u64 :=
+  if i >= byteLen(s) || i > 65536 then 65537 else
+  let seq := decimal(s, i + 7, 0);
+  if seq > cursor then i else
+  let next := nextRow(s, i);
+  if seq = cursor then next else first(s, next, cursor)
+
+def writeOnce(src: Bytes) : u64 uses [Io] :=
+  try Io.write(1, src)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def readWindow(dst: MutBytes, offset: u64) : u64 uses [Io] :=
+  try Io.pread(0, dst, offset)
+  catch Io.Denied then 65537 catch Io.Invalid then 65537 catch Io.Failure then 65537
+
+partial def writeAll(buf: ByteBuf, i: u64, end: u64) : ByteBuf uses [Io, Cli] :=
+  if i >= end || end > byteBufLen(buf) then buf else
+  let n := writeOnce(byteBufSlice(buf, i, end));
+  if n = 0 || n > end - i then (let err := Cli.exit(2); buf) else
+  writeAll(buf, i + n, end)
+
+def finish(buf: ByteBuf, status: u64) : u64 :=
+  let dropped := byteBufDrop(buf);
+  status
+
+-- Keep one window. Re-read a split record at the next offset. An incomplete
+-- final row is ignored. A cursor beyond EOF means a replaced journal.
+partial def replay(buf: ByteBuf, offset: u64, cursor: u64) : u64 uses [Io, Cli] :=
+  if offset > 9223372036854775807 then finish(buf, 2) else
+  let n := readWindow(byteBufMutBytes(buf), offset);
+  if n > byteBufLen(buf) || n > 65536 then finish(buf, 2) else
+  let end := complete(byteBufBytes(buf), n);
+  if end = 0 then (
+    if n = 65536 then finish(buf, 2) else
+    if cursor > 0 then replay(buf, 0, 0) else finish(buf, 0)
+  ) else if end > n then finish(buf, 2) else
+  let start := if cursor = 0 then 0 else first(byteBufSlice(buf, 0, end), 0, cursor);
+  if start > end then replay(buf, offset + end, cursor) else
+  let out := writeAll(buf, start, end);
+  replay(out, offset + end, 0)
+
+partial def main() : u64 uses [Cli, Io] :=
+  if Cli.argc() != 2 then 2 else
+  let arg := Cli.arg(1);
+  let cursor := decimal(byteBufBytes(arg), 0, 0);
+  if cursor = 0 && (byteBufLen(arg) != 1 || byteBufGet(arg, 0) != 48) then 2 else
+  replay(byteBuf(65536), 0, cursor)

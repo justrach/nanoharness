@@ -1148,13 +1148,7 @@ impl DocHost {
     /// token: the loops' own exits stay authoritative in normal operation;
     /// the token is the retirement override.
     fn spawn_worker(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
-        let cancel = self.inner.shutdown.clone();
-        self.inner.tasks.spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => {}
-                _ = fut => {}
-            }
-        });
+        self.spawn_worker_on(&tokio::runtime::Handle::current(), fut);
     }
 
     /// `spawn_worker` for sites that pre-resolve a runtime handle (callers
@@ -1163,6 +1157,15 @@ impl DocHost {
         &self,
         runtime: &tokio::runtime::Handle,
         fut: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        self.spawn_boxed_worker_on(runtime, Box::pin(fut));
+    }
+
+    // Share the cancellation race and task machinery across all worker types.
+    fn spawn_boxed_worker_on(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        fut: futures::future::BoxFuture<'static, ()>,
     ) {
         let cancel = self.inner.shutdown.clone();
         self.inner.tasks.spawn_on(
@@ -2064,6 +2067,8 @@ impl DocHost {
     /// never a spawned task per connection request. Oldest service wins within
     /// each class, with one background admission every four selections.
     fn spawn_sync_scheduler(&self) {
+        use crate::fire_schedule as schedule;
+
         let weak = Arc::downgrade(&self.inner);
         let cancel = self.inner.shutdown.clone();
         // A blocking tick cannot be cancelled once started. Track this loop
@@ -2201,15 +2206,18 @@ impl DocHost {
                         *handoff = None;
                     }
                     let budget = harness_sync::budget::shared().stats();
-                    let global_contended = !budget.resource_paused && budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
+                    let pressure = |local| schedule::slots_needed(
+                        budget.resource_paused, budget.sockets >= budget.socket_limit,
+                        budget.socket_waiting > 0, local,
+                    );
+                    let global_contended = pressure(false);
                     // A woken client yields its linger only to chats that need its
                     // slot. Any open elsewhere used to end it with slots to spare,
                     // and the row its wake announced then landed unheard (#412).
                     let resident = handles.iter().filter(|h|
                         h.sync_started.load(Ordering::Acquire) || stopping_ids.contains(&h.chat_id)
                     ).count();
-                    let slots_needed = global_contended
-                        || waiting.len() > ACTIVE_SYNC_CAP.saturating_sub(resident);
+                    let slots_needed = pressure(waiting.len() > ACTIVE_SYNC_CAP.saturating_sub(resident));
                     for handle in &handles {
                         if !handle.sync_started.load(Ordering::Acquire)
                             || stopping_ids.contains(&handle.chat_id)
@@ -2262,13 +2270,11 @@ impl DocHost {
                         // explicit service deadline, never the short reuse grace.
                         let lingering = !slots_needed
                             && now_ms() < handle.sync_linger_until.load(Ordering::Acquire);
-                        let idle = caught_up
-                            && !reopen_pending
-                            && !lingering
-                            && !handle.sync_protected()
-                            && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
-                                || (handle.sync_background.load(Ordering::Acquire) && caught_up))
-                            && !host
+                        let idle = schedule::idle_candidate(
+                            caught_up, reopen_pending, lingering, handle.sync_protected(),
+                            now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS,
+                            handle.sync_background.load(Ordering::Acquire),
+                        ) && !host
                                 .inner
                                 .store
                                 .has_pending_chat_updates(&handle.chat_id)
@@ -2310,15 +2316,15 @@ impl DocHost {
                     ));
                     // Three focus turns, then one overdue service turn. A served
                     // focus cannot immediately take its slot back after rotation.
-                    let fair = oldest_waiter.is_some() && (newest_focus.is_none() || (*turn + 1) % 4 == 0);
+                    let fair = schedule::fair(oldest_waiter.is_some(), newest_focus.is_some(), *turn % 4 == 3);
                     let winner = if fair {
                         oldest_waiter.map(|(id, _, _)| id.clone())
                     } else {
                         newest_focus.as_ref().map(|(_, id)| id.clone())
                     };
                     let latest_focus = handles.iter().map(|h| h.last_focus.load(Ordering::Acquire)).max().unwrap_or(0);
-                    if disk_healthy && (contended || global_contended) && handoff.is_none() && stopping_ids.is_empty() {
-                        let mut victims = Vec::new();
+                    if schedule::rotate(disk_healthy, contended, global_contended, handoff.is_some(), !stopping_ids.is_empty()) {
+                        let mut victim = None;
                         for h in &handles {
                             if !h.sync_started.load(Ordering::Acquire)
                                 || h.sync_service_until.load(Ordering::Acquire) > now {
@@ -2331,33 +2337,29 @@ impl DocHost {
                             let pending = host.inner.store.has_pending_chat_updates(&h.chat_id).unwrap_or(true);
                             let age = now - h.sync_last_started.load(Ordering::Acquire);
                             let service_complete = (caught_up && age >= SYNC_QUANTUM_MS) || age >= SYNC_CATCH_UP_QUANTUM_MS;
-                            let eligible = if !protected {
-                                (caught_up && !pending) || service_complete
-                            } else if fair || !contended {
-                                // Keep the most recently focused thread live while
-                                // the other slots provide bounded service turns.
-                                service_complete && (focus == 0 || focus != latest_focus || running == 1)
-                            } else {
-                                newest_focus.as_ref().is_some_and(|(newest, _)| *newest > focus)
-                            };
-                            if eligible {
-                                victims.push((protected, h.writers.load(Ordering::Acquire) > 0, focus,
-                                    h.sync_last_started.load(Ordering::Acquire), h.clone(), caught_up, pending));
+                            if schedule::eligible(
+                                protected, caught_up, pending, service_complete, fair || !contended,
+                                focus != 0 && focus == latest_focus && running != 1,
+                                newest_focus.as_ref().is_some_and(|(newest, _)| *newest > focus),
+                            ) {
+                                let key = (protected, h.writers.load(Ordering::Acquire) > 0, focus,
+                                    h.sync_last_started.load(Ordering::Acquire), &h.chat_id);
+                                if victim.as_ref().is_none_or(|(best, _, _, _)| key < *best) {
+                                    victim = Some((key, h, caught_up, pending));
+                                }
                             }
                         }
                         // Reclaim idle work first, then viewed-only docs, then
                         // writers in least-recent-user-focus order. One handoff
                         // retires one transport, never a whole batch of agents.
-                        victims.sort_by_key(|(protected, writer, focus, started, h, _, _)|
-                            (*protected, *writer, *focus, *started, h.chat_id.clone()));
-                        if let Some((protected, _, _, _, handle, caught_up, pending)) = victims.into_iter().next() {
+                        if let Some(((protected, ..), handle, caught_up, pending)) = victim {
                             let unfinished = protected || !caught_up || pending
                                 || host.inner.store.sync_job_version(&handle.chat_id, "wake").map_or(true, |v| v.is_some());
                             handle.sync_requested.store(unfinished, Ordering::Release);
                             handle.sync_wait_since.store(now, Ordering::Release);
                             *handoff = winner.map(|id| (id, fair));
                             stopping_ids.insert(handle.chat_id.clone());
-                            stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle)));
+                            stopping.push(host.inner.tasks.spawn(host.stop_sync_owned(handle.clone())));
                         }
                     }
                     let admission_limit = if disk_healthy {
@@ -2368,7 +2370,9 @@ impl DocHost {
                     let mut admitted = 0;
                     while admitted < admission_limit && !waiting.is_empty() {
                         *turn += 1;
-                        waiting.sort_by_key(|(id, h, _)| {
+                        // Only one admission per pass. Sample each key once; the
+                        // unique chat ID breaks ties independently of queue order.
+                        let Some((index, _)) = waiting.iter().enumerate().min_by_key(|(_, (id, h, _))| {
                             let protected = h.as_ref().is_some_and(|h| h.sync_protected());
                             let focus = h.as_ref().map_or(0, |h| {
                                 let focus = h.last_focus.load(Ordering::Acquire);
@@ -2379,10 +2383,10 @@ impl DocHost {
                                 if *turn % 4 == 0 { protected } else { !protected },
                                 std::cmp::Reverse(if *turn % 4 == 0 { 0 } else { focus }),
                                 h.as_ref().map_or(0, |h| h.sync_last_started.load(Ordering::Acquire)),
-                                id.clone(),
+                                id,
                             )
-                        });
-                        let (id, cached, wake_version) = waiting.remove(0);
+                        }) else { break };
+                        let (id, cached, wake_version) = waiting.swap_remove(index);
                         let handle = match cached {
                             Some(h) => h,
                             None => match host.open_local(&id) {
@@ -4744,19 +4748,14 @@ impl DocHost {
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
             // and abandon the question.
-            if sessions.turn_in_flight(&handle.chat_id) {
-                return; // All queued messages wait, including rows from older clients.
-            }
-            // A prompt sent as a command that hasn't run yet (its host just
-            // adopted it, or it waits for attachments) is an earlier turn:
-            // the queue follows it instead of jumping ahead (#415). Its turn
-            // starting or its command resolving re-drains.
-            if self.prompt_command_waiting(handle) {
-                return;
-            }
-            // A failing turn pauses before it publishes Errored, so a drain
-            // that just read the settled status must also see the pause.
-            if handle.queue_paused.load(Ordering::Acquire) {
+            let busy = sessions.turn_in_flight(&handle.chat_id);
+            // An earlier Run waiting for attachments precedes the queue (#415).
+            // Avoid scanning commands until the live turn has settled.
+            let earlier = !busy && self.prompt_command_waiting(handle);
+            // Failure publishes the pause before Errored. Sample it last,
+            // still under the drain lock, before removing the head.
+            if !crate::fire_turn::drain(busy, earlier, handle.queue_paused.load(Ordering::Acquire))
+            {
                 return;
             }
             let send = QueueSend::NextTurn;

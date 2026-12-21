@@ -15,6 +15,15 @@ use harness_rpc::{RpcError, RpcReply, RpcService, methods};
 
 use harness_sync::DocsStore;
 
+// One allocation per worker avoids a separate Tokio task implementation for
+// each future type. Keep result-bearing tasks on their typed spawn paths.
+fn spawn_worker(
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let worker: futures::future::BoxFuture<'static, ()> = Box::pin(future);
+    tokio::spawn(worker)
+}
+
 pub mod agent_accounts;
 mod agent_terminal;
 pub mod agents_prepare;
@@ -33,6 +42,22 @@ pub mod diff_sync;
 mod direct_control;
 pub mod doc_host;
 pub mod external_history;
+#[cfg(fire_native)]
+mod fire_decode;
+#[cfg(fire_native)]
+mod fire_delta;
+#[cfg(fire_native)]
+mod fire_encode;
+mod fire_executor;
+mod fire_frames;
+mod fire_main;
+mod fire_read_at;
+#[cfg(fire_native)]
+mod fire_request;
+mod fire_schedule;
+#[cfg(fire_native)]
+mod fire_tokenizer;
+mod fire_turn;
 pub mod flint;
 pub mod flint_policy;
 pub mod flint_protocol;
@@ -753,11 +778,14 @@ impl EngineCore {
         // A run interruption transitions its chat to Idle, and Idle normally
         // releases the next queued row. Freeze first so quitting never starts
         // recovered work while the engine is being torn down.
+        self.workspace_files.executor().close();
         self.doc_host.pause_all_queues();
         // Runs first: recording what this shutdown cuts short (so the next
         // boot resumes it) must not wait behind anything else. A caller with
         // a deadline (the app quitting, a service stop) can be cut off later.
         self.sessions.shutdown().await;
+        // Finish admitted RPCs before tearing down the resources they use.
+        self.workspace_files.executor().shutdown().await;
         self.flint.stop();
         self.dictation.shutdown();
         self.previews.shutdown().await;
@@ -967,13 +995,16 @@ impl RpcService for HeadlessRpc {
         if !for_update && method != methods::STOP_ENGINE {
             return self.inner.handle(method, params).await;
         }
-        if for_update {
-            if params.get("pid").and_then(serde_json::Value::as_u64)
-                != Some(u64::from(std::process::id()))
-            {
+        let same_pid = params.get("pid").and_then(serde_json::Value::as_u64)
+            == Some(u64::from(std::process::id()));
+        // Avoid inspecting active work for ordinary stops or stale clients.
+        let idle = for_update && same_pid && (self.update_quiescent)();
+        match fire_turn::stop(for_update, same_pid, idle) {
+            fire_turn::Stop::Allow => {}
+            fire_turn::Stop::Changed => {
                 return Err(RpcError::Failed("The local engine changed".into()));
             }
-            if !(self.update_quiescent)() {
+            fire_turn::Stop::Busy => {
                 return Err(RpcError::Failed("The local engine is busy".into()));
             }
         }
@@ -983,7 +1014,7 @@ impl RpcService for HeadlessRpc {
         // Let the unary success frame reach the client before `Engine::run`
         // aborts the IPC server and drains the runtime. Work might have arrived
         // from another client while the response was in flight.
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             if still_idle.is_none_or(|check| check()) {
                 let _ = stop_tx.send(());
@@ -997,6 +1028,22 @@ impl RpcService for HeadlessRpc {
     }
 }
 
+fn update_quiescence(
+    sessions: SessionsEngine,
+    terminals: Terminals,
+    updates: harness_updates::HarnessUpdateCoordinator,
+    agent_terminals: Option<Arc<agent_terminal::AgentTerminals>>,
+) -> update_bridge::QuiescentCheck {
+    Arc::new(move || {
+        fire_main::quiescent(
+            sessions.any_active(),
+            terminals.any_open(),
+            updates.any_active(),
+            agent_terminals.as_ref().is_some_and(|t| t.any_open()),
+        )
+    })
+}
+
 impl EngineRuntime {
     pub fn core(&self) -> &EngineCore {
         &self.core
@@ -1006,6 +1053,15 @@ impl EngineRuntime {
     /// release checkers, managed ACP prewarm, codedb bundle check). Called after
     /// IPC binds in `Engine::run()` so clients can connect immediately.
     pub fn start_background_services(&self) {
+        self.start_background_services_with(update_quiescence(
+            self.core.sessions.clone(),
+            self.core.terminals.clone(),
+            self.core.harness_updates.clone(),
+            None,
+        ));
+    }
+
+    fn start_background_services_with(&self, quiescent: update_bridge::QuiescentCheck) {
         let Some(cfg) = self
             .background_config
             .lock()
@@ -1026,7 +1082,7 @@ impl EngineRuntime {
                 .filter_map(|chat| chat.cwd.map(std::path::PathBuf::from))
                 .collect()
         });
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             previews.start(projects).await;
         });
         self.core.start_keep_awake();
@@ -1043,18 +1099,10 @@ impl EngineRuntime {
             // headless installs apply + restart themselves (HARNESS_AUTO_UPDATE=0 opts
             // out) — gated on quiescence so a restart never lands under a live run or
             // open PTY.
-            let quiescent: update_bridge::QuiescentCheck = {
-                let sessions = self.core.sessions.clone();
-                let terminals = self.core.terminals.clone();
-                let harness_updates = self.core.harness_updates.clone();
-                Arc::new(move || {
-                    !sessions.any_active() && !terminals.any_open() && !harness_updates.any_active()
-                })
-            };
             let updater = update_bridge::Updater::spawn(cfg.edge_url, Some(quiescent));
             if let Some(mut token_changes) = cfg.token_changes {
                 let updater_for_tokens = updater.clone();
-                let wake = tokio::spawn(async move {
+                let wake = crate::spawn_worker(async move {
                     while token_changes.changed().await.is_ok() {
                         updater_for_tokens.check_now();
                     }
@@ -1067,7 +1115,7 @@ impl EngineRuntime {
         // whose CLI is present but whose adapter isn't yet), so a first chat
         // never waits on — or dies inside — an npm run.
         harness_adapters::acp::prewarm_managed_adapters();
-        tokio::spawn(harness_adapters::codedb_bundle::keep_current());
+        crate::spawn_worker(harness_adapters::codedb_bundle::keep_current());
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
@@ -1271,7 +1319,7 @@ impl Engine {
                 // longer stalls on a CodeGraff round trip that can take seconds
                 // on a bad link. Everything shown at boot is local anyway.
                 let auth_probe = auth.clone();
-                tokio::spawn(async move {
+                crate::spawn_worker(async move {
                     let _ = auth_probe.access_token().await;
                 });
                 true
@@ -1302,8 +1350,7 @@ impl Engine {
         if auth.is_sandbox() {
             registry.set_sandbox_host(true);
         }
-        let preview_org = profile.org_id().to_string();
-        let caller_profile = profile.clone();
+        let caller = edge.as_ref().map(|edge| (edge, profile.clone()));
         let core = match lock {
             Some(lock) => EngineCore::assemble_with_profile_locked_device(
                 profile,
@@ -1328,10 +1375,9 @@ impl Engine {
             }
         };
         core.set_auth(auth.clone());
-        let _ = preview_org;
         tracing::info!(device_id = %core.device_id, "engine core assembled");
 
-        let host_relay = edge.as_ref().map(|edge| {
+        let host_relay = caller.map(|(edge, caller_profile)| {
             let mut link_config =
                 harness_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
             core.configure_direct_control_links(&mut link_config, &caller_profile);
@@ -1380,12 +1426,24 @@ impl Engine {
         // A captured cloud session without an organization must finish onboarding
         // before its profile can open. A clean signed-out install is local and never
         // enters the terminal sign-in flow.
-        if workspace_scope == WorkspaceScope::Synced && profile.is_none() {
-            terminal_sign_in(&auth).await?;
-            profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
-        }
-        let profile = profile
-            .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
+        let synced = workspace_scope == WorkspaceScope::Synced;
+        let mut attempted = false;
+        let profile = loop {
+            let action = fire_main::startup(synced, profile.is_some(), attempted);
+            match (action, profile) {
+                (fire_main::Startup::Assemble, Some(profile)) => break profile,
+                (fire_main::Startup::SignIn, _) => {
+                    terminal_sign_in(&auth).await?;
+                    attempted = true;
+                    profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
+                }
+                _ => {
+                    return Err(
+                        EngineError::Other("synced workspace profile is not ready".into()).into(),
+                    );
+                }
+            }
+        };
 
         let runtime = Self::assemble_runtime_inner(&config, auth, profile, None).await?;
 
@@ -1395,30 +1453,31 @@ impl Engine {
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
         let is_sandbox =
             std::env::var_os("HARNESS_SANDBOX_TOKEN_FILE").is_some_and(|v| !v.is_empty());
-        let agent_terminals = (cfg!(any(target_os = "macos", target_os = "linux")) && !is_sandbox)
-            .then(|| {
-                runtime.core().sessions.enable_agent_terminals();
-                Arc::new(agent_terminal::AgentTerminals::new(
-                    runtime.core().sessions.clone(),
-                    runtime.core().workspace.clone(),
-                ))
-            });
+        let plan = fire_main::service(
+            synced,
+            is_sandbox,
+            cfg!(any(target_os = "macos", target_os = "linux")),
+        );
+        let agent_terminals = plan.agent_terminals.then(|| {
+            runtime.core().sessions.enable_agent_terminals();
+            Arc::new(agent_terminal::AgentTerminals::new(
+                runtime.core().sessions.clone(),
+                runtime.core().workspace.clone(),
+            ))
+        });
+        // The updater and the IPC stop request must see the same live PTYs,
+        // including agent handoffs that outlive their originating session.
+        let quiescent = update_quiescence(
+            runtime.core().sessions.clone(),
+            runtime.core().terminals.clone(),
+            runtime.core().harness_updates.clone(),
+            agent_terminals.clone(),
+        );
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
             inner: runtime.core().rpc_service(),
             agent_terminals: agent_terminals.clone(),
             stop_tx,
-            update_quiescent: {
-                let sessions = runtime.core().sessions.clone();
-                let terminals = runtime.core().terminals.clone();
-                let harness_updates = runtime.core().harness_updates.clone();
-                let agent_terminals = agent_terminals.clone();
-                Arc::new(move || {
-                    !sessions.any_active()
-                        && !terminals.any_open()
-                        && !harness_updates.any_active()
-                        && agent_terminals.as_ref().is_none_or(|t| !t.any_open())
-                })
-            },
+            update_quiescent: quiescent.clone(),
             #[cfg(unix)]
             terminals: runtime.core().terminals.clone(),
         });
@@ -1430,7 +1489,7 @@ impl Engine {
 
         let admin_path = ipc_token_path(&config.data_dir, bound_port);
         let mcp_path = ipc_mcp_token_path(&config.data_dir, bound_port);
-        if is_sandbox {
+        if !plan.publish_tokens {
             // In a sandbox runtime, keep the admin token out of reach on disk and
             // deliver only the scoped MCP token directly to ACP's harness MCP server.
             let _ = std::fs::remove_file(&admin_path);
@@ -1449,7 +1508,7 @@ impl Engine {
                 agent_terminals.clone(),
             ),
         );
-        runtime.start_background_services();
+        runtime.start_background_services_with(quiescent);
         // Bot routines run only while this engine does: it checks them once
         // a minute, and graff records what came due in between.
         let bot_ticker = bots::spawn_ticker(
@@ -1457,27 +1516,30 @@ impl Engine {
             bots::Bots::on_device(&runtime.core().agent_accounts.graff_home()),
         );
 
-        tokio::select! {
-            result = shutdown_signal() => result?,
+        let revoked = tokio::select! {
+            result = shutdown_signal() => { result?; false }
             requested = stop_rx.recv() => {
                 if requested.is_some() {
                     tracing::info!("headless shutdown requested over IPC");
                 }
+                false
             }
             _ = update_bridge::reexec_requested() => {
                 tracing::info!("update installed; stopping to restart into it");
+                false
             }
-            _ = wait_for_signed_out(&mut auth_state), if workspace_scope == WorkspaceScope::Synced => {
-                // Edge transports observe the same auth signal and close at
-                // once. Leave a brief reply window for a SignOut RPC before
-                // the localhost server itself is aborted.
-                runtime.disconnect_edge();
-                tracing::info!("headless authentication revoked; stopping synced runtime");
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+            _ = wait_for_signed_out(&mut auth_state), if plan.watch_sign_out => true,
+        };
+        let shutdown = fire_main::shutdown(synced, is_sandbox, revoked);
+        if shutdown.disconnect_edge {
+            // Close edge transports immediately, but give the SignOut RPC a
+            // brief reply window before aborting the localhost server.
+            runtime.disconnect_edge();
+            tracing::info!("headless authentication revoked; stopping synced runtime");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         tracing::info!("shutting down");
-        if !is_sandbox {
+        if shutdown.remove_tokens {
             let _ = std::fs::remove_file(&admin_path);
             let _ = std::fs::remove_file(&mcp_path);
         }

@@ -7,33 +7,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
 use harness_engine::{Engine, EngineConfig, HarnessId};
 
-#[derive(Parser)]
-#[command(
-    name = "harness-engine",
-    version,
-    about = "Headless session engine and Exo ACP bridge for CodeGraff"
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Run the engine without a UI (local-only unless a saved session enables sync).
-    Headless {
-        /// Off-by-default agents to offer, kebab-case (`antigravity`, `cursor`).
-        /// Repeatable. Also read from `HARNESS_OPTED_IN` (comma-separated).
-        #[arg(long = "opt-in", value_name = "HARNESS")]
-        opt_in: Vec<String>,
-    },
-    /// Serve Exo over ACP on stdin/stdout, bridging to Exo's agent-cli socket.
-    #[command(name = "exo-acp")]
-    ExoAcp,
-}
+#[path = "../fire_cli.rs"]
+mod fire_cli;
+use fire_cli::{Cli, Command};
 
 const DEFAULT_EDGE_URL: &str = "https://edge.codegraff.com";
 const DEFAULT_CODEGRAFF_CLIENT_ID: &str = "cg_client_43e753878956c2cf7b5b0f53";
@@ -314,32 +292,31 @@ fn main() -> anyhow::Result<()> {
     };
 
     {
+        use tracing_subscriber::fmt::writer::EitherWriter;
         use tracing_subscriber::layer::SubscriberExt;
         use tracing_subscriber::util::SubscriberInitExt;
-        if matches!(cli.command, Command::ExoAcp) {
-            tracing_subscriber::registry()
-                .with(filter)
-                .with(
-                    tracing_subscriber::fmt::layer()
-                        .with_ansi(false)
-                        .with_writer(std::io::stderr),
-                )
-                .init();
-        } else {
-            let registry = tracing_subscriber::registry()
-                .with(filter)
-                .with(tracing_subscriber::fmt::layer());
-            match log_file {
-                Some(file) => registry
-                    .with(
-                        tracing_subscriber::fmt::layer()
-                            .with_ansi(false)
-                            .with_writer(std::sync::Arc::new(file)),
-                    )
-                    .init(),
-                None => registry.init(),
+        // Keep one subscriber type for both commands. ACP owns stdout.
+        let console = tracing_subscriber::fmt::layer().with_writer(move || {
+            if is_headless {
+                EitherWriter::A(std::io::stdout())
+            } else {
+                EitherWriter::B(std::io::stderr())
             }
-        }
+        });
+        let file = log_file.map(|file| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(std::sync::Arc::new(file))
+        });
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(if is_headless {
+                console
+            } else {
+                console.with_ansi(false)
+            })
+            .with(file)
+            .init();
     }
 
     if is_headless {
@@ -359,7 +336,12 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Headless { opt_in } => {
             apply_cli_opt_ins(&opt_in);
-            let runtime = tokio::runtime::Runtime::new()?;
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+                let workers = std::thread::available_parallelism().map_or(1, usize::from);
+                builder.worker_threads(workers.min(4));
+            }
+            let runtime = builder.enable_all().build()?;
             runtime.block_on(async {
                 let engine = Engine::new(engine_config_from_env());
                 engine.run().await

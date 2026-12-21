@@ -14,6 +14,8 @@ on:
       - '.cargo/**'
       - 'crates/**'
       - 'protocol/**'
+      - '.github/actions/fire/action.yml'
+      - 'scripts/fire-engine.py'
       - 'scripts/engine-size.sh'
       - 'scripts/test-engine-size.py'
       - 'scripts/cargo-remap-paths.sh'
@@ -29,6 +31,8 @@ on:
       - '.cargo/**'
       - 'crates/**'
       - 'protocol/**'
+      - '.github/actions/fire/action.yml'
+      - 'scripts/fire-engine.py'
       - 'scripts/engine-size.sh'
       - 'scripts/test-engine-size.py'
       - 'scripts/cargo-remap-paths.sh'
@@ -107,6 +111,24 @@ jobs:
           secret-access-key: ${{ secrets.KACHE_S3_SECRET_ACCESS_KEY }}
           endpoint: ${{ secrets.KACHE_S3_ENDPOINT }}
           manifest-key: ${{ github.job }}-${{ strategy.job-index }}
+      - uses: ./.github/actions/fire
+      - name: Test native Fire engine decisions and journal reads
+        run: |
+          "$HARNESS_FIREC" axioms crates/engine/src/frames.fire --lib nanoharness_frames
+          "$HARNESS_FIREC" axioms crates/engine/src/encode.fire --lib nanoharness_encode
+          "$HARNESS_FIREC" axioms crates/engine/src/decode.fire --lib nanoharness_decode
+          "$HARNESS_FIREC" axioms crates/engine/src/request.fire --lib nanoharness_request
+          "$HARNESS_FIREC" axioms crates/engine/src/token_split.fire --lib nanoharness_token_split
+          "$HARNESS_FIREC" axioms crates/engine/src/token_bpe.fire --lib nanoharness_token_bpe
+          "$HARNESS_FIREC" axioms crates/engine/src/schedule.fire --lib nanoharness_schedule
+          "$HARNESS_FIREC" axioms crates/engine/src/executor.fire --lib nanoharness_executor
+          "$HARNESS_FIREC" axioms crates/engine/src/worker.fire --system
+          "$HARNESS_FIREC" axioms crates/engine/src/read_at.fire --system
+          ./scripts/heavy-build.sh sh scripts/test-fire-read.sh
+          ./scripts/heavy-build.sh cargo test --locked -p harness-engine --bin harness-engine \
+            --test fire_main --test fire_port --test fire_turn --test fire_cli --test fire_schedule --test fire_executor \
+            --test fire_tokenizer --test flint_max_tokens \
+            --test fire_frames --test fire_read_at --test fire_encode --test fire_decode --test fire_request --test journal_alloc --test journal_window
       - name: Build the shipped engine and check its size
         run: |
           engine="$(./scripts/heavy-build.sh scripts/engine-size.sh build)"

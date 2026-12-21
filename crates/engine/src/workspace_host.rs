@@ -350,9 +350,9 @@ impl WorkspaceHost {
         // dies before the first debounced save.
         host.inner.save_snapshot();
         host.join_room();
-        tokio::spawn(workspace_task(Arc::downgrade(&host.inner), changed_rx));
+        crate::spawn_worker(workspace_task(Arc::downgrade(&host.inner), changed_rx));
         if host.inner.config.edge.is_some() {
-            tokio::spawn(relay_probe_task(Arc::downgrade(&host.inner)));
+            crate::spawn_worker(relay_probe_task(Arc::downgrade(&host.inner)));
         }
         Ok(host)
     }
@@ -390,7 +390,7 @@ impl WorkspaceHost {
         let reg = self.inner.reg.clone();
         let device_id = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(&self.inner);
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             let mut wake = harness_sync::wake::subscribe();
             let mut online = harness_sync::wake::subscribe_online();
             // `RegistryClient` only self-reconnects AFTER a first successful
@@ -747,7 +747,7 @@ impl WorkspaceHost {
         let mut local = local;
         let device_id = self.inner.config.device_id.clone();
         let (tx, rx) = watch::channel(merge_sessions(&device_id, &rows.borrow(), &local.borrow()));
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             loop {
                 tokio::select! {
                     changed = rows.changed() => if changed.is_err() { break },

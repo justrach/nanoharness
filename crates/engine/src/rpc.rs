@@ -1771,19 +1771,21 @@ impl EngineRpc {
             let requested_path = requested.clone();
             let canon = requested_canon.clone();
             let device = local_device.clone();
-            if rpc_blocking(move || {
-                Ok(chats.iter().any(|chat| {
-                    chat.device_id == device
-                        && chat.cwd.as_deref().is_some_and(|cwd| {
-                            let cand = std::path::PathBuf::from(crate::repos::expand_home(cwd));
-                            cand == requested_path
-                                || canon.as_ref().is_some_and(|req| {
-                                    std::fs::canonicalize(cand).is_ok_and(|actual| &actual == req)
-                                })
-                        })
-                }))
-            })
-            .await?
+            if self
+                .rpc_blocking(move || {
+                    Ok(chats.iter().any(|chat| {
+                        chat.device_id == device
+                            && chat.cwd.as_deref().is_some_and(|cwd| {
+                                let cand = std::path::PathBuf::from(crate::repos::expand_home(cwd));
+                                cand == requested_path
+                                    || canon.as_ref().is_some_and(|req| {
+                                        std::fs::canonicalize(cand)
+                                            .is_ok_and(|actual| &actual == req)
+                                    })
+                            })
+                    }))
+                })
+                .await?
             {
                 return Ok(requested);
             }
@@ -1810,7 +1812,10 @@ impl EngineRpc {
             }
 
             let repos = self.repos.clone();
-            for repo_path in rpc_blocking(move || Ok(repos.registered_paths())).await? {
+            for repo_path in self
+                .rpc_blocking(move || Ok(repos.registered_paths()))
+                .await?
+            {
                 if repo_path == requested
                     || (requested_canon.is_some()
                         && tokio::fs::canonicalize(&repo_path).await.ok() == requested_canon)
@@ -1909,30 +1914,31 @@ impl EngineRpc {
 
         let host = self.doc_host.clone();
         let id = chat_id.clone();
-        let (mut paths, mut seen) = rpc_blocking(move || {
-            let mut paths = Vec::new();
-            let mut seen = HashSet::new();
-            if let Ok(handle) = host.open(&id) {
-                let cached_empty = {
-                    let watch = handle.watch_messages();
-                    let snapshot = watch.borrow();
-                    for entry in snapshot.entries.iter().rev() {
-                        if collect_entry(entry, &mut paths, &mut seen) {
-                            break;
+        let (mut paths, mut seen) = self
+            .rpc_blocking(move || {
+                let mut paths = Vec::new();
+                let mut seen = HashSet::new();
+                if let Ok(handle) = host.open(&id) {
+                    let cached_empty = {
+                        let watch = handle.watch_messages();
+                        let snapshot = watch.borrow();
+                        for entry in snapshot.entries.iter().rev() {
+                            if collect_entry(entry, &mut paths, &mut seen) {
+                                break;
+                            }
                         }
+                        snapshot.entries.is_empty()
+                    };
+                    if cached_empty && paths.len() < FILE_SEARCH_FEATURED_PATHS {
+                        let _ = handle.doc().walk_entries_rev(|entry| {
+                            !collect_entry(&entry, &mut paths, &mut seen)
+                        });
                     }
-                    snapshot.entries.is_empty()
-                };
-                if cached_empty && paths.len() < FILE_SEARCH_FEATURED_PATHS {
-                    let _ = handle
-                        .doc()
-                        .walk_entries_rev(|entry| !collect_entry(&entry, &mut paths, &mut seen));
                 }
-            }
 
-            Ok((paths, seen))
-        })
-        .await?;
+                Ok((paths, seen))
+            })
+            .await?;
 
         if let Ok(Some(chat)) = self.workspace.chat(&chat_id) {
             let diffs = self.diff_sync.watch_diffs().borrow().clone();
@@ -2589,14 +2595,19 @@ fn doc_messages_stream_from(
     .boxed()
 }
 
-/// Run a synchronous RPC step off the async workers without changing the
-/// operation's error mapping. Callers await each side effect before replying.
-async fn rpc_blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
-) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| RpcError::Failed(error.to_string()))?
+impl EngineRpc {
+    /// Run a synchronous RPC step off the async workers without changing the
+    /// operation's error mapping. Await each side effect before replying.
+    async fn rpc_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+    ) -> Result<T, RpcError> {
+        self.workspace_files
+            .executor()
+            .spawn(work)
+            .await
+            .map_err(rpc_failed)?
+    }
 }
 
 fn rpc_failed(error: impl std::fmt::Display) -> RpcError {
@@ -2606,31 +2617,35 @@ fn rpc_failed(error: impl std::fmt::Display) -> RpcError {
 /// First paint reads only the local tail; full history is deferred until the
 /// next stream poll. No network dependency or persisted truncation.
 async fn opening_doc_messages_stream(
+    executor: crate::fire_executor::Executor,
     host: crate::doc_host::DocHost,
     chat_id: String,
 ) -> Result<BoxStream<'static, Box<serde_json::value::RawValue>>, RpcError> {
-    let (handle, preview) = tokio::task::spawn_blocking(move || {
-        let handle = host.open(&chat_id)?;
-        let entries = handle.doc().read_opening_tail(128)?;
-        let mut preview = serde_json::to_value(harness_doc::TranscriptUpdate {
-            frame: harness_doc::TranscriptFrame::reset(&entries),
-            context_usage: handle.doc().context_usage(),
-            replay_baseline: Some(harness_doc::TranscriptBaseline::capture(&entries)),
-        })
-        .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        preview["historyPending"] = serde_json::Value::Bool(true);
-        let raw = serde_json::value::to_raw_value(&preview)
+    let (handle, preview) = executor
+        .spawn(move || {
+            let handle = host.open(&chat_id)?;
+            let entries = handle.doc().read_opening_tail(128)?;
+            let mut preview = serde_json::to_value(harness_doc::TranscriptUpdate {
+                frame: harness_doc::TranscriptFrame::reset(&entries),
+                context_usage: handle.doc().context_usage(),
+                replay_baseline: Some(harness_doc::TranscriptBaseline::capture(&entries)),
+            })
             .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        Ok::<_, crate::EngineError>((handle, raw))
-    })
-    .await
-    .map_err(|e| RpcError::Failed(e.to_string()))?
-    .map_err(|e| RpcError::Failed(e.to_string()))?;
+            preview["historyPending"] = serde_json::Value::Bool(true);
+            let raw = serde_json::value::to_raw_value(&preview)
+                .map_err(|e| crate::EngineError::Other(e.to_string()))?;
+            Ok::<_, crate::EngineError>((handle, raw))
+        })
+        .await
+        .map_err(|e| RpcError::Failed(e.to_string()))?
+        .map_err(|e| RpcError::Failed(e.to_string()))?;
     // Do not build the full mirror before yielding the preview.
     // The next poll attaches normally and begins with a complete
     // authoritative reset; subsequent frames use normal deltas.
     let full = futures::stream::once(async move {
-        match tokio::task::spawn_blocking(move || (handle.watch_messages(), handle.doc_arc())).await
+        match executor
+            .spawn(move || (handle.watch_messages(), handle.doc_arc()))
+            .await
         {
             Ok((rx, doc)) => doc_messages_stream(rx, doc),
             Err(error) => {
@@ -2656,43 +2671,45 @@ const SINCE_TAIL_PARTS: usize = 2_048;
 /// delta (plus `orderSum`) from the updated baseline before continuing with
 /// live delta streaming.
 async fn since_doc_messages_stream(
+    executor: crate::fire_executor::Executor,
     host: crate::doc_host::DocHost,
     chat_id: String,
     known: Vec<(String, u64)>,
 ) -> Result<BoxStream<'static, Box<serde_json::value::RawValue>>, RpcError> {
-    let first = tokio::task::spawn_blocking(move || {
-        let handle = host.open(&chat_id)?;
-        if !handle.transcript_is_long() {
-            return Ok::<_, crate::EngineError>(Err(since_stream(&handle, &known)?));
-        }
-        let tail = handle
-            .doc()
-            .read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?;
-        let (changed, holds) = harness_doc::tail_since_known(&known, &tail);
-        if changed.is_empty() {
-            return Ok(Err(since_stream(&handle, &known)?));
-        }
-        let mut preview = serde_json::to_value(harness_doc::TranscriptUpdate {
-            frame: harness_doc::TranscriptFrame::reset(&changed),
-            context_usage: handle.doc().context_usage(),
-            replay_baseline: Some(harness_doc::TranscriptBaseline::capture(&changed)),
-        })
-        .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        preview["historyPending"] = serde_json::Value::Bool(true);
-        let raw = serde_json::value::to_raw_value(&preview)
+    let first = executor
+        .spawn(move || {
+            let handle = host.open(&chat_id)?;
+            if !handle.transcript_is_long() {
+                return Ok::<_, crate::EngineError>(Err(since_stream(&handle, &known)?));
+            }
+            let tail = handle
+                .doc()
+                .read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?;
+            let (changed, holds) = harness_doc::tail_since_known(&known, &tail);
+            if changed.is_empty() {
+                return Ok(Err(since_stream(&handle, &known)?));
+            }
+            let mut preview = serde_json::to_value(harness_doc::TranscriptUpdate {
+                frame: harness_doc::TranscriptFrame::reset(&changed),
+                context_usage: handle.doc().context_usage(),
+                replay_baseline: Some(harness_doc::TranscriptBaseline::capture(&changed)),
+            })
             .map_err(|e| crate::EngineError::Other(e.to_string()))?;
-        Ok(Ok((raw, handle, holds)))
-    })
-    .await
-    .map_err(|e| RpcError::Failed(e.to_string()))?
-    .map_err(|e| RpcError::Failed(e.to_string()))?;
+            preview["historyPending"] = serde_json::Value::Bool(true);
+            let raw = serde_json::value::to_raw_value(&preview)
+                .map_err(|e| crate::EngineError::Other(e.to_string()))?;
+            Ok(Ok((raw, handle, holds)))
+        })
+        .await
+        .map_err(|e| RpcError::Failed(e.to_string()))?
+        .map_err(|e| RpcError::Failed(e.to_string()))?;
 
     let (preview, handle, holds) = match first {
         Ok(pair) => pair,
         Err(stream) => return Ok(stream),
     };
     let rest = futures::stream::once(async move {
-        match tokio::task::spawn_blocking(move || since_stream(&handle, &holds)).await {
+        match executor.spawn(move || since_stream(&handle, &holds)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "transcript since failed");
@@ -3134,7 +3151,10 @@ impl EngineRpc {
             methods::ENGINE_READY => RpcReply::value(&serde_json::json!({ "ready": true })),
             methods::LIST_HARNESSES => {
                 let registry = self.registry.clone();
-                let descriptors = tokio::task::spawn_blocking(move || registry.descriptors())
+                let descriptors = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || registry.descriptors())
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&descriptors)
@@ -3401,7 +3421,10 @@ impl EngineRpc {
                 // Fresh catalog in the reply: the page repaints from it in one
                 // round trip, and a refused/raced toggle self-corrects.
                 let registry = self.registry.clone();
-                let descriptors = tokio::task::spawn_blocking(move || registry.descriptors())
+                let descriptors = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || registry.descriptors())
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&descriptors)
@@ -3496,19 +3519,22 @@ impl EngineRpc {
                 let host = self.doc_host.clone();
                 let arrival = self.arrival;
                 let verified = verified.cloned();
-                let command_id = rpc_blocking(move || {
-                    match &verified {
-                        Some(caller) => host.queue_command_verified(&p.chat_id, p.command, caller),
-                        None => host.queue_command_arriving(
-                            &p.chat_id,
-                            p.command,
-                            p.transfers,
-                            Some(arrival),
-                        ),
-                    }
-                    .map_err(rpc_failed)
-                })
-                .await?;
+                let command_id = self
+                    .rpc_blocking(move || {
+                        match &verified {
+                            Some(caller) => {
+                                host.queue_command_verified(&p.chat_id, p.command, caller)
+                            }
+                            None => host.queue_command_arriving(
+                                &p.chat_id,
+                                p.command,
+                                p.transfers,
+                                Some(arrival),
+                            ),
+                        }
+                        .map_err(rpc_failed)
+                    })
+                    .await?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
@@ -3528,7 +3554,8 @@ impl EngineRpc {
             methods::RETRY_DELIVERY => {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
-                rpc_blocking(move || host.retry_delivery(&p.chat_id).map_err(rpc_failed)).await?;
+                self.rpc_blocking(move || host.retry_delivery(&p.chat_id).map_err(rpc_failed))
+                    .await?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::RELAY_COMMAND => {
@@ -3548,7 +3575,8 @@ impl EngineRpc {
             methods::FOCUS_CHAT => {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
-                rpc_blocking(move || host.focus_chat(&p.chat_id).map_err(rpc_failed)).await?;
+                self.rpc_blocking(move || host.focus_chat(&p.chat_id).map_err(rpc_failed))
+                    .await?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::SHOW_VISUAL => {
@@ -3823,20 +3851,32 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 if let Some(known) = known {
                     return Ok(RpcReply::StreamRaw(
-                        since_doc_messages_stream(self.doc_host.clone(), p.chat_id, known).await?,
+                        since_doc_messages_stream(
+                            self.workspace_files.executor().clone(),
+                            self.doc_host.clone(),
+                            p.chat_id,
+                            known,
+                        )
+                        .await?,
                     ));
                 }
                 if opening_tail {
                     return Ok(RpcReply::StreamRaw(
-                        opening_doc_messages_stream(self.doc_host.clone(), p.chat_id).await?,
+                        opening_doc_messages_stream(
+                            self.workspace_files.executor().clone(),
+                            self.doc_host.clone(),
+                            p.chat_id,
+                        )
+                        .await?,
                     ));
                 }
                 let host = self.doc_host.clone();
-                let (rx, doc) = rpc_blocking(move || {
-                    let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
-                    Ok((handle.watch_messages(), handle.doc_arc()))
-                })
-                .await?;
+                let (rx, doc) = self
+                    .rpc_blocking(move || {
+                        let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
+                        Ok((handle.watch_messages(), handle.doc_arc()))
+                    })
+                    .await?;
                 Ok(RpcReply::StreamRaw(doc_messages_stream(rx, doc)))
             }
             methods::WATCH_QUEUE => {
@@ -3855,15 +3895,16 @@ impl EngineRpc {
                 // starts this watch alongside the transcript's, so keep that
                 // import off the async workers like the transcript path does.
                 let host = self.doc_host.clone();
-                let (rx, prompts, outcomes) = rpc_blocking(move || {
-                    let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
-                    // Prompts and outcomes first: watch_queue's publish then
-                    // fills all three.
-                    let prompts = handle.watch_pending_prompts();
-                    let outcomes = handle.watch_input_outcomes();
-                    Ok((handle.watch_queue(), prompts, outcomes))
-                })
-                .await?;
+                let (rx, prompts, outcomes) = self
+                    .rpc_blocking(move || {
+                        let handle = host.open(&p.chat_id).map_err(rpc_failed)?;
+                        // Prompts and outcomes first: watch_queue's publish then
+                        // fills all three.
+                        let prompts = handle.watch_pending_prompts();
+                        let outcomes = handle.watch_input_outcomes();
+                        Ok((handle.watch_queue(), prompts, outcomes))
+                    })
+                    .await?;
                 Ok(RpcReply::StreamRaw(
                     futures::stream::unfold(
                         (rx, prompts, outcomes, true),
@@ -3922,29 +3963,31 @@ impl EngineRpc {
                     self.sessions.mcp_proposals().person_wrote(&p.chat_id);
                 }
                 let host = self.doc_host.clone();
-                let id = rpc_blocking(move || {
-                    host.queue_message_with_origin(
-                        &p.chat_id,
-                        &p.text,
-                        p.attachments,
-                        p.hold_for_turn_end,
-                        p.turn_origin,
-                        p.peer_chat_id,
-                        p.prompt_quotes,
-                    )
-                    .map_err(rpc_failed)
-                })
-                .await?;
+                let id = self
+                    .rpc_blocking(move || {
+                        host.queue_message_with_origin(
+                            &p.chat_id,
+                            &p.text,
+                            p.attachments,
+                            p.hold_for_turn_end,
+                            p.turn_origin,
+                            p.peer_chat_id,
+                            p.prompt_quotes,
+                        )
+                        .map_err(rpc_failed)
+                    })
+                    .await?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::UPDATE_QUEUED_MESSAGE => {
                 let p: QueuedMessageParams = parse_params(params)?;
                 let host = self.doc_host.clone();
-                let changed = rpc_blocking(move || {
-                    host.update_queued_message(&p.chat_id, &p.id, &p.text)
-                        .map_err(rpc_failed)
-                })
-                .await?;
+                let changed = self
+                    .rpc_blocking(move || {
+                        host.update_queued_message(&p.chat_id, &p.id, &p.text)
+                            .map_err(rpc_failed)
+                    })
+                    .await?;
                 RpcReply::value(&serde_json::json!({ "changed": changed }))
             }
             methods::BEGIN_QUEUED_MESSAGE_EDIT => {
@@ -4010,11 +4053,12 @@ impl EngineRpc {
             methods::MOVE_QUEUED_MESSAGE => {
                 let p: QueuedMessageParams = parse_params(params)?;
                 let host = self.doc_host.clone();
-                let changed = rpc_blocking(move || {
-                    host.move_queued_message(&p.chat_id, &p.id, p.to_index)
-                        .map_err(rpc_failed)
-                })
-                .await?;
+                let changed = self
+                    .rpc_blocking(move || {
+                        host.move_queued_message(&p.chat_id, &p.id, p.to_index)
+                            .map_err(rpc_failed)
+                    })
+                    .await?;
                 RpcReply::value(&serde_json::json!({ "changed": changed }))
             }
             methods::REMOVE_QUEUED_MESSAGE => {
@@ -4217,46 +4261,49 @@ impl EngineRpc {
                 let graff_home = config.graff_home.clone();
                 let device_id = self.doc_host.device_id().to_owned();
                 let workspace = self.workspace.clone();
-                let usage = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let mut projects = vec![graff_home];
-                    if let Ok(spaces) = workspace.read_spaces() {
-                        projects.extend(
-                            spaces
-                                .into_iter()
-                                .filter(|space| space.device_id == device_id)
-                                .map(|space| std::path::PathBuf::from(space.path)),
-                        );
-                    }
-                    if let Ok(chats) = workspace.read_chats() {
-                        projects.extend(
-                            chats
-                                .into_iter()
-                                .filter(|chat| chat.device_id == device_id)
-                                .filter_map(|chat| chat.cwd.map(std::path::PathBuf::from)),
-                        );
-                    }
-                    projects.sort();
-                    projects.dedup();
-                    let journals = config.data_dir.join("journals");
-                    let codex_home = config.codex_home;
-                    let claude_dir = config.claude_config_dir;
-                    let antigravity_home = std::env::var_os("GEMINI_HOME")
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|| config.graff_home.join(".gemini"));
-                    let as_of = chrono::Local::now();
-                    crate::local_token_usage::collect(
-                        &projects,
-                        &codex_home,
-                        &claude_dir,
-                        &journals,
-                        &antigravity_home,
-                        as_of,
-                    )
-                })
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?
-                .map_err(RpcError::Failed)?;
+                let usage = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || {
+                        let _permit = permit;
+                        let mut projects = vec![graff_home];
+                        if let Ok(spaces) = workspace.read_spaces() {
+                            projects.extend(
+                                spaces
+                                    .into_iter()
+                                    .filter(|space| space.device_id == device_id)
+                                    .map(|space| std::path::PathBuf::from(space.path)),
+                            );
+                        }
+                        if let Ok(chats) = workspace.read_chats() {
+                            projects.extend(
+                                chats
+                                    .into_iter()
+                                    .filter(|chat| chat.device_id == device_id)
+                                    .filter_map(|chat| chat.cwd.map(std::path::PathBuf::from)),
+                            );
+                        }
+                        projects.sort();
+                        projects.dedup();
+                        let journals = config.data_dir.join("journals");
+                        let codex_home = config.codex_home;
+                        let claude_dir = config.claude_config_dir;
+                        let antigravity_home = std::env::var_os("GEMINI_HOME")
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or_else(|| config.graff_home.join(".gemini"));
+                        let as_of = chrono::Local::now();
+                        crate::local_token_usage::collect(
+                            &projects,
+                            &codex_home,
+                            &claude_dir,
+                            &journals,
+                            &antigravity_home,
+                            as_of,
+                        )
+                    })
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .map_err(RpcError::Failed)?;
                 RpcReply::value(&usage)
             }
             methods::EXTERNAL_HISTORY_LIST => {
@@ -4267,10 +4314,12 @@ impl EngineRpc {
                     .map(str::to_owned);
                 let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
                 // Walks other tools' session folders: blocking filesystem work.
-                let sessions =
-                    tokio::task::spawn_blocking(move || history.list(cwd.as_deref(), limit))
-                        .await
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let sessions = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || history.list(cwd.as_deref(), limit))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&sessions)
             }
             methods::EXTERNAL_HISTORY_IMPORT => {
@@ -4291,13 +4340,16 @@ impl EngineRpc {
                     ),
                     _ => None,
                 };
-                let summary = tokio::task::spawn_blocking(move || {
-                    let keys: Option<Vec<_>> =
-                        keys.map(|k| k.into_iter().map(|k| (k.source, k.id)).collect());
-                    history.import(keys.as_deref(), cwd.as_deref())
-                })
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let summary = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || {
+                        let keys: Option<Vec<_>> =
+                            keys.map(|k| k.into_iter().map(|k| (k.source, k.id)).collect());
+                        history.import(keys.as_deref(), cwd.as_deref())
+                    })
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&summary)
             }
             methods::CODEX_CONVERSATION_PREVIEW => {
@@ -4307,11 +4359,13 @@ impl EngineRpc {
                 }
                 let params: Params = parse_params(params)?;
                 let history = self.external_history()?;
-                let preview =
-                    tokio::task::spawn_blocking(move || history.codex_preview(&params.reference))
-                        .await
-                        .map_err(|e| RpcError::Failed(e.to_string()))?
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let preview = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || history.codex_preview(&params.reference))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&preview)
             }
             methods::CODEX_CONVERSATION_IMPORT => {
@@ -4322,17 +4376,21 @@ impl EngineRpc {
                 }
                 let params: Params = parse_params(params)?;
                 let history = self.external_history()?;
-                let imported = tokio::task::spawn_blocking(move || {
-                    history.import_codex(&params.reference, params.cwd.as_deref())
-                })
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let imported = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || history.import_codex(&params.reference, params.cwd.as_deref()))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&imported)
             }
             methods::LOCAL_IMPORT_STATUS => {
                 let importer = self.local_importer()?.clone();
-                let status = tokio::task::spawn_blocking(move || importer.status())
+                let status = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || importer.status())
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -4344,24 +4402,27 @@ impl EngineRpc {
                 // blocking (sqlite + fs) and must never wedge on a slow
                 // viewer; items are tiny and bounded by the chat count.
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-                tokio::task::spawn_blocking(move || {
-                    let emit = |event: crate::local_import::ImportEvent| {
-                        if let Ok(item) = serde_json::to_value(&event) {
-                            let _ = tx.send(item);
+                self.workspace_files
+                    .executor()
+                    .detach(move || {
+                        let emit = |event: crate::local_import::ImportEvent| {
+                            if let Ok(item) = serde_json::to_value(&event) {
+                                let _ = tx.send(item);
+                            }
+                        };
+                        if let Err(err) = importer.run(emit) {
+                            tracing::error!(error = %err, "local import failed");
+                            let _ = tx.send(serde_json::json!({
+                                "kind": "summary",
+                                "importedChats": 0, "importedSpaces": 0,
+                                "skippedChats": 0, "skippedSpaces": 0,
+                                "journalsCopied": 0, "ledgerRowsMerged": 0,
+                                "errors": [format!("{err}")],
+                            }));
                         }
-                    };
-                    if let Err(err) = importer.run(emit) {
-                        tracing::error!(error = %err, "local import failed");
-                        let _ = tx.send(serde_json::json!({
-                            "kind": "summary",
-                            "importedChats": 0, "importedSpaces": 0,
-                            "skippedChats": 0, "skippedSpaces": 0,
-                            "journalsCopied": 0, "ledgerRowsMerged": 0,
-                            "errors": [format!("{err}")],
-                        }));
-                    }
-                    // tx drops here — the stream ends after the summary item.
-                });
+                        // tx drops here — the stream ends after the summary item.
+                    })
+                    .map_err(rpc_failed)?;
                 Ok(RpcReply::Stream(Box::pin(futures::stream::poll_fn(
                     move |cx| rx.poll_recv(cx),
                 ))))
@@ -5251,41 +5312,48 @@ impl EngineRpc {
                 let actions = self.project_actions.clone();
                 // Snapshots discover repository files; keep all filesystem work
                 // (including mutation persistence below) off the async worker.
-                let snapshot = tokio::task::spawn_blocking(move || {
-                    actions.snapshot(&space.id, std::path::Path::new(&space.path))
-                })
-                .await
-                .map_err(|err| RpcError::Failed(err.to_string()))?
-                .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let snapshot = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || actions.snapshot(&space.id, std::path::Path::new(&space.path)))
+                    .await
+                    .map_err(|err| RpcError::Failed(err.to_string()))?
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&snapshot)
             }
             methods::UPSERT_PROJECT_ACTION => {
                 let p: UpsertProjectActionParams = parse_params(params)?;
                 let space = self.local_project_action_space(&p.space_id)?;
                 let actions = self.project_actions.clone();
-                let snapshot = tokio::task::spawn_blocking(move || {
-                    actions.upsert(
-                        &space.id,
-                        std::path::Path::new(&space.path),
-                        p.action_id.as_deref(),
-                        p.action,
-                    )
-                })
-                .await
-                .map_err(|err| RpcError::Failed(err.to_string()))?
-                .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let snapshot = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || {
+                        actions.upsert(
+                            &space.id,
+                            std::path::Path::new(&space.path),
+                            p.action_id.as_deref(),
+                            p.action,
+                        )
+                    })
+                    .await
+                    .map_err(|err| RpcError::Failed(err.to_string()))?
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&snapshot)
             }
             methods::DELETE_PROJECT_ACTION => {
                 let p: DeleteProjectActionParams = parse_params(params)?;
                 let space = self.local_project_action_space(&p.space_id)?;
                 let actions = self.project_actions.clone();
-                let snapshot = tokio::task::spawn_blocking(move || {
-                    actions.delete(&space.id, std::path::Path::new(&space.path), &p.action_id)
-                })
-                .await
-                .map_err(|err| RpcError::Failed(err.to_string()))?
-                .map_err(|err| RpcError::Failed(err.to_string()))?;
+                let snapshot = self
+                    .workspace_files
+                    .executor()
+                    .spawn(move || {
+                        actions.delete(&space.id, std::path::Path::new(&space.path), &p.action_id)
+                    })
+                    .await
+                    .map_err(|err| RpcError::Failed(err.to_string()))?
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&snapshot)
             }
             methods::RUN_PROJECT_ACTION => {
@@ -5339,46 +5407,49 @@ impl EngineRpc {
                 let p: OpenTerminalParams = parse_params(params)?;
                 let local_device = self.doc_host.device_id().to_owned();
                 let workspace = self.workspace.clone();
-                let (cwd, authorize) = rpc_blocking(move || {
-                    let chat = workspace.chat(&p.chat_id).ok().flatten();
-                    if let Some(chat) = chat.as_ref()
-                        && chat.device_id != local_device
-                    {
-                        return Err(RpcError::BadParams("chat belongs to another device".into()));
-                    }
-                    let chat_cwd = chat.and_then(|chat| chat.cwd);
-                    let space = canvas_space_id(&p.chat_id)
-                        .and_then(|space_id| workspace.space(space_id).ok().flatten());
-                    if let Some(space) = space.as_ref()
-                        && space.device_id != local_device
-                    {
-                        return Err(RpcError::BadParams(
-                            "space belongs to another device".into(),
-                        ));
-                    }
-                    let space_cwd = space.map(|space| space.path);
-                    let authorize = meaningful_cwd(p.cwd.clone()).filter(|explicit| {
-                        let expanded =
-                            std::path::PathBuf::from(crate::repos::expand_home(explicit));
-                        !(expanded == home_dir()
-                            || std::fs::canonicalize(&expanded)
-                                .ok()
-                                .zip(std::fs::canonicalize(home_dir()).ok())
-                                .is_some_and(|(a, b)| a == b))
-                    });
-                    Ok((
-                        resolve_open_terminal_cwd(p.cwd, chat_cwd, space_cwd),
-                        authorize,
-                    ))
-                })
-                .await?;
+                let (cwd, authorize) = self
+                    .rpc_blocking(move || {
+                        let chat = workspace.chat(&p.chat_id).ok().flatten();
+                        if let Some(chat) = chat.as_ref()
+                            && chat.device_id != local_device
+                        {
+                            return Err(RpcError::BadParams(
+                                "chat belongs to another device".into(),
+                            ));
+                        }
+                        let chat_cwd = chat.and_then(|chat| chat.cwd);
+                        let space = canvas_space_id(&p.chat_id)
+                            .and_then(|space_id| workspace.space(space_id).ok().flatten());
+                        if let Some(space) = space.as_ref()
+                            && space.device_id != local_device
+                        {
+                            return Err(RpcError::BadParams(
+                                "space belongs to another device".into(),
+                            ));
+                        }
+                        let space_cwd = space.map(|space| space.path);
+                        let authorize = meaningful_cwd(p.cwd.clone()).filter(|explicit| {
+                            let expanded =
+                                std::path::PathBuf::from(crate::repos::expand_home(explicit));
+                            !(expanded == home_dir()
+                                || std::fs::canonicalize(&expanded)
+                                    .ok()
+                                    .zip(std::fs::canonicalize(home_dir()).ok())
+                                    .is_some_and(|(a, b)| a == b))
+                        });
+                        Ok((
+                            resolve_open_terminal_cwd(p.cwd, chat_cwd, space_cwd),
+                            authorize,
+                        ))
+                    })
+                    .await?;
                 if let Some(explicit) = authorize {
                     self.authorized_checkout_root(&explicit).await?;
                 }
                 let terminals = self.terminals.clone();
-                let session =
-                    rpc_blocking(move || terminals.open(&cwd, p.cols, p.rows).map_err(rpc_failed))
-                        .await?;
+                let session = self
+                    .rpc_blocking(move || terminals.open(&cwd, p.cols, p.rows).map_err(rpc_failed))
+                    .await?;
                 RpcReply::value(&session)
             }
             methods::SUBSCRIBE_TERMINAL => {
@@ -5422,7 +5493,8 @@ impl EngineRpc {
                 let p: TerminalIdParams = parse_params(params)?;
                 // Closing waits (boundedly) for a shell that ignores SIGHUP.
                 let terminals = self.terminals.clone();
-                rpc_blocking(move || terminals.close(&p.terminal_id).map_err(rpc_failed)).await?;
+                self.rpc_blocking(move || terminals.close(&p.terminal_id).map_err(rpc_failed))
+                    .await?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::LIST_AGENT_ACCOUNTS => {
@@ -5790,7 +5862,7 @@ impl EngineRpc {
             methods::UPLOAD_CHUNK => {
                 let p: UploadChunkParams = parse_params(params)?;
                 let uploads = self.uploads.clone();
-                rpc_blocking(move || {
+                self.rpc_blocking(move || {
                     uploads
                         .append(&p.upload_id, &p.data, p.seq)
                         .map_err(rpc_failed)
@@ -5801,12 +5873,13 @@ impl EngineRpc {
             methods::UPLOAD_COMMIT => {
                 let p: UploadCommitParams = parse_params(params)?;
                 let uploads = self.uploads.clone();
-                let path = rpc_blocking(move || {
-                    uploads
-                        .commit(&p.upload_id, &p.file_name)
-                        .map_err(rpc_failed)
-                })
-                .await?;
+                let path = self
+                    .rpc_blocking(move || {
+                        uploads
+                            .commit(&p.upload_id, &p.file_name)
+                            .map_err(rpc_failed)
+                    })
+                    .await?;
                 // Bytes just landed on this device: any command deferred on
                 // them (queued-attachment refs) is executable NOW.
                 self.doc_host.kick_drains();
@@ -5817,21 +5890,22 @@ impl EngineRpc {
                 let local_device = self.doc_host.device_id().to_owned();
                 let workspace = self.workspace.clone();
                 let uploads = self.uploads.clone();
-                let chunk = rpc_blocking(move || {
-                    // Path jail: the uploads dir plus chat cwds hosted by THIS device.
-                    let roots: Vec<_> = workspace
-                        .read_chats()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|chat| chat.device_id == local_device)
-                        .filter_map(|chat| chat.cwd)
-                        .map(std::path::PathBuf::from)
-                        .collect();
-                    uploads
-                        .read_chunk(&p.path, p.offset, &roots)
-                        .map_err(rpc_failed)
-                })
-                .await?;
+                let chunk = self
+                    .rpc_blocking(move || {
+                        // Path jail: the uploads dir plus chat cwds hosted by THIS device.
+                        let roots: Vec<_> = workspace
+                            .read_chats()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|chat| chat.device_id == local_device)
+                            .filter_map(|chat| chat.cwd)
+                            .map(std::path::PathBuf::from)
+                            .collect();
+                        uploads
+                            .read_chunk(&p.path, p.offset, &roots)
+                            .map_err(rpc_failed)
+                    })
+                    .await?;
                 RpcReply::value(&chunk)
             }
             methods::FETCH_TOOL_BLOB => {
@@ -6105,7 +6179,12 @@ mod tests {
         host: crate::doc_host::DocHost,
         chat_id: String,
     ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
-        let stream = super::opening_doc_messages_stream(host, chat_id).await?;
+        let stream = super::opening_doc_messages_stream(
+            crate::fire_executor::Executor::new(1),
+            host,
+            chat_id,
+        )
+        .await?;
         Ok(stream
             .map(|raw| serde_json::from_str(raw.get()).unwrap())
             .boxed())
@@ -7296,9 +7375,14 @@ mod context_usage_tests {
                 edge: None,
             },
         );
-        let mut stream = since_doc_messages_stream(host.clone(), "long-cold".into(), known)
-            .await
-            .unwrap();
+        let mut stream = since_doc_messages_stream(
+            crate::fire_executor::Executor::new(1),
+            host.clone(),
+            "long-cold".into(),
+            known,
+        )
+        .await
+        .unwrap();
 
         // Frame 1: immediate opening tail with only the changed/new newest entry.
         let first: serde_json::Value =

@@ -254,7 +254,7 @@ async fn launch_pipe(
         .map_err(|e| format!("connecting to the browser: {e}"))?;
     let (tx, mut out) = mpsc::unbounded_channel::<String>();
     let (inbound, rx) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
+    crate::spawn_worker(async move {
         let mut writer = writer;
         while let Some(message) = out.recv().await {
             let mut bytes = message.into_bytes();
@@ -264,7 +264,7 @@ async fn launch_pipe(
             }
         }
     });
-    tokio::spawn(async move {
+    crate::spawn_worker(async move {
         let mut reader = tokio::io::BufReader::with_capacity(1 << 20, reader);
         let mut buf = Vec::new();
         loop {
@@ -330,7 +330,7 @@ async fn launch_port(
     let (mut sink, mut stream) = socket.split();
     let (tx, mut out) = mpsc::unbounded_channel::<String>();
     let (inbound, rx) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
+    crate::spawn_worker(async move {
         use tokio_tungstenite::tungstenite::Message;
         while let Some(message) = out.recv().await {
             if sink.send(Message::Text(message)).await.is_err() {
@@ -338,7 +338,7 @@ async fn launch_port(
             }
         }
     });
-    tokio::spawn(async move {
+    crate::spawn_worker(async move {
         use tokio_tungstenite::tungstenite::Message;
         while let Some(Ok(message)) = stream.next().await {
             let text = match message {
@@ -380,7 +380,7 @@ fn drain_stderr(child: &mut tokio::process::Child) {
     let Some(stderr) = child.stderr.take() else {
         return;
     };
-    tokio::spawn(async move {
+    crate::spawn_worker(async move {
         let mut lines = tokio::io::BufReader::new(stderr).lines();
         let mut logged = 0;
         while let Ok(Some(line)) = lines.next_line().await {

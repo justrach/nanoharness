@@ -92,6 +92,8 @@ jobs:
         if: steps.selected.outputs.tag != '' && steps.cache.outputs.cache-hit != 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/fire
+        if: steps.selected.outputs.tag != '' && steps.cache.outputs.cache-hit != 'true'
       - name: Build intermediate GUI
         if: steps.selected.outputs.tag != '' && steps.cache.outputs.cache-hit != 'true'
         env:

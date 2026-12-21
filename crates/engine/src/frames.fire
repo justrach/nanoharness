@@ -1,0 +1,14 @@
+-- Return the slice length on a miss. byteGet is checked in both directions.
+partial def first(s : Bytes, i : u64, target : u64) : u64 :=
+  if i >= byteLen(s) then byteLen(s)
+  else if byteGet(s, i) = target then i
+  else first(s, i + 1, target)
+
+partial def last(s : Bytes, i : u64) : u64
+  requires i <= byteLen(s)
+:= if i = 0 then byteLen(s)
+   else if byteGet(s, i - 1) = 10 then i - 1
+   else last(s, i - 1)
+
+partial def main(s : Bytes, reverse : u64) : u64 :=
+  if reverse = 0 then first(s, 0, 10) else last(s, byteLen(s))

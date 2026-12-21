@@ -199,6 +199,8 @@ def classify_scopes(changed_files: list[str], cargo_meaningful: bool) -> dict[st
     engine_size = rust_core or any_exact(
         {
             ".github/workflows/engine-size.yml",
+            ".github/actions/fire/action.yml",
+            "scripts/fire-engine.py",
             "scripts/engine-size.sh",
             "scripts/test-engine-size.py",
             "scripts/cargo-remap-paths.sh",

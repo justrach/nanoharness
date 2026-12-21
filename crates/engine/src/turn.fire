@@ -1,0 +1,107 @@
+-- Turn policy. The host retains ownership of data, locks, clocks and I/O.
+-- End codes: completed 0, errored 1, interrupted 2, cancelled 3, disconnected 4.
+-- Effects: abort entry 1, clean completion 2, notify 4, park 8, fail 16.
+def finish(status: u64, cancelled: bool, active: bool, pending: bool, stopped: bool, steerable: bool) : u64
+  requires status <= 4
+  ensures result < 32
+  ensures (result % 2 = 1) = (status >= 2)
+  ensures (result % 4 >= 2) = (status = 0)
+  ensures (result % 8 >= 4) = (status = 0 && !cancelled && active && !pending)
+  ensures (result % 16 >= 8) = (steerable && !cancelled && (status = 0 || (status = 2 && stopped)))
+  ensures (result >= 16) = (status = 1)
+:= let warm := steerable && !cancelled;
+   if status = 0 then (
+     let effects := if active && !pending && !cancelled then 6 else 2;
+     if warm then effects + 8 else effects
+   ) else if status = 1 then 16 else if status = 2 && stopped && warm then 9 else 1
+
+-- Questions survive even a stale or exhausted recovery. Otherwise settle (0)
+-- unless the same prompt can be safely resumed (1).
+def recover(fresh: bool, question: bool, prompt: bool, budget: bool) : u64
+  ensures (result = 2) = question
+  ensures (result = 1) = (!question && fresh && prompt && budget)
+  ensures result <= 2
+:= if question then 2 else if fresh && prompt && budget then 1 else 0
+
+-- Clear, start, resume excluding wait time, or hold the current base.
+def clock(working: bool, awaiting: bool, fresh: bool, active: bool) : u64
+  ensures (result = 0) = (!working && !awaiting)
+  ensures (result = 1) = (working && (fresh || !active))
+  ensures (result = 2) = (working && !fresh && active)
+  ensures (result = 3) = (!working && awaiting)
+:= if working then (if fresh || !active then 1 else 2) else if awaiting then 3 else 0
+
+def drain(busy: bool, earlier: bool, paused: bool) : u64
+  ensures (result = 1) = (!busy && !earlier && !paused)
+:= if busy || earlier || paused then 0 else 1
+
+-- Stop for update checks process identity before idleness. User stop is unconditional.
+def stop(update: bool, same: bool, idle: bool) : u64
+  ensures (result = 0) = (!update || (same && idle))
+  ensures (result = 1) = (update && !same)
+  ensures (result = 2) = (update && same && !idle)
+:= if !update then 0 else if !same then 1 else if !idle then 2 else 0
+
+-- Non-deltas publish after a flush, new streams replace the buffer, matching
+-- deltas append and either wait for the next tick or commit immediately.
+def stream(delta: bool, appended: bool, full: bool, stale: bool) : u64
+  ensures (result = 0) = !delta
+  ensures (result = 1) = (delta && !appended)
+  ensures (result = 2) = (delta && appended && !full && !stale)
+  ensures (result = 3) = (delta && appended && (full || stale))
+:= if !delta then 0 else if !appended then 1 else if full || stale then 3 else 2
+
+def route(same: bool, images: bool, supports: bool, steerable: bool, mcp: bool) : u64
+  ensures (result = 0) = (!same || !mcp || (images && !supports))
+  ensures (result = 1) = (same && (!images || supports) && steerable && mcp)
+  ensures (result = 2) = (same && (!images || supports) && !steerable && mcp)
+:= if !same || !mcp || (images && !supports) then 0 else if steerable then 1 else 2
+
+-- Error holds the accepted mailbox in the durable queue, including on cancel.
+-- A clean child exit retries the orphans; a user cancellation discards them.
+def orphan(failed: bool, cancelled: bool, pending: bool) : u64
+  ensures (result = 1) = (pending && failed)
+  ensures (result = 2) = (pending && !failed && !cancelled)
+:= if !pending then 0 else if failed then 1 else if cancelled then 0 else 2
+
+-- Preserve any human contribution until its own confirmed turn boundary.
+def human(active: bool, previous: bool, incoming: bool) : u64
+  ensures (result = 1) = (incoming || (active && previous))
+:= if incoming then 1 else if active && previous then 1 else 0
+
+def resume(running: bool, countLimit: bool, timeLimit: bool) : u64
+  ensures (result = 1) = (!timeLimit && (running || !countLimit))
+:= if timeLimit then 0 else if running || !countLimit then 1 else 0
+
+-- Gate expensive transcript scans before choosing the silence timeout. Only
+-- self-continued turns may park despite an authoritative end or an open tool.
+def watch(idle: bool, cancelled: bool, steerable: bool, continued: bool, authoritative: bool) : u64
+  ensures (result = 1) = (!idle && !cancelled && steerable && (continued || !authoritative))
+:= if idle || cancelled || !steerable then 0 else if continued || !authoritative then 1 else 0
+
+def window(continued: bool, question: bool, tool: bool, timeout: bool) : u64
+  ensures (result = 0) = (question || (tool && (!continued || !timeout)))
+  ensures (result = 1) = (!question && !tool && !continued)
+  ensures (result = 2) = (!question && !tool && continued)
+  ensures (result = 3) = (!question && tool && continued && timeout)
+:= if question then 0 else if tool then (if continued && timeout then 3 else 0) else
+   if continued then 2 else 1
+
+-- Phases 16..19 publish thresholds for portable and native input classification.
+def main(phase: u64, a: u64, b: u64, c: u64, d: u64, e: u64) : u64
+  ensures phase >= 16 || result < 32
+  ensures phase < 20 || result = 0
+:= if phase <= 4 then finish(phase, a != 0, b != 0, c != 0, d != 0, e != 0) else
+   if phase = 5 then recover(a != 0, b != 0, c != 0, d != 0) else
+   if phase = 6 then clock(a != 0, b != 0, c != 0, d != 0) else
+   if phase = 7 then drain(a != 0, b != 0, c != 0) else
+   if phase = 8 then stop(a != 0, b != 0, c != 0) else
+   if phase = 9 then stream(a != 0, b != 0, c != 0, d != 0) else
+   if phase = 10 then route(a != 0, b != 0, c != 0, d != 0, e != 0) else
+   if phase = 11 then orphan(a != 0, b != 0, c != 0) else
+   if phase = 12 then human(a != 0, b != 0, c != 0) else
+   if phase = 13 then resume(a != 0, b != 0, c != 0) else
+   if phase = 14 then watch(a != 0, b != 0, c != 0, d != 0, e != 0) else
+   if phase = 15 then window(a != 0, b != 0, c != 0, d != 0) else
+   if phase = 16 then 43200000 else if phase = 17 then 3 else
+   if phase = 18 then 32768 else if phase = 19 then 1000 else 0

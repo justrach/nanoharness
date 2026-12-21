@@ -1,0 +1,15 @@
+-- macOS arm64 only. Checked libraries cannot yet export an Io entry.
+-- Borrow one writable span; return bytes filled at EOF, or negative errno.
+partial def fill(fd : u64, dst : u64, len : u64, off : u64, done : u64) : u64 :=
+  if done = len then done else
+  let left := len - done;
+  let count := if left > 1048576 then 1048576 else left;
+  let n := sys_pread(fd, dst + done, count, off + done);
+  if n = 0 then done else
+  if n > count then
+    let err := rtWord(sys___error());
+    if err = 4 then fill(fd, dst, len, off, done) else 0 - err
+  else fill(fd, dst, len, off, done + n)
+
+partial def main(fd : u64, dst : u64, len : u64, off : u64) : u64 :=
+  fill(fd, dst, len, off, 0)

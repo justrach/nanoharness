@@ -1,0 +1,42 @@
+-- NanoHarness headless control plane. Each host event produces one action
+-- or a set of effects. No tokens, file paths or user data cross this ABI.
+
+-- Reject (0), request onboarding (1), or assemble the runtime (2).
+def startup(synced: bool, ready: bool, attempted: bool) : u64
+  ensures (result = 2) = ready
+  ensures (result = 1) = (synced && !ready && !attempted)
+  ensures result <= 2
+:= if ready then 2 else if synced && !attempted then 1 else 0
+
+-- Publish tokens (1), enable agent terminals (2), watch sign-out (4).
+def service(synced: bool, sandbox: bool, supported: bool) : u64
+  ensures result < 8
+  ensures (result % 2 = 1) = !sandbox
+  ensures (result % 4 >= 2) = (supported && !sandbox)
+  ensures (result >= 4) = synced
+:= let local := if sandbox then 0 else if supported then 3 else 1;
+   if synced then local + 4 else local
+
+-- A restart is allowed only when every class of work is idle.
+def quiescent(session: bool, terminal: bool, update: bool, agent: bool) : u64
+  ensures (result = 1) = (!session && !terminal && !update && !agent)
+  ensures result <= 1
+:= if session || terminal || update || agent then 0 else 1
+
+-- Disconnect edge and allow time for an RPC reply (1), remove token files (2).
+def shutdown(synced: bool, sandbox: bool, revoked: bool) : u64
+  ensures result < 4
+  ensures (result % 2 = 1) = (synced && revoked)
+  ensures (result >= 2) = !sandbox
+:= let cleanup := if sandbox then 0 else 2;
+   if synced && revoked then cleanup + 1 else cleanup
+
+def main(phase: u64, a: u64, b: u64, c: u64, d: u64) : u64
+  ensures result < 8
+  ensures phase <= 3 || result = 0
+  ensures phase != 1 || b = 0 || result % 4 = 0
+  ensures phase != 2 || result = 0 || (a = 0 && b = 0 && c = 0 && d = 0)
+:= if phase = 0 then startup(a != 0, b != 0, c != 0) else
+   if phase = 1 then service(a != 0, b != 0, c != 0) else
+   if phase = 2 then quiescent(a != 0, b != 0, c != 0, d != 0) else
+   if phase = 3 then shutdown(a != 0, b != 0, c != 0) else 0

@@ -650,21 +650,58 @@ fn generate_ephemeral_api_key() -> String {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-struct HfFlintTokenizer {
-    inner: tokenizers::Tokenizer,
+enum NativeTokenizer {
+    #[cfg(fire_native)]
+    Fire(crate::fire_tokenizer::FireTokenizer),
+    #[cfg(feature = "hf-tokenizers")]
+    Hf(Box<tokenizers::Tokenizer>),
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-impl FlintTokenizer for HfFlintTokenizer {
+impl NativeTokenizer {
+    fn load(kind: NativeModelKind, bytes: &[u8]) -> Result<Self, String> {
+        #[cfg(fire_native)]
+        if kind == NativeModelKind::Qwen4 {
+            match crate::fire_tokenizer::FireTokenizer::from_bytes(bytes) {
+                Ok(fire) => return Ok(Self::Fire(fire)),
+                #[cfg(not(feature = "hf-tokenizers"))]
+                Err(e) => return Err(e),
+                #[cfg(feature = "hf-tokenizers")]
+                Err(_) => {} // Non-standard checkpoint: use the general tokenizer below.
+            }
+        }
+        #[cfg(not(fire_native))]
+        let _ = kind;
+        #[cfg(feature = "hf-tokenizers")]
+        return tokenizers::Tokenizer::from_bytes(bytes)
+            .map(|inner| Self::Hf(Box::new(inner)))
+            .map_err(|e| e.to_string());
+        #[cfg(not(feature = "hf-tokenizers"))]
+        Err("this model requires a build with hf-tokenizers".into())
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl FlintTokenizer for NativeTokenizer {
     fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
-        self.inner
-            .encode(text, false)
-            .map(|enc| enc.get_ids().to_vec())
-            .map_err(|e| e.to_string())
+        match *self {
+            #[cfg(fire_native)]
+            Self::Fire(ref fire) => fire.encode(text),
+            #[cfg(feature = "hf-tokenizers")]
+            Self::Hf(ref hf) => hf
+                .encode(text, false)
+                .map(|enc| enc.get_ids().to_vec())
+                .map_err(|e| e.to_string()),
+        }
     }
 
     fn decode(&self, ids: &[u32]) -> Result<String, String> {
-        self.inner.decode(ids, false).map_err(|e| e.to_string())
+        match *self {
+            #[cfg(fire_native)]
+            Self::Fire(ref fire) => fire.decode(ids),
+            #[cfg(feature = "hf-tokenizers")]
+            Self::Hf(ref hf) => hf.decode(ids, false).map_err(|e| e.to_string()),
+        }
     }
 }
 
@@ -749,10 +786,16 @@ impl FlintWorker for ChildFlintWorker {
             .stdin
             .as_mut()
             .ok_or_else(|| "flint stdin closed".to_string())?;
-        let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
-        line.push('\n');
+        #[cfg(fire_native)]
+        let line = crate::fire_request::line(req).ok_or("failed encoding flint request")?;
+        #[cfg(not(fire_native))]
+        let line = {
+            let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+            line.push(b'\n');
+            line
+        };
         stdin
-            .write_all(line.as_bytes())
+            .write_all(&line)
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("failed writing to flint session: {e}"))?;
 
@@ -806,9 +849,11 @@ async fn start_native_backend(
     String,
 > {
     let tok_path = checkpoint_dir.join("tokenizer.json");
+    let model_kind = cfg.model_kind;
     let tokenizer = tokio::task::spawn_blocking(move || {
-        tokenizers::Tokenizer::from_file(&tok_path)
-            .map(|inner| HfFlintTokenizer { inner })
+        std::fs::read(&tok_path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| NativeTokenizer::load(model_kind, &bytes))
             .map_err(|e| format!("failed to load {}: {e}", tok_path.display()))
     })
     .await
@@ -816,7 +861,6 @@ async fn start_native_backend(
 
     let worker_binary = binary.clone();
     let worker_dir = checkpoint_dir.clone();
-    let model_kind = cfg.model_kind;
     let backend: Box<dyn DynBackend> = Box::new(FlintBackend::new_for_model(
         tokenizer,
         Box::new(move || {
@@ -1202,6 +1246,25 @@ async fn handle_connection(
 mod tests {
     use super::*;
     use crate::flint_policy::GIB;
+
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "hf-tokenizers"
+    ))]
+    #[test]
+    fn nonstandard_tokenizers_keep_the_general_loader() {
+        let bytes = br#"{"version":"1.0","model":{"type":"WordLevel","vocab":{"ok":0,"[UNK]":1},"unk_token":"[UNK]"}}"#;
+        for kind in [
+            NativeModelKind::Flint,
+            NativeModelKind::Inkling,
+            NativeModelKind::Qwen4,
+        ] {
+            let tokenizer = NativeTokenizer::load(kind, bytes).unwrap();
+            assert_eq!(tokenizer.encode("ok").unwrap(), [0]);
+            assert_eq!(tokenizer.decode(&[0]).unwrap(), "ok");
+        }
+    }
 
     struct ByteTok;
     impl FlintTokenizer for ByteTok {

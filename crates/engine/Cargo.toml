@@ -9,6 +9,11 @@ publish.workspace = true
 name = "harness-engine"
 path = "src/bin/harness-engine.rs"
 
+[features]
+# The packaged engine also accepts third-party tokenizer configurations.
+default = ["hf-tokenizers"]
+hf-tokenizers = ["dep:tokenizers"]
+
 [dependencies]
 harness-proto.workspace = true
 harness-doc.workspace = true
@@ -26,7 +31,6 @@ anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-clap.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 notify.workspace = true
@@ -57,10 +61,18 @@ core-foundation = "0.10"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 # Native Flint (justrach/nanoattention) tokenizer for Apple Silicon macOS.
+tokenizers = { version = "0.21", optional = true, default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
+# Reference implementation for native Fire parity, including no-default builds.
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[build-dependencies]
+sha2.workspace = true
+regex-syntax = "0.8"
 
 [dev-dependencies]
 harness-adapters = { workspace = true, features = ["installer-fixture"] }

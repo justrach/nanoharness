@@ -22,7 +22,7 @@ CodeGraff 内置 [graff](https://github.com/justrach/codegraff) 适配器。下�
 
 ## 从源码运行
 
-需要 Zig `0.17.0` 和 `rust-toolchain.toml` 里的 Rust 工具链（当前是 1.97.1）。桌面应用和 `harness` 命令行用 Zig 写在 `apps/nano`，它们运行的引擎是 Rust 的 `harness-engine`。
+需要 Zig `0.17.0` 和 `rust-toolchain.toml` 里指定的 Rust 工具链。桌面应用和 `harness` 命令行用 Zig 写在 `apps/nano`，它们运行的引擎是 Rust 的 `harness-engine`。
 
 ### macOS
 

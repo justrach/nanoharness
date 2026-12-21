@@ -1,0 +1,177 @@
+-- Slot headers: state (idle/running/done/cancelled), last sequence.
+-- Each ring cell is a length word and 1024 payload bytes. Lengths 0 and
+-- 1025 encode done and cancel. The initial zeroed headers select idle.
+-- All offsets here are word indices. Only payload copies use byte indices.
+def header(slot: u64) : u64
+  requires slot < 8
+  ensures result + 1 < 16 && result / 2 = slot && result % 2 = 0
+:= slot * 2
+
+def cell(slot: u64, seq: u64) : u64
+  requires slot < 8 && seq > 0
+  ensures result >= 16 + slot * 4128 && result + 129 <= 16 + (slot + 1) * 4128
+  ensures result + 129 <= 33040
+  ensures result = 16 + slot * 4128 + ((seq - 1) % 32) * 129
+:= 16 + (slot * 32 + (seq - 1) % 32) * 129
+
+def validSlot(ch: u64) : bool
+  ensures result = (ch >= 48 && ch <= 55)
+:= ch >= 48 && ch < 56
+
+-- Action 1 starts a run; 2 and 3 terminate it; 4 appends a delta.
+def allowed(state: u64, action: u64) : bool
+  requires action >= 1 && action <= 4
+  ensures result = ((action = 1 && state != 1) || (action > 1 && state = 1))
+:= if action = 1 then state != 1 else state = 1
+
+-- A delta preserves the active run. Only terminal events close it.
+def nextState(state: u64, action: u64) : u64
+  requires action >= 1 && action <= 4 && allowed(state, action)
+  ensures (result = 1) = (action = 1 || action = 4)
+  ensures action != 4 || result = state
+  ensures action = 4 || result = action
+:= if action = 4 then state else action
+
+def resume(cursor: u64, last: u64) : u64
+  ensures result <= last
+  ensures (cursor <= last && result = cursor) || (cursor > last && result = 0)
+:= if cursor > last then 0 else cursor
+
+def retained(after: u64, last: u64) : bool
+  requires after <= last
+  ensures result = (last <= 32 || after >= last - 32)
+:= last - after <= 32
+
+def writeOnce(s: Bytes) : u64 uses [Io] :=
+  try Io.write(1, s)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def send(b: ByteBuf, i: u64, end: u64) : ByteBuf uses [Io, Cli] :=
+  if end > byteBufLen(b) then (let fail := Cli.exit(2); b) else
+  if i >= end then b else
+  let n := writeOnce(byteBufSlice(b, i, end));
+  if n = 0 || n > end - i then (let fail := Cli.exit(2); b) else
+  send(b, i + n, end)
+
+partial def say(s: Bytes) : u64 uses [Io, Cli] :=
+  if byteLen(s) > 32 then Cli.exit(2) else
+  let b := byteBufAppend(byteBuf(0), s);
+  byteBufDrop(send(b, 0, byteLen(s)))
+
+partial def number(b: ByteBuf, i: u64, n: u64) : u64 uses [Io, Cli] :=
+  if i = 0 || i > byteBufLen(b) then (let drop := byteBufDrop(b); Cli.exit(2)) else
+  let digits := byteBufSet(b, i - 1, 48 + n % 10);
+  if n < 10 then byteBufDrop(send(digits, i - 1, 20)) else
+  number(digits, i - 1, n / 10)
+
+partial def rows(db: ByteBuf, slot: u64, after: u64, last: u64) : ByteBuf uses [Io, Cli] :=
+  if after >= last then (let end := say(lit("end\n")); db) else
+  if slot >= 8 || byteBufLen(db) != 264320 then (let fail := Cli.exit(2); db) else
+  let seq := after + 1;
+  let pos := cell(slot, seq);
+  let size := byteBufGet64(db, pos);
+  let prefix := number(byteBuf(20), 20, seq);
+  if size = 0 then (
+    let done := say(lit(" done\n"));
+    rows(db, slot, seq, last)
+  ) else if size > 1024 then (
+    let cancel := say(lit(" cancel\n"));
+    rows(db, slot, seq, last)
+  ) else
+  let delta := say(lit(" delta "));
+  let start := (pos + 1) * 8;
+  let out := send(db, start, start + size);
+  let lf := say(lit("\n"));
+  rows(out, slot, seq, last)
+
+partial def reject(db: ByteBuf) : ByteBuf uses [Io, Cli] :=
+  let err := say(lit("err\n")); db
+
+partial def cursorDigits(db: ByteBuf, slot: u64, last: u64, s: Bytes, i: u64, n: u64) : ByteBuf uses [Io, Cli] :=
+  if i >= byteLen(s) then (
+    let after := resume(n, last);
+    if retained(after, last) then rows(db, slot, after, last) else
+    let gap := say(lit("gap\n")); db
+  ) else
+  let ch := byteGet(s, i);
+  if ch < 48 || ch > 57 || n > 1844674407370955161 then reject(db) else
+  let d := ch - 48;
+  if n = 1844674407370955161 && d > 5 then reject(db) else
+  cursorDigits(db, slot, last, s, i + 1, n * 10 + d)
+
+partial def status(state: u64) : u64 uses [Io, Cli] :=
+  if state = 0 then say(lit("idle\n")) else
+  if state = 1 then say(lit("running\n")) else
+  if state = 2 then say(lit("done\n")) else say(lit("cancelled\n"))
+
+partial def prefix(s: Bytes, word: Bytes, i: u64) : bool :=
+  if i >= byteLen(word) then true else
+  if i >= byteLen(s) || byteGet(s, i) != byteGet(word, i) then false else
+  prefix(s, word, i + 1)
+
+partial def command(s: Bytes) : u64 :=
+  let n := byteLen(s);
+  if n = 7 && prefix(s, lit("start "), 0) then 1 else
+  if n = 6 && prefix(s, lit("done "), 0) then 2 else
+  if n = 8 && prefix(s, lit("cancel "), 0) then 3 else
+  if n > 8 && n <= 1032 && byteGet(s, 7) = 32 && prefix(s, lit("delta "), 0) then 4 else
+  if n = 8 && prefix(s, lit("status "), 0) then 5 else
+  if n > 9 && byteGet(s, 8) = 32 && prefix(s, lit("replay "), 0) then 6 else 0
+
+partial def dispatch(db: ByteBuf, s: Bytes) : ByteBuf uses [Io, Cli] :=
+  let action := command(s);
+  let id := if action = 2 then 5 else if action = 1 || action = 4 then 6 else 7;
+  if action = 0 || id >= byteLen(s) then reject(db) else
+  let ch := byteGet(s, id);
+  if validSlot(ch) && byteBufLen(db) = 264320 then (
+    let slot := ch - 48;
+    let head := header(slot);
+    let state := byteBufGet64(db, head);
+    let last := byteBufGet64(db, head + 1);
+    if action = 5 then (let reply := status(state); db) else
+    if action = 6 then cursorDigits(db, slot, last, s, 9, 0) else
+    if action > 4 then reject(db) else
+    if allowed(state, action) then (
+      let next := nextState(state, action);
+      if action = 1 then (let ok := say(lit("ok\n")); byteBufSet64(db, head, next)) else
+      if last = 18446744073709551615 then reject(db) else
+      let seq := last + 1;
+      let pos := cell(slot, seq);
+      if action = 4 && (byteLen(s) <= 8 || byteLen(s) > 1032) then reject(db) else
+      let event := if action = 4 then (
+        let size := byteLen(s) - 8;
+        let data := byteBufCopy(db, (pos + 1) * 8, s, 8, size);
+        byteBufSet64(data, pos, size)
+      ) else byteBufSet64(db, pos, if action = 2 then 0 else 1025);
+      let updated := byteBufSet64(event, head, next);
+      let committed := byteBufSet64(updated, head + 1, seq);
+      let ok := say(lit("ok\n")); committed
+    ) else reject(db)
+  ) else reject(db)
+
+def readChunk(dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(0, dst)
+  catch Io.Denied then 65537 catch Io.Invalid then 65537 catch Io.Failure then 65537
+
+def finish(db: ByteBuf, frame: ByteBuf, chunk: ByteBuf, rc: u64) : u64 :=
+  let a := byteBufDrop(db);
+  let b := byteBufDrop(frame);
+  let c := byteBufDrop(chunk); rc
+
+-- used = 1033 discards the remainder of one oversized frame, even across reads.
+partial def serve(db: ByteBuf, frame: ByteBuf, chunk: ByteBuf, used: u64, i: u64, end: u64) : u64 uses [Io, Cli] :=
+  if i >= end then (
+    let n := readChunk(byteBufMutBytes(chunk));
+    if n = 0 then finish(db, frame, chunk, 0) else if n > 65536 then finish(db, frame, chunk, 2) else
+    serve(db, frame, chunk, used, 0, n)
+  ) else if end > byteBufLen(chunk) then finish(db, frame, chunk, 2) else
+  let ch := byteBufGet(chunk, i);
+  if ch = 10 then (
+    let next := if used > byteBufLen(frame) then reject(db) else dispatch(db, byteBufSlice(frame, 0, used));
+    serve(next, frame, chunk, 0, i + 1, end)
+  ) else if used >= byteBufLen(frame) then serve(db, frame, chunk, 1033, i + 1, end) else
+  let more := byteBufSet(frame, used, ch);
+  serve(db, more, chunk, used + 1, i + 1, end)
+
+partial def main() : u64 uses [Io, Cli] :=
+  serve(byteBuf(264320), byteBuf(1032), byteBuf(65536), 0, 0, 0)

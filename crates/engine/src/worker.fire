@@ -1,0 +1,7 @@
+-- Native blocking executor. The opaque context stays on one worker's stack.
+-- The checked transition chooses retire (0), execute (1) or park (2).
+-- apply performs one effect and returns a new locked snapshot unless retiring.
+partial def main(ctx: u64, state: u64) : u64 :=
+  let op := sys_nanoharness_executor(1, state);
+  let next := sys_nanoharness_worker_apply(ctx, op);
+  if op = 0 then 0 else main(ctx, next)

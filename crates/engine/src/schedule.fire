@@ -1,0 +1,51 @@
+-- Document sync scheduling. Rust samples the clocks, store and socket budget,
+-- and owns the transports. A decision never starts or stops a task itself.
+def slots(paused: bool, saturated: bool, queued: bool, pressure: bool) : u64
+  ensures result <= 1
+  ensures (result = 1) = (pressure || (!paused && saturated && queued))
+:= if pressure then 1 else if paused || !saturated || !queued then 0 else 1
+
+-- Retire only after the host also confirms there are no pending writes.
+def idle(caught: bool, reopen: bool, lingering: bool, protected: bool, old: bool, background: bool) : u64
+  ensures result <= 1
+  ensures (result = 1) = (caught && !reopen && !lingering && !protected && (old || background))
+:= if !caught || reopen || lingering || protected then 0 else if old || background then 1 else 0
+
+def fair(overdue: bool, focused: bool, fourth: bool) : u64
+  ensures result <= 1
+  ensures (result = 1) = (overdue && (!focused || fourth))
+:= if !overdue || (focused && !fourth) then 0 else 1
+
+def rotate(healthy: bool, local: bool, global: bool, handoff: bool, stopping: bool) : u64
+  ensures result <= 1
+  ensures (result = 1) = (healthy && (local || global) && !handoff && !stopping)
+:= if !healthy || handoff || stopping then 0 else if local || global then 1 else 0
+
+-- On service turns, keep the newest focus live if another slot can yield.
+-- On focus turns, only a newer focus can displace a protected client.
+def eligible(protected: bool, caught: bool, pending: bool, served: bool, service: bool, keep: bool, newer: bool) : u64
+  ensures result <= 1
+  ensures protected || ((result = 1) = (served || (caught && !pending)))
+  ensures !protected || !service || ((result = 1) = (served && !keep))
+  ensures !protected || service || ((result = 1) = newer)
+:= if !protected then (if (caught && !pending) || served then 1 else 0)
+   else if service then (if keep || !served then 0 else 1)
+   else if newer then 1 else 0
+
+-- Flags are packed low bit first in the order of each rule's arguments.
+def main(phase: u64, mask: u64) : u64
+  ensures result <= 1
+  ensures phase < 5 || result = 0
+:= let a := mask % 2 = 1;
+   let b := mask / 2 % 2 = 1;
+   let c := mask / 4 % 2 = 1;
+   let d := mask / 8 % 2 = 1;
+   let e := mask / 16 % 2 = 1;
+   let f := mask / 32 % 2 = 1;
+   let g := mask / 64 % 2 = 1;
+   if phase = 0 then slots(a, b, c, d)
+   else if phase = 1 then idle(a, b, c, d, e, f)
+   else if phase = 2 then fair(a, b, c)
+   else if phase = 3 then rotate(a, b, c, d, e)
+   else if phase = 4 then eligible(a, b, c, d, e, f, g)
+   else 0
