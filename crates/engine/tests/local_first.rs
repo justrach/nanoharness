@@ -836,6 +836,18 @@ async fn manual_workspace_sync_refreshes_the_open_sidebar() {
     );
     assert!(status.get("chats").is_none());
 
+    // Keep the already-synced socket open but reject new HTTP traffic. A
+    // sticky handshake or liveness probe cannot confirm this refresh.
+    edge.offline.store(true, Ordering::SeqCst);
+    let failed = tokio::time::timeout(deadline, client.call("SyncWorkspaceNow", json!({})))
+        .await
+        .expect("failed pull did not return");
+    assert!(matches!(failed, Err(harness_rpc::RpcError::Failed(_))));
+    edge.offline.store(false, Ordering::SeqCst);
+    let retried = client.call("SyncWorkspaceNow", json!({})).await.unwrap();
+    assert_eq!(retried["workspace"]["synced"], true);
+    assert!(retried["workspace"]["lastSyncMs"].as_i64().unwrap() > 0);
+
     client.call(methods::STOP_ENGINE, json!({})).await.unwrap();
     tokio::time::timeout(deadline, daemon)
         .await

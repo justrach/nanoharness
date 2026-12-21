@@ -486,6 +486,30 @@ test "account session sync: a held request cannot duplicate or claim success and
     try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 2);
 }
 
+test "account session sync: an unconfirmed manual reply needs Retry before showing a new sync time" {
+    var h: SyncHarness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openSyncAccount(&h, true, .synced,
+        \\{"SyncStatus":{"nowMs":200000,"workspace":{"connected":true,"synced":true,"lastSyncMs":80000,"pending":1}},
+        \\ "SyncWorkspaceNow":{"$seq":[
+        \\   {"nowMs":201000,"workspace":{"connected":true,"synced":false,"lastSyncMs":80000,"pending":1}},
+        \\   {"nowMs":202000,"workspace":{"connected":true,"synced":true,"lastSyncMs":202000,"pending":0}}]}}
+    );
+    try testing.expect(h.t.hasText("Last sync 2 min ago"));
+    try h.t.clickText("Sync now");
+    h.t.advance(0.2);
+    // An OK envelope can still carry the previous sync's timestamp.
+    try testing.expect(!h.t.containsText("Last sync"));
+    try testing.expect(h.t.containsText("Couldn't sync"));
+    try h.t.clickText("Retry");
+    h.t.advance(0.2);
+    try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 2);
+    try testing.expect(h.t.hasText("Last sync just now"));
+    try testing.expect(h.t.hasText("Sync now"));
+    try testing.expect(!h.t.hasText("1 pending"));
+}
+
 test "account session sync: signed-out and local workspaces cannot sync manually" {
     for ([_]bool{ false, true }) |signed_in| {
         var h: SyncHarness = undefined;
@@ -494,6 +518,7 @@ test "account session sync: signed-out and local workspaces cannot sync manually
         try openSyncAccount(&h, signed_in, if (signed_in) .local else .synced, "{}");
         try testing.expect(h.t.hasText(if (signed_in) "Sign out" else "Sign in"));
         try testing.expect(!h.t.hasText("Sync now"));
+        try expectSyncCalls(&h, "SyncStatus", "{\"workspaceOnly\":true}", 0);
         try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 0);
         if (signed_in) try testing.expect(!h.t.containsText("Sign in with CodeGraff to sync sessions"));
     }
