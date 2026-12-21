@@ -404,6 +404,101 @@ test "sidebar avatar keeps signed-in identity in its tooltip and menu" {
     try testing.expect(h.t.hasText("synthetic@example.invalid"));
 }
 
+// The tab-strip fixture has two registered devices, not two known live connections.
+const SyncHarness = @import("tests_ui_tab_strip.zig").Harness;
+
+fn openSyncAccount(h: *SyncHarness, signed_in: bool, scope: @import("app_account.zig").Scope, replies: []const u8) !void {
+    h.a.account.scope = scope;
+    if (signed_in) h.a.account.user = .{
+        .name = try testing.allocator.dupe(u8, "Synthetic User"),
+        .email = try testing.allocator.dupe(u8, "synthetic@example.invalid"),
+    };
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, replies, .{});
+    h.a.engine.state = .connected;
+    h.a.settings.setSection(.account);
+    @import("view_settings.zig").open(&h.a);
+    h.t.advance(0.4);
+    try testing.expect(h.t.hasText("CodeGraff Account"));
+}
+
+fn expectSyncCalls(h: *SyncHarness, method: []const u8, params: []const u8, expected: usize) !void {
+    var count: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const p = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer p.deinit();
+        if (!std.mem.eql(u8, p.value.object.get("method").?.string, method)) continue;
+        const actual = try std.json.Stringify.valueAlloc(testing.allocator, p.value.object.get("params").?, .{});
+        defer testing.allocator.free(actual);
+        try testing.expectEqualStrings(params, actual);
+        count += 1;
+    }
+    try testing.expectEqual(expected, count);
+}
+
+test "account session sync: Account shows confirmed status and registered devices" {
+    var h: SyncHarness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try openSyncAccount(&h, true, .synced,
+        \\{"SyncStatus":{"nowMs":200000,"workspace":{"connected":true,"synced":true,"lastSyncMs":199000,"pending":0}}}
+    );
+    try testing.expect(h.t.hasText("Session sync"));
+    try testing.expect(h.t.hasText("Sync now"));
+    try testing.expect(!h.t.containsText("Sign in with CodeGraff to sync sessions"));
+    try testing.expect(h.t.hasText("Registered devices"));
+    try testing.expect(h.t.hasText("2"));
+    try testing.expect(!h.t.hasText("Connected devices"));
+    try testing.expect(h.t.containsText("Last sync"));
+    try testing.expect(h.t.containsText("just now") or h.t.containsText("Just now") or h.t.containsText("1s ago"));
+    try expectSyncCalls(&h, "SyncStatus", "{\"workspaceOnly\":true}", 1);
+    try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 0);
+}
+
+test "account session sync: a held request cannot duplicate or claim success and a failure can retry" {
+    var h: SyncHarness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try openSyncAccount(&h, true, .synced,
+        \\{"SyncStatus":{"nowMs":200000,"workspace":{"connected":true,"synced":false,"lastSyncMs":0,"pending":1}},
+        \\ "SyncWorkspaceNow":{"$err":"Workspace offline"}}
+    );
+    const button = h.t.findText("Sync now") orelse return error.MissingSyncNow;
+    const engine = &h.a.engine;
+    engine.hold = true;
+    try h.t.clickText("Sync now");
+    h.t.settle(0.2);
+    try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 1);
+    // Press the same place even if the caption has changed while waiting.
+    h.t.click(button.x + button.w / 2, button.y + button.h / 2);
+    h.t.settle(0.2);
+    try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 1);
+    try testing.expect(!h.t.containsText("Up to date") and !h.t.containsText("Sync complete") and !h.t.hasText("Synced"));
+    try testing.expect(!h.t.containsText("just now") and !h.t.containsText("Just now"));
+
+    engine.hold = false;
+    try engine.queued.appendSlice(engine.gpa, engine.held.items);
+    engine.held.clearRetainingCapacity();
+    h.t.advance(0.2);
+    try testing.expect(h.t.containsText("offline") or h.t.containsText("failed") or h.t.containsText("Couldn't sync"));
+    try testing.expect(!h.t.containsText("Up to date"));
+    try h.t.clickText("Retry");
+    h.t.settle(0.2);
+    try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 2);
+}
+
+test "account session sync: signed-out and local workspaces cannot sync manually" {
+    for ([_]bool{ false, true }) |signed_in| {
+        var h: SyncHarness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        try openSyncAccount(&h, signed_in, if (signed_in) .local else .synced, "{}");
+        try testing.expect(h.t.hasText(if (signed_in) "Sign out" else "Sign in"));
+        try testing.expect(!h.t.hasText("Sync now"));
+        try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 0);
+        if (signed_in) try testing.expect(!h.t.containsText("Sign in with CodeGraff to sync sessions"));
+    }
+}
+
 test "desktop parity sidebar starts with project filter and exposes only current menu fields" {
     var h: Harness = undefined;
     try h.init(false);
