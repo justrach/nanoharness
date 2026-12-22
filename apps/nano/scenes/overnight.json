@@ -1,0 +1,27 @@
+{
+  "width": 1200, "height": 780, "dark": true, "surface": "opaque",
+  "devices": [
+    {"id": "local", "name": "Desk Laptop", "platform": "macos"},
+    {"id": "remote", "name": "Build Studio", "platform": "macos", "lastSeenAt": "2099-01-01T00:00:00Z"}
+  ],
+  "chats": [
+    {"id": "overnight-chat", "deviceId": "remote", "title": "Release checklist", "cwd": "/synthetic/checklist", "config": {"harness": "mock", "sandbox": "read-only"}}
+  ],
+  "open": "overnight-chat",
+  "replies": {"FocusChat": {}, "WatchDocMessages": [], "ListCommands": [], "ListSkills": [], "Mutate": {}},
+  "steps": [
+    {"composer": "/overnight Review the release checklist"},
+    {"snap": "review"},
+    {"expect": "Start now on Build Studio"},
+    {"expect": "Normal permissions"},
+    {"expect": "Costs may apply"},
+    {"expect": "no spending cap"},
+    {"expect": "Morning summary in this chat"},
+    {"expectExact": "Start overnight"},
+    {"click": "Cancel"},
+    {"expectNot": "Start overnight"},
+    {"expectNot": "/overnight"},
+    {"expect": "Review the release checklist"},
+    {"snap": "cancelled"}
+  ]
+}

@@ -174,6 +174,27 @@ fn onPreviews(a: *App, id: u64, r: rpc.Reply) void {
     }
 }
 
+/// A remote process without a proxy is not a site on this Mac. Never
+/// substitute a similarly numbered local service or a previous chat's URL.
+pub fn available(a: *const App, svc: Service) bool {
+    const selected = a.selected orelse return false;
+    if (a.previews.chat_id) |id| if (!std.mem.eql(u8, id, selected)) return false;
+    if (a.previews.remote and !std.mem.endsWith(u8, svc.hostname, ".localhost")) return false;
+    if (std.mem.indexOfAny(u8, svc.hostname, "/\\?#:@") != null) return false;
+    return @import("browser_url.zig").loopbackPort(svc.url) != null and
+        @import("ux_rules.zig").BrowseConnect.routeUrl(svc.url) == .local_preview;
+}
+
+pub fn singleSite(a: *const App) ?Service {
+    var only: ?Service = null;
+    for (a.previews.services) |svc| {
+        if (!available(a, svc)) continue;
+        if (only != null) return null;
+        only = svc;
+    }
+    return only;
+}
+
 /// Open a discovered preview service in the embedded loopback WKWebView.
 pub fn openService(a: *App, ix: usize) void {
     if (ix >= a.previews.services.len) return;

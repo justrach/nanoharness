@@ -597,17 +597,6 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
         a.openChat(sid, null);
         a.focusPane(0);
     }
-    if (str(scene, "designPreset")) |p| {
-        if (std.mem.eql(u8, p, "mobile")) a.view.design.setPreset(.mobile) else if (std.mem.eql(u8, p, "tablet")) a.view.design.setPreset(.tablet) else if (std.mem.eql(u8, p, "desktop")) a.view.design.setPreset(.desktop);
-    }
-    if (flag(scene, "openDesignCanvas")) {
-        @import("app_panels.zig").openDesignCanvas(a);
-        if (flag(scene, "designSamplePins")) {
-            a.view.design.pin_mode = true;
-            if (a.view.design.addPinNorm(0.28, 0.24)) |ix| a.view.design.pins[ix].note.set("Tighten card spacing to 12px");
-            if (a.view.design.addPinNorm(0.64, 0.56)) |ix| a.view.design.pins[ix].note.set("Check WCAG contrast on mute badge");
-        }
-    }
     // The open chat's GitHub pane; its pages come from the scene's
     // "replies" (`BrowseCheckoutGitHub`, a `$seq` of made-up pages), and
     // "openGitHubRepository" goes straight to the repository list.

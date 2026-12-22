@@ -243,6 +243,7 @@ pub const View = struct {
     account_h: ?f32 = null,
     /// The Settings page is open, in the sidebar's place; its search.
     settings_open: bool = false,
+    preview_after_settings: bool = false,
     settings_search: nanoui.ui.TextBuffer = .{},
     settings_search_focus: bool = false,
     /// Settings › Shortcuts: the shortcut whose chip waits for keys, and
@@ -328,7 +329,6 @@ pub const View = struct {
     /// Top-right unified updates popover state & anchor (`view_updates.zig`).
     before_after: @import("view_before_after.zig").State = .{},
     gallery: @import("view_image_gallery.zig").State = .{},
-    design: @import("design_canvas.zig").State = .{},
     tab_overview: @import("view_tab_overview.zig").State = .{},
     tab_cycle: @import("view_tab_cycle.zig").State = .{},
     updates_popover: bool = false,
@@ -404,7 +404,6 @@ pub const View = struct {
         @import("text_buffer.zig").deinit(&v.subagent_steer);
         v.project_setup.deinit();
         v.open_chooser.deinit();
-        v.design.deinit(gpa);
         v.tab_overview.deinit();
         @import("text_buffer.zig").deinit(&v.custom_theme_prompt);
         if (v.custom_theme_req_id) |id| gpa.free(id);
@@ -1088,8 +1087,7 @@ pub const App = struct {
         if (a.window != null and !a.offscreen) if (a.browse_conn) |bc| {
             const ux_bc = @import("ux_rules.zig").BrowseConnect;
             const browser_vis = a.panels.host_open and if (a.panels.activeTab()) |tb|
-                (tb.kind == .browser and if (tb.browser) |br| ux_bc.routeUrl(br.url) == .external_browse and br.belongsTo(a.selected) else false) or
-                    (tb.kind == .design_canvas and a.view.design.source == .browse_snapshot)
+                tb.kind == .browser and if (tb.browser) |br| ux_bc.routeUrl(br.url) == .external_browse and br.belongsTo(a.selected) else false
             else
                 false;
             const now_ms = std.Io.Clock.Timestamp.now(a.io, .real).raw.toMilliseconds();
@@ -1787,6 +1785,22 @@ pub const App = struct {
         if (s.toward(d)) |ix| a.focusPane(ix);
     }
 
+    /// Enter Design with the selected chat's preview. Hide it on exit so the page stays live.
+    pub fn applyUiMode(a: *App, mode: @import("motion_rules.zig").UiMode) void {
+        const was_design = a.settings.uiMode() == .design;
+        a.settings.applyUiMode(mode);
+        if (mode == .design) {
+            if (!was_design and a.selected != null) {
+                a.view.preview_after_settings = a.view.settings_open;
+                if (!a.view.settings_open) @import("app_browser.zig").openWebPreview(a);
+            }
+        } else if (was_design) {
+            a.view.preview_after_settings = false;
+            @import("app_browser.zig").hideWebPreview(a);
+        }
+        a.redraw();
+    }
+
     /// The visible, conversation-owned browser wins only when its panel or
     /// native content has focus. WebKit mouse focus does not pass through the
     /// immediate-mode view, so consult its real responder chain as well.
@@ -1846,7 +1860,7 @@ pub const App = struct {
         const focus_close = @import("ux_rules.zig").FocusAndClose;
         const active_surface: focus_close.SurfaceFocus = switch (strip.active(a)) {
             .chat => .chat,
-            .host => if (a.panels.activeTab()) |t| (if (t.kind == .design_canvas) .design_canvas else .host) else .host,
+            .host => .host,
             .files => .files,
         };
         const split_panes: u32 = @intCast(strip.chatCount(a));
@@ -1867,7 +1881,7 @@ pub const App = struct {
             needs_ask,
         )) {
             .confirm_archive_choice => return a.chooseCloseArchiving(false),
-            .close_host_tab, .close_design_canvas => {
+            .close_host_tab => {
                 a.view.close_choice = false;
                 if (a.panels.active < a.panels.tabs.items.len) @import("app_panels.zig").closeTab(a, a.panels.active) else a.panels.host_open = false;
                 a.view.strip.menu = null;
@@ -1878,7 +1892,6 @@ pub const App = struct {
                 a.view.strip.menu = null;
                 return a.redraw();
             },
-            .noop => return a.redraw(),
             .ask_archive_choice => {
                 a.view.close_choice = true;
                 return a.redraw();
@@ -1886,6 +1899,8 @@ pub const App = struct {
             .close_pane_tab, .close_split_pane, .close_workspace_tab => {
                 a.closeArchiving(a.settings.get(.archive_sessions_on_close));
             },
+            // No target, or a surface the workspace doesn't expose.
+            else => return a.redraw(),
         }
     }
 
@@ -2496,6 +2511,19 @@ pub const App = struct {
     /// As `send`, with a follow-up during a run named by the shortcut that
     /// asked for it (`choose_follow_up`) rather than Settings' choice.
     pub fn sendFollowUp(a: *App, explicit: ?queue_mod.FollowUp) void {
+        a.sendDraft(explicit, false);
+    }
+
+    /// Only the review strip can confirm, never Return, Send or a queue shortcut.
+    pub fn startOvernight(a: *App) void {
+        a.sendDraft(null, true);
+    }
+
+    fn sendDraft(a: *App, explicit: ?queue_mod.FollowUp, confirmed: bool) void {
+        const night = @import("overnight.zig");
+        if (night.task(a.composer.text())) |body| {
+            if (!confirmed or night.review(a, body) != .ready) return a.redraw();
+        } else if (confirmed) return;
         if (a.queue_edit != null) return queue_mod.finishEdit(a, .commit);
         // A bare `/name` is the agent's command once its catalog confirms it;
         // until the catalog answers, the send waits rather than going as text.
@@ -2506,7 +2534,13 @@ pub const App = struct {
             return a.redraw();
         };
         defer if (completed) |p| a.gpa.free(p);
-        const text = std.mem.trim(u8, completed orelse a.composer.text(), " \n\t");
+        const draft = completed orelse a.composer.text();
+        const overnight_prompt = if (confirmed) night.prompt(a.gpa, night.task(draft) orelse return) catch {
+            a.setNotice("Couldn't prepare the overnight task. Your draft is preserved.");
+            return a.redraw();
+        } else null;
+        defer if (overnight_prompt) |p| a.gpa.free(p);
+        const text = std.mem.trim(u8, overnight_prompt orelse draft, " \n\t");
         const quotes = @import("app_quotes.zig");
         const quote_result = quotes.promptWithQuotes(a, text) catch {
             a.setNotice("Couldn't prepare the quoted passages. Your draft is preserved.");
@@ -2537,10 +2571,7 @@ pub const App = struct {
         }
         if (std.mem.eql(u8, command, "/zen")) {
             a.composer.clear();
-            const was_design = a.settings.uiMode() == .design;
-            a.settings.toggleUiMode();
-            if (was_design and a.settings.uiMode() != .design) @import("app_panels.zig").closeDesignCanvas(a);
-            return a.redraw();
+            return @import("composer_completion.zig").activate(a, .zen_mode);
         }
         if (std.mem.eql(u8, command, "/custom-theme") or std.mem.startsWith(u8, command, "/custom-theme ")) {
             const raw_arg = if (command.len > "/custom-theme".len) std.mem.trim(u8, command["/custom-theme".len..], " \t\r\n") else "";

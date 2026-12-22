@@ -49,6 +49,13 @@ fn previous(text: []const u8, at: usize) usize {
 fn whitespace(cp: u21) bool {
     return cp == ' ' or (cp >= 9 and cp <= 13) or cp == 0x85 or cp == 0xA0 or cp == 0x1680 or (cp >= 0x2000 and cp <= 0x200A) or cp == 0x2028 or cp == 0x2029 or cp == 0x202F or cp == 0x205F or cp == 0x3000;
 }
+/// Match the slash token's Unicode whitespace when parsing its arguments.
+pub fn trimLeadingSpace(text: []const u8) []const u8 {
+    var at: usize = 0;
+    while (at < text.len and whitespace(codepoint(text, at))) at = next(text, at);
+    return text[at..];
+}
+
 fn separator(cp: u21) bool {
     return whitespace(cp) or cp == '(' or cp == '[' or cp == '{' or cp == '>';
 }

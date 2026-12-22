@@ -109,6 +109,7 @@ pub const Page = struct {
     target: ?[]u8 = null,
     menu: bool = false,
     menu_anchor: ?ui.Rect = null,
+    plans_open: bool = false,
     snapshot: Slot(accounts.Snapshot) = .{},
     usage: Slot(?accounts.Usage) = .{},
     jobs: Slot(?[]const accounts.Job) = .{},
@@ -579,8 +580,8 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (p.key_notice) if (rows.warningStrip(c, k, key_rejected_notice)) {
         p.key_notice = false;
     };
-    if (browse.shown(a)) browse.card(c, a, k);
     codegraff(c, a, k, now);
+    if (browse.shown(a)) browse.card(c, a, k);
     graff.group(c, a, k, now);
     providerSections(c, a, k, now);
     {
@@ -727,22 +728,71 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         ui.spacer(c);
         // Signing out of Codegraff lives here, beside what it pays for.
         if (signed_in) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
-        if (rows.ghost(c, k, .{ .label = "Add credits" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/billing");
-        if (rows.ghost(c, k, .{ .label = "View usage" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/usage");
+        if (rows.word(c, k, "Plans", "CodeGraff plans", p.plans_open, false)) {
+            p.plans_open = !p.plans_open;
+            a.redraw();
+        }
+        if (rows.ghost(c, k, .{ .label = "View usage" })) a.openExternalUrl("https://codegraff.com/dashboard/usage");
     }
     {
-        var cd = rows.card(c, k, 8);
-        if (p.usage.refreshing()) cd = cd.opacity(set.refreshing_opacity);
+        const cd = rows.card(c, k, 8);
         defer cd.end();
-        switch (p.usage.shown()) {
-            .idle, .loading => rows.skeleton(c, k, true, false),
-            .failed => quietBody(c, k, c.print("CodeGraff usage unavailable: {s}", .{p.usage.why.items}), 12),
-            .ready => if (p.usage.value) |u| usageRow(c, k, u, now) else quietBody(c, k, "Sign in with Codegraff from the account menu to see your usage.", 13),
+        {
+            const account = ui.div(c).column().wFull().opacity(if (p.usage.refreshing()) set.refreshing_opacity else 1);
+            defer account.end();
+            switch (p.usage.shown()) {
+                .idle, .loading => rows.skeleton(c, k, true, false),
+                .failed => quietBody(c, k, c.print("CodeGraff usage unavailable: {s}", .{p.usage.why.items}), 12),
+                .ready => if (p.usage.value) |u| usageRow(c, k, u, now) else quietBody(c, k, "Sign in with Codegraff from the account menu to see your usage.", 13),
+            }
         }
+        if (p.plans_open) planRows(c, a, k);
     }
     jobsCard(c, a, k);
     @import("view_settings_accounts_computer.zig").card(c, a, k);
     cloud.card(c, a, k);
+}
+
+/// Public offers, not entitlements: the displayed device's CLI account may
+/// differ from the account signed into the browser at checkout.
+fn planRows(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const choices = [_]struct { kind: enum { plan, local, credits }, title: []const u8, detail: []const u8 }{
+        .{ .kind = .plan, .title = "Coding Plan", .detail = "Qwen4 35B and Inkling 2 Mini share one quota. No automatic fallback to credits." },
+        .{ .kind = .local, .title = "Free app", .detail = "Run locally or use your own provider, who may charge for usage." },
+        .{ .kind = .credits, .title = "Pay as you go", .detail = "Prepaid credits for metered models. Compute is billed separately." },
+    };
+    for (choices) |choice| {
+        rows.line(c, k);
+        ui.key(c, choice.title);
+        const plan = choice.kind == .plan;
+        var row = ui.div(c).row().wFull().pl(12).pr(20).py(10).gap(4).itemsCenter();
+        if (plan) row = row.bg(k.accent.alpha(0.07));
+        defer row.end();
+        // Same center as the account avatar and the same 64pt text inset.
+        {
+            const mark = ui.div(c).row().w(48).center();
+            defer mark.end();
+            if (plan) {
+                _ = @import("welcome.zig").illustration(c, .plane, .compact);
+            } else icons.icon(c, if (choice.kind == .local) .laptop else .tag, 18, k.muted, 32);
+        }
+        {
+            const col = ui.div(c).column().grow().w(0).pr(8).gap(1);
+            defer col.end();
+            {
+                const title = if (set.inner_w >= 380) ui.div(c).row().itemsCenter().gap(8) else ui.div(c).column();
+                defer title.end();
+                ui.text(c, choice.title, st(c, 13, .{ .weight = .medium, .color = k.text }));
+                if (plan) ui.text(c, "$20/month", st(c, 12, .{ .weight = .medium, .color = k.accent.mix(k.text, 0.45) }));
+            }
+            ui.text(c, choice.detail, st(c, 12, .{ .wrap = true, .color = k.muted }));
+        }
+        switch (choice.kind) {
+            .plan => if (rows.word(c, k, "View plan ↗", "Coding Plan", true, false)) a.openExternalUrl("https://codegraff.com/coding-plan"),
+            .credits => if (rows.word(c, k, "Buy credits", "Buy credits", false, false)) a.openExternalUrl("https://codegraff.com/buy"),
+            .local => {},
+        }
+    }
 }
 
 /// The signed-in CodeGraff account: credits, 30 days' spend, the key budget.
@@ -760,15 +810,22 @@ fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
         const col = ui.div(c).column().grow().w(0);
         defer col.end();
         rows.title(c, k, u.email, w);
-        set.space(c, 6);
-        const lines = ui.div(c).column().gap(4);
+        set.space(c, 2);
+        const lines = ui.div(c).column().gap(2);
         defer lines.end();
         const style = st(c, 11.5, .{ .color = k.muted });
         var b1: [32]u8 = undefined;
         var b2: [32]u8 = undefined;
         ui.text(c, "Graff CLI account on this device", style);
-        ui.text(c, c.print("{s} credits available", .{accounts.formatMicroUsd(&b1, u.credits_micro_usd)}), style);
-        ui.text(c, c.print("{s} spent · {d} requests in 30 days", .{ accounts.formatMicroUsd(&b2, u.spend_30d_micro_usd), u.requests_30d }), style);
+        const balance = c.print("{s} credits available", .{accounts.formatMicroUsd(&b1, u.credits_micro_usd)});
+        const spend = c.print("{s} spent · {d} requests in 30 days", .{ accounts.formatMicroUsd(&b2, u.spend_30d_micro_usd), u.requests_30d });
+        {
+            const fits = c.text.width(balance, style) + c.text.width(spend, style) + 16 <= w;
+            const stats = if (fits) ui.div(c).row().gap(16) else ui.div(c).column().gap(2);
+            defer stats.end();
+            ui.text(c, balance, style);
+            ui.text(c, spend, style);
+        }
         if (accounts.budgetWindow(u)) |m| rows.meter(c, k, m, w, now);
     }
     const b = ui.div(c).row().gap(6).itemsStart();

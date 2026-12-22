@@ -41,8 +41,10 @@ The same build makes `harness`, the command-line launcher (`src/cli_main.zig`):
   system browser; the link's menu has **Open in CodeGraff**. See
   [the browser's boundaries and checks](../../docs/nano-browser.md).
 - Three workspace modes, Zen (the default), Developer and Design, decide how
-  much chrome the window shows. See "Workspace modes" in
-  [`DESIGN.md`](../../DESIGN.md).
+  much chrome the window shows. On macOS, entering Design mode (`/design`
+  or ⌘⌥D) opens the current chat’s embedded web preview. Click **Web preview**
+  in the chat header to open the same pane without switching modes. See
+  "Workspace modes" in [`DESIGN.md`](../../DESIGN.md).
 
 Also: answering the agent's questions, the message queue, the changes pane,
 the file explorer and its editor, project actions with their terminal dock,

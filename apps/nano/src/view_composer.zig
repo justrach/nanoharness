@@ -56,6 +56,7 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
+    if (a.wizard == null) overnightReview(c, a, k, w);
     // The session footer clips to its own budget. Reserve the full Stop
     // target outside it, and keep the draft's project pickers intact.
     const computer = @import("view_cua_chip.zig").measure(c, a, k, w);
@@ -964,8 +965,52 @@ test "the send button says Send, or Stop running session mid-run" {
     try std.testing.expectEqualStrings("Stop running session", sendTip(true));
 }
 
+/// Show the destination and cost before allowing an overnight run.
+fn overnightReview(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
+    const night = @import("overnight.zig");
+    const rows = @import("view_settings_accounts_rows.zig");
+    const draft = a.composer.text();
+    const body = night.task(draft) orelse return;
+    const review = night.review(a, body);
+    ui.key(c, "overnight-review");
+    const wrap = ui.div(c).column().w(w).pb(8);
+    defer wrap.end();
+    const card = ui.div(c).row().wFull().px(15).pt(12).pb(8).gap(12).itemsStart().rounded(16).bg(k.raised).border(k.border).borderW(1);
+    defer card.end();
+    if (w >= 460) _ = @import("welcome.zig").illustration(c, .fox, .compact);
+    const copy = ui.div(c).column().grow().w(0).gap(3);
+    defer copy.end();
+    const fine: ui.TextStyle = .{ .size = 12, .color = k.muted, .wrap = true };
+    switch (review) {
+        .blocked => |why| ui.text(c, why, .{ .size = 13, .color = k.text, .wrap = true }),
+        .ready => |host| {
+            ui.text(c, c.print("Start now on {s}", .{host.name}), .{ .size = 14, .weight = .semibold, .color = k.text, .wrap = true });
+            ui.text(c, "Morning summary in this chat requested when work finishes or gets blocked.", fine);
+            ui.text(c, "Normal permissions apply. Keep the remote computer awake.", fine);
+        },
+    }
+    const cost = "Costs may apply · no spending cap";
+    const stacked = w < 500;
+    if (review == .ready and stacked) ui.text(c, cost, fine);
+    const actions = ui.div(c).row().wFull().itemsCenter().gap(6);
+    defer actions.end();
+    if (review == .ready and !stacked) ui.text(c, cost, fine);
+    ui.spacer(c);
+    if (rows.word(c, k, "Cancel", "Cancel overnight", false, false)) {
+        _ = a.composer.replace(0, draft.len - body.len, "");
+        a.composer.want_caret = a.composer.text().len;
+        a.view.focus_composer = true;
+        a.redraw();
+    } else if (review == .ready) {
+        // A press begun on another chat or destination cannot confirm this one.
+        ui.key(c, c.print("overnight-{s}-{s}", .{ review.ready.chat, review.ready.device }));
+        if (rows.word(c, k, "Start overnight", "Start overnight", true, false)) a.startOvernight();
+    }
+}
+
 /// Send (or queue, while a run goes); Stop with nothing typed mid-run.
 fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
+    if (@import("overnight.zig").task(a.composer.text()) != null) return;
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
     const facts: SendFacts = .{
         .empty = empty,

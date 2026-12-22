@@ -15,7 +15,7 @@ are shown only in an existing chat.
 | `/help` | Show keyboard shortcuts |
 | `/custom-theme` | Create or pick a custom theme and animated backdrop |
 | `/zen` | Toggle Zen / Developer workspace mode |
-| `/design` | Toggle Design mode (Paper canvas) |
+| `/design` | Toggle Design mode (opens the current chat’s web preview on macOS) |
 | `/diff` | Open changes (in a chat) |
 | `/files` | Open files (in a chat) |
 | `/terminal` | Toggle terminal (in a chat) |

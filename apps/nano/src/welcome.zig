@@ -5,8 +5,9 @@ const motion = @import("art_motion.zig");
 pub const Motif = enum { crane, fox, bridge, bell, voice, boat, plane };
 
 /// A fixed set of sizes keeps the image cache bounded during window resizes.
-pub fn illustration(c: *ui.Context, motif: Motif, size: enum { thumbnail, small, medium, large }) bool {
+pub fn illustration(c: *ui.Context, motif: Motif, size: enum { compact, thumbnail, small, medium, large }) bool {
     const width: f32 = switch (size) {
+        .compact => 48,
         .thumbnail => 84,
         .small => 180,
         .medium => 228,
@@ -16,7 +17,7 @@ pub fn illustration(c: *ui.Context, motif: Motif, size: enum { thumbnail, small,
     switch (motif) {
         // The Option key shortcut uses the square origami key at its native scale.
         .voice => {
-            const side: f32 = if (size == .thumbnail) 68 else 128;
+            const side: f32 = @min(width, if (size == .thumbnail) @as(f32, 68) else 128);
             return motion.picture(c, .recovery, .{
                 .key = "welcome-voice",
                 .source = .{ .encoded = @embedFile("art/recovery-key.png") },

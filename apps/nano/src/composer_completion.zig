@@ -10,7 +10,7 @@ const rules = @import("completion_rules.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
-pub const Action = enum { model, new, resume_chat, settings, diff, files, terminal, rename, stop, help, custom_theme, zen_mode, design_mode };
+pub const Action = enum { model, new, resume_chat, settings, diff, files, terminal, rename, stop, help, custom_theme, zen_mode, design_mode, overnight };
 pub const SkillCommand = struct { name: []const u8, harness: []const u8 };
 pub const Entry = struct {
     name: []const u8,
@@ -291,7 +291,8 @@ const native = [_]Native{
     .{ .action = .help, .name = "help", .description = "Show keyboard shortcuts" },
     .{ .action = .custom_theme, .name = "custom-theme", .description = "Create or pick a custom theme and animated backdrop" },
     .{ .action = .zen_mode, .name = "zen", .description = "Toggle Zen / Developer workspace mode" },
-    .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Paper canvas)" },
+    .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Web preview)" },
+    .{ .action = .overnight, .name = "overnight", .description = "Review a task to start now on a remote computer" },
     .{ .action = .diff, .name = "diff", .description = "Open changes", .chat = true },
     .{ .action = .files, .name = "files", .description = "Open files", .chat = true },
     .{ .action = .terminal, .name = "terminal", .description = "Toggle terminal", .chat = true },
@@ -351,10 +352,13 @@ pub fn entries(a: *App, gpa: Allocator, tok: rules.Token) ![]Entry {
     const running = a.selectedStatus() == .working;
     if (tok.prefix == '/') for (native) |n| {
         if (!nativeOffered(n, a.selected != null, running)) continue;
+        if (n.action == .overnight and (a.queue_edit != null or tok.range.start != 0)) continue;
         if (yieldsToAgent(n, a.completion.commands.items)) continue;
         // Until provider discovery completes, use an explicitly local namespace
         // rather than temporarily stealing a provider's unqualified command.
-        var name = if (a.completion.commands_done) n.name else try std.fmt.allocPrint(gpa, "harness:{s}", .{n.name});
+        // Overnight is a draft prefix handled before dispatch. Remote chats
+        // never discover a provider catalog, so it needs no loading alias.
+        var name = if (a.completion.commands_done or n.action == .overnight) n.name else try std.fmt.allocPrint(gpa, "harness:{s}", .{n.name});
         while (for (all.items) |e| {
             if (std.mem.eql(u8, e.name, name)) break true;
         } else false) name = try std.fmt.allocPrint(gpa, "harness:{s}", .{name});
@@ -401,7 +405,7 @@ pub fn accept(a: *App, c: *ui.Context, tok: rules.Token, entry: Entry) void {
     var range = rules.replacementRange(text, tok, entry.name);
     const action = entry.action;
     if (action != null and range.end < text.len and text[range.end] == ' ') range.end += 1;
-    const insertion = if (action != null) a.gpa.dupe(u8, "") catch return else std.fmt.allocPrint(a.gpa, "{c}{s}{s}", .{ entry.prefix(), entry.name, if (range.end == text.len or (text[range.end] != ' ' and text[range.end] != '\n' and text[range.end] != '\t')) " " else "" }) catch return;
+    const insertion = if (action != null) a.gpa.dupe(u8, if (action == .overnight) "/overnight " else "") catch return else std.fmt.allocPrint(a.gpa, "{c}{s}{s}", .{ entry.prefix(), entry.name, if (range.end == text.len or (text[range.end] != ' ' and text[range.end] != '\n' and text[range.end] != '\t')) " " else "" }) catch return;
     defer a.gpa.free(insertion);
     const display = if (action == null) a.gpa.dupe(u8, insertion[0 .. entry.name.len + 1]) catch return else null;
     const link = if (action == null) canonical(a.gpa, entry) catch {
@@ -483,6 +487,7 @@ pub fn accept(a: *App, c: *ui.Context, tok: rules.Token, entry: Entry) void {
 
 pub fn activate(a: *App, action: Action) void {
     switch (action) {
+        .overnight => a.view.focus_composer = true,
         .model => a.togglePicker(),
         .new => a.replaceCurrent(null),
         .resume_chat => @import("view_palette.zig").toggle(a, .replace_current),
@@ -497,23 +502,8 @@ pub fn activate(a: *App, action: Action) void {
         .terminal => @import("app_actions.zig").toggleDock(a),
         .stop => a.interrupt(),
         .custom_theme => @import("view_custom_theme_studio.zig").open(a),
-        .zen_mode => {
-            const was_design = a.settings.uiMode() == .design;
-            a.settings.toggleUiMode();
-            if (was_design and a.settings.uiMode() != .design) @import("app_panels.zig").closeDesignCanvas(a);
-            a.redraw();
-        },
-        .design_mode => {
-            const panels = @import("app_panels.zig");
-            if (a.settings.uiMode() == .design) {
-                a.settings.applyUiMode(.zen);
-                panels.closeDesignCanvas(a);
-            } else {
-                a.settings.applyUiMode(.design);
-                panels.openDesignCanvas(a);
-            }
-            a.redraw();
-        },
+        .zen_mode => a.applyUiMode(a.settings.uiMode().flip()),
+        .design_mode => a.applyUiMode(if (a.settings.uiMode() == .design) .zen else .design),
         .rename => if (a.selected) |id| {
             var own: std.ArrayList(u8) = .empty;
             own.appendSlice(a.gpa, id) catch return;

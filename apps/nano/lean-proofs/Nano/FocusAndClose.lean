@@ -11,19 +11,17 @@ inductive TextFocusOwner
   | paletteInput
   | sidebarSearch
   | writeEditor
-  | designNote
   | browseUrl
   | composer
 deriving DecidableEq, Repr, BEq, Inhabited
 
 def activeTextOwner
-    (hasModal paletteOpen sidebarSearchFocus writeOpen designNoteFocused browseUrlFocused hasChatArea : Bool) :
+    (hasModal paletteOpen sidebarSearchFocus writeOpen browseUrlFocused hasChatArea : Bool) :
     TextFocusOwner :=
   if hasModal then .modalField
   else if paletteOpen then .paletteInput
   else if sidebarSearchFocus then .sidebarSearch
   else if writeOpen then .writeEditor
-  else if designNoteFocused then .designNote
   else if browseUrlFocused then .browseUrl
   else if hasChatArea then .composer
   else .none
@@ -31,7 +29,6 @@ def activeTextOwner
 inductive SurfaceFocus
   | chat
   | host
-  | designCanvas
   | files
 deriving DecidableEq, Repr, BEq, Inhabited
 
@@ -40,7 +37,6 @@ inductive CloseDecision
   | askArchiveChoice
   | confirmArchiveChoice
   | closeHostTab
-  | closeDesignCanvas
   | closeFiles
   | closePaneTab
   | closeSplitPane
@@ -55,7 +51,6 @@ def decideClose
   if closeChoiceOpen then .confirmArchiveChoice
   else match surface with
     | .host => .closeHostTab
-    | .designCanvas => .closeDesignCanvas
     | .files => .closeFiles
     | .chat =>
       if groupTabs > 1 then .closePaneTab
@@ -72,13 +67,13 @@ def splitPaneBorderPct (splitCount : Nat) (isFocused : Bool) : Nat :=
   else 28
 
 theorem modal_preempts_composer_focus
-    (hasModal paletteOpen sidebarSearchFocus writeOpen designNoteFocused browseUrlFocused hasChatArea : Bool)
+    (hasModal paletteOpen sidebarSearchFocus writeOpen browseUrlFocused hasChatArea : Bool)
     (h : hasModal = true ∨ paletteOpen = true) :
-    activeTextOwner hasModal paletteOpen sidebarSearchFocus writeOpen designNoteFocused browseUrlFocused hasChatArea ≠ .composer := by
+    activeTextOwner hasModal paletteOpen sidebarSearchFocus writeOpen browseUrlFocused hasChatArea ≠ .composer := by
   rcases h with h | h <;> simp [activeTextOwner, h] <;> split <;> simp
 
 theorem resting_chat_gives_composer_focus (hasChatArea : Bool) (h : hasChatArea = true) :
-    activeTextOwner false false false false false false hasChatArea = .composer := by
+    activeTextOwner false false false false false hasChatArea = .composer := by
   simp [activeTextOwner, h]
 
 theorem only_new_chat_never_closes_window :
@@ -89,11 +84,6 @@ theorem only_new_chat_never_closes_window :
 theorem host_surface_never_archives_chat
     (gt sp : Nat) (hb ex ic na : Bool) :
     decideClose .host false gt sp hb ex ic na = .closeHostTab := by
-  rfl
-
-theorem design_surface_closes_design_canvas
-    (gt sp : Nat) (hb ex ic na : Bool) :
-    decideClose .designCanvas false gt sp hb ex ic na = .closeDesignCanvas := by
   rfl
 
 theorem files_surface_never_archives_chat

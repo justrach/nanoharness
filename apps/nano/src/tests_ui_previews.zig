@@ -1,5 +1,5 @@
-//! End-to-end UI tests for loopback local-preview WKWebView routing and the
-//! `WatchPreviews` side-panel / command-palette discovery flow.
+//! End-to-end UI tests for per-chat Web preview, loopback WKWebView routing
+//! and the `WatchPreviews` side-panel / command-palette discovery flow.
 const std = @import("std");
 const testing = std.testing;
 const nanoui = @import("nanoui");
@@ -27,10 +27,141 @@ const preview_scene =
     \\}
 ;
 
-const embedded_browser_label = if (@import("builtin").os.tag == .macos)
+const mac = @import("builtin").os.tag == .macos;
+const embedded_browser_label = if (mac)
     "Integrated browser"
 else
     "The integrated browser is available on macOS.";
+
+fn initMacChat(h: *Harness) !void {
+    if (!mac) return error.SkipZigTest;
+    try h.init(true);
+}
+
+fn clickWebPreview(h: *Harness) !*app_browser.Browser {
+    // The empty side-panel picker can also say “Web preview” after a chat switch.
+    const mode = h.a.settings.uiMode();
+    const label = for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (r.y < 0 or r.y + r.h > @import("panel_chrome.zig").header_height) continue;
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, "Web preview")) break r;
+    } else return error.MissingWebPreviewButton;
+    h.t.click(label.x + label.w / 2, label.y + label.h / 2);
+    h.t.settle(1);
+    try testing.expectEqual(mode, h.a.settings.uiMode());
+    try testing.expect(h.a.panels.host_open);
+    const tab = h.a.panels.activeTab() orelse return error.MissingWebPreviewTab;
+    try testing.expectEqual(app_panels.TabKind.browser, tab.kind);
+    const b = tab.browser orelse return error.MissingWebPreviewBrowser;
+    try testing.expect(b.web_preview);
+    return b;
+}
+
+fn submitAddress(h: *Harness, address: []const u8) void {
+    h.t.textOps(&.{.{ .command = .select_all }});
+    h.t.typeText(address);
+    h.t.key(.enter);
+    h.t.settle(1);
+}
+
+test "design browser keeps the address private to each chat" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+
+    try testing.expect(h.a.settings.uiMode() != .design and !h.a.panels.host_open);
+    const first = try clickWebPreview(&h);
+    try testing.expectEqualStrings("Web preview", first.title.text());
+    try testing.expectEqualStrings("a", first.parent);
+    try testing.expect(first.url.len == 0 and first.native == null);
+    try testing.expect(h.a.browse_conn == null and !h.t.hasText("Install browse"));
+    submitAddress(&h, "localhost:5173/pricing");
+    try testing.expectEqualStrings("http://localhost:5173/pricing", first.url);
+    try testing.expect(first.isLocalPreview() and first.usesEmbeddedWebView());
+
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("localhost:5173/pricing"));
+    const second = try clickWebPreview(&h);
+    try testing.expect(second != first);
+    try testing.expectEqualStrings("b", second.parent);
+    try testing.expect(second.url.len == 0 and second.address.text().len == 0);
+
+    h.a.openChat("a", null);
+    h.t.settle(1);
+    const restored = try clickWebPreview(&h);
+    try testing.expect(restored == first);
+    try testing.expectEqualStrings("http://localhost:5173/pricing", restored.address.text());
+}
+
+test "design browser embeds public sites only by explicit opt-in" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+
+    const b = try clickWebPreview(&h);
+    const site = "https://studio.example.test/cards";
+    for ([_][]const u8{ "http://studio.example.test/", site }) |url| {
+        submitAddress(&h, url);
+        try testing.expectEqualStrings(url, b.url);
+        try testing.expect(b.usesEmbeddedWebView() and h.t.hasText(embedded_browser_label));
+        try testing.expect(!b.isLocalPreview() and !h.t.hasText("Inspect"));
+        try testing.expect(h.a.browse_conn == null and !h.t.hasText("Open externally"));
+    }
+
+    app_browser.openLink(&h.a, "a", site);
+    h.t.settle(1);
+    const ordinary = (h.a.panels.activeTab() orelse return error.MissingLinkTab).browser orelse return error.MissingLinkBrowser;
+    try testing.expectEqualStrings(site, ordinary.url);
+    try testing.expect(ordinary != b and !ordinary.usesEmbeddedWebView());
+}
+
+test "design browser rejects a non-web address" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+
+    const b = try clickWebPreview(&h);
+    submitAddress(&h, "file:///synthetic/card.html");
+    try testing.expect(h.t.hasText("Only http and https addresses are supported."));
+    try testing.expect(b.url.len == 0 and b.native == null and h.a.browse_conn == null);
+}
+
+test "design browser opens a chosen service in place and returns without reloading" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    h.a.engine.state = .connected;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, preview_scene, .{});
+    app_previews.sync(&h.a);
+    _ = h.a.engine.pump();
+    h.t.settle(1);
+
+    const b = try clickWebPreview(&h);
+    const tabs = h.a.panels.tabs.items.len;
+    try testing.expect(b.url.len == 0 and b.native == null);
+    try testing.expect(h.t.hasText("next"));
+    try h.t.clickText("vite");
+    h.t.settle(1);
+    try testing.expect(h.a.panels.activeTab().?.browser == b);
+    try testing.expectEqualStrings("http://acme-web.localhost:7331/", b.url);
+    try testing.expect(b.isLocalPreview() and b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText("Inspect"));
+    try h.t.clickText("390");
+    h.t.settle(1);
+    try testing.expectEqual(app_browser.Viewport.mobile, b.viewport);
+    const loads = b.loads;
+    app_panels.toggleHost(&h.a);
+    h.t.settle(1);
+    try testing.expect(!h.a.panels.host_open);
+
+    const resumed = try clickWebPreview(&h);
+    try testing.expect(resumed == b);
+    try testing.expectEqual(tabs, h.a.panels.tabs.items.len);
+    try testing.expectEqualStrings("http://acme-web.localhost:7331/", resumed.url);
+    try testing.expectEqual(app_browser.Viewport.mobile, resumed.viewport);
+    try testing.expectEqual(loads, resumed.loads);
+}
 
 test "loopback URLs render in embedded WKWebView while public URLs stay on browse.app" {
     var h: Harness = undefined;
@@ -83,7 +214,7 @@ test "clicking a localhost transcript link opens embedded loopback WKWebView dir
     try testing.expectEqualStrings("http://127.0.0.1:3000/dashboard", tab.browser.?.url);
 }
 
-test "WatchPreviews populates side-panel picker, opens embedded preview, and exposes Design Canvas" {
+test "WatchPreviews populates the side-panel picker and opens an embedded preview" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -109,13 +240,12 @@ test "WatchPreviews populates side-panel picker, opens embedded preview, and exp
     try testing.expect(h.a.engine.sent.items.len > sent_before);
     try testing.expectEqual(@as(usize, 2), h.a.previews.services.len);
 
-    // Open the empty side-panel picker: Live previews and Design Canvas both appear.
+    // Open the empty side-panel picker and check both discovered services.
     app_panels.toggleHost(&h.a);
     h.t.settle(1);
     try testing.expect(h.t.hasText("Live previews"));
     try testing.expect(h.t.hasText("next · :3000"));
     try testing.expect(h.t.hasText("vite · :5173"));
-    try testing.expect(h.t.hasText("Design Canvas"));
 
     // Click the discovered Vite preview: opens embedded loopback WKWebView directly.
     try h.t.clickText("vite · :5173");
@@ -131,14 +261,6 @@ test "WatchPreviews populates side-panel picker, opens embedded preview, and exp
     const tabs_before = h.a.panels.tabs.items.len;
     app_previews.openService(&h.a, 1);
     try testing.expectEqual(tabs_before, h.a.panels.tabs.items.len);
-
-    // Show the picker again and click Design Canvas.
-    h.a.panels.active = h.a.panels.tabs.items.len;
-    h.t.settle(1);
-    try h.t.clickText("Design Canvas");
-    h.t.settle(1);
-    const dtab = h.a.panels.activeTab() orelse return error.MissingDesignTab;
-    try testing.expectEqual(app_panels.TabKind.design_canvas, dtab.kind);
 }
 
 test "command palette surfaces Open live preview only when a dev server is active" {
@@ -179,7 +301,7 @@ test "command palette surfaces Open live preview only when a dev server is activ
     try testing.expect(tab.browser.?.usesEmbeddedWebView());
 }
 
-test "topbar live preview chip opens loopback preview in one click" {
+test "topbar opens a single live preview in one click" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -195,8 +317,14 @@ test "topbar live preview chip opens loopback preview in one click" {
 
     try testing.expect(app_previews.topbarVisible(&h.a));
     try testing.expect(h.t.hasText(":3000"));
-    try h.t.clickText(":3000");
-    h.t.settle(1);
+    if (mac) {
+        const b = try clickWebPreview(&h);
+        try testing.expect(b.isLocalPreview() and h.t.hasText("Inspect"));
+        try testing.expect(h.t.hasText(embedded_browser_label) and h.a.browse_conn == null);
+    } else {
+        try h.t.clickText(":3000");
+        h.t.settle(1);
+    }
 
     const tab = h.a.panels.activeTab() orelse return error.MissingTopbarPreviewTab;
     try testing.expectEqual(app_panels.TabKind.browser, tab.kind);
@@ -204,7 +332,7 @@ test "topbar live preview chip opens loopback preview in one click" {
     try testing.expect(tab.browser.?.usesEmbeddedWebView());
 }
 
-test "loopback responsive viewport presets and Send to Design bridge live app into Design Canvas" {
+test "loopback responsive viewport presets center and fit the preview" {
     const rect = ui.Rect{ .x = 0, .y = 40, .w = 600, .h = 700 };
     const mob = app_browser.viewportRect(rect, .mobile);
     try testing.expectEqual(@as(f32, 105), mob.x);
@@ -221,46 +349,158 @@ test "loopback responsive viewport presets and Send to Design bridge live app in
     const btab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
     const b = btab.browser orelse return error.MissingPreviewBrowser;
     try testing.expect(b.isLocalPreview());
-    try testing.expect(h.t.hasText("Send to Design"));
-    try testing.expect(h.t.hasText("390"));
 
-    // Switch loopback preview to 390px mobile breakpoint and jump straight into Design Canvas.
+    const wide = ui.Rect{ .x = 40, .y = 40, .w = 1600, .h = 700 };
+    for ([_]struct { []const u8, app_browser.Viewport, f32 }{
+        .{ "390", .mobile, 390 },
+        .{ "768", .tablet, 768 },
+        .{ "1440", .desktop, 1440 },
+        .{ "Fill", .fill, wide.w },
+    }) |preset| {
+        const label, const viewport, const width = preset;
+        try h.t.clickText(label);
+        h.t.settle(1);
+        try testing.expectEqual(viewport, b.viewport);
+        const frame = app_browser.viewportRect(wide, b.viewport);
+        try testing.expectEqual(width, frame.w);
+        try testing.expectEqual(wide.x + wide.w / 2, frame.x + frame.w / 2);
+    }
+}
+
+const annotation_payload =
+    \\{"width":390,"height":704,"marks":[
+    \\  {"id":1,"kind":"comment","note":"Try this","x":123,"y":50,"endX":123,"endY":50,
+    \\   "element":{"selector":"#cta","text":"Book","styles":{"color":"red","backgroundColor":"blue",
+    \\   "fontSize":"16px","fontWeight":"400","padding":"0px","borderRadius":"4px"}}}
+    \\]}
+;
+const annotation_png = @embedFile("icons/close.png");
+
+// Deliver the native capture result without starting WebKit in the UI fixture.
+fn deliverAnnotations(b: *app_browser.Browser) bool {
+    return @import("preview_feedback.zig").addToDraft(b, annotation_payload, annotation_png);
+}
+
+fn openAnnotationPage(h: *Harness) !*app_browser.Browser {
+    const b = try clickWebPreview(h);
+    submitAddress(h, "localhost:5173/pricing");
+    try testing.expect(b.isLocalPreview());
+    try testing.expect(h.t.hasText("Annotate") and h.t.hasText("Inspect"));
+    try testing.expect(!h.t.hasText("Add to chat"));
+    return b;
+}
+
+fn expectAnnotationsUnavailable(h: *Harness, b: *app_browser.Browser) !void {
+    try testing.expect(!h.t.hasText("Annotate") and !h.t.hasText("Add to chat"));
+    try testing.expect(!deliverAnnotations(b));
+    try testing.expectEqualStrings("", h.a.composer.text());
+    try testing.expectEqual(@as(usize, 0), h.a.attachments.items.items.len);
+}
+
+test "preview annotations replace Inspect on local pages and close on public navigation" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+
+    const b = try openAnnotationPage(&h);
+    try h.t.clickText("Inspect");
+    h.t.settle(1);
+    try testing.expect(b.inspecting);
+    try h.t.clickText("Annotate");
+    h.t.settle(1);
+    try testing.expect(b.annotating and !b.inspecting);
+    try testing.expect(h.t.hasText("Add to chat") and !h.t.hasText("Inspect") and !h.t.hasText("Click element…"));
     try h.t.clickText("390");
     h.t.settle(1);
     try testing.expectEqual(app_browser.Viewport.mobile, b.viewport);
+    try testing.expect(b.annotating and h.t.hasText("Add to chat"));
 
-    try h.t.clickText("Send to Design");
+    try h.t.clickText("Annotate");
     h.t.settle(1);
-    const dtab = h.a.panels.activeTab() orelse return error.MissingDesignCanvasTab;
-    try testing.expectEqual(app_panels.TabKind.design_canvas, dtab.kind);
-    try testing.expectEqual(@import("design_canvas.zig").SourceKind.local_preview, h.a.view.design.source);
-    try testing.expectEqual(@import("ux_rules.zig").DesignCanvas.ArtboardPreset.mobile, h.a.view.design.preset);
-    try testing.expectEqualStrings("http://localhost:5173/", h.a.view.design.preview_url.text());
+    try testing.expect(!b.annotating and !b.inspecting);
+    try testing.expect(h.t.hasText("Inspect") and !h.t.hasText("Add to chat"));
+    try h.t.clickText("Annotate");
+    h.t.settle(1);
+    try testing.expect(b.annotating and h.t.hasText("Add to chat"));
 
-    // Deliver a captured PNG snapshot + pin critique and verify Send critique attaches it.
-    const png = try @import("design_canvas.zig").renderAnnotatedArtboardPng(testing.allocator, &h.a.view.design, @import("theme.zig").colors(true));
-    defer testing.allocator.free(png);
-    h.a.view.design.setLocalSnapshot(h.a.gpa, png);
-    h.a.view.design.pin_mode = true;
-    const pin_ix = h.a.view.design.addPinNorm(0.5, 0.25) orelse return error.PinFailed;
-    h.a.view.design.pins[pin_ix].note.set("Tighten hero padding");
-    h.a.view.design.focus_pin = null;
+    b.navigate("https://studio.example.test/cards");
     h.t.settle(1);
-    try testing.expect(h.t.hasText("Recapture"));
-
-    try h.t.clickText("Send critique to chat");
-    h.t.settle(1);
-    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Target URL: http://localhost:5173/") != null);
-    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Tighten hero padding") != null);
-    try testing.expectEqual(@as(usize, 1), h.a.attachments.items.items.len);
+    try testing.expect(!b.annotating and !b.isLocalPreview());
+    try expectAnnotationsUnavailable(&h, b);
 }
 
-test "update_artifact live transcript frame refreshes open artifact tab title and invalidates stale frame URL" {
+test "preview annotations are unavailable on saved pages, MCP apps and hosted artifacts" {
     var h: Harness = undefined;
-    try h.init(true);
+    try initMacChat(&h);
     defer h.deinit();
+    _ = try openAnnotationPage(&h);
 
-    const aid = "art-0123456789abcdef01234567";
+    const view = @import("saved_view.zig").View.init(.html, "0123456789abcdef0123456789abcdef").?;
+    app_browser.openSaved(&h.a, "a", view);
+    h.t.settle(1);
+    const saved = h.a.panels.activeTab().?.browser.?;
+    try testing.expect(saved.saved_view != null);
+    try expectAnnotationsUnavailable(&h, saved);
+
+    @import("app_mcp_apps.zig").open(&h.a, "a", .{ .server_name = "studio", .resource_uri = "ui://studio/cards.html" });
+    h.t.settle(1);
+    const mcp = h.a.panels.activeTab().?.browser.?;
+    try testing.expect(mcp.mcp_app != null);
+    try expectAnnotationsUnavailable(&h, mcp);
+
+    const hosted = try openDraftArtifact(&h);
+    h.t.settle(1);
+    try testing.expect(h.a.panels.activeTab().?.browser == hosted and hosted.artifact_id != null);
+    try expectAnnotationsUnavailable(&h, hosted);
+}
+
+test "preview annotations append a PNG and element context to the draft without sending" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    const b = try openAnnotationPage(&h);
+    try h.t.clickText("Annotate");
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Add to chat"));
+    h.a.composer.set("Review the pricing page");
+    const sent_before = h.a.engine.sent.items.len;
+
+    try testing.expect(deliverAnnotations(b));
+    h.t.settle(1);
+    const draft = h.a.composer.text();
+    try testing.expect(std.mem.startsWith(u8, draft, "Review the pricing page"));
+    for ([_][]const u8{ "Try this", "#cta", "Book" }) |detail| {
+        try testing.expect(std.mem.indexOf(u8, draft, detail) != null);
+    }
+    try testing.expectEqual(@as(usize, 1), h.a.attachments.items.items.len);
+    const image = h.a.attachments.items.items[0];
+    try testing.expect(image.active(&h.a) and std.mem.endsWith(u8, image.name, ".png"));
+    try testing.expectEqualStrings("a", image.owner);
+    try testing.expectEqualSlices(u8, annotation_png, image.bytes);
+    try testing.expectEqual(sent_before, h.a.engine.sent.items.len);
+}
+
+test "preview annotations reject a late capture after switching chats" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    const b = try openAnnotationPage(&h);
+    try h.t.clickText("Annotate");
+    h.t.settle(1);
+    try testing.expect(b.annotating);
+
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    h.a.composer.set("Beta draft");
+    const sent_before = h.a.engine.sent.items.len;
+    try testing.expect(!deliverAnnotations(b));
+    try testing.expectEqualStrings("Beta draft", h.a.composer.text());
+    try testing.expectEqual(@as(usize, 0), h.a.attachments.items.items.len);
+    try testing.expectEqual(sent_before, h.a.engine.sent.items.len);
+}
+
+fn openDraftArtifact(h: *Harness) !*app_browser.Browser {
     const initial =
         \\{"reset":[{"id":"m1","role":"assistant","status":"complete","parts":[{"id":"p1","kind":"artifact","artifactId":"art-0123456789abcdef01234567","title":"Draft v1","format":"html","visibility":"private","url":"https://codegraff.com/a/art-0123456789abcdef01234567"}]}]}
     ;
@@ -270,9 +510,18 @@ test "update_artifact live transcript frame refreshes open artifact tab title an
     const viewer = @import("app_artifact_viewer.zig");
     viewer.onTranscriptFrame(&h.a, true);
 
-    // Open the artifact in its Artifacts tab, with a cached frame URL.
     viewer.showLatest(&h.a);
-    const b = h.a.panels.tabs.items[viewer.tabIndex(&h.a, "a").?].browser.?;
+    return h.a.panels.tabs.items[viewer.tabIndex(&h.a, "a").?].browser.?;
+}
+
+test "update_artifact live transcript frame refreshes open artifact tab title and invalidates stale frame URL" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+
+    const viewer = @import("app_artifact_viewer.zig");
+    const aid = "art-0123456789abcdef01234567";
+    const b = try openDraftArtifact(&h);
     try testing.expectEqualStrings(aid, b.artifact_id.?);
     try testing.expectEqualStrings("Draft v1", b.title.text());
     const entry = h.a.hosted_artifacts.entries.getPtr(aid).?;

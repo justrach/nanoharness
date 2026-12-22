@@ -1,5 +1,16 @@
 # CodeGraff
 
+## Repository boundary — NanoHarness only
+
+Do not work on `justrach/harness`, the separate legacy repository. Do not
+clone it, enter its checkout or worktrees, or run edits, builds, tests or Git
+operations there. Do not mirror NanoHarness changes into that repository.
+
+For the desktop app and its engine, work in `justrach/nanoharness`:
+`apps/nano`, `crates/engine` (`harness-engine`) and `crates/harness`
+(`harness-adapters`) all belong here. A `harness` name in a crate, binary or
+command does not mean the legacy repository.
+
 ## Verification gates
 
 Narrow gates for ACP adapter work (the work tree is often dirty — never run

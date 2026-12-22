@@ -1,0 +1,22 @@
+{
+  "width": 1200, "height": 820, "scale": 2, "surface": "opaque",
+  "openSettings": "agents",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "replies": {
+    "BrowseLinkStatus": {"paired": false, "browseRunning": false},
+    "CodegraffComputer": null, "CodegraffSandboxes": null,
+    "ListHarnesses": [], "ListAgentAccounts": {"accounts": [], "warnings": []},
+    "ListGraffLogins": [], "CodegraffJobs": {"jobs": []},
+    "CodegraffUsage": {"email": "ada@example.test", "tier": "Standard", "credits_micro_usd": 12340000, "spend_30d_micro_usd": 3260000, "requests_30d": 31}
+  },
+  "steps": [
+    {"expectExact": "Plans"}, {"expectNotExact": "Add credits"}, {"expectNot": "$20/month"},
+    {"snap": "collapsed"}, {"click": "Plans"},
+    {"expectExact": "Free app"}, {"expectExact": "Coding Plan"}, {"expectExact": "View plan ↗"}, {"expect": "$20/month"},
+    {"expect": "Qwen4 35B"}, {"expect": "Inkling 2 Mini"}, {"expect": "No automatic fallback to credits"},
+    {"expectExact": "Pay as you go"}, {"expectExact": "Buy credits"}, {"expect": "Compute is billed separately"},
+    {"expect": "$12.34 credits available"}, {"expectExact": "Sign out"}, {"expectExact": "View usage"},
+    {"snap": "expanded"}, {"click": "Plans"},
+    {"expectNotExact": "Buy credits"}, {"expectNot": "$20/month"}, {"expect": "$12.34 credits available"}
+  ]
+}

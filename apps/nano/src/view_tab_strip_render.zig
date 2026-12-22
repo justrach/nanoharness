@@ -123,7 +123,6 @@ pub fn trailingModeButtonsWidth(a: *const App) f32 {
     const tm = vu.trailingMetrics(a);
     const eff_cnt = ux_m.effectiveTrailingCount(mode, false, tm.avail, tm.last_slot);
     if (policy.shows_dev_trailing_toggles and eff_cnt >= 3) return 28 + 6 + 28;
-    if (policy.shows_design_canvas_toggle and eff_cnt >= 2) return 28;
     return 0;
 }
 
@@ -132,7 +131,7 @@ pub fn utilityWidth(a: *const App) f32 {
     const collapsed = a.view.sidebar_width <= 1;
     const widths = [_]f32{
         if (@import("view_sandbox_strip.zig").toolbarVisible(a)) @import("view_sandbox_strip.zig").toolbar_width else 0,
-        if (@import("app_previews.zig").topbarVisible(a)) @import("app_previews.zig").topbar_width else 0,
+        if (@import("builtin").os.tag == .macos) @import("view_browser.zig").launcherWidth(a) else if (@import("app_previews.zig").topbarVisible(a)) @import("app_previews.zig").topbar_width else 0,
         @import("view_updates.zig").topbarUpdatesWidth(a),
         trailingModeButtonsWidth(a),
         if (showSidePanelToggle(a)) 28 else 0,

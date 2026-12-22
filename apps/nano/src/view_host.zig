@@ -35,7 +35,6 @@ pub fn host(c: *ui.Context, a: *App, k: theme.Colors) void {
         .github => @import("view_git.zig").github(c, a, k),
         .file => file(c, a, k, t.path),
         .browser => if (t.browser) |b| @import("view_browser.zig").draw(c, a, k, b),
-        .design_canvas => @import("view_design_canvas.zig").draw(c, a, k),
         .tool_access => @import("view_tool_access.zig").draw(c, a, k),
         .artifacts => @import("view_artifact_viewer.zig").draw(c, a, k),
         .subagent => if (t.agent) |s| subagentSurface(c, a, k, s),
@@ -322,23 +321,25 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
     var art_arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer art_arena.deinit();
     const has_artifacts = @import("app_artifact_viewer.zig").items(a, art_arena.allocator()).len > 0;
-    for ([_]struct { title: []const u8, glyph: icons.Name, kind: panels.TabKind }{
+    const browser = @import("app_browser.zig");
+    for ([_]struct { title: []const u8, glyph: icons.Name, kind: panels.TabKind, web_preview: bool = false }{
         .{ .title = "Artifacts", .glyph = .@"file-code", .kind = .artifacts },
         .{ .title = "Browser", .glyph = .globe, .kind = .browser },
-        .{ .title = "Design Canvas", .glyph = .@"palette-search", .kind = .design_canvas },
+        .{ .title = "Web preview", .glyph = .globe, .kind = .browser, .web_preview = true },
         .{ .title = "Diffs", .glyph = .list, .kind = .diffs },
         .{ .title = "Git history", .glyph = .@"git-branch", .kind = .git },
         .{ .title = "GitHub", .glyph = .@"pull-request", .kind = .github },
     }) |item| {
         // Artifacts are offered once the chat has some to show.
         if (item.kind == .artifacts and !has_artifacts) continue;
+        if (item.web_preview and !browser.canPreview(a)) continue;
+        ui.key(c, item.title);
         const row = ui.div(c).row().w(row_w).h(44).px(14).gap(10).itemsCenter().rounded(10).border(k.border).borderW(1).bg(k.ink(0.02)).hover(k.ink(0.05)).clip();
         defer row.end();
         if (row.clicked()) {
             switch (item.kind) {
                 .artifacts => @import("app_artifact_viewer.zig").showLatest(a),
-                .browser => @import("app_browser.zig").openBlank(a),
-                .design_canvas => panels.openDesignCanvas(a),
+                .browser => if (item.web_preview) browser.openWebPreview(a) else browser.openBlank(a),
                 .diffs => panels.addDiffsTab(a),
                 .git, .github => @import("app_git.zig").open(a, item.kind),
                 else => unreachable,

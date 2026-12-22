@@ -213,7 +213,6 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
                 if (tab.browser) |browser| if (!browser.belongsTo(a.selected)) continue;
                 const g_icon: icons.Name = switch (tab.kind) {
                     .browser => .globe,
-                    .design_canvas => .@"palette-search",
                     .artifacts => .@"file-code",
                     else => .document,
                 };

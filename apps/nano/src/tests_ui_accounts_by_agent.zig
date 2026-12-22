@@ -154,6 +154,125 @@ fn cutInTheMiddle(h: *Harness, head: []const u8, tail: []const u8) bool {
     return false;
 }
 
+// Settings › Accounts › CodeGraff (docs/test-plans/codegraff-plans.md).
+const plan_usage =
+    \\{"email":"ada@example.test","tier":"Standard","credits_micro_usd":12340000,"requests_30d":31}
+;
+
+fn plansPage(h: *Harness, usage: []const u8) !void {
+    try shown(h, "[]",
+        \\{"accounts":[],"warnings":[]}
+    , "[]");
+    try give(h, "setUsage", usage);
+}
+
+fn expectPlans(h: *Harness, expanded: bool) !void {
+    try expectText(h, "Plans");
+    try expectText(h, "View usage");
+    try expectNoText(h, "Add credits");
+    try testing.expect(@abs(try y(h, "Plans") - try y(h, "View usage")) < 12);
+    for ([_][]const u8{ "CodeGraff plans", "Coding Plan", "Buy credits" }, 0..) |name, i| {
+        var n: usize = 0;
+        for (h.t.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, name, item.label)) continue;
+            try testing.expect(std.mem.indexOfScalar(u64, h.t.ctx.last_focusable_ids.items, item.id) != null);
+            n += 1;
+        }
+        try testing.expectEqual(@as(usize, @intFromBool(i == 0 or expanded)), n);
+    }
+    for ([_][]const u8{ "Free app", "Coding Plan", "Pay as you go", "Buy credits" }) |label| {
+        if (expanded) try expectText(h, label) else try expectNoText(h, label);
+    }
+    for ([_][]const u8{
+        "your own provider",                "may charge",      "$20/month",                    "Qwen4 35B and Inkling 2 Mini share one quota",
+        "No automatic fallback to credits", "Prepaid credits", "Compute is billed separately",
+    }) |detail| {
+        if (h.t.containsText(detail) != expanded) std.debug.print("unexpected visibility: {s}\n", .{detail});
+        try testing.expectEqual(expanded, h.t.containsText(detail));
+    }
+}
+
+// CP-1
+test "CodeGraff plans: signed out, Plans reveals and hides the comparison" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try plansPage(&h, "null");
+    for ([_]bool{ false, true, false }, 0..) |expanded, i| {
+        if (i > 0) try press(&h, "CodeGraff plans");
+        try expectPlans(&h, expanded);
+        try expectText(&h, "Sign in with Codegraff from the account menu to see your usage.");
+        try expectNoText(&h, "Sign out");
+        try testing.expect(h.a.view.last_opened_url == null);
+    }
+}
+
+// CP-2
+test "CodeGraff plans: signed in, keep usage and Sign out without Add credits" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try plansPage(&h, plan_usage);
+    try expectText(&h, "$12.34 credits available");
+    try expectText(&h, "Sign out");
+    try expectNoText(&h, "Add credits");
+    try expectPlans(&h, false);
+    try press(&h, "CodeGraff plans");
+    try expectPlans(&h, true);
+    // The larger illustration must not push the paid option out of the
+    // account's text column or add a gap above the next option.
+    const account = h.t.findText("ada@example.test") orelse return error.TextNotFound;
+    for ([_][]const u8{ "Coding Plan", "Free app", "Pay as you go" }) |label| {
+        const title = h.t.findText(label) orelse return error.TextNotFound;
+        try testing.expectApproxEqAbs(account.x, title.x, 1);
+    }
+    const free = try y(&h, "Free app");
+    try testing.expectApproxEqAbs(free - try y(&h, "Coding Plan"), try y(&h, "Pay as you go") - free, 3);
+    try expectText(&h, "$12.34 credits available");
+    try expectText(&h, "Sign out");
+    try give(&h, "setUsage",
+        \\{"email":"ada@example.test","tier":"Standard","credits_micro_usd":10650000}
+    );
+    try expectPlans(&h, true);
+    try expectText(&h, "ada@example.test");
+    try expectText(&h, "$10.65 credits available");
+    try expectText(&h, "Sign out");
+}
+
+// CP-3: App.openExternalUrl records the destination without opening a browser.
+test "CodeGraff plans: actions open the matching public URLs" {
+    const routes = [_][2][]const u8{
+        .{ "Coding Plan", "https://codegraff.com/coding-plan" },
+        .{ "Buy credits", "https://codegraff.com/buy" },
+    };
+    for ([_][]const u8{ "null", plan_usage }) |usage| {
+        for (routes) |route| {
+            var h: Harness = undefined;
+            try h.init(false);
+            defer h.deinit();
+            try plansPage(&h, usage);
+            try press(&h, "CodeGraff plans");
+            try testing.expect(h.a.view.last_opened_url == null);
+            try press(&h, route[0]);
+            try testing.expectEqualStrings(route[1], h.a.view.last_opened_url orelse "(no URL)");
+        }
+    }
+}
+
+// CP-4
+test "CodeGraff plans: usage failure does not block comparison" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try plansPage(&h, "false");
+    try expectText(&h, "CodeGraff usage unavailable: Unexpected reply");
+    try press(&h, "CodeGraff plans");
+    try expectPlans(&h, true);
+    try expectText(&h, "CodeGraff usage unavailable: Unexpected reply");
+    try expectNoText(&h, "Sign out");
+    try testing.expect(!h.t.containsText("credits available"));
+}
+
 // AB-U1, AB-R1, AB-R2, AB-C1.
 test "accounts by agent ui: groups in order, each with its caption, under the new subtitle" {
     var h: Harness = undefined;

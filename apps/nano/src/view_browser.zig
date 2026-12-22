@@ -10,7 +10,104 @@ const Browser = @import("app_browser.zig").Browser;
 const ux = @import("ux_rules.zig").BrowseConnect;
 const browse_connect = @import("browse_connect.zig");
 
+const browser = @import("app_browser.zig");
+const previews = @import("app_previews.zig");
+const activate = @import("control_behavior.zig").activate;
+
+pub fn launcherWidth(a: *const App) f32 {
+    if (!browser.canPreview(a) or browser.activeWebPreview(a) != null) return 0;
+    return if (previews.singleSite(a) != null) 154 else 108;
+}
+
+pub fn launcher(c: *ui.Context, a: *App, k: theme.Colors) void {
+    ui.key(c, "web-preview-launcher");
+    const button = @import("view_tooltip.zig").on(
+        ui.div(c).row().size(launcherWidth(a), 28).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
+        k,
+        .{ .text = "Open a website beside this chat" },
+    );
+    defer button.end();
+    icons.icon(c, .globe, 14, k.muted, 0);
+    ui.text(c, "Web preview", .{ .size = 12, .weight = .medium, .color = k.text });
+    if (previews.singleSite(a)) |svc| ui.text(c, c.print(":{d}", .{svc.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    if (activate(c, button, k, "Web preview", true, false)) browser.openWebPreview(a);
+}
+
+fn addressField(c: *ui.Context, b: *Browser, size: f32) void {
+    ui.key(c, c.print("browser-address-{x}", .{@intFromPtr(b)}));
+    const at = c.nodes.items.len;
+    const r = ui.textField(c, &b.address, .{ .bare = true, .width = .fill, .size = size, .placeholder = "Website or localhost" });
+    const id = c.node(@intCast(at)).id;
+    if (b.focus_address) {
+        c.focus = id;
+        c.changed = true;
+        b.focus_address = false;
+    }
+    b.editing = c.focus == id;
+    if (r.submitted) {
+        const starting = b.web_preview and (b.url.len == 0 or b.choosing_site);
+        b.navigate(b.address.text());
+        if (starting) b.focus_address = true;
+    }
+}
+
+fn startPage(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
+    const body = ui.div(c).column().wFull().grow().h(0).px(24).py(24).gap(12).itemsCenter();
+    defer body.end();
+    const width = @min(420, @max(180, (if (a.view.chrome.host_width > 0) a.view.chrome.host_width else 520) - 48));
+    const page = ui.div(c).column().w(width).gap(12);
+    defer page.end();
+    ui.text(c, "Open a website", .{ .size = 18, .weight = .medium, .color = k.text });
+    {
+        const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
+        defer bar.end();
+        {
+            const field = ui.div(c).row().grow().w(0).h(36).px(10).gap(8).itemsCenter().rounded(8).border(if (b.editing) k.accent else k.border).borderW(1).bg(k.panel);
+            defer field.end();
+            icons.icon(c, .globe, 15, k.muted, 0);
+            addressField(c, b, 13);
+        }
+        if (kit.actionButton(c, k, "Open", .{ .kind = .primary, .enabled = b.address.text().len > 0, .key = "preview-open" })) b.navigate(b.address.text());
+    }
+    if (b.notice.text().len > 0) ui.text(c, b.notice.text(), .{ .size = 12, .wrap = true, .color = k.danger });
+    var found = false;
+    for (a.previews.services) |svc| {
+        if (!previews.available(a, svc)) continue;
+        if (!found) {
+            ui.div(c).h(6).end();
+            ui.text(c, "Running in this project", .{ .size = 12, .weight = .medium, .color = k.muted });
+            found = true;
+        }
+        ui.key(c, svc.url);
+        const row = ui.div(c).row().wFull().h(44).itemsCenter().px(12).gap(10).rounded(8).bg(k.ink(0.04)).hover(k.ink(0.09)).control();
+        defer row.end();
+        ui.div(c).size(7, 7).roundedFull().bg(k.success).end();
+        kit.ellipsisText(c, svc.name, .{ .size = 13, .weight = .medium, .color = k.text }, width * 0.35);
+        ui.spacer(c);
+        kit.ellipsisText(c, svc.url["http://".len..], .{ .size = 12, .color = k.muted }, width * 0.40);
+        icons.icon(c, .@"arrow-right", 14, k.muted, 0);
+        if (activate(c, row, k, c.print("Open {s} at {s}", .{ svc.name, svc.url }), true, false)) b.navigate(svc.url);
+    }
+    if (!found) ui.text(c, "Ask CodeGraff to start your site and it will appear here.", .{ .size = 13, .wrap = true, .color = k.muted });
+    if (b.choosing_site and kit.actionButton(c, k, "Back to page", .{ .kind = .quiet, .icon = .@"arrow-left" })) {
+        b.choosing_site = false;
+        b.address.set(b.url);
+        b.notice.clear();
+        a.redraw();
+    }
+}
+
 pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
+    if (b.web_preview) {
+        if (!b.belongsTo(a.selected)) {
+            const body = ui.div(c).column().wFull().grow().center().gap(10);
+            defer body.end();
+            ui.text(c, "This preview belongs to another chat.", .{ .size = 13, .color = k.muted });
+            if (browser.canPreview(a) and kit.actionButton(c, k, "Preview this chat", .{})) browser.openWebPreview(a);
+            return;
+        }
+        if (b.url.len == 0 or b.choosing_site) return startPage(c, a, k, b);
+    }
     if (c.shortcut(.{ .key = '-', .cmd = true })) b.applyZoom(.out);
     if (c.shortcut(.{ .key = '=', .cmd = true }) or c.shortcut(.{ .key = '+', .cmd = true, .shift = true })) b.applyZoom(.in);
     if (c.shortcut(.{ .key = '0', .cmd = true })) b.applyZoom(.reset);
@@ -44,17 +141,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         } else {
             const field = ui.div(c).row().grow().w(0).px(6).itemsCenter().rounded(5).bg(k.ink(0.04));
             defer field.end();
-            ui.key(c, "browser-address");
-            const at = c.nodes.items.len;
-            const r = ui.textField(c, &b.address, .{ .bare = true, .width = .fill, .size = 11.5, .placeholder = "Website or localhost" });
-            const id = c.node(@intCast(at)).id;
-            if (b.focus_address) {
-                c.focus = id;
-                c.changed = true;
-                b.focus_address = false;
-            }
-            b.editing = c.focus == id;
-            if (r.submitted) b.navigate(b.address.text());
+            addressField(c, b, if (b.web_preview) 12.5 else 11.5);
         }
         // Confirmation belongs to this browser/address, not another tab that
         // happens to occupy the same chrome slot.
@@ -71,9 +158,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         drawBrowseViewport(c, a, k, b);
         return;
     }
-    if (b.isLocalPreview()) {
-        drawLocalPreviewBar(c, a, k, b);
-    }
+    if (b.web_preview or b.isLocalPreview()) drawPreviewBar(c, a, k, b);
     if (b.saved_view == null and b.artifact_id == null and b.url.len > 0 and @import("browser_url.zig").requiresSystemBrowserForPasskeys(b.url)) {
         ui.key(c, "browser-passkey-handoff");
         const bar = ui.div(c).row().wFull().px(12).py(8).gap(10).itemsCenter().bg(k.ink(0.05)).border(k.border).borderW(1);
@@ -106,7 +191,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             ui.text(c, "Saved result. Live tool calls are unavailable.", .{ .size = 12, .wrap = true, .color = k.muted });
         };
     }
-    const constrained = b.isLocalPreview() and b.viewport != .fill;
+    const constrained = (b.web_preview or b.isLocalPreview()) and b.viewport != .fill;
     const body = if (constrained)
         ui.div(c).column().wFull().grow().h(0).center().gap(8).bg(k.ink(if (k.dark) 0.035 else 0.025))
     else
@@ -138,15 +223,20 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     }
 }
 
-fn drawLocalPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
+fn drawPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     const app_browser = @import("app_browser.zig");
     ui.key(c, "local-preview-toolbar");
     const strip = ui.div(c).row().wFull().h(34).px(8).gap(6).itemsCenter().bg(k.shell).border(k.border).borderW(1);
     defer strip.end();
-    {
-        const dot = ui.div(c).size(6, 6).roundedFull().bg(k.success);
-        dot.end();
-    }
+    if (b.web_preview) {
+        if (kit.iconButton(c, k, .globe, .{ .size = 28, .icon = 14, .label = "Choose website", .tip = .{ .text = "Choose another website or running project" } })) {
+            b.choosing_site = true;
+            b.focus_address = true;
+            b.address.clear();
+            b.notice.clear();
+            a.redraw();
+        }
+    } else ui.div(c).size(6, 6).roundedFull().bg(k.success).end();
     for ([_]app_browser.Viewport{ .fill, .desktop, .tablet, .mobile }) |vp| {
         const active = b.viewport == vp;
         ui.key(c, c.print("local-vp-{s}", .{vp.label()}));
@@ -160,14 +250,47 @@ fn drawLocalPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) vo
             .tabular = true,
             .color = if (active) k.accent else k.muted,
         });
-        if (btn.clicked()) {
+        if (activate(c, btn, k, switch (vp) {
+            .fill => "Fill preview pane",
+            .mobile => "Phone, 390 pixels",
+            .tablet => "Tablet, 768 pixels",
+            .desktop => "Desktop, 1440 pixels",
+        }, true, active)) {
             b.viewport = vp;
             a.redraw();
         }
         btn.end();
     }
+    if (!b.isLocalPreview()) return;
     ui.spacer(c);
     {
+        ui.key(c, "local-annotate-preview");
+        const active = b.annotating;
+        var annotate_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
+            .bg(if (active) k.accent.alpha(0.16) else k.ink(0.05))
+            .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
+            .control();
+        annotate_btn = @import("view_tooltip.zig").on(annotate_btn, k, .{
+            .text = if (active) "Hide annotation tools" else "Mark up this local page and add it to the chat",
+        });
+        icons.icon(c, .pen, 12, if (active) k.accent else k.muted, 0);
+        ui.text(c, "Annotate", .{
+            .size = 11,
+            .weight = .medium,
+            .color = if (active) k.accent else k.text,
+        });
+        if (activate(c, annotate_btn, k, "Annotate", true, active)) @import("preview_feedback.zig").toggle(a, b);
+        annotate_btn.end();
+    }
+    if (b.annotating) {
+        ui.key(c, "local-add-annotations");
+        var add_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
+            .bg(k.accent).hover(k.accent.alpha(0.88)).control();
+        add_btn = @import("view_tooltip.zig").on(add_btn, k, .{ .text = "Capture the marked viewport and add the notes to this chat's draft" });
+        ui.text(c, "Add to chat", .{ .size = 11, .weight = .medium, .color = k.onAccent() });
+        if (activate(c, add_btn, k, "Add to chat", true, false)) @import("preview_feedback.zig").capture(a, b);
+        add_btn.end();
+    } else {
         ui.key(c, "local-inspect-dom");
         const active = b.inspecting;
         var inspect_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
@@ -183,16 +306,9 @@ fn drawLocalPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) vo
             .weight = .medium,
             .color = if (active) k.accent else k.text,
         });
-        if (inspect_btn.clicked()) @import("dom_inspector.zig").toggle(a, b);
+        if (activate(c, inspect_btn, k, "Inspect", true, active)) @import("dom_inspector.zig").toggle(a, b);
         inspect_btn.end();
     }
-    ui.key(c, "local-send-to-design");
-    const send_btn = ui.div(c).row().h(24).px(8).gap(5).itemsCenter().rounded(6)
-        .bg(k.ink(0.05)).hover(k.ink(0.10)).control();
-    icons.icon(c, .@"palette-search", 12, k.muted, 0);
-    ui.text(c, "Send to Design", .{ .size = 11, .weight = .medium, .color = k.text });
-    if (send_btn.clicked()) app_browser.sendToDesignCanvas(a, b);
-    send_btn.end();
 }
 
 const mcp_apps = @import("app_mcp_apps.zig");
@@ -540,12 +656,6 @@ fn drawBrowseViewport(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) voi
             if (browseBtn(c, k, "Back", false)) bc.spawnOp(.back, "", 0, 0);
             if (browseBtn(c, k, "Forward", false)) bc.spawnOp(.forward, "", 0, 0);
             if (browseBtn(c, k, "Reload", false)) bc.spawnOp(.reload, "", 0, 0);
-            if (browseBtn(c, k, "Send to Design", false)) {
-                a.settings.applyUiMode(.design);
-                a.view.design.source = .browse_snapshot;
-                a.view.design.preview_url.set(b.url);
-                @import("app_panels.zig").openDesignCanvas(a);
-            }
         }
         ui.spacer(c);
         if (st == .connected) {

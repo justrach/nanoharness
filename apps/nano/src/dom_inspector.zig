@@ -256,6 +256,10 @@ pub fn toggle(a: *App, b: *Browser) void {
         a.redraw();
         return;
     }
+    if (b.annotating) {
+        @import("preview_feedback.zig").setAnnotating(a, b, false);
+        return;
+    }
     const want = !b.inspecting;
     if (comptime builtin.os.tag == .macos) {
         if (b.native) |n| {

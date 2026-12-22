@@ -931,3 +931,232 @@ test "completion /terminal toggles the terminal dock like the palette and Cmd J,
     try testing.expect(!h.a.actions.dock_open);
     try testing.expectEqual(host_before, h.a.panels.host_open);
 }
+
+const overnight_task = "Review the release checklist";
+const overnight_draft = "/overnight " ++ overnight_task;
+
+/// The local computer and another live computer are not the chat's host.
+/// Use the scene mux from Harness: even a mistaken send cannot reach an agent.
+fn openOvernight(h: *Harness) !void {
+    const devices = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"local","name":"Desk Laptop","platform":"macos"},
+        \\ {"id":"other","name":"Test Bench","platform":"macos"},
+        \\ {"id":"remote","name":"Build Studio","platform":"macos"}]
+    , .{});
+    defer devices.deinit();
+    try h.a.devices.replace(devices.value);
+    for (h.a.devices.items) |*device| device.last_seen_ms = h.a.nowMs();
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"completion-chat","deviceId":"local","title":"Synthetic completion","config":{"harness":"mock"}},
+        \\ {"id":"overnight-chat","deviceId":"remote","title":"Release checklist","cwd":"/synthetic/checklist","config":{"harness":"mock","sandbox":"read-only"}},
+        \\ {"id":"unknown-chat","deviceId":"missing","title":"Unknown host","config":{"harness":"mock"}}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.a.openChat("overnight-chat", null);
+    h.draw();
+}
+
+/// Check both Run and the busy-chat follow-up path, not just the last prompt.
+fn expectOvernightRuns(h: *Harness, expected: usize) !void {
+    var runs: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        const method = parsed.value.object.get("method").?.string;
+        if (std.mem.eql(u8, method, "QueueMessage")) return error.UnexpectedOvernightFollowUp;
+        if (!std.mem.eql(u8, method, "QueueCommand")) continue;
+        runs += 1;
+        if (expected == 0) return error.UnconfirmedOvernightCommand;
+        const params = parsed.value.object.get("params").?.object;
+        try testing.expectEqualStrings("overnight-chat", params.get("chatId").?.string);
+        const command = params.get("command").?.object;
+        try testing.expectEqualStrings("run", command.get("kind").?.string);
+        const request = command.get("request").?.object;
+        try testing.expectEqualStrings("mock", request.get("harness").?.string);
+        try testing.expectEqualStrings("/synthetic/checklist", request.get("cwd").?.string);
+        try testing.expectEqualStrings("read-only", request.get("sandbox").?.string);
+        try testing.expect(!request.get("autoApprove").?.bool);
+        const prompt = request.get("prompt").?.string;
+        try testing.expect(std.mem.indexOf(u8, prompt, "/overnight") == null);
+        try testing.expect(std.mem.indexOf(u8, prompt, overnight_task) != null);
+        try testing.expect(std.ascii.findIgnoreCase(prompt, "morning summary") != null);
+        try testing.expect(std.ascii.findIgnoreCase(prompt, "this chat") != null);
+    }
+    try testing.expectEqual(expected, runs);
+}
+
+test "completion overnight is a native slash shortcut that prepares a draft" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.draft("/over", 5);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try @import("composer_completion.zig").entries(&h.a, arena.allocator(), @import("completion_rules.zig").token("/", 1).?);
+    for (rows) |row| {
+        if (std.mem.eql(u8, row.name, "overnight") and row.action != null) break;
+    } else return error.MissingNativeOvernight;
+    try testing.expect(h.t.hasText("/overnight"));
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
+    try testing.expectEqualStrings("/overnight ", h.a.composer.text());
+    try expectOvernightRuns(&h, 0);
+}
+
+test "overnight typing Return and ordinary Send cannot confirm a task" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.draft("", 0);
+    h.t.typeText(overnight_draft);
+    h.draw();
+    try testing.expectEqualStrings(overnight_draft, h.a.composer.text());
+    try expectOvernightRuns(&h, 0);
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    try expectOvernightRuns(&h, 0);
+    try testing.expectEqualStrings(overnight_draft, h.a.composer.text());
+    h.a.send();
+    h.draw();
+    try expectOvernightRuns(&h, 0);
+    try testing.expectEqualStrings(overnight_draft, h.a.composer.text());
+    try testing.expect(h.t.hasText("Start overnight"));
+}
+
+test "overnight nonbreaking space after the command still requires confirmation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    const draft = "/overnight\u{a0}" ++ overnight_task;
+    h.draft(draft, draft.len);
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    try expectOvernightRuns(&h, 0);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expect(h.t.hasText("Start overnight"));
+}
+
+test "overnight confirmation follows its chat and Cancel keeps only the task" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.draft(overnight_draft, overnight_draft.len);
+    try testing.expect(h.t.containsText("Start now on Build Studio"));
+    try testing.expect(h.t.containsText("Normal permissions"));
+    try testing.expect(h.t.containsText("Costs may apply"));
+    try testing.expect(h.t.containsText("no spending cap"));
+    try testing.expect(h.t.containsText("Morning summary in this chat"));
+    // The cost belongs with the host and terms, not back under the artwork.
+    const host = h.t.findText("Start now on Build Studio") orelse return error.TextNotFound;
+    const cost = h.t.findText("Costs may apply · no spending cap") orelse return error.TextNotFound;
+    try testing.expectApproxEqAbs(host.x, cost.x, 1);
+    try testing.expect(h.t.hasText("Start overnight"));
+    h.a.openChat("completion-chat", null);
+    h.draw();
+    try testing.expect(!h.t.hasText("Start overnight"));
+    h.a.openChat("overnight-chat", null);
+    h.draw();
+    try testing.expectEqualStrings(overnight_draft, h.a.composer.text());
+    try testing.expect(h.t.hasText("Start overnight"));
+    try h.t.clickText("Cancel");
+    h.draw();
+    try testing.expectEqualStrings(overnight_task, h.a.composer.text());
+    try testing.expect(!h.t.hasText("Start overnight"));
+    try expectOvernightRuns(&h, 0);
+}
+
+test "overnight Start sends one ordinary restricted run with a morning summary" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.draft(overnight_draft, overnight_draft.len);
+    try expectOvernightRuns(&h, 0);
+    try h.t.clickText("Start overnight");
+    try expectOvernightRuns(&h, 1);
+    try testing.expectEqualStrings("", h.a.composer.text());
+    h.a.send();
+    h.draw();
+    try testing.expect(!h.t.hasText("Start overnight"));
+    try expectOvernightRuns(&h, 1);
+}
+
+fn expectOvernightRefused(h: *Harness, draft: []const u8, reason: []const u8) !void {
+    h.draft(draft, draft.len);
+    try testing.expect(!h.t.hasText("Start overnight"));
+    h.a.send();
+    h.draw();
+    try expectOvernightRuns(h, 0);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expect(!h.t.hasText("Start overnight"));
+    try testing.expect(h.t.containsText(reason));
+}
+
+test "overnight refuses a local chat even with a live remote available" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.a.openChat("completion-chat", null);
+    try expectOvernightRefused(&h, overnight_draft, "remote computer");
+}
+
+test "overnight refuses a new draft without an existing chat" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.a.replaceCurrent(null);
+    h.a.pickDraftDevice("remote");
+    try expectOvernightRefused(&h, overnight_draft, "existing chat");
+}
+
+test "overnight refuses a remote that goes offline during review" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.draft(overnight_draft, overnight_draft.len);
+    try testing.expect(h.t.hasText("Start overnight"));
+    h.a.devices.items[2].last_seen_ms -= 600_000;
+    try expectOvernightRefused(&h, overnight_draft, "offline");
+}
+
+test "overnight refuses an unknown host rather than falling back" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.a.openChat("unknown-chat", null);
+    try expectOvernightRefused(&h, overnight_draft, "not connected");
+}
+
+test "overnight refuses a busy chat instead of queuing a follow-up" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    h.a.caps.queue = true;
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"overnight-chat","status":"working","updatedAt":"2099-01-01T00:00:00Z"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    try testing.expect(h.a.queues());
+    try expectOvernightRefused(&h, overnight_draft, "busy");
+}
+
+test "overnight requires a task and leaves longer command names literal" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openOvernight(&h);
+    try expectOvernightRefused(&h, "/overnight   ", "task");
+    const text = "/overnighter is a different command";
+    h.draft(text, text.len);
+    try testing.expect(!h.t.hasText("Start overnight"));
+    h.a.send();
+    try expectTextOnWire(&h, text);
+}

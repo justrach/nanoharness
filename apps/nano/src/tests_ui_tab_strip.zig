@@ -1118,6 +1118,54 @@ test "closing the only tab moves on to a new chat" {
     try testing.expectEqualStrings("Keep this draft on repeated close", h.a.composer.text());
 }
 
+test "Cmd+Shift+brackets switch flat tabs on the shortcut frame" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.newTab();
+    h.a.openChat("b", null);
+    h.a.newTab();
+    h.a.composer.set("Parked draft");
+    h.t.settle(1);
+
+    // Tester.shortcut draws exactly one frame. Never settle between presses:
+    // even a single queued frame leaves the old tab visible during rapid cycling.
+    const next: ui.Shortcut = .{ .key = ']', .cmd = true, .shift = true };
+    const prev: ui.Shortcut = .{ .key = '[', .cmd = true, .shift = true };
+    try testing.expect(h.t.shortcut(next));
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.active);
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expect(h.t.shortcut(next));
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expect(h.t.shortcut(prev));
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expect(h.t.shortcut(prev));
+    try testing.expect(h.a.selected == null);
+    try testing.expectEqualStrings("Parked draft", h.a.composer.text());
+    try testing.expect(h.a.view.strip.pending == null);
+}
+
+test "Cmd+Shift+brackets switch grouped tabs on the shortcut frame" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    // Closing the other pane leaves a group in the single-row strip.
+    h.a.splitPane(.horizontal);
+    h.a.focusPane(0);
+    h.a.addChatTab(false);
+    h.a.openChat("b", null);
+    h.a.focusPane(1);
+    h.a.closePanel();
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 2), strip.rendering.singleSpec(&h.a).group_len);
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expect(h.t.shortcut(.{ .key = '[', .cmd = true, .shift = true }));
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expect(h.t.shortcut(.{ .key = ']', .cmd = true, .shift = true }));
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    try testing.expect(h.a.view.strip.pending == null);
+}
+
 test "closing the tab you are on goes back to the one before it" {
     var h: Harness = undefined;
     try h.init(true);

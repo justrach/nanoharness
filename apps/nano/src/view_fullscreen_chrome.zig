@@ -452,7 +452,8 @@ pub fn chatHeader(
     const inline_nav = a.view.chrome.y == chrome.fs_top_inset;
     const left = if (inline_nav and (!is_split or pane_ix == 0)) tabsRoom(a) else 0;
     const right = if (inline_nav and (!is_split or (if (across) pane_ix + 1 == strip.chatCount(a) else pane_ix == 0))) exit_room else 0;
-    const pane_w = @max(0, width - left - right);
+    const preview_w = if (chat_id != null and (!is_split or focused)) @import("view_browser.zig").launcherWidth(a) else 0;
+    const pane_w = @max(0, width - left - right - (if (preview_w > 0) preview_w + 6 else 0));
     ui.key(c, c.print("fs-caption-{d}", .{pane_ix}));
     const caption = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).pl(left).pr(right).itemsCenter();
     defer caption.end();
@@ -657,6 +658,9 @@ pub fn chatHeader(
         if (!focused and gap_fill.clicked()) strip.queue(a, .{ .focus = target });
     }
 
+    if (preview_w > 0) {
+        @import("view_browser.zig").launcher(c, a, dk);
+    }
     trailingControls(c, a, dk, pane_ix, focused, is_split, row_hot);
 }
 

@@ -261,6 +261,7 @@ test {
     _ = @import("tests_preview_consumers.zig");
     _ = @import("window_lifecycle.zig");
     _ = @import("theme.zig");
+    _ = @import("contrast.zig");
     _ = @import("view_newchat.zig");
     _ = @import("turn_work.zig");
     _ = @import("tool_diff.zig");
@@ -316,15 +317,12 @@ test {
     _ = @import("tests_design_craft.zig");
     _ = @import("tests_craft_shots.zig");
     _ = @import("tests_craft_shots_menu_aim.zig");
-    _ = @import("design_canvas.zig");
-    _ = @import("tests_design_canvas.zig");
     _ = @import("browse_connect.zig");
     _ = @import("app_previews.zig");
     _ = @import("tests_ui_previews.zig");
     _ = @import("html_preview_server.zig");
     _ = @import("view_file_render.zig");
     _ = @import("view_diff_image.zig");
-    _ = @import("review_export.zig");
     _ = @import("tests_cua.zig");
     _ = @import("tests_cua_cli.zig");
     _ = @import("tests_ui_cua.zig");

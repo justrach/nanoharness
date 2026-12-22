@@ -424,7 +424,7 @@ on the base.
 | ZV-2 (changed) | (S5) — | The page's two new lines, who gets servers first | UI words, vector | `desktop mcp-agents vectors: the page's two lines are the vector's` | **fails now**: the old lines |
 | ZV-4 | (S1, S2) `foreignRows`: no reason, an unknown reason, none used, none reported | "Harness can't tell why", "Used by no agent", no line | UI words, vector | `desktop mcp-agents vectors: a row from another engine's version is worded as the vector's foreign rows` | **fails now**: "can't tell where it's saved", no "Used by no agent" |
 | ZD-1 | (S2) A page with acme-nobody (agents reported, none uses it), acme-old (no `agents`), acme-wiki | "Used by no agent" once; no line for acme-old | UI tree | `mcp agents ui: an enabled server no agent uses says Used by no agent, and an older engine's row says nothing` | **fails now**: not drawn |
-| ZD-2 | (M2) Light and Dark, opaque surface; the rows, then each of three drawers | Every "Used by", "Not given to" and page line ≥ 4.5:1 on the surface it's drawn on (`design_canvas.measure`, backgrounds composited from the window down) | UI tree | `mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light and Dark` | **fails now**: Light 3.19:1 (rows), 3.84:1 (drawers); Dark 3.96:1, 4.40:1 |
+| ZD-2 | (M2) Light and Dark, opaque surface; the rows, then each of three drawers | Every "Used by", "Not given to" and page line ≥ 4.5:1 on the surface it's drawn on (`contrast.measure`, backgrounds composited from the window down) | UI tree | `mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light and Dark` | **fails now**: Light 3.19:1 (rows), 3.84:1 (drawers); Dark 3.96:1, 4.40:1 |
 | ZD-3 | (M3) acme-calendar's drawer; click each command | No command inside a sentence; each command its own mono text below its sentence; a click copies exactly it, `copy_feedback` on its box with the success mark; Hermes and Antigravity share one line with none | UI tree | `mcp agents ui: a sign-in's command is drawn on its own line in mono and copies on click` | **fails now**: the command is in the sentence |
 | ZD-4 | (S4) acme-board with a tool, its drawer open | "Other agents" once, size, weight and colour of "Available tools"; the first line 8 px below it | UI tree | `mcp agents ui: a drawer's withheld lines sit under an Other agents heading styled as Available tools` | **fails now**: no heading |
 | ZD-5 | (S5) The page in a project | Between the title and the filters, exactly the new subtitle and the two page lines, in order; nothing says "graff starts" or "for now" | UI tree | `mcp agents ui: the page explains itself in three lines: the subtitle, who gets servers, who proposes them` | **fails now**: the old three |
@@ -986,7 +986,7 @@ A design reviewer looked at the rendered page; the owner wants its
 findings fixed before this ships. Each is pinned by a failing test (the
 rows above), or marked by eye. Stubs only: `mcp_agents.usedBy` takes the
 row's state (unread), `withheldLines` returns `Line{text, command}`
-(command always none), and `design_canvas.measure` / `over` are public.
+(command always none), and `contrast.measure` / `over` are public.
 
 | Finding | What is pinned | Tests |
 |---|---|---|

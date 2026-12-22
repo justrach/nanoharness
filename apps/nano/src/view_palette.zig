@@ -276,10 +276,6 @@ pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
         },
         .open_diffs => @import("app_panels.zig").addDiffsTab(a),
         .open_preview => _ = @import("app_previews.zig").openFirst(a),
-        .export_review_html => {
-            const dark = a.dark orelse nanoui.isDark();
-            @import("review_export.zig").exportAndOpen(a, @import("view_settings_appearance.zig").withAccent(theme.colors(dark), a));
-        },
         .archive_chat => if (a.selected) |cid| {
             var buf: [256]u8 = undefined;
             const own = buf[0..@min(cid.len, buf.len)];
@@ -311,16 +307,7 @@ pub fn activateWith(ctx: ?*ui.Context, a: *App, e: Entry) void {
         .custom_theme => |id| if (@import("custom_themes.zig").findPreset(id)) |preset| {
             @import("view_custom_theme_studio.zig").applyPreset(a, preset.*);
         },
-        .ui_mode => |m| {
-            const was_design = a.settings.uiMode() == .design;
-            a.settings.applyUiMode(m);
-            if (m == .design) {
-                @import("app_panels.zig").openDesignCanvas(a);
-            } else if (was_design) {
-                @import("app_panels.zig").closeDesignCanvas(a);
-            }
-            a.redraw();
-        },
+        .ui_mode => |m| a.applyUiMode(m),
         .toggle_part => |part| {
             a.settings.toggleMovingPart(part);
             a.redraw();
@@ -1065,7 +1052,6 @@ fn entryIcon(k: theme.Colors, e: Entry) icons.Name {
         .open_model_picker => .@"magic-stick-3",
         .open_diffs => .@"file-code",
         .open_preview => .globe,
-        .export_review_html => .@"arrow-up-right",
         .archive_chat => .@"archive-minimalistic",
         .toggle_pin_chat => .pin,
         .rename_chat => .pen,

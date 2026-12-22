@@ -490,9 +490,14 @@ fn cycleFlatTab(a: *App, forward: bool) void {
         const spec = render.singleSpec(a);
         if (spec.n > 1) {
             const next = ux_tab.stepFlatTab(@intCast(spec.n), @intCast(spec.selected), forward);
+            // Keys run after settle but before labels borrow the drafts. Unlike
+            // a click during drawing, queuing here would waste the input frame.
             switch (spec.itemAt(next)) {
-                .global => |ws| queue(a, .{ .global_tab = ws }),
-                .panel => |pt| queue(a, .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
+                .global => |ws| a.showTab(ws),
+                .panel => |pt| {
+                    focus(a, .{ .chat = pt.pane });
+                    a.showPaneTab(pt.tab);
+                },
             }
             return;
         }
@@ -632,7 +637,7 @@ pub fn title(a: *const App, panel: Panel) []const u8 {
     };
 }
 pub fn hostTitle(a: *const App, tab: panels.Tab) []const u8 {
-    return if (tab.kind == .git) "Git history" else if (tab.kind == .github) "GitHub" else if (tab.kind == .design_canvas) "Design Canvas" else if (tab.kind == .tool_access) "Tool access" else if (tab.kind == .artifacts) "Artifacts" else if (tab.agent) |agent| agent.title else if (tab.browser) |browser| browser.title.text() else if (tab.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(tab.path);
+    return if (tab.kind == .git) "Git history" else if (tab.kind == .github) "GitHub" else if (tab.kind == .tool_access) "Tool access" else if (tab.kind == .artifacts) "Artifacts" else if (tab.agent) |agent| agent.title else if (tab.browser) |browser| browser.title.text() else if (tab.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(tab.path);
 }
 pub fn glyph(a: *const App, panel: Panel) icons.Name {
     return switch (panel) {
@@ -645,7 +650,6 @@ pub fn glyph(a: *const App, panel: Panel) icons.Name {
             .git => .@"git-branch",
             .github => .@"pull-request",
             .subagent => .bot,
-            .design_canvas => .@"palette-search",
             .tool_access => .widget,
             .artifacts => .@"file-code",
         } else .plus,
