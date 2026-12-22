@@ -127,12 +127,18 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors, width: f32, compact: bool, r
     repo_row = if (compact) repo_row.wFull() else repo_row.grow().w(0);
     {
         defer repo_row.end();
-        icons.icon(c, .folder, 14, k.muted, 0);
+        icons.icon(c, .@"github-mark", 24, k.text, 0);
         const name = ui.div(c).column().grow().w(0).clip();
         defer name.end();
         const room = if (c.rects.get(name.id())) |r| r.w else @max(0, width - 260);
         if (c.rects.get(name.id()) == null) c.animationFrame();
-        kit.ellipsisText(c, repositoryTitle(c, a), .{ .size = kit.text_title, .line_height = 18, .weight = .medium, .color = k.text }, room);
+        const style: ui.TextStyle = .{ .size = kit.text_title, .line_height = 18, .weight = .semibold, .color = k.text };
+        const title = kit.ellipsized(c, repositoryTitle(c, a), style, room);
+        if (std.mem.indexOfScalar(u8, title, '/')) |slash| {
+            const owner = c.alloc().alloc(ui.Span, 1) catch return;
+            owner[0] = .{ .start = 0, .end = @intCast(slash + 1), .color = k.muted, .weight = .regular };
+            ui.richText(c, title, owner, style);
+        } else ui.text(c, title, style);
     }
     var actions = ui.div(c).row().gap(8).itemsCenter();
     if (compact) actions = actions.wFull().justifyEnd();
@@ -210,7 +216,7 @@ fn detailHeader(c: *ui.Context, a: *App, k: theme.Colors, width: f32, ready: boo
         }
     }
     const detail = if (s.details) |d| d.page.detail else null;
-    if (!pull) if (detail) |item| detailHeading(c, a, k, item, width, false);
+    if (detail) |item| detailHeading(c, a, k, item, width, pull);
     {
         const tabs = ui.div(c).row().wFull().px(inset - 4).pt(4).gap(6).itemsCenter();
         defer tabs.end();
@@ -221,21 +227,14 @@ fn detailHeader(c: *ui.Context, a: *App, k: theme.Colors, width: f32, ready: boo
         if (groups.choicesLook(c, k, "GitHub detail section", labels, selected, enabled, .tab, .tabs)) |chosen| flow.section(a, sections[chosen]);
     }
     kit.hairline(c, k);
-    if (pull) if (detail) |item| detailHeading(c, a, k, item, width, true);
 }
 
 fn detailHeading(c: *ui.Context, a: *App, k: theme.Colors, detail: flow.Detail, width: f32, pull: bool) void {
-    var heading = ui.div(c).column().wFull().px(inset).gap(8);
-    heading = if (pull) heading.maxW(pull_measure).pt(18).pb(8) else heading.pt(8).pb(4);
+    var heading = ui.div(c).column().wFull().px(inset).pt(8).pb(4).gap(6);
+    if (pull) heading = heading.maxW(pull_measure);
     defer heading.end();
     const state = display.stateOf(detail.state, detail.isDraft);
     const tone = kit.roleTone(display.role(if (pull) .pull else .issue, state));
-    if (pull) {
-        const identity = ui.div(c).row().gap(8).itemsCenter();
-        defer identity.end();
-        kit.statusChip(c, k, display.label(state), .{ .tone = tone, .icon = .@"pull-request" });
-        ui.text(c, c.print("#{d}", .{detail.number}), .{ .size = kit.text_body, .tabular = true, .color = k.muted });
-    }
     const headline = pull and a.panels.github_repository.kind == .pull;
     ui.text(c, detail.title, .{
         .size = if (headline) 22 else kit.text_title,
@@ -247,17 +246,16 @@ fn detailHeading(c: *ui.Context, a: *App, k: theme.Colors, detail: flow.Detail, 
     {
         const meta = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer meta.end();
-        if (!pull) kit.statusChip(c, k, display.label(state), .{ .tone = tone });
+        kit.statusChip(c, k, display.label(state), .{ .tone = tone, .icon = if (pull) .@"pull-request" else null });
+        if (pull) ui.text(c, c.print("#{d}", .{detail.number}), .{ .size = kit.text_body, .tabular = true, .weight = .medium, .color = k.muted });
         const when = ago(c, a, detail.createdAt);
         const words = if (pull) c.print("{s} · opened {s}", .{ detail.author, when }) else c.print("#{d} · {s} · opened {s}", .{ detail.number, detail.author, when });
         ui.text(c, words, .{ .size = kit.text_body, .line_height = 16, .tabular = true, .wrap = true, .color = k.muted });
     }
     if (detail.headRef == null and detail.changedFiles == null and detail.labels.len == 0) return;
-    const room = (if (pull) @min(width, pull_measure) else width) - 2 * inset;
-    var facts = ui.div(c).column().wFull().gap(6);
-    if (pull) facts = facts.p(10).rounded(kit.radius_card).bg(k.ink(if (k.dark) 0.05 else 0.035));
+    const facts_room = (if (pull) @min(width, pull_measure) else width) - 2 * inset;
+    const facts = ui.div(c).column().wFull().gap(4);
     defer facts.end();
-    const facts_room = room - (if (pull) @as(f32, 20) else 0);
     if (detail.headRef != null or detail.changedFiles != null) {
         const across = pull and facts_room >= 480 and detail.headRef != null and detail.changedFiles != null;
         const branch_room = if (across) @floor(facts_room * 0.55) else facts_room;
@@ -265,15 +263,16 @@ fn detailHeading(c: *ui.Context, a: *App, k: theme.Colors, detail: flow.Detail, 
         row = if (across) row.row().itemsCenter() else row.column();
         defer row.end();
         if (detail.headRef) |head| {
-            const branch = ui.div(c).row().w(@max(0, branch_room)).gap(6).itemsCenter().clip();
+            var branch = ui.div(c).row().gap(6).itemsCenter().clip();
+            if (pull) branch = branch.px(7).py(3).rounded(5).bg(k.ink(0.06));
             defer branch.end();
             icons.icon(c, .@"git-branch", 12, k.muted, 0);
             const ref = if (detail.baseRef) |base| c.print("{s} → {s}", .{ head, base }) else head;
-            kit.ellipsisText(c, ref, .{ .size = kit.text_body, .line_height = 16, .mono = true, .color = k.muted }, @max(0, branch_room - 18));
+            kit.ellipsisText(c, ref, .{ .size = kit.text_body, .line_height = 16, .mono = true, .color = k.muted }, @max(0, branch_room - (if (pull) @as(f32, 32) else 18)));
         }
         if (detail.changedFiles) |count| {
             var stat = ui.div(c).row().gap(6).itemsCenter().clip();
-            stat = if (across) stat.w(facts_room - branch_room - 6).justifyEnd() else stat.wFull();
+            stat = if (across) stat.grow().w(0).justifyEnd() else stat.wFull();
             defer stat.end();
             icons.icon(c, .@"file-code", 12, k.muted, 0);
             diffStat(c, k, count, detail.additions orelse 0, detail.deletions orelse 0);
@@ -400,21 +399,17 @@ fn emptyList(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page) void {
 
 fn summary(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page) void {
     const detail = page.detail orelse return;
-    const pull = page.kind == .pull;
-    var card = ui.div(c).column().wFull();
-    if (!pull) card = card.border(k.border).borderW(1).rounded(kit.radius_card).clip();
+    const card = ui.div(c).column().wFull().border(k.border).borderW(1).rounded(kit.radius_card).clip();
     defer card.end();
     {
-        var head = ui.div(c).row().wFull().h(32).gap(6).itemsCenter();
-        if (!pull) head = head.px(12);
+        const head = ui.div(c).row().wFull().h(32).px(12).gap(6).itemsCenter().bg(k.ink(0.035));
         defer head.end();
-        icons.icon(c, .document, 12, k.muted, 0);
+        icons.icon(c, .@"chat-round-line", 14, k.muted, 0);
         ui.text(c, "Description", .{ .size = kit.text_caption, .weight = .medium, .color = k.muted });
     }
-    if (!pull) kit.hairline(c, k);
+    kit.hairline(c, k);
     {
-        var body = ui.div(c).column().wFull().gap(12);
-        body = if (pull) body.pt(8).pb(16) else body.p(inset);
+        const body = ui.div(c).column().wFull().gap(12).px(inset).py(10);
         defer body.end();
         if (std.mem.trim(u8, detail.body, " \t\r\n").len == 0) {
             ui.text(c, "No description provided.", .{ .size = kit.text_body, .color = k.muted, .wrap = true });

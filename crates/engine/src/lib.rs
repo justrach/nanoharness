@@ -1516,6 +1516,13 @@ impl Engine {
             bots::Bots::on_device(&runtime.core().agent_accounts.graff_home()),
         );
 
+        let auth_flip = async {
+            match workspace_scope {
+                WorkspaceScope::Synced => wait_for_signed_out(&mut auth_state).await,
+                WorkspaceScope::Local => wait_for_signed_in(&mut auth_state).await,
+                WorkspaceScope::Development => std::future::pending::<()>().await,
+            }
+        };
         let revoked = tokio::select! {
             result = shutdown_signal() => { result?; false }
             requested = stop_rx.recv() => {
@@ -1528,7 +1535,20 @@ impl Engine {
                 tracing::info!("update installed; stopping to restart into it");
                 false
             }
-            _ = wait_for_signed_out(&mut auth_state), if plan.watch_sign_out => true,
+            _ = auth_flip => match workspace_scope {
+                WorkspaceScope::Synced => true,
+                WorkspaceScope::Local => {
+                    // A clean signed-out install boots the local profile; the
+                    // person has now signed in. A local runtime has no Edge
+                    // config and never joins the registry room, so staying up
+                    // would leave the account "synced" in name only: leave so
+                    // the app starts a synced engine from the stored session.
+                    tracing::info!("signed in from the local runtime; stopping for the synced workspace");
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    false
+                }
+                WorkspaceScope::Development => false,
+            },
         };
         let shutdown = fire_main::shutdown(synced, is_sandbox, revoked);
         if shutdown.disconnect_edge {
@@ -1556,6 +1576,19 @@ impl Engine {
 async fn wait_for_signed_out(state: &mut tokio::sync::watch::Receiver<AuthState>) {
     loop {
         if matches!(&*state.borrow(), AuthState::SignedOut) {
+            return;
+        }
+        if state.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A signed-in session with an organization — the state a synced profile
+/// needs. `NeedsOrganization` waits for `SelectOrg` instead of restarting.
+async fn wait_for_signed_in(state: &mut tokio::sync::watch::Receiver<AuthState>) {
+    loop {
+        if matches!(&*state.borrow(), AuthState::SignedIn { .. }) {
             return;
         }
         if state.changed().await.is_err() {

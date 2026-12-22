@@ -639,6 +639,27 @@ impl WorkspaceHost {
         lock(&self.inner.room).as_ref().map(|room| room.stats())
     }
 
+    /// Do not hold the host lock over a network request. The normal Applied
+    /// event publishes the result to the already-open sidebar and persists it.
+    pub async fn sync_now(&self) -> anyhow::Result<()> {
+        let room = lock(&self.inner.room)
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+        room.refresh().await?;
+        Ok(())
+    }
+
+    pub fn workspace_status(&self) -> Option<serde_json::Value> {
+        let room = lock(&self.inner.room).clone()?;
+        let stats = room.stats();
+        Some(serde_json::json!({
+            "connected": stats.connected,
+            "synced": stats.synced,
+            "lastSyncMs": room.last_sync_ms(),
+            "pending": self.read(|doc| doc.pending_len()),
+        }))
+    }
+
     /// The registry room's reconnect posture (next-dial deadline + sticky
     /// last failure) for the connectivity stream. `None` = no room yet.
     pub fn reconnect_state(&self) -> Option<harness_sync::ReconnectState> {

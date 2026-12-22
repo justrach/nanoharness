@@ -353,19 +353,24 @@ pub const Ctx = struct {
         return resolveSpaceIn(c, try c.spaces(), u.trim(key));
     }
 
-    /// Device id or exact name; none means this engine's own device.
+    /// Device id or exact name; none means this engine's own device. Phones
+    /// and browsers sync the registry but cannot host, so they never resolve
+    /// as a target.
     pub fn resolveDeviceId(c: *Ctx, key_raw: ?[]const u8) ![]const u8 {
         const key = if (key_raw) |k| u.trim(k) else "";
         if (key.len == 0) return c.localDeviceId();
-        const devs = try c.devices();
-        for (devs) |d| if (std.mem.eql(u8, u.str(d, "id") orelse "", key)) return u.str(d, "id").?;
+        const workspace = @import("../workspace.zig");
+        const all = try c.devices();
+        var devs: std.ArrayList(Value) = .empty;
+        for (all) |d| if (!workspace.isClientPlatform(u.str(d, "platform") orelse "")) try devs.append(c.a, d);
+        for (devs.items) |d| if (std.mem.eql(u8, u.str(d, "id") orelse "", key)) return u.str(d, "id").?;
         var by_name: std.ArrayList(Value) = .empty;
-        for (devs) |d| if (u.eqlIgnoreCase(u.str(d, "name") orelse "", key)) try by_name.append(c.a, d);
+        for (devs.items) |d| if (u.eqlIgnoreCase(u.str(d, "name") orelse "", key)) try by_name.append(c.a, d);
         if (by_name.items.len == 1) return u.str(by_name.items[0], "id") orelse "";
         const q = try u.debugQuote(c.a, key);
         if (by_name.items.len == 0) {
             var known: std.ArrayList(u8) = .empty;
-            for (devs, 0..) |d, k| {
+            for (devs.items, 0..) |d, k| {
                 if (k > 0) try known.appendSlice(c.a, ", ");
                 try known.print(c.a, "{s} ({s})", .{ u.str(d, "name") orelse "", u.str(d, "id") orelse "" });
             }

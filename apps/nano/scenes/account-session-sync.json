@@ -1,0 +1,37 @@
+{
+  "width": 1200, "height": 780, "scale": 2,
+  "surface": "opaque", "dark": false,
+  "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "workspaceScope": "synced",
+  "auth": {
+    "state": "signedIn",
+    "user": {"id": "synthetic", "name": "Ada Fields", "email": "ada@example.test", "memberNumber": 42, "startedAt": 1700000000}
+  },
+  "devices": [
+    {"id": "local", "name": "Studio", "platform": "macos"},
+    {"id": "remote", "name": "Phone", "platform": "ios"}
+  ],
+  "chats": [{"id": "notes", "deviceId": "local", "title": "Field notes", "archived": false}],
+  "replies": {
+    "SyncStatus": {"nowMs": 200000, "workspace": {"connected": true, "synced": true, "lastSyncMs": 199000, "pending": 0}},
+    "SyncWorkspaceNow": {"$err": "Workspace offline"}
+  },
+  "openSettings": "account",
+  "steps": [
+    {"expect": "Ada Fields"},
+    {"snap": "account-window"},
+    {"press": "ctrl+cmd+f"},
+    {"snap": "account-fullscreen"},
+    {"expectExact": "Session sync"},
+    {"expectExact": "Sync now"},
+    {"expectExact": "Registered devices"},
+    {"expectExact": "2"},
+    {"expect": "Last sync"},
+    {"expectNot": "Sign in with CodeGraff to sync sessions"},
+    {"press": "ctrl+cmd+f"},
+    {"expectExact": "Session sync"},
+    {"expectNot": "Sign in with CodeGraff to sync sessions"},
+    {"click": "Sync now"},
+    {"expectExact": "Retry"}
+  ]
+}

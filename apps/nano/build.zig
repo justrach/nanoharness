@@ -112,6 +112,7 @@ pub fn build(b: *std.Build) void {
     // not a second, pre-rendered copy of the icon set.
     const icon_files = b.addWriteFiles();
     _ = icon_files.addCopyDirectory(b.path("assets/icons"), "icons", .{ .include_extensions = &.{".svg"} });
+    _ = icon_files.addCopyFile(b.path("assets/file-icons/files/github.svg"), "icons/github-mark.svg");
     const icons_root = icon_files.add("icons_svg.zig",
         \\pub fn get(comptime name: []const u8) []const u8 {
         \\    return @embedFile("icons/" ++ name ++ ".svg");

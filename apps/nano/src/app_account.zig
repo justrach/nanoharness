@@ -58,6 +58,7 @@ pub const Codegraff = struct {
 pub const Account = struct {
     scope: ?Scope = null,
     user: ?User = null,
+    sync: SessionSync = .{},
     codegraff: Codegraff = .{},
     w_auth: ?u64 = null,
     /// The engine's rejected-refresh marker, not a provider login failure or
@@ -236,6 +237,69 @@ fn flag(o: json.ObjectMap, key: []const u8) bool {
     return v == .bool and v.bool;
 }
 
+pub const SessionSync = struct {
+    request: ?u64 = null,
+    manual: bool = false,
+    failed: bool = false,
+    next: f64 = 0,
+    connected: ?bool = null,
+    pending: i64 = 0,
+    age_seconds: ?i64 = null,
+
+    fn read(self: *SessionSync, v: json.Value) bool {
+        if (v != .object) return false;
+        const workspace = v.object.get("workspace") orelse return false;
+        if (workspace != .object) return false;
+        const w = workspace.object;
+        const now = intVal(v.object, "nowMs") orelse return false;
+        const last = intVal(w, "lastSyncMs") orelse return false;
+        self.connected = flag(w, "connected");
+        self.pending = intVal(w, "pending") orelse 0;
+        if (flag(w, "synced") and last > 0 and now >= last) {
+            self.age_seconds = @divTrunc(now - last, 1000);
+        }
+        return true;
+    }
+};
+
+fn onSessionSync(a: *App, id: u64, r: rpc.Reply) void {
+    const s = &a.account.sync;
+    if (s.request != id or a.account.user == null or a.account.scope != .synced) return;
+    const manual = s.manual;
+    s.* = .{ .next = a.now + 10 };
+    const valid = r == .ok and s.read(r.ok);
+    s.failed = manual and (!valid or s.age_seconds == null);
+    a.redraw();
+}
+
+pub fn syncNow(a: *App) void {
+    const s = &a.account.sync;
+    if (s.manual or a.account.user == null or a.account.scope != .synced) return;
+    // A late status snapshot must never overwrite the outcome of a click.
+    if (s.request) |id| a.engine.cancel(id);
+    const id = a.send_(requests.none("SyncWorkspaceNow"), .of(App, a, onSessionSync));
+    s.* = .{ .request = id, .manual = id != null, .failed = id == null, .next = a.now + 20 };
+    a.redraw();
+}
+
+fn tickSync(a: *App, now: f64) ?f64 {
+    const s = &a.account.sync;
+    if (a.account.user == null or a.account.scope != .synced) return null;
+    if (s.request) |id| {
+        if (now < s.next) return s.next;
+        a.engine.cancel(id);
+        s.* = .{ .failed = s.manual, .next = now + 10 };
+        a.redraw();
+    }
+    if (!a.view.settings_open or a.settings.section != .account or s.failed) return null;
+    if (now >= s.next) {
+        s.request = a.send_(requests.workspaceSyncStatus(), .of(App, a, onSessionSync));
+        s.next = now + 10;
+        if (s.request == null) s.connected = null;
+    }
+    return s.next;
+}
+
 /// On connect: the Harness account, watched.
 pub fn watch(a: *App) void {
     if (a.account.w_auth != null) return;
@@ -248,6 +312,9 @@ fn onAuth(a: *App, _: u64, r: rpc.Reply) void {
             const user = readUser(a.gpa, v) catch return;
             a.external_navigation.authChanged(v);
             const recovered = a.account.lost_session and user != null;
+            if (user == null or a.account.user == null or
+                !std.mem.eql(u8, user.?.id, a.account.user.?.id) or
+                !std.mem.eql(u8, user.?.email, a.account.user.?.email)) a.account.sync = .{};
             if (a.account.user) |*u| u.deinit(a.gpa);
             a.account.user = user;
             if (user == null) clearAvatar(&a.account, a.gpa) else maybeFetchAvatar(a);
@@ -326,8 +393,7 @@ pub fn signIn(a: *App) void {
     a.request(requests.none("CodegraffSignIn"), .of(App, a, onSignIn));
 }
 
-/// "Enable sync": starts workspace sync sign-in (`SignIn`) and refreshes
-/// `EngineInfo` / `AuthStatus`.
+/// "Enable sync": start workspace sign-in and watch `AuthStatus`.
 pub fn enableSync(a: *App) void {
     a.view.account_menu = false;
     a.request(requests.none("SignIn"), .of(App, a, onEnableSync));
@@ -336,9 +402,8 @@ pub fn enableSync(a: *App) void {
 fn onEnableSync(a: *App, _: u64, r: rpc.Reply) void {
     switch (r) {
         .ok => |v| {
-            // Opening the browser is not yet a recovered session. Keep the
-            // marker's local-workspace explanation until AuthStatus signs in.
-            if (!a.account.lost_session) a.account.scope = .synced;
+            // The browser can still be cancelled. The replacement engine's
+            // EngineInfo, not the authorization URL, establishes its scope.
             if (v == .object) {
                 if (str(v.object, "url")) |url| {
                     if (url.len > 0) _ = nanoui.shell.openUrl(url);
@@ -371,6 +436,7 @@ fn onSignOut(a: *App, _: u64, r: rpc.Reply) void {
         .ok => {
             if (a.account.user) |*u| u.deinit(a.gpa);
             a.account.user = null;
+            a.account.sync = .{};
             clearAvatar(&a.account, a.gpa);
             a.account.scope = .local;
             a.account.lost_session = false;
@@ -423,6 +489,7 @@ pub fn tick(a: *App, now: f64) ?f64 {
         a.account.lost_check_at = null;
         next = null;
     };
+    if (tickSync(a, now)) |t| next = if (next) |n| @min(n, t) else t;
     const at = a.account.poll_at orelse return next;
     if (now >= a.account.poll_until) {
         a.account.poll_at = null;
@@ -521,6 +588,18 @@ test "lost Harness session notice survives a local restart and uses workspace si
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "signed-out.notice", .{}));
     onAuth(&a, 1, .{ .item = auth.value });
     try testing.expect(!showLostSession(&a));
+}
+
+test "sidebar first sync: starting browser sign-in cannot change workspace scope" {
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.account.scope = .local;
+    onEnableSync(&a, 1, .{ .ok = .null });
+    try testing.expectEqual(@as(?Scope, .local), a.account.scope);
+    const info = try json.parseFromSlice(json.Value, testing.allocator, "{\"workspaceScope\":\"synced\"}", .{});
+    defer info.deinit();
+    a.onEngineInfo(2, .{ .ok = info.value });
+    try testing.expectEqual(@as(?Scope, .synced), a.account.scope);
 }
 
 test "lost Harness session notice follows the real marker and synthetic auth transitions" {

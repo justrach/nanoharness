@@ -2,10 +2,11 @@
 // host (crates/doc/src/registry.rs + crates/engine WorkspaceHost). Joins the
 // per-user `/registry/{orgId}/ws` room, projects the row table into typed
 // rows, and performs the writes the writer discipline allows a viewer device:
-// chat creates, archives, renames, seen marks and sidebar preferences. iOS is
-// a viewport, not an engine device, so it owns no device row; it does publish
-// a presence beat
-// (registry presence replaced the old ws room's ephemeral store).
+// its own device row, chat creates, archives, renames, seen marks and sidebar
+// preferences. iOS is a viewport, not an engine device: its row carries
+// `platform: "ios"` so it appears in device lists but is never an execution
+// target, and it publishes a presence beat (registry presence replaced the
+// old ws room's ephemeral store).
 //
 // Reads are OVERLAY reads: the server's authoritative rows plus the pending
 // op-batch queue replayed on top (optimistic local writes, retired on ack).
@@ -78,6 +79,7 @@ final class WorkspaceStore {
         saver = RegistrySaver(url: blobURL) { [weak self] in
             try? self?.doc.toData()
         }
+        registerDevice()
 
         let delegate = RegistryClient.Delegate(
             helloCursor: { [weak self] in self?.doc.helloCursor ?? nil },
@@ -194,6 +196,21 @@ final class WorkspaceStore {
             }
             handle(.ack(batch: ack.batch, seq: ack.seq, applied: ack.applied ?? 0))
         }
+    }
+
+    /// Write this phone's own device row (writer discipline: each device
+    /// writes its own row). Runs once per workspace start; a name a person set
+    /// from another device wins over the phone's current name.
+    func registerDevice() {
+        let existing = doc.overlayRow(kind: "devices", id: config.deviceId)?.fields
+        doc.write(kind: "devices", id: config.deviceId, op: .upsert, set: DeviceRegistration.fields(
+            deviceId: config.deviceId,
+            detectedName: config.deviceName,
+            existingName: existing?["name"]?.stringValue,
+            version: DeviceRegistration.appVersion,
+            createdAt: existing?["createdAt"]?.int64Value,
+            now: nowMs()))
+        afterLocalWrite()
     }
 
     /// Backgrounding hook: persist immediately.

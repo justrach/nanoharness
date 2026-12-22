@@ -328,7 +328,7 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors) void {
         .{ .title = "Web preview", .glyph = .globe, .kind = .browser, .web_preview = true },
         .{ .title = "Diffs", .glyph = .list, .kind = .diffs },
         .{ .title = "Git history", .glyph = .@"git-branch", .kind = .git },
-        .{ .title = "GitHub", .glyph = .@"pull-request", .kind = .github },
+        .{ .title = "GitHub", .glyph = .@"github-mark", .kind = .github },
     }) |item| {
         // Artifacts are offered once the chat has some to show.
         if (item.kind == .artifacts and !has_artifacts) continue;

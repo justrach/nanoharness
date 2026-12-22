@@ -280,3 +280,18 @@ test "split slot computer picker fits its chevron and switches directly while it
     try testing.expectEqualStrings("remote", h.a.new_device.?);
     try testing.expect(h.a.new_no_project);
 }
+
+test "strip device target: a phone device row is never offered as a computer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.devices,
+        \\[{"id":"local","name":"Studio"},{"id":"remote","name":"Build box"},
+        \\ {"id":"ios-synthetic","name":"Rach's iPhone","platform":"ios"}]
+    );
+    h.a.newTab();
+    strip.open(&h.a, .device, .{ .chat = 0 }, .{ .x = 850, .y = 700, .w = 100, .h = 20 });
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Build box"));
+    try testing.expect(!h.t.hasText("Rach's iPhone"));
+}

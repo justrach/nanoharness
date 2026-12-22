@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "harness-adapters"
-version = "0.2.289"
+version = "0.2.292"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "harness-doc"
-version = "0.2.289"
+version = "0.2.292"
 dependencies = [
  "chrono",
  "harness-proto",
@@ -1171,7 +1171,7 @@ dependencies = [
 
 [[package]]
 name = "harness-engine"
-version = "0.2.289"
+version = "0.2.292"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "harness-proto"
-version = "0.2.289"
+version = "0.2.292"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "harness-rpc"
-version = "0.2.289"
+version = "0.2.292"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "harness-sync"
-version = "0.2.289"
+version = "0.2.292"
 dependencies = [
  "base64 0.22.1",
  "block2",

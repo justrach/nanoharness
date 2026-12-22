@@ -17,6 +17,10 @@ pub fn none(method: []const u8) Request(Empty) {
     return .{ .method = method, .params = rpc.empty };
 }
 
+pub fn workspaceSyncStatus() Request(struct { workspaceOnly: bool }) {
+    return .{ .method = "SyncStatus", .params = .{ .workspaceOnly = true } };
+}
+
 /// Aggregate this device's locally recorded token usage; it accepts no paths or targets.
 pub fn localTokenUsage() Request(Empty) {
     return none("LocalTokenUsage");

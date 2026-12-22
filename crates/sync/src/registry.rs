@@ -183,6 +183,8 @@ struct Stats {
     /// Latched once a server state applies this process (hello or HTTPS
     /// pull) — never cleared by disconnects; see `RoomStatsSnapshot::synced`.
     synced: std::sync::atomic::AtomicBool,
+    // Probes advance last_pushed_ms but do not deliver session data.
+    last_sync_ms: std::sync::atomic::AtomicI64,
     last_pushed_ms: std::sync::atomic::AtomicI64,
     last_ack_ms: std::sync::atomic::AtomicI64,
     rejoins: std::sync::atomic::AtomicU64,
@@ -256,6 +258,8 @@ pub struct RegistryClient {
     presence_out: mpsc::Sender<i64>,
     presence: Arc<Mutex<HashMap<String, (i64, tokio::time::Instant)>>>,
     stats: Arc<Stats>,
+    transport: Option<Arc<dyn RegistryTransport>>,
+    refresh_lock: tokio::sync::Mutex<()>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -345,7 +349,7 @@ impl RegistryClient {
             presence_rx,
             presence: presence.clone(),
             stats: stats.clone(),
-            transport,
+            transport: transport.clone(),
             offline_tasks: tokio::task::JoinSet::new(),
         };
         let task = tokio::spawn(actor.run(ready_tx));
@@ -362,6 +366,8 @@ impl RegistryClient {
             presence_out: presence_tx,
             presence,
             stats,
+            transport,
+            refresh_lock: tokio::sync::Mutex::new(()),
             task: Some(task),
         };
         match ready_rx.await {
@@ -414,6 +420,32 @@ impl RegistryClient {
         self.stats.snapshot()
     }
 
+    pub fn last_sync_ms(&self) -> i64 {
+        self.stats
+            .last_sync_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Refresh the session list even if the live socket looks healthy but
+    /// missed a broadcast. Only a fresh, applied server response counts.
+    pub async fn refresh(&self) -> Result<(), SyncError> {
+        let _guard = self.refresh_lock.try_lock().map_err(|_| {
+            SyncError::TemporarilyUnavailable("registry refresh in progress".into())
+        })?;
+        let transport = self.transport.as_ref().ok_or(SyncError::Closed)?;
+        self.nudge();
+        let since = lock(&self.doc).cursor();
+        let body = transport.fetch(since).await?;
+        apply_pull(
+            &self.doc,
+            &self.presence,
+            &self.stats,
+            &self.events,
+            since,
+            &body,
+        )
+    }
+
     /// Current reconnect posture (next-dial deadline + sticky last failure)
     /// for connection-status UI.
     pub fn reconnect_state(&self) -> ReconnectState {
@@ -443,6 +475,50 @@ impl Drop for RegistryClient {
             task.abort();
         }
     }
+}
+
+/// Shared by explicit refresh and offline catch-up. A newer live frame can
+/// arrive while HTTP is in flight; never treat a late reply as a server reset.
+fn apply_pull(
+    doc: &Mutex<RegistryDoc>,
+    presence: &Mutex<HashMap<String, (i64, tokio::time::Instant)>>,
+    stats: &Stats,
+    events: &broadcast::Sender<RegistryEvent>,
+    since: u64,
+    body: &str,
+) -> Result<(), SyncError> {
+    use std::sync::atomic::Ordering::Relaxed;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PullBody {
+        seq: u64,
+        full: bool,
+        gc_floor: u64,
+        rows: Vec<RegistryRow>,
+        #[serde(default)]
+        presence: HashMap<String, i64>,
+    }
+    let pull: PullBody = serde_json::from_str(body)
+        .map_err(|_| SyncError::Protocol("registry pull body unparseable".into()))?;
+    let mut d = lock(doc);
+    if d.cursor() != since && pull.seq < d.cursor() {
+        return Err(SyncError::TemporarilyUnavailable(
+            "stale registry pull".into(),
+        ));
+    }
+    d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
+    drop(d);
+    let now = tokio::time::Instant::now();
+    let mut map = lock(presence);
+    for (device, at) in pull.presence {
+        map.insert(device, (at, now));
+    }
+    drop(map);
+    stats.synced.store(true, Relaxed);
+    stats.last_sync_ms.store(epoch_ms(), Relaxed);
+    stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+    let _ = events.send(RegistryEvent::Applied);
+    Ok(())
 }
 
 // ── the actor ───────────────────────────────────────────────────────────────
@@ -699,6 +775,7 @@ impl Actor {
         }
         self.stats.connected.store(true, Relaxed);
         self.stats.synced.store(true, Relaxed);
+        self.stats.last_sync_ms.store(epoch_ms(), Relaxed);
         self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
         self.stats.retry_at_ms.store(0, Relaxed);
         *lock(&self.stats.last_failure) = None;
@@ -860,41 +937,12 @@ impl Actor {
             retry.1 = push_failed;
             drop(retry);
             let since = lock(&doc).cursor();
-            match transport.fetch(since).await {
-                Ok(body) => {
-                    #[derive(serde::Deserialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct PullBody {
-                        seq: u64,
-                        full: bool,
-                        gc_floor: u64,
-                        rows: Vec<RegistryRow>,
-                        #[serde(default)]
-                        presence: HashMap<String, i64>,
-                    }
-                    match serde_json::from_str::<PullBody>(&body) {
-                        Ok(pull) => {
-                            let mut d = lock(&doc);
-                            d.apply_state(pull.seq, pull.full, pull.gc_floor, pull.rows);
-                            drop(d);
-                            let now = tokio::time::Instant::now();
-                            let mut map = lock(&presence);
-                            for (device, at) in pull.presence {
-                                map.insert(device, (at, now));
-                            }
-                            drop(map);
-                            stats.synced.store(true, Relaxed);
-                            stats.last_pushed_ms.store(epoch_ms(), Relaxed);
-                            let _ = events.send(RegistryEvent::Applied);
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "registry: http pull body unparseable");
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "registry: http pull failed; will retry");
-                }
+            let result = transport
+                .fetch(since)
+                .await
+                .and_then(|body| apply_pull(&doc, &presence, &stats, &events, since, &body));
+            if let Err(err) = result {
+                tracing::warn!(error = %err, "registry: http pull failed; will retry");
             }
         });
     }
@@ -936,6 +984,7 @@ impl Actor {
                     tracing::warn!(seq, "registry: broadcast seq gap; resyncing");
                     return false;
                 }
+                self.stats.last_sync_ms.store(epoch_ms(), Relaxed);
             }
             ServerFrame::Ack { batch, seq, .. } => {
                 lock(&self.doc).ack_batch(&batch, seq);

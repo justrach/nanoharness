@@ -54,6 +54,7 @@ pub const Name = enum {
     folder,
     @"folder-with-files",
     @"git-branch",
+    @"github-mark",
     global,
     globe,
     @"graff-mark",
