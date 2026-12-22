@@ -16,7 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "engine-size.sh"
-BUDGET = 15_400_000
+BUDGET = 14_900_000
 
 
 def budget_in_script() -> int:
