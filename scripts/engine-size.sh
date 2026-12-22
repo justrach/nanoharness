@@ -56,7 +56,17 @@ build() {
   local profile="${PROFILE:-headless}"
   cd "$ROOT"
   # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
-  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$profile" -p harness-engine --bin harness-engine >&2
+  local configs=(--config "$("$ROOT/scripts/cargo-remap-paths.sh")")
+  # On Mach-O, LLVM describes a function to the unwinder in 4 bytes (compact
+  # unwind) only when its personality is one it knows (C++, Objective-C, Swift).
+  # Rust's isn't, so every function with a landing pad also got a DWARF record
+  # of about 54 bytes: 756 KB of __eh_frame. This allows the compact form for
+  # them too. It's safe while an image links at most three personalities; the
+  # engine links one. Functions compact unwind can't describe keep DWARF.
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    configs+=(--config "target.'cfg(target_os = \"macos\")'.rustflags=['-Cllvm-args=-emit-compact-unwind-non-canonical']")
+  fi
+  cargo build "${configs[@]}" --profile "$profile" -p harness-engine --bin harness-engine >&2
   local target_dir
   target_dir="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
   local binary="$target_dir/$profile/harness-engine"
