@@ -1518,7 +1518,13 @@ impl Engine {
 
         let auth_flip = async {
             match workspace_scope {
-                WorkspaceScope::Synced => wait_for_signed_out(&mut auth_state).await,
+                WorkspaceScope::Synced => {
+                    if plan.watch_sign_out {
+                        wait_for_signed_out(&mut auth_state).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }
                 WorkspaceScope::Local => wait_for_signed_in(&mut auth_state).await,
                 WorkspaceScope::Development => std::future::pending::<()>().await,
             }
