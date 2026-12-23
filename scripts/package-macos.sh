@@ -156,6 +156,47 @@ if [[ "$ARCH" == "arm64" ]]; then
   echo "bundled flint ($APP/Contents/Resources/bin/flint)"
   install_nanoattention_bin nano "${NANO_BINARY:-}" "$NANO_SHA256"
   echo "bundled nano ($APP/Contents/Resources/bin/nano)"
+
+  # nano-glimmer (justrach/nanoattention v0.3.91) runs Muse-Glimmer-1.5-30B-INT4
+  # with DFlash2 speculative decoding and --prefix-cache. Its metallib shaders
+  # ship beside the binary in Contents/Resources/bin/glimmer-shaders.
+  GLIMMER_RELEASES_URL="${GLIMMER_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.91}"
+  GLIMMER_SHA256="19dd4d7bd8c078b1ecd0ed4c0c4cb74afbbe869d243e146bb6b3e570cb27e64c"
+  install_nano_glimmer() {
+    local override="${NANO_GLIMMER_BIN:-}"
+    local shaders_dst="$APP/Contents/Resources/bin/glimmer-shaders"
+    mkdir -p "$shaders_dst"
+    if [[ -n "$override" ]]; then
+      [[ -x "$override" ]] || { echo "nano-glimmer override is not executable: $override" >&2; exit 1; }
+      install -m 755 "$override" "$APP/Contents/Resources/bin/nano-glimmer"
+      local shaders_src="${NANO_GLIMMER_SHADERS:-$(dirname "$override")}"
+      for lib in mg_kernels_m3.metallib mg_kernels_m4.metallib; do
+        if [[ -f "$shaders_src/$lib" ]]; then
+          install -m 644 "$shaders_src/$lib" "$shaders_dst/$lib"
+        fi
+      done
+      return
+    fi
+    local asset="nano-glimmer-aarch64-macos.tar.gz"
+    local tmp
+    tmp="$(mktemp -d)"
+    curl -fsSL "$GLIMMER_RELEASES_URL/$asset" -o "$tmp/$asset"
+    (cd "$tmp" && printf '%s  %s\n' "$GLIMMER_SHA256" "$asset" | shasum -a 256 -c -)
+    tar -xzf "$tmp/$asset" -C "$tmp"
+    local src="$tmp/nano-glimmer-aarch64-macos/nano-glimmer"
+    [[ -f "$src" ]] || src="$tmp/nano-glimmer"
+    install -m 755 "$src" "$APP/Contents/Resources/bin/nano-glimmer"
+    for lib in mg_kernels_m3.metallib mg_kernels_m4.metallib; do
+      if [[ -f "$tmp/build/glimmer/$lib" ]]; then
+        install -m 644 "$tmp/build/glimmer/$lib" "$shaders_dst/$lib"
+      elif [[ -f "$tmp/$lib" ]]; then
+        install -m 644 "$tmp/$lib" "$shaders_dst/$lib"
+      fi
+    done
+    rm -rf "$tmp"
+  }
+  install_nano_glimmer
+  echo "bundled nano-glimmer ($APP/Contents/Resources/bin/nano-glimmer)"
 fi
 
 # Guard against host-stamped macOS deployment targets (e.g. building on a
@@ -249,6 +290,11 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     codesign --verify --strict "$APP/Contents/Resources/bin/nano" 2>/dev/null &&
       codesign -dv "$APP/Contents/Resources/bin/nano" 2>&1 | grep -q "Authority=Developer ID Application" ||
       codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano"
+  fi
+  if [[ -f "$APP/Contents/Resources/bin/nano-glimmer" ]]; then
+    codesign --verify --strict "$APP/Contents/Resources/bin/nano-glimmer" 2>/dev/null &&
+      codesign -dv "$APP/Contents/Resources/bin/nano-glimmer" 2>&1 | grep -q "Authority=Developer ID Application" ||
+      codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano-glimmer"
   fi
   # The entitlements let dictation reach the microphone, and dropped or
   # picked files from any folder stay readable, under the hardened runtime

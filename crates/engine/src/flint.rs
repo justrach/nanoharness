@@ -26,8 +26,9 @@ use harness_adapters::NativeFlintEnv;
 
 use crate::flint_policy::{
     FlintHardware, FlintRamAssessment, NativeModelKind, RamTier, assess_hardware,
-    clamp_context_for_assessment, detect_qwen4_draft_dir, discover_default_checkpoint_for,
-    estimated_footprint_gb_for, probe_host_hardware, resolve_flint_binary, resolve_nano_binary,
+    clamp_context_for_assessment, detect_glimmer_draft_dir, detect_qwen4_draft_dir,
+    discover_default_checkpoint_for, estimated_footprint_gb_for, probe_host_hardware,
+    resolve_flint_binary, resolve_glimmer_binary, resolve_glimmer_shaders, resolve_nano_binary,
     resolve_runtime_binary, validate_checkpoint_dir, validate_context_for_assessment,
 };
 use crate::flint_protocol::{
@@ -123,6 +124,8 @@ pub struct NativeFlintStatus {
     pub binary_path: Option<String>,
     pub flint_binary_available: bool,
     pub nano_binary_available: bool,
+    #[serde(default)]
+    pub glimmer_binary_available: bool,
     pub checkpoint_dir: String,
     pub checkpoint_valid: bool,
     pub checkpoint_hint: Option<String>,
@@ -137,6 +140,14 @@ pub struct NativeFlintStatus {
     pub qwen4_checkpoint_hint: Option<String>,
     #[serde(default)]
     pub qwen4_draft_detected: bool,
+    #[serde(default)]
+    pub glimmer_checkpoint_dir: String,
+    #[serde(default)]
+    pub glimmer_checkpoint_valid: bool,
+    #[serde(default)]
+    pub glimmer_checkpoint_hint: Option<String>,
+    #[serde(default)]
+    pub glimmer_draft_detected: bool,
     /// One entry per model that downloads in the app (`model_download.rs`);
     /// a model without one keeps its browser link.
     #[serde(default)]
@@ -346,6 +357,7 @@ impl FlintManager {
         let saved_flint_dir = self.registry.native_flint_checkpoint_dir();
         let saved_inkling_dir = self.registry.native_inkling_checkpoint_dir();
         let saved_qwen4_dir = self.registry.native_qwen4_checkpoint_dir();
+        let saved_glimmer_dir = self.registry.native_glimmer_checkpoint_dir();
         let saved_kind = self
             .registry
             .native_model_kind()
@@ -353,6 +365,7 @@ impl FlintManager {
         let saved_ctx = self.registry.native_flint_context();
         let flint_binary = resolve_flint_binary(&self.data_dir);
         let nano_binary = resolve_nano_binary(&self.data_dir);
+        let glimmer_binary = resolve_glimmer_binary(&self.data_dir);
 
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let (state, active_kind, active_ctx, running_dir, endpoint_url, error) = match &guard.server
@@ -400,6 +413,14 @@ impl FlintManager {
                 &self.data_dir,
             ),
         };
+        let glimmer_dir = match (&running_dir, active_kind) {
+            (Some(dir), NativeModelKind::Glimmer) => dir.clone(),
+            _ => discover_default_checkpoint_for(
+                NativeModelKind::Glimmer,
+                saved_glimmer_dir.as_deref(),
+                &self.data_dir,
+            ),
+        };
 
         let (flint_checkpoint_valid, flint_checkpoint_hint) =
             validate_expected_checkpoint(&flint_dir, NativeModelKind::Flint);
@@ -409,6 +430,10 @@ impl FlintManager {
             validate_expected_checkpoint(&qwen4_dir, NativeModelKind::Qwen4);
         let qwen4_draft_detected =
             qwen4_checkpoint_valid && detect_qwen4_draft_dir(&qwen4_dir).is_some();
+        let (glimmer_checkpoint_valid, glimmer_checkpoint_hint) =
+            validate_expected_checkpoint(&glimmer_dir, NativeModelKind::Glimmer);
+        let glimmer_draft_detected =
+            glimmer_checkpoint_valid && detect_glimmer_draft_dir(&glimmer_dir).is_some();
 
         let (binary, active_dir, checkpoint_valid, checkpoint_hint) = match active_kind {
             NativeModelKind::Flint => (
@@ -428,6 +453,12 @@ impl FlintManager {
                 qwen4_dir.clone(),
                 qwen4_checkpoint_valid,
                 qwen4_checkpoint_hint.clone(),
+            ),
+            NativeModelKind::Glimmer => (
+                glimmer_binary.clone(),
+                glimmer_dir.clone(),
+                glimmer_checkpoint_valid,
+                glimmer_checkpoint_hint.clone(),
             ),
         };
         let footprint_ctx = if active_ctx > 0 {
@@ -454,6 +485,7 @@ impl FlintManager {
             binary_path: binary.map(|p| p.display().to_string()),
             flint_binary_available: flint_binary.is_some(),
             nano_binary_available: nano_binary.is_some(),
+            glimmer_binary_available: glimmer_binary.is_some(),
             checkpoint_dir: active_dir.display().to_string(),
             checkpoint_valid,
             checkpoint_hint,
@@ -467,6 +499,10 @@ impl FlintManager {
             qwen4_checkpoint_valid,
             qwen4_checkpoint_hint,
             qwen4_draft_detected,
+            glimmer_checkpoint_dir: glimmer_dir.display().to_string(),
+            glimmer_checkpoint_valid,
+            glimmer_checkpoint_hint,
+            glimmer_draft_detected,
             downloads: self
                 .downloader
                 .as_ref()
@@ -495,6 +531,7 @@ impl FlintManager {
             NativeModelKind::Flint => self.registry.native_flint_checkpoint_dir(),
             NativeModelKind::Inkling => self.registry.native_inkling_checkpoint_dir(),
             NativeModelKind::Qwen4 => self.registry.native_qwen4_checkpoint_dir(),
+            NativeModelKind::Glimmer => self.registry.native_glimmer_checkpoint_dir(),
         };
 
         let checkpoint_dir = match params
@@ -542,11 +579,19 @@ impl FlintManager {
                 NativeModelKind::Qwen4 => {
                     "Native Qwen4 runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
                 }
+                NativeModelKind::Glimmer => {
+                    "Native Glimmer runtime (`nano-glimmer`) was not found in this app bundle or PATH (set NANO_GLIMMER_BIN).".to_string()
+                }
             }
         })?;
 
-        let draft_dir = if effective_kind == NativeModelKind::Qwen4 {
-            detect_qwen4_draft_dir(&checkpoint_dir)
+        let draft_dir = match effective_kind {
+            NativeModelKind::Qwen4 => detect_qwen4_draft_dir(&checkpoint_dir),
+            NativeModelKind::Glimmer => detect_glimmer_draft_dir(&checkpoint_dir),
+            NativeModelKind::Flint | NativeModelKind::Inkling => None,
+        };
+        let shaders_dir = if effective_kind == NativeModelKind::Glimmer {
+            resolve_glimmer_shaders(&binary, &self.data_dir)
         } else {
             None
         };
@@ -577,6 +622,7 @@ impl FlintManager {
             checkpoint_cfg,
             context,
             draft_dir,
+            shaders_dir,
         )
         .await
         {
@@ -711,8 +757,277 @@ fn session_args(
                 args.push(draft.as_os_str().to_os_string());
             }
         }
+        NativeModelKind::Glimmer => {}
     }
     args
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct ParsedGlimmerOutput {
+    tokens: Vec<u32>,
+    prefill_seconds: f64,
+    decode_seconds: f64,
+    metal_alloc_bytes: u64,
+    vram_bytes: u64,
+}
+
+fn glimmer_args(
+    checkpoint_dir: &Path,
+    shaders_dir: Option<&Path>,
+    draft_dir: Option<&Path>,
+    prefix_cache_dir: &Path,
+    prompt_tokens: &[u32],
+    max_tokens: u32,
+    context: u32,
+    disable_ane: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut csv = String::with_capacity(prompt_tokens.len() * 7);
+    for (idx, tok) in prompt_tokens.iter().enumerate() {
+        if idx > 0 {
+            csv.push(',');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(csv, "{tok}");
+    }
+    let mut args = vec![
+        std::ffi::OsString::from("--model"),
+        checkpoint_dir.as_os_str().to_os_string(),
+        std::ffi::OsString::from("--raw"),
+        std::ffi::OsString::from("--prompt-tokens"),
+        std::ffi::OsString::from(csv),
+        std::ffi::OsString::from("--max-tokens"),
+        std::ffi::OsString::from(max_tokens.to_string()),
+        std::ffi::OsString::from("--max-ctx"),
+        std::ffi::OsString::from(context.to_string()),
+        std::ffi::OsString::from("--prefix-cache"),
+        prefix_cache_dir.as_os_str().to_os_string(),
+    ];
+    if let Some(shaders) = shaders_dir {
+        args.push("--shaders".into());
+        args.push(shaders.as_os_str().to_os_string());
+    }
+    if let Some(draft) = draft_dir {
+        args.push("--draft".into());
+        args.push(draft.as_os_str().to_os_string());
+        args.push("--draft-tree".into());
+    }
+    if disable_ane {
+        args.push("--disable-ane".into());
+    }
+    args
+}
+
+fn parse_glimmer_output(stdout: &str, stderr: &str) -> Result<ParsedGlimmerOutput, String> {
+    let gen_line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("GEN_TOKENS "))
+        .ok_or_else(|| {
+            let err_tail = stderr
+                .lines()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            format!("nano-glimmer did not emit GEN_TOKENS ({err_tail})")
+        })?;
+    let mut tokens = Vec::new();
+    for raw in gen_line.trim().split(',') {
+        let piece = raw.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        let id = piece
+            .parse::<u32>()
+            .map_err(|e| format!("invalid nano-glimmer token id {piece:?}: {e}"))?;
+        tokens.push(id);
+    }
+
+    let mut parsed = ParsedGlimmerOutput {
+        tokens,
+        ..Default::default()
+    };
+    if let Some(stats_line) = stderr.lines().rev().find(|l| l.starts_with("STATS ")) {
+        for field in stats_line.split_whitespace().skip(1) {
+            let Some((k, v)) = field.split_once('=') else {
+                continue;
+            };
+            match k {
+                "prefill_ms" => {
+                    if let Ok(ms) = v.parse::<f64>() {
+                        parsed.prefill_seconds = ms / 1000.0;
+                    }
+                }
+                "decode_ms" => {
+                    if let Ok(ms) = v.parse::<f64>() {
+                        parsed.decode_seconds = ms / 1000.0;
+                    }
+                }
+                "metal_alloc_mib" => {
+                    if let Ok(mib) = v.parse::<u64>() {
+                        parsed.metal_alloc_bytes = mib.saturating_mul(1024 * 1024);
+                    }
+                }
+                "vram_mib" => {
+                    if let Ok(mib) = v.parse::<u64>() {
+                        parsed.vram_bytes = mib.saturating_mul(1024 * 1024);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+struct ChildGlimmerWorker {
+    binary: PathBuf,
+    checkpoint_dir: PathBuf,
+    shaders_dir: Option<PathBuf>,
+    draft_dir: Option<PathBuf>,
+    context: u32,
+    eos_ids: std::collections::HashSet<u32>,
+    prefix_cache_dir: Option<tempfile::TempDir>,
+    prefix_cache_override: Option<PathBuf>,
+    accumulated_tokens: Vec<u32>,
+}
+
+impl ChildGlimmerWorker {
+    fn new(
+        binary: PathBuf,
+        checkpoint_dir: PathBuf,
+        shaders_dir: Option<PathBuf>,
+        draft_dir: Option<PathBuf>,
+        context: u32,
+        eos_ids: Vec<u32>,
+    ) -> Result<Self, String> {
+        let prefix_cache_override = std::env::var_os("NANO_GLIMMER_PREFIX_CACHE")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty());
+        let prefix_cache_dir = if prefix_cache_override.is_none() {
+            Some(
+                tempfile::tempdir()
+                    .map_err(|e| format!("could not create nano-glimmer prefix cache dir: {e}"))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            binary,
+            checkpoint_dir,
+            shaders_dir,
+            draft_dir,
+            context,
+            eos_ids: eos_ids.into_iter().collect(),
+            prefix_cache_dir,
+            prefix_cache_override,
+            accumulated_tokens: Vec::new(),
+        })
+    }
+
+    fn cache_dir(&self) -> &Path {
+        if let Some(ref custom) = self.prefix_cache_override {
+            custom.as_path()
+        } else {
+            self.prefix_cache_dir
+                .as_ref()
+                .expect("tempdir exists when no override is set")
+                .path()
+        }
+    }
+}
+
+impl FlintWorker for ChildGlimmerWorker {
+    fn request(&mut self, req: &WorkerRequest) -> Result<WorkerResponse, String> {
+        if req.reset {
+            self.accumulated_tokens.clear();
+        }
+        let cache_before = self.accumulated_tokens.len() as u32;
+        self.accumulated_tokens.extend_from_slice(&req.tokens);
+
+        if req.max_tokens == 0 {
+            return Ok(WorkerResponse {
+                id: req.id,
+                tokens: Vec::new(),
+                eos: false,
+                cache_before,
+                cache_after: self.accumulated_tokens.len() as u32,
+                prefill_tokens: req.tokens.len(),
+                decode_forward_tokens: 0,
+                reused_prefix_tokens: cache_before,
+                prefill_seconds: 0.0,
+                decode_seconds: 0.0,
+                kv_allocated_bytes: 0,
+                kv_valid_bytes: 0,
+                kv_storage: "bf16".into(),
+            });
+        }
+
+        let enable_ane = std::env::var("NANO_GLIMMER_ANE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+        let args = glimmer_args(
+            &self.checkpoint_dir,
+            self.shaders_dir.as_deref(),
+            self.draft_dir.as_deref(),
+            self.cache_dir(),
+            &self.accumulated_tokens,
+            req.max_tokens,
+            self.context,
+            !enable_ane,
+        );
+        let output = Command::new(&self.binary)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("could not spawn {}: {e}", self.binary.display()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            let tail = stderr
+                .lines()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            return Err(format!(
+                "nano-glimmer exited with {}: {tail}",
+                output.status
+            ));
+        }
+        let parsed = parse_glimmer_output(&stdout, &stderr)?;
+        let eos = parsed
+            .tokens
+            .last()
+            .is_some_and(|last| self.eos_ids.contains(last));
+        self.accumulated_tokens.extend_from_slice(&parsed.tokens);
+        Ok(WorkerResponse {
+            id: req.id,
+            tokens: parsed.tokens.clone(),
+            eos,
+            cache_before,
+            cache_after: self.accumulated_tokens.len() as u32,
+            prefill_tokens: req.tokens.len(),
+            decode_forward_tokens: parsed.tokens.len(),
+            reused_prefix_tokens: cache_before,
+            prefill_seconds: parsed.prefill_seconds,
+            decode_seconds: parsed.decode_seconds,
+            kv_allocated_bytes: parsed.metal_alloc_bytes,
+            kv_valid_bytes: parsed.vram_bytes,
+            kv_storage: "bf16".into(),
+        })
+    }
+
+    fn close(&mut self, _graceful: bool) {
+        self.accumulated_tokens.clear();
+    }
 }
 
 impl ChildFlintWorker {
@@ -800,6 +1115,7 @@ async fn start_native_backend(
     cfg: crate::flint_policy::CheckpointConfig,
     context: u32,
     draft_dir: Option<PathBuf>,
+    shaders_dir: Option<PathBuf>,
 ) -> Result<
     (
         SocketAddr,
@@ -821,22 +1137,44 @@ async fn start_native_backend(
     let worker_binary = binary.clone();
     let worker_dir = checkpoint_dir.clone();
     let model_kind = cfg.model_kind;
-    let backend: Box<dyn DynBackend> = Box::new(FlintBackend::new_for_model(
-        tokenizer,
-        Box::new(move || {
-            ChildFlintWorker::spawn(
-                &worker_binary,
-                &worker_dir,
-                context,
-                model_kind,
-                draft_dir.as_deref(),
-            )
-        }),
-        model_kind,
-        context,
-        cfg.eos_token_ids,
-        cfg.vocab_size,
-    ));
+    let eos_ids = cfg.eos_token_ids.clone();
+    let backend: Box<dyn DynBackend> = if model_kind == NativeModelKind::Glimmer {
+        let worker_eos = eos_ids.clone();
+        Box::new(FlintBackend::new_for_model(
+            tokenizer,
+            Box::new(move || {
+                ChildGlimmerWorker::new(
+                    worker_binary.clone(),
+                    worker_dir.clone(),
+                    shaders_dir.clone(),
+                    draft_dir.clone(),
+                    context,
+                    worker_eos.clone(),
+                )
+            }),
+            model_kind,
+            context,
+            eos_ids,
+            cfg.vocab_size,
+        ))
+    } else {
+        Box::new(FlintBackend::new_for_model(
+            tokenizer,
+            Box::new(move || {
+                ChildFlintWorker::spawn(
+                    &worker_binary,
+                    &worker_dir,
+                    context,
+                    model_kind,
+                    draft_dir.as_deref(),
+                )
+            }),
+            model_kind,
+            context,
+            eos_ids,
+            cfg.vocab_size,
+        ))
+    };
     spawn_http_server(backend).await
 }
 
@@ -847,6 +1185,7 @@ async fn start_native_backend(
     _cfg: crate::flint_policy::CheckpointConfig,
     _context: u32,
     _draft_dir: Option<PathBuf>,
+    _shaders_dir: Option<PathBuf>,
 ) -> Result<
     (
         SocketAddr,
@@ -1836,5 +2175,179 @@ mod tests {
         assert_eq!(resp["choices"][0]["message"]["content"], "qwen4 ok");
         assert_eq!(resp["choices"][0]["message"]["reasoning_content"], "step");
         cancel.cancel();
+    }
+
+    #[test]
+    fn glimmer_args_and_output_parser_handle_dflash2_shaders_and_prefix_cache() {
+        let model = Path::new("/tmp/muse-glimmer-1.5-30b-int4");
+        let shaders = Path::new("/tmp/glimmer-shaders");
+        let draft = Path::new("/tmp/muse-glimmer-1.5-30b-int4-assistant");
+        let cache = Path::new("/tmp/glimmer-prefix-cache");
+
+        let args = glimmer_args(
+            model,
+            Some(shaders),
+            Some(draft),
+            cache,
+            &[200_000, 12, 34],
+            512,
+            32_768,
+            true,
+        );
+        assert_eq!(
+            args.iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![
+                "--model",
+                "/tmp/muse-glimmer-1.5-30b-int4",
+                "--raw",
+                "--prompt-tokens",
+                "200000,12,34",
+                "--max-tokens",
+                "512",
+                "--max-ctx",
+                "32768",
+                "--prefix-cache",
+                "/tmp/glimmer-prefix-cache",
+                "--shaders",
+                "/tmp/glimmer-shaders",
+                "--draft",
+                "/tmp/muse-glimmer-1.5-30b-int4-assistant",
+                "--draft-tree",
+                "--disable-ane",
+            ]
+        );
+
+        let parsed = parse_glimmer_output(
+            "GEN_TOKENS 10,20,200008\nhello\n",
+            "STATS load_ms=520 prompt_tok=128 gen_tok=3 prefill_ms=14.50 prefill_tok_s=8827.58 decode_ms=19.25 decode_tok_s=155.84 metal_alloc_mib=18000 vram_mib=17900 draft_steps=1 draft_acc=2 mean_acc_x100=300\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.tokens, vec![10, 20, 200_008]);
+        assert!((parsed.prefill_seconds - 0.0145).abs() < 1e-6);
+        assert!((parsed.decode_seconds - 0.01925).abs() < 1e-6);
+        assert_eq!(parsed.metal_alloc_bytes, 18_000 * 1024 * 1024);
+        assert_eq!(parsed.vram_bytes, 17_900 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn status_and_http_serve_glimmer_with_dflash2_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let glimmer_dir = root.path().join("muse-glimmer-1.5-30b-int4");
+        std::fs::create_dir_all(&glimmer_dir).unwrap();
+        std::fs::write(
+            glimmer_dir.join("config.json"),
+            r#"{"model_type":"muse_glimmer","text_config":{"model_type":"muse_glimmer_text","vocab_size":202048,"max_position_embeddings":1048576,"eos_token_id":200001}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            glimmer_dir.join("generation_config.json"),
+            r#"{"bos_token_id":200000,"eos_token_id":[200001,200008]}"#,
+        )
+        .unwrap();
+        std::fs::write(glimmer_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(glimmer_dir.join("model-00001.safetensors"), b"").unwrap();
+
+        let draft_dir = root.path().join("muse-glimmer-1.5-30b-int4-assistant");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        std::fs::write(
+            draft_dir.join("config.json"),
+            r#"{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dflash_config":{"target_layer_ids":[1,13,25,37,49]}}"#,
+        )
+        .unwrap();
+        std::fs::write(draft_dir.join("model.safetensors"), b"").unwrap();
+
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.set_native_model_prefs(
+            NativeModelKind::Glimmer,
+            Some(glimmer_dir.display().to_string()),
+            Some(32_768),
+        );
+        let mgr = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            registry,
+            FlintHardware {
+                macos_arm64: true,
+                total_ram_bytes: 128 * GIB,
+            },
+        );
+        let st = mgr.status();
+        assert_eq!(st.model_kind, NativeModelKind::Glimmer);
+        assert_eq!(st.model_id, "muse-glimmer-1.5-30b");
+        assert!(st.glimmer_checkpoint_valid);
+        assert!(st.glimmer_draft_detected);
+        assert_eq!(st.glimmer_checkpoint_hint, None);
+        assert_eq!(st.estimated_footprint_gb, 23);
+    }
+
+    /// Manual loopback server harness for verifying local NanoAttention models
+    /// end-to-end with `graff`. Reads `HARNESS_LOCAL_SERVE_DIR`,
+    /// `HARNESS_LOCAL_MODEL_DIR`, `HARNESS_LOCAL_MODEL_KIND`,
+    /// `HARNESS_LOCAL_CONTEXT`, and `HARNESS_LOCAL_SERVE_SECONDS`.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires local weights and native runtime binary"]
+    async fn serve_native_model_loopback() {
+        let control = PathBuf::from(
+            std::env::var_os("HARNESS_LOCAL_SERVE_DIR").expect("HARNESS_LOCAL_SERVE_DIR"),
+        );
+        let model_dir = PathBuf::from(
+            std::env::var_os("HARNESS_LOCAL_MODEL_DIR").expect("HARNESS_LOCAL_MODEL_DIR"),
+        );
+        let kind = std::env::var("HARNESS_LOCAL_MODEL_KIND")
+            .ok()
+            .and_then(|s| NativeModelKind::parse(&s))
+            .unwrap_or(NativeModelKind::Glimmer);
+        let context: u32 = std::env::var("HARNESS_LOCAL_CONTEXT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(32_768);
+        let limit = Duration::from_secs(
+            std::env::var("HARNESS_LOCAL_SERVE_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(600),
+        );
+
+        let registry = Arc::new(HarnessRegistry::new());
+        let mgr = FlintManager::new(control.join("data"), registry.clone());
+        let st = mgr
+            .start(StartNativeFlintParams {
+                checkpoint_dir: Some(model_dir.display().to_string()),
+                context: Some(context),
+                model_kind: Some(kind),
+            })
+            .await
+            .expect("failed to start native local server");
+        let env = registry
+            .graff_native_flint_slot()
+            .read()
+            .unwrap()
+            .clone()
+            .expect("graff native env published");
+
+        let ready_path = control.join("ready.json");
+        std::fs::write(
+            &ready_path,
+            json!({
+                "url": env.url,
+                "api_key": env.api_key,
+                "context": env.context,
+                "model": st.model_id,
+                "model_kind": st.model_kind,
+                "glimmer_draft_detected": st.glimmer_draft_detected,
+                "pid": std::process::id(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        while !control.join("stop").exists() && started.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        mgr.stop();
+        let _ = std::fs::remove_file(&ready_path);
     }
 }

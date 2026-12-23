@@ -14,8 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MODEL_ID: &str = "flint";
 pub const INKLING_MODEL_ID: &str = "inkling-2-mini";
 pub const QWEN4_MODEL_ID: &str = "qwen4-35b-a3b";
+pub const GLIMMER_MODEL_ID: &str = "muse-glimmer-1.5-30b";
 pub const DEFAULT_INKLING_EFFORT: &str = "low";
 pub const DEFAULT_QWEN4_EFFORT: &str = "low";
+pub const DEFAULT_GLIMMER_EFFORT: &str = "low";
 pub const NATIVE_CHUNK: usize = 65_536;
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
 
@@ -538,6 +540,308 @@ pub fn render_qwen4_chat_template(
     if effort == "off" {
         out.push_str("</think>");
     }
+    out
+}
+
+fn glimmer_esc(value: &str) -> String {
+    value
+        .replace('\0', "")
+        .replace("<|", "< |")
+        .replace("<image>", "< image>")
+        .replace("<video>", "< video>")
+}
+
+fn glimmer_esc_header(value: &str) -> String {
+    glimmer_esc(value).replace(['\r', '\n'], " ")
+}
+
+fn glimmer_esc_attr(value: &str) -> String {
+    glimmer_esc_header(value)
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn glimmer_unescape_attr(value: &str) -> String {
+    value
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+fn glimmer_effort_strength(effort: &str) -> u32 {
+    match effort.trim() {
+        "none" | "off" | "minimal" | "low" => 8,
+        "medium" => 32,
+        "high" => 256,
+        "xhigh" | "max" => 512,
+        _ => 8,
+    }
+}
+
+fn push_glimmer_atem(out: &mut String, tc: &NormalizedToolCall) {
+    out.push_str("<atem:function_calls>\n<atem:invoke name=\"");
+    out.push_str(&glimmer_esc_attr(&tc.name));
+    out.push_str("\">\n");
+    for (k, v) in &tc.arguments {
+        out.push_str("<atem:parameter name=\"");
+        out.push_str(&glimmer_esc_attr(k));
+        out.push_str("\">");
+        match v {
+            Value::Bool(true) => out.push_str("true"),
+            Value::Bool(false) => out.push_str("false"),
+            Value::Null => out.push_str("null"),
+            Value::String(s) => out.push_str(&glimmer_esc(s)),
+            other => {
+                let s = serde_json::to_string(other).unwrap_or_else(|_| "null".into());
+                out.push_str(&glimmer_esc(&s));
+            }
+        }
+        out.push_str("</atem:parameter>\n");
+    }
+    out.push_str("</atem:invoke>\n</atem:function_calls>");
+}
+
+fn render_glimmer_tool_defs(tools: &[Value]) -> String {
+    let mut out = String::new();
+    out.push_str(
+        "In this environment you have access to a set of tools you can use to answer the user's question.\n\n\
+You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n\
+<atem:function_calls>\n\
+<atem:invoke name=\"$FUNCTION_NAME\">\n\
+<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n\
+...\n\
+</atem:invoke>\n\
+</atem:function_calls>\n\n\
+String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. The output is not expected to be valid XML and is parsed with regular expressions.\n\
+Here are the functions available in JSONSchema format:\n\
+// Tool metadata\n\
+{\"name\": \"\", \"description\": \"\"}\n\
+// Function schemas",
+    );
+    for tool in tools {
+        let func = tool.get("function").unwrap_or(tool);
+        let name = func.get("name").and_then(Value::as_str).unwrap_or("");
+        let desc = func
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let params_str = match func.get("parameters") {
+            Some(Value::Object(map)) if map.is_empty() => {
+                "{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}"
+                    .to_string()
+            }
+            Some(Value::Object(map)) if !map.contains_key("additionalProperties") => {
+                let mut s = serde_json::to_string(map).unwrap_or_else(|_| "{}".into());
+                if s.ends_with('}') {
+                    s.pop();
+                    s.push_str(", \"additionalProperties\": false}");
+                }
+                s
+            }
+            Some(other) => serde_json::to_string(other).unwrap_or_else(|_| "{}".into()),
+            None => "{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}"
+                .to_string(),
+        };
+        let name_json = serde_json::to_string(name).unwrap_or_else(|_| "\"\"".into());
+        let desc_json = serde_json::to_string(desc).unwrap_or_else(|_| "\"\"".into());
+        out.push_str("\n{\"name\": ");
+        out.push_str(&glimmer_esc(&name_json));
+        out.push_str(", \"description\": ");
+        out.push_str(&glimmer_esc(&desc_json));
+        out.push_str(", \"parameters\": ");
+        out.push_str(&glimmer_esc(&params_str));
+        out.push('}');
+    }
+    out.push_str(
+        "\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:\n\
+(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\n\
+to=example_tool_name_1.example_function_name_1\n\n\
+<atem:function_calls>\n\
+<atem:invoke name=\"example_tool_name_1.example_function_name_1\">\n\
+<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n\
+</atem:invoke>\n\
+</atem:function_calls>\n\n\
+to=example_tool_name_2.example_function_name_2\n\n\
+<atem:function_calls>\n\
+<atem:invoke name=\"example_tool_name_2.example_function_name_2\">\n\
+<atem:parameter name=\"example_parameter_2\">This is the value for the second parameter\n\
+that can span\n\
+\"multiple\" lines\n\
+</atem:parameter>\n\
+<atem:parameter name=\"example_parameter_3\">value_3</atem:parameter>\n\
+</atem:invoke>\n\
+</atem:function_calls>\n\n\
+Tool Use Constraints:\n\
+You can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them across separate messages in the same assistant turn, one per message.",
+    );
+    out
+}
+
+fn render_glimmer_valid_recipients(tools: &[Value]) -> String {
+    let mut recipients = vec!["\"self\"".to_string(), "\"commentary\"".to_string()];
+    let mut out = String::from(
+        "Use the appropriate recipient for each message:\n\n\
+- \"self\": private reasoning and tool planning.\n\
+- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n",
+    );
+    if let Some(first_tool) = tools.first() {
+        let first_name = first_tool
+            .get("function")
+            .unwrap_or(first_tool)
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("tool");
+        recipients.push(format!(
+            "\"{}\"",
+            glimmer_esc_header(&format!("[func_name] (e.g., {first_name})"))
+        ));
+        out.push_str("- \"tool\" or \"[tool name]\": the name of the tool to call.\n");
+    }
+    recipients.push("\"user\"".to_string());
+    out.push_str(
+        "- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: ",
+    );
+    out.push_str(&recipients.join(", "));
+    out.push('.');
+    out
+}
+
+/// Faithful port of Muse-Glimmer-1.5-30B's `chat_template.jinja`.
+pub fn render_glimmer_chat_template(
+    messages: &[NormalizedMessage],
+    tools: &[Value],
+    reasoning_effort: &str,
+) -> String {
+    let mut instructions: Option<String> = None;
+    let rest: &[NormalizedMessage] = if let Some(first) = messages.first()
+        && matches!(first.role.as_str(), "system" | "developer")
+    {
+        instructions = Some(
+            glimmer_esc(&first.content)
+                .replace("Reasoning effort", "Reasoning strength")
+                .replace("Reasoning Effort", "Reasoning Strength")
+                .replace("reasoning effort", "reasoning strength")
+                .replace("REASONING EFFORT", "REASONING STRENGTH"),
+        );
+        &messages[1..]
+    } else {
+        messages
+    };
+
+    let mut sys_parts = vec![
+        "You are an open source large language model trained by Meta Superintelligence Labs"
+            .to_string(),
+        "Knowledge cutoff: 2026-02-28.".to_string(),
+    ];
+    if let Some(ref instr) = instructions
+        && !instr.is_empty()
+    {
+        sys_parts.push(instr.clone());
+    }
+    if !tools.is_empty() {
+        sys_parts.push(render_glimmer_tool_defs(tools));
+    }
+    if !instructions
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .contains("reasoning strength:")
+    {
+        sys_parts.push(format!(
+            "Reasoning strength: {}.",
+            glimmer_effort_strength(reasoning_effort)
+        ));
+    }
+    sys_parts.push(render_glimmer_valid_recipients(tools));
+
+    let mut call_names: HashMap<&str, &str> = HashMap::new();
+    for m in messages {
+        for tc in &m.tool_calls {
+            call_names.insert(tc.id.as_str(), tc.name.as_str());
+        }
+    }
+
+    let mut out = String::from("<|begin_of_text|><|start|>system<|message|>");
+    out.push_str(&sys_parts.join("\n\n"));
+    out.push_str("<|eot|>");
+
+    for (idx, m) in rest.iter().enumerate() {
+        let same_next_role = rest.get(idx + 1).is_some_and(|next| next.role == m.role);
+        let end_token = if same_next_role { "<|eom|>" } else { "<|eot|>" };
+        match m.role.as_str() {
+            "system" | "developer" => {
+                out.push_str("<|start|>");
+                out.push_str(&m.role);
+                out.push_str("<|message|>");
+                out.push_str(&glimmer_esc(&m.content));
+                out.push_str("<|eot|>");
+            }
+            "user" => {
+                out.push_str("<|start|>user<|message|>");
+                out.push_str(&glimmer_esc(&m.content));
+                out.push_str("<|eot|>");
+            }
+            "tool" => {
+                let tname = m
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|id| call_names.get(id).copied())
+                    .or(m.tool_call_id.as_deref())
+                    .unwrap_or("tool");
+                out.push_str("<|start|>tool ");
+                out.push_str(&glimmer_esc_header(tname));
+                out.push_str("<|message|><tool_output name=\"");
+                out.push_str(&glimmer_esc_attr(tname));
+                out.push_str("\">\n");
+                out.push_str(&glimmer_esc(&m.content));
+                out.push_str("\n</tool_output><|eot|>");
+            }
+            "assistant" => {
+                if let Some(raw) = &m.raw_assistant {
+                    out.push_str(raw);
+                    continue;
+                }
+                if let Some(reasoning) = &m.reasoning_content
+                    && !reasoning.is_empty()
+                {
+                    out.push_str("<|start|>assistant to=self<|message|>");
+                    out.push_str(&glimmer_esc(reasoning));
+                    out.push_str("<|eom|>");
+                }
+                let body = glimmer_esc(&m.content);
+                if !m.tool_calls.is_empty() {
+                    if !body.is_empty() {
+                        out.push_str("<|start|>assistant to=commentary<|message|>");
+                        out.push_str(&body);
+                        out.push_str("<|eom|>");
+                    }
+                    for (tc_idx, tc) in m.tool_calls.iter().enumerate() {
+                        out.push_str("<|start|>assistant to=");
+                        out.push_str(&glimmer_esc_header(&tc.name));
+                        out.push_str("<|message|>");
+                        push_glimmer_atem(&mut out, tc);
+                        if tc_idx + 1 == m.tool_calls.len() {
+                            out.push_str(end_token);
+                        } else {
+                            out.push_str("<|eom|>");
+                        }
+                    }
+                } else {
+                    out.push_str("<|start|>assistant to=user<|message|>");
+                    out.push_str(&body);
+                    out.push_str("<|eot|>");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    out.push_str("<|start|>assistant");
     out
 }
 
@@ -1213,6 +1517,224 @@ pub fn parse_qwen4_completion(
     })
 }
 
+fn coerce_glimmer_argument(raw: &str, schema: &Value) -> Result<Value, AdapterError> {
+    let hints = schema_type_hints(schema);
+    if hints.len() == 1 && hints[0] == "string" {
+        return Ok(Value::String(raw.to_string()));
+    }
+    if raw.trim() == "null" && hints.contains(&"null") {
+        return Ok(Value::Null);
+    }
+    coerce_argument(raw, schema)
+        .or_else(|_| coerce_argument(raw.trim(), schema))
+        .or_else(|err| {
+            if hints.contains(&"string") {
+                Ok(Value::String(raw.to_string()))
+            } else {
+                Err(err)
+            }
+        })
+}
+
+fn parse_glimmer_invoke(
+    name: &str,
+    body: &str,
+    schemas: &HashMap<String, Value>,
+    index: usize,
+) -> Result<Value, AdapterError> {
+    let schema = schemas
+        .get(name)
+        .ok_or_else(|| AdapterError::new(502, format!("unknown function call: {name}")))?;
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let additional = schema
+        .get("additionalProperties")
+        .cloned()
+        .unwrap_or(Value::Bool(true));
+
+    let mut args = Map::new();
+    let mut pos = 0;
+    const PARAM_PREFIX: &str = "<atem:parameter name=\"";
+    const PARAM_CLOSE: &str = "</atem:parameter>";
+    while pos < body.len() {
+        let Some(rel) = body[pos..].find(PARAM_PREFIX) else {
+            break;
+        };
+        let key_start = pos + rel + PARAM_PREFIX.len();
+        let Some(quote_rel) = body[key_start..].find("\">") else {
+            return Err(AdapterError::new(502, "unclosed <atem:parameter> header"));
+        };
+        let key = glimmer_unescape_attr(&body[key_start..key_start + quote_rel]);
+        if key.is_empty() || args.contains_key(&key) {
+            return Err(AdapterError::new(
+                502,
+                "empty or duplicate <atem:parameter> key",
+            ));
+        }
+        let val_start = key_start + quote_rel + 2;
+        let Some(close_rel) = body[val_start..].find(PARAM_CLOSE) else {
+            return Err(AdapterError::new(502, "unclosed <atem:parameter> value"));
+        };
+        let raw_val = &body[val_start..val_start + close_rel];
+        let arg_schema = properties.get(&key).unwrap_or(&additional);
+        if arg_schema == &Value::Bool(false) {
+            return Err(AdapterError::new(
+                502,
+                format!("unexpected argument {key} for {name}"),
+            ));
+        }
+        let coerced = coerce_glimmer_argument(raw_val, arg_schema)?;
+        args.insert(key, coerced);
+        pos = val_start + close_rel + PARAM_CLOSE.len();
+    }
+
+    if let Some(required) = schema.get("required").and_then(Value::as_array) {
+        for req in required {
+            if let Some(req_key) = req.as_str()
+                && !args.contains_key(req_key)
+            {
+                return Err(AdapterError::new(
+                    502,
+                    format!("missing required argument {req_key} for {name}"),
+                ));
+            }
+        }
+    }
+
+    let serialized = serde_json::to_string(&Value::Object(args))
+        .map_err(|e| AdapterError::new(502, format!("could not encode tool arguments: {e}")))?;
+    Ok(json!({
+        "id": format!("call_{index}"),
+        "type": "function",
+        "function": {
+            "name": name,
+            "arguments": serialized,
+        }
+    }))
+}
+
+/// Parser for Muse-Glimmer-1.5-30B multi-recipient turns (`to=self`,
+/// `to=commentary`, `to=user`, and `to=<tool>` with `<atem:function_calls>`).
+pub fn parse_glimmer_completion(
+    raw: &str,
+    tools: &[Value],
+    stopped: bool,
+) -> Result<ParsedCompletion, AdapterError> {
+    const EOT: &str = "<|eot|>";
+    const EOM: &str = "<|eom|>";
+    const END_TEXT: &str = "<|end_of_text|>";
+    const START_ASST: &str = "<|start|>assistant";
+    const MSG_SEP: &str = "<|message|>";
+    const INVOKE_PREFIX: &str = "<atem:invoke name=\"";
+    const INVOKE_CLOSE: &str = "</atem:invoke>";
+
+    let cleaned = raw
+        .trim_end_matches(END_TEXT)
+        .trim_end_matches(EOT)
+        .trim_end_matches(END_TEXT);
+
+    let schemas = tool_schemas_map(tools);
+    let mut reasoning_parts: Vec<String> = Vec::new();
+    let mut visible_parts: Vec<String> = Vec::new();
+    let mut calls: Vec<Value> = Vec::new();
+    let mut had_invalid = false;
+
+    for raw_seg in cleaned.split(EOM) {
+        let seg = raw_seg.trim_start();
+        let seg = seg.strip_prefix(START_ASST).unwrap_or(seg);
+        if seg.is_empty() {
+            continue;
+        }
+        let (recipient, body) = if let Some(msg_idx) = seg.find(MSG_SEP) {
+            let hdr = seg[..msg_idx].trim();
+            let recip = hdr.strip_prefix("to=").unwrap_or(hdr).trim();
+            (recip, &seg[msg_idx + MSG_SEP.len()..])
+        } else {
+            ("user", seg)
+        };
+
+        if recipient == "self" {
+            if !body.is_empty() {
+                reasoning_parts.push(body.to_string());
+            }
+            continue;
+        }
+
+        if body.contains(INVOKE_PREFIX) {
+            if !stopped {
+                continue;
+            }
+            let mut pos = 0;
+            let mut parsed_any = false;
+            while pos < body.len() {
+                let Some(rel) = body[pos..].find(INVOKE_PREFIX) else {
+                    break;
+                };
+                let name_start = pos + rel + INVOKE_PREFIX.len();
+                let Some(quote_rel) = body[name_start..].find("\">") else {
+                    had_invalid = true;
+                    break;
+                };
+                let fn_name = glimmer_unescape_attr(&body[name_start..name_start + quote_rel]);
+                let inv_body_start = name_start + quote_rel + 2;
+                let Some(close_rel) = body[inv_body_start..].find(INVOKE_CLOSE) else {
+                    had_invalid = true;
+                    break;
+                };
+                let inv_body = &body[inv_body_start..inv_body_start + close_rel];
+                match parse_glimmer_invoke(&fn_name, inv_body, &schemas, calls.len()) {
+                    Ok(call) => {
+                        calls.push(call);
+                        parsed_any = true;
+                    }
+                    Err(_) => {
+                        had_invalid = true;
+                    }
+                }
+                pos = inv_body_start + close_rel + INVOKE_CLOSE.len();
+            }
+            if !parsed_any && !body.is_empty() {
+                visible_parts.push(body.to_string());
+            }
+        } else if !body.is_empty() {
+            visible_parts.push(body.to_string());
+        }
+    }
+
+    let reasoning = reasoning_parts.join("\n");
+    let visible = visible_parts.join("\n");
+    if !stopped {
+        return Ok(ParsedCompletion {
+            content: visible,
+            reasoning_content: reasoning,
+            tool_calls: Vec::new(),
+            finish_reason: "length",
+        });
+    }
+    if had_invalid && calls.is_empty() {
+        return Ok(ParsedCompletion {
+            content: visible,
+            reasoning_content: reasoning,
+            tool_calls: Vec::new(),
+            finish_reason: "stop",
+        });
+    }
+    let finish_reason = if calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+    Ok(ParsedCompletion {
+        content: visible,
+        reasoning_content: reasoning,
+        tool_calls: calls,
+        finish_reason,
+    })
+}
+
 /// Port of `flint_tool_protocol.parse_completion`.
 pub fn parse_completion(
     text: &str,
@@ -1490,6 +2012,7 @@ pub fn validate_request_for_model(
             NativeModelKind::Flint => MODEL_ID,
             NativeModelKind::Inkling => INKLING_MODEL_ID,
             NativeModelKind::Qwen4 => QWEN4_MODEL_ID,
+            NativeModelKind::Glimmer => GLIMMER_MODEL_ID,
         });
     match kind {
         NativeModelKind::Flint => {
@@ -1508,6 +2031,16 @@ pub fn validate_request_for_model(
             if !matches!(model, QWEN4_MODEL_ID | "qwen4" | MODEL_ID) {
                 return Err(AdapterError::bad_request(
                     "unknown model; use qwen4-35b-a3b, qwen4, or flint",
+                ));
+            }
+        }
+        NativeModelKind::Glimmer => {
+            if !matches!(
+                model,
+                GLIMMER_MODEL_ID | "muse-glimmer-1.5-30b-int4" | "glimmer" | MODEL_ID
+            ) {
+                return Err(AdapterError::bad_request(
+                    "unknown model; use muse-glimmer-1.5-30b, glimmer, or flint",
                 ));
             }
         }
@@ -1858,6 +2391,14 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                         "<|im_end|>"
                     };
                 format!("{open_prefix}{}{close_suffix}", rec.raw)
+            } else if self.model_kind == NativeModelKind::Glimmer {
+                let close_suffix =
+                    if rec.raw.ends_with("<|eot|>") || rec.raw.ends_with("<|end_of_text|>") {
+                        ""
+                    } else {
+                        "<|eot|>"
+                    };
+                format!("<|start|>assistant{}{close_suffix}", rec.raw)
             } else {
                 rec.raw.clone()
             };
@@ -1879,6 +2420,13 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 req.reasoning_effort
                     .as_deref()
                     .unwrap_or(DEFAULT_QWEN4_EFFORT),
+            ),
+            NativeModelKind::Glimmer => render_glimmer_chat_template(
+                &rendered_messages,
+                &req.tools,
+                req.reasoning_effort
+                    .as_deref()
+                    .unwrap_or(DEFAULT_GLIMMER_EFFORT),
             ),
         };
         let ids = self
@@ -2017,6 +2565,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             NativeModelKind::Qwen4 => {
                 parse_qwen4_completion(&raw, &req.tools, resp.eos, qwen4_thinking_prefilled)?
             }
+            NativeModelKind::Glimmer => parse_glimmer_completion(&raw, &req.tools, resp.eos)?,
         };
         if resp.eos && req.require_tool && parsed.tool_calls.is_empty() {
             return Err(AdapterError::new(
@@ -2854,6 +3403,234 @@ mod tests {
             }),
             256,
             NativeModelKind::Qwen4,
+        )
+        .unwrap();
+        let out2 = backend.complete(&r2).unwrap();
+        assert_eq!(out2["nanoattention"]["cache_reset"], false);
+        assert!(
+            out2["nanoattention"]["reused_prefix_tokens"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
+
+    #[test]
+    fn glimmer_chat_template_and_atem_tool_calls_round_trip() {
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "Edit a file on disk",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                        "line": {"type": "integer"}
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        })];
+
+        let mut args = Map::new();
+        args.insert("path".into(), json!("cache.py"));
+        args.insert("content".into(), json!("def get(k):\n    return k < 10\n"));
+        args.insert("line".into(), json!(12));
+        let msgs = vec![
+            NormalizedMessage {
+                role: "system".into(),
+                content: "Be concise. Reasoning effort: low.".into(),
+                reasoning_content: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+                raw_assistant: None,
+            },
+            NormalizedMessage {
+                role: "user".into(),
+                content: "Fix the cache bug".into(),
+                reasoning_content: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+                raw_assistant: None,
+            },
+            NormalizedMessage {
+                role: "assistant".into(),
+                content: "Editing cache.py".into(),
+                reasoning_content: Some("need to update bounds".into()),
+                tool_calls: vec![NormalizedToolCall {
+                    id: "call_1".into(),
+                    name: "edit_file".into(),
+                    arguments: args,
+                }],
+                tool_call_id: None,
+                raw_assistant: None,
+            },
+            NormalizedMessage {
+                role: "tool".into(),
+                content: "ok".into(),
+                reasoning_content: None,
+                tool_calls: vec![],
+                tool_call_id: Some("call_1".into()),
+                raw_assistant: None,
+            },
+        ];
+
+        let rendered = render_glimmer_chat_template(&msgs, &tools, "low");
+        assert!(rendered.starts_with("<|begin_of_text|><|start|>system<|message|>"));
+        assert!(rendered.contains("Reasoning strength: low."));
+        assert!(rendered.contains("<atem:function_calls>"));
+        assert!(
+            rendered.contains("<|start|>assistant to=self<|message|>need to update bounds<|eom|>")
+        );
+        assert!(
+            rendered.contains("<|start|>assistant to=commentary<|message|>Editing cache.py<|eom|>")
+        );
+        assert!(rendered.contains("<|start|>tool edit_file<|message|><tool_output name=\"edit_file\">\nok\n</tool_output><|eot|>"));
+        assert!(rendered.ends_with("<|start|>assistant"));
+
+        let raw_out = " to=self<|message|>check bounds<|eom|><|start|>assistant to=commentary<|message|>Patching cache.py<|eom|><|start|>assistant to=edit_file<|message|><atem:function_calls>\n<atem:invoke name=\"edit_file\">\n<atem:parameter name=\"path\">cache.py</atem:parameter>\n<atem:parameter name=\"content\">  if x < 10:\n    return True\n</atem:parameter>\n<atem:parameter name=\"line\">12</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>";
+        let parsed = parse_glimmer_completion(raw_out, &tools, true).unwrap();
+        assert_eq!(parsed.reasoning_content, "check bounds");
+        assert_eq!(parsed.content, "Patching cache.py");
+        assert_eq!(parsed.finish_reason, "tool_calls");
+        assert_eq!(parsed.tool_calls.len(), 1);
+        assert_eq!(parsed.tool_calls[0]["function"]["name"], "edit_file");
+        let parsed_args: Value = serde_json::from_str(
+            parsed.tool_calls[0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed_args["path"], "cache.py");
+        assert_eq!(parsed_args["content"], "  if x < 10:\n    return True\n");
+        assert_eq!(parsed_args["line"], 12);
+
+        // Truncated completion returns finish_reason="length" without emitting partial calls.
+        let cut = parse_glimmer_completion(raw_out, &tools, false).unwrap();
+        assert_eq!(cut.finish_reason, "length");
+        assert!(cut.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn glimmer_backend_reuses_kv_prefix_across_turns() {
+        struct GlimmerMockTokenizer;
+        impl FlintTokenizer for GlimmerMockTokenizer {
+            fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
+                let mut out = Vec::new();
+                let mut rest = text;
+                while !rest.is_empty() {
+                    if let Some(after) = rest.strip_prefix("<|eot|>") {
+                        out.push(296);
+                        rest = after;
+                    } else if let Some(after) = rest.strip_prefix("<|eom|>") {
+                        out.push(295);
+                        rest = after;
+                    } else {
+                        out.push(rest.as_bytes()[0] as u32);
+                        rest = &rest[1..];
+                    }
+                }
+                Ok(out)
+            }
+            fn decode(&self, ids: &[u32]) -> Result<String, String> {
+                let mut out = String::new();
+                let mut buf = Vec::new();
+                for &id in ids {
+                    if id == 296 || id == 295 {
+                        out.push_str(
+                            &String::from_utf8(std::mem::take(&mut buf))
+                                .map_err(|e| e.to_string())?,
+                        );
+                        out.push_str(if id == 296 { "<|eot|>" } else { "<|eom|>" });
+                    } else {
+                        buf.push(id as u8);
+                    }
+                }
+                out.push_str(&String::from_utf8(buf).map_err(|e| e.to_string())?);
+                Ok(out)
+            }
+        }
+        struct GlimmerWorker {
+            cache_len: u32,
+            reply: Vec<u32>,
+        }
+        impl FlintWorker for GlimmerWorker {
+            fn request(&mut self, req: &WorkerRequest) -> Result<WorkerResponse, String> {
+                if req.reset {
+                    self.cache_len = 0;
+                }
+                let before = self.cache_len;
+                let tokens = if req.max_tokens > 0 {
+                    self.reply.clone()
+                } else {
+                    vec![]
+                };
+                self.cache_len = before + (req.tokens.len() as u32) + (tokens.len() as u32);
+                Ok(WorkerResponse {
+                    id: req.id,
+                    eos: tokens.last().is_some_and(|t| *t == 296),
+                    tokens,
+                    cache_before: before,
+                    cache_after: self.cache_len,
+                    prefill_tokens: req.tokens.len(),
+                    decode_forward_tokens: if req.max_tokens > 0 {
+                        self.reply.len()
+                    } else {
+                        0
+                    },
+                    reused_prefix_tokens: before,
+                    prefill_seconds: 0.01,
+                    decode_seconds: 0.02,
+                    kv_allocated_bytes: 1024,
+                    kv_valid_bytes: 512,
+                    kv_storage: "bf16".into(),
+                })
+            }
+            fn close(&mut self, _graceful: bool) {}
+        }
+
+        let reply = GlimmerMockTokenizer
+            .encode(" to=self<|message|>plan<|eom|><|start|>assistant to=user<|message|>Hi Glimmer!<|eot|>")
+            .unwrap();
+        let mut backend = FlintBackend::new_for_model(
+            GlimmerMockTokenizer,
+            Box::new(move || {
+                Ok(GlimmerWorker {
+                    cache_len: 0,
+                    reply: reply.clone(),
+                })
+            }),
+            NativeModelKind::Glimmer,
+            8192,
+            vec![296],
+            300,
+        );
+
+        let r1 = validate_request_for_model(
+            &json!({"model": "muse-glimmer-1.5-30b", "messages": [{"role": "user", "content": "hi"}]}),
+            256,
+            NativeModelKind::Glimmer,
+        )
+        .unwrap();
+        let out1 = backend.complete(&r1).unwrap();
+        assert_eq!(out1["model"], "muse-glimmer-1.5-30b");
+        assert_eq!(out1["choices"][0]["message"]["content"], "Hi Glimmer!");
+        assert_eq!(out1["choices"][0]["message"]["reasoning_content"], "plan");
+        assert_eq!(out1["nanoattention"]["cache_reset"], true);
+
+        let r2 = validate_request_for_model(
+            &json!({
+                "model": "muse-glimmer-1.5-30b",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "Hi Glimmer!", "reasoning_content": "plan"},
+                    {"role": "user", "content": "more"}
+                ]
+            }),
+            256,
+            NativeModelKind::Glimmer,
         )
         .unwrap();
         let out2 = backend.complete(&r2).unwrap();
