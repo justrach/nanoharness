@@ -1,4 +1,4 @@
-//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4, Inkling 2 Mini, & Qwen4-35B-A3B)
+//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, & Muse-Glimmer-1.5-30B-INT4)
 //! status model and pure unified-memory rules for Settings › Agents (macOS Apple Silicon only).
 const std = @import("std");
 const json = std.json;
@@ -9,12 +9,14 @@ pub const provider = "nanoattention";
 pub const model = provider ++ "/flint";
 pub const inkling_model = provider ++ "/inkling-2-mini";
 pub const qwen4_model = provider ++ "/qwen4-35b-a3b";
+pub const glimmer_model = provider ++ "/muse-glimmer-1.5-30b";
 pub const download_label = "Download weights";
 pub const download_url = "https://codegraff.com/flint";
 pub const inkling_download_url = "https://huggingface.co/thinkingmachines/Inkling-2-Mini";
 pub const qwen4_download_url = "https://codegraff.com/qwen4";
-pub const description = "Run Flint INT4, Inkling 2 Mini, or Qwen4-35B-A3B locally on Apple Silicon Metal with managed start and stop.";
-pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ ", " ++ inkling_model ++ ", or " ++ qwen4_model ++ " from Graff's model picker.";
+pub const glimmer_download_url = "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4";
+pub const description = "Run Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, or Muse-Glimmer-1.5-30B-INT4 locally on Apple Silicon Metal with managed start and stop.";
+pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ ", " ++ inkling_model ++ ", " ++ qwen4_model ++ ", or " ++ glimmer_model ++ " from Graff's model picker.";
 
 pub const context_presets = [_]u32{ 8_192, 16_384, 32_768, 65_536, 131_072 };
 
@@ -22,8 +24,9 @@ pub const ModelKind = enum {
     flint,
     inkling,
     qwen4,
+    glimmer,
 
-    pub const all = [_]ModelKind{ .flint, .inkling, .qwen4 };
+    pub const all = [_]ModelKind{ .flint, .inkling, .qwen4, .glimmer };
 
     pub fn parse(raw: []const u8) ModelKind {
         if (std.mem.eql(u8, raw, "inkling") or std.mem.eql(u8, raw, "inkling-2-mini") or std.mem.eql(u8, raw, "inkling2_loop")) {
@@ -31,6 +34,9 @@ pub const ModelKind = enum {
         }
         if (std.mem.eql(u8, raw, "qwen4") or std.mem.eql(u8, raw, "qwen4-35b-a3b") or std.mem.eql(u8, raw, "qwen4_moe") or std.mem.eql(u8, raw, "qwen4_moe_text")) {
             return .qwen4;
+        }
+        if (std.mem.eql(u8, raw, "glimmer") or std.mem.eql(u8, raw, "muse-glimmer") or std.mem.eql(u8, raw, "muse-glimmer-1.5-30b") or std.mem.eql(u8, raw, "muse-glimmer-1.5-30b-int4") or std.mem.eql(u8, raw, "muse_glimmer") or std.mem.eql(u8, raw, "muse_glimmer_text")) {
+            return .glimmer;
         }
         return .flint;
     }
@@ -40,6 +46,7 @@ pub const ModelKind = enum {
             .flint => "flint",
             .inkling => "inkling",
             .qwen4 => "qwen4",
+            .glimmer => "glimmer",
         };
     }
 
@@ -48,6 +55,7 @@ pub const ModelKind = enum {
             .flint => "Flint INT4",
             .inkling => "Inkling 2 Mini",
             .qwen4 => "Qwen4-35B-A3B",
+            .glimmer => "Muse-Glimmer-1.5-30B-INT4",
         };
     }
 
@@ -56,6 +64,7 @@ pub const ModelKind = enum {
             .flint => model,
             .inkling => inkling_model,
             .qwen4 => qwen4_model,
+            .glimmer => glimmer_model,
         };
     }
 
@@ -63,6 +72,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "flint",
             .inkling, .qwen4 => "nano",
+            .glimmer => "nano-glimmer",
         };
     }
 
@@ -70,6 +80,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "FLINT_BINARY",
             .inkling, .qwen4 => "NANO_BINARY",
+            .glimmer => "NANO_GLIMMER_BIN",
         };
     }
 
@@ -78,6 +89,7 @@ pub const ModelKind = enum {
             .flint => download_url,
             .inkling => inkling_download_url,
             .qwen4 => qwen4_download_url,
+            .glimmer => glimmer_download_url,
         };
     }
 
@@ -86,6 +98,7 @@ pub const ModelKind = enum {
             .flint => "Download the INT4 weights (about 23 GB), pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.",
             .inkling => "Download the Inkling 2 Mini weights (about 20 GB), pick a context window, then turn the local server on. Choose " ++ inkling_model ++ " from Graff's model picker.",
             .qwen4 => "Download the Qwen4-35B-A3B 4-bit weights (about 32 GB) with optional DFlash2 draft, pick a context window, then turn the local server on. Choose " ++ qwen4_model ++ " from Graff's model picker.",
+            .glimmer => "Download the Muse-Glimmer-1.5-30B INT4 weights (about 16 GB) with optional DFlash2 assistant draft, pick a context window, then turn the local server on. Choose " ++ glimmer_model ++ " from Graff's model picker.",
         };
     }
 
@@ -96,6 +109,7 @@ pub const ModelKind = enum {
             .flint => "Opens " ++ download_url ++ " in your browser. The weights are about 23 GB; running them needs 32 GB of unified memory or more.",
             .inkling => "Opens " ++ inkling_download_url ++ " in your browser. The weights are about 20 GB; running them needs 32 GB of unified memory or more.",
             .qwen4 => "Opens " ++ qwen4_download_url ++ " in your browser. The weights are about 32 GB; running them needs 32 GB of unified memory or more.",
+            .glimmer => "Opens " ++ glimmer_download_url ++ " in your browser. The weights are about 16 GB; running them needs 32 GB of unified memory or more.",
         };
     }
 
@@ -104,6 +118,7 @@ pub const ModelKind = enum {
             .flint => "Choose Flint INT4 weights folder",
             .inkling => "Choose Inkling 2 Mini weights folder",
             .qwen4 => "Choose Qwen4-35B-A3B weights folder",
+            .glimmer => "Choose Muse-Glimmer-1.5-30B-INT4 weights folder",
         };
     }
 };
@@ -151,11 +166,14 @@ pub const Status = struct {
     binary_available: bool = false,
     flint_binary_available: bool = false,
     nano_binary_available: bool = false,
+    glimmer_binary_available: bool = false,
     checkpoint_valid: bool = false,
     flint_checkpoint_valid: bool = false,
     inkling_checkpoint_valid: bool = false,
     qwen4_checkpoint_valid: bool = false,
     qwen4_draft_detected: bool = false,
+    glimmer_checkpoint_valid: bool = false,
+    glimmer_draft_detected: bool = false,
     state: State = .stopped,
     context: u32 = 32_768,
     checkpoint_dir: std.ArrayList(u8) = .empty,
@@ -166,6 +184,8 @@ pub const Status = struct {
     inkling_checkpoint_hint: std.ArrayList(u8) = .empty,
     qwen4_checkpoint_dir: std.ArrayList(u8) = .empty,
     qwen4_checkpoint_hint: std.ArrayList(u8) = .empty,
+    glimmer_checkpoint_dir: std.ArrayList(u8) = .empty,
+    glimmer_checkpoint_hint: std.ArrayList(u8) = .empty,
     endpoint_url: std.ArrayList(u8) = .empty,
     err: std.ArrayList(u8) = .empty,
     /// The engine's `downloads`, one slot per model (`downloadFor`).
@@ -181,6 +201,8 @@ pub const Status = struct {
         self.inkling_checkpoint_hint.deinit(gpa);
         self.qwen4_checkpoint_dir.deinit(gpa);
         self.qwen4_checkpoint_hint.deinit(gpa);
+        self.glimmer_checkpoint_dir.deinit(gpa);
+        self.glimmer_checkpoint_hint.deinit(gpa);
         self.endpoint_url.deinit(gpa);
         self.err.deinit(gpa);
     }
@@ -200,11 +222,14 @@ pub const Status = struct {
         self.binary_available = boolField(o, "binaryAvailable", false);
         self.flint_binary_available = boolField(o, "flintBinaryAvailable", if (self.model_kind == .flint) self.binary_available else false);
         self.nano_binary_available = boolField(o, "nanoBinaryAvailable", if (self.model_kind == .inkling or self.model_kind == .qwen4) self.binary_available else false);
+        self.glimmer_binary_available = boolField(o, "glimmerBinaryAvailable", if (self.model_kind == .glimmer) self.binary_available else false);
         self.checkpoint_valid = boolField(o, "checkpointValid", false);
         self.flint_checkpoint_valid = boolField(o, "flintCheckpointValid", if (self.model_kind == .flint) self.checkpoint_valid else false);
         self.inkling_checkpoint_valid = boolField(o, "inklingCheckpointValid", if (self.model_kind == .inkling) self.checkpoint_valid else false);
         self.qwen4_checkpoint_valid = boolField(o, "qwen4CheckpointValid", if (self.model_kind == .qwen4) self.checkpoint_valid else false);
         self.qwen4_draft_detected = boolField(o, "qwen4DraftDetected", false);
+        self.glimmer_checkpoint_valid = boolField(o, "glimmerCheckpointValid", if (self.model_kind == .glimmer) self.checkpoint_valid else false);
+        self.glimmer_draft_detected = boolField(o, "glimmerDraftDetected", false);
         self.state = State.parse(strField(o, "state") orelse "stopped");
         self.context = u32Field(o, "context", self.recommended_context);
         const dir = strField(o, "checkpointDir") orelse "";
@@ -217,6 +242,8 @@ pub const Status = struct {
         try setSlice(gpa, &self.inkling_checkpoint_hint, strField(o, "inklingCheckpointHint") orelse if (self.model_kind == .inkling) hint else "");
         try setSlice(gpa, &self.qwen4_checkpoint_dir, strField(o, "qwen4CheckpointDir") orelse if (self.model_kind == .qwen4) dir else "");
         try setSlice(gpa, &self.qwen4_checkpoint_hint, strField(o, "qwen4CheckpointHint") orelse if (self.model_kind == .qwen4) hint else "");
+        try setSlice(gpa, &self.glimmer_checkpoint_dir, strField(o, "glimmerCheckpointDir") orelse if (self.model_kind == .glimmer) dir else "");
+        try setSlice(gpa, &self.glimmer_checkpoint_hint, strField(o, "glimmerCheckpointHint") orelse if (self.model_kind == .glimmer) hint else "");
         try setSlice(gpa, &self.endpoint_url, strField(o, "endpointUrl") orelse "");
         try setSlice(gpa, &self.err, strField(o, "error") orelse "");
         // A status without `downloads` (an engine from before them) has none.
@@ -326,6 +353,16 @@ pub fn estimatedFootprintGbFor(kind: ModelKind, context: u32) u32 {
             28
         else
             32,
+        .glimmer => if (context <= 8_192)
+            20
+        else if (context <= 16_384)
+            21
+        else if (context <= 32_768)
+            23
+        else if (context <= 65_536)
+            27
+        else
+            35,
     };
 }
 
@@ -353,6 +390,7 @@ pub fn binaryAvailableFor(st: *const Status, kind: ModelKind) bool {
     return switch (kind) {
         .flint => st.flint_binary_available or (st.model_kind == .flint and st.binary_available),
         .inkling, .qwen4 => st.nano_binary_available or (st.model_kind == kind and st.binary_available),
+        .glimmer => st.glimmer_binary_available or (st.model_kind == .glimmer and st.binary_available),
     };
 }
 
@@ -361,6 +399,7 @@ pub fn checkpointDirFor(st: *const Status, kind: ModelKind) []const u8 {
         .flint => if (st.flint_checkpoint_dir.items.len > 0) st.flint_checkpoint_dir.items else st.checkpoint_dir.items,
         .inkling => st.inkling_checkpoint_dir.items,
         .qwen4 => st.qwen4_checkpoint_dir.items,
+        .glimmer => st.glimmer_checkpoint_dir.items,
     };
 }
 
@@ -369,6 +408,7 @@ pub fn checkpointValidFor(st: *const Status, kind: ModelKind) bool {
         .flint => st.flint_checkpoint_valid or (st.model_kind == .flint and st.checkpoint_valid),
         .inkling => st.inkling_checkpoint_valid or (st.model_kind == .inkling and st.checkpoint_valid),
         .qwen4 => st.qwen4_checkpoint_valid or (st.model_kind == .qwen4 and st.checkpoint_valid),
+        .glimmer => st.glimmer_checkpoint_valid or (st.model_kind == .glimmer and st.checkpoint_valid),
     };
 }
 
@@ -377,6 +417,7 @@ pub fn checkpointHintFor(st: *const Status, kind: ModelKind) []const u8 {
         .flint => if (st.flint_checkpoint_hint.items.len > 0) st.flint_checkpoint_hint.items else st.checkpoint_hint.items,
         .inkling => st.inkling_checkpoint_hint.items,
         .qwen4 => st.qwen4_checkpoint_hint.items,
+        .glimmer => st.glimmer_checkpoint_hint.items,
     };
 }
 
@@ -479,11 +520,13 @@ pub fn ramAdviceFor(st: *const Status, kind: ModelKind) []const u8 {
             .flint => "Fits comfortably in unified memory up to 64K context (32K recommended).",
             .inkling => "Inkling 2 Mini (~19.5 GB) fits comfortably up to 64K context.",
             .qwen4 => "Qwen4-35B-A3B (~20 GB active residency) fits comfortably up to 64K context.",
+            .glimmer => "Muse-Glimmer-1.5-30B-INT4 (~16 GB weights + DFlash2 draft) fits comfortably up to 64K context.",
         },
         .optimal => switch (kind) {
             .flint => "Full unified memory headroom for Flint INT4 across 8K–128K context.",
             .inkling => "Full unified memory headroom for Inkling 2 Mini across 8K–128K context.",
             .qwen4 => "Full unified memory headroom for Qwen4-35B-A3B across 8K–128K context.",
+            .glimmer => "Full unified memory headroom for Muse-Glimmer-1.5-30B-INT4 across 8K–128K context.",
         },
     };
 }
@@ -782,4 +825,22 @@ test "NanoAttention parses Qwen4 status fields including DFlash2 draft detection
     try testing.expectEqualStrings("/tmp/qwen4", checkpointDirFor(&st, .qwen4));
     try testing.expect(canStartFor(&st, .qwen4, 65_536, false));
     try testing.expectEqual(@as(u32, 32), estimatedFootprintGbFor(.qwen4, 131_072));
+}
+
+test "NanoAttention parses Glimmer status fields including DFlash2 draft detection" {
+    const testing = std.testing;
+    const raw =
+        \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":27,"modelKind":"glimmer","modelId":"muse-glimmer-1.5-30b","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"glimmerBinaryAvailable":true,"checkpointDir":"/tmp/muse-glimmer-1.5-30b-int4","checkpointValid":true,"glimmerCheckpointDir":"/tmp/muse-glimmer-1.5-30b-int4","glimmerCheckpointValid":true,"glimmerDraftDetected":true,"state":"stopped","context":65536}
+    ;
+    const parsed = try json.parseFromSlice(json.Value, testing.allocator, raw, .{});
+    defer parsed.deinit();
+    var st: Status = .{};
+    defer st.deinit(testing.allocator);
+    try st.replaceFromJson(testing.allocator, parsed.value);
+    try testing.expectEqual(ModelKind.glimmer, st.model_kind);
+    try testing.expectEqualStrings("nanoattention/muse-glimmer-1.5-30b", st.model_kind.modelId());
+    try testing.expect(st.glimmer_draft_detected);
+    try testing.expectEqualStrings("/tmp/muse-glimmer-1.5-30b-int4", checkpointDirFor(&st, .glimmer));
+    try testing.expect(canStartFor(&st, .glimmer, 65_536, false));
+    try testing.expectEqual(@as(u32, 23), estimatedFootprintGbFor(.glimmer, 32_768));
 }
