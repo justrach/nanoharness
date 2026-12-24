@@ -98,6 +98,8 @@ pub const Settle = struct {
     closed_in: u64 = 0,
     /// Until when the box is held `y` below the transcript's top.
     until: f64 = 0,
+    /// The first frame after that is held too (`tick`).
+    late: bool = false,
     y: f32 = 0,
     /// The reader was at the end: the end is held rather than a block.
     at_end: bool = false,
@@ -113,15 +115,26 @@ pub const Settle = struct {
         return std.hash.Wyhash.hash(0x5345_5454, entry) | 1;
     }
 
-    /// Goes on to `reply`. `moves`: the page goes to it, so nobody reads the
-    /// steps left open above, and they close.
+    /// Before each frame's rows. The steps reach their last height in the
+    /// first frame after the hold, which can come long after the one before
+    /// it on a busy computer: the words are held in that one too.
+    pub fn tick(s: *Settle, now: f64) void {
+        if (s.until == 0 or now < s.until or s.late) return;
+        s.late = true;
+        s.until = now + 0.001;
+    }
+
+    /// Goes on to `reply`. `moves`: the page goes to a message, so nobody
+    /// reads what is above it. Steps left open there close, and so do those
+    /// that still fold or would now: they would take the message along.
     pub fn next(s: *Settle, reply: u64, moves: bool, frame: u64) void {
         if (s.closed_in != frame) {
             if (s.closing) s.earlier = @splat(0);
             s.closing = false;
         }
-        if (s.kept and (s.reply != reply or moves)) {
+        if (if (moves) s.kept or s.until != 0 or (s.live and s.reply != reply) else s.kept and s.reply != reply) {
             s.kept = false;
+            s.until = 0;
             std.mem.copyBackwards(u64, s.earlier[1..], s.earlier[0 .. s.earlier.len - 1]);
             s.earlier[0] = s.reply;
         }
@@ -178,6 +191,30 @@ test "steps kept open stay so until the page moves on to a later message" {
     s.kept = true;
     s.next(of("three"), true, 6);
     try std.testing.expect(s.closes("three") and !s.keeps("three"));
+}
+
+test "steps still folding close at once when the page moves on, and nothing is held" {
+    const of = Settle.replyKey;
+    var s: Settle = .{ .reply = of("one"), .until = 10.2 };
+    s.next(of("one"), false, 1);
+    try std.testing.expect(s.asLive("one", 10.1) and !s.closes("one"));
+    s.next(of("one"), true, 2);
+    try std.testing.expect(s.closes("one") and !s.asLive("one", 10.1) and s.until == 0);
+    // The turn ended with the message that moves the page, and its answer.
+    s = .{ .reply = of("one"), .live = true };
+    s.next(of("two"), true, 3);
+    try std.testing.expect(s.closes("one") and !s.closes("two"));
+}
+
+test "words are held through the first frame after the hold, however late" {
+    var s: Settle = .{ .until = 10.2 };
+    s.tick(10.1);
+    try std.testing.expect(!s.late and s.until == 10.2);
+    s.tick(13);
+    try std.testing.expect(13 < s.until);
+    // The one after that lets them go.
+    s.tick(13.008);
+    try std.testing.expect(13.008 >= s.until);
 }
 
 test "steps fold only when the page can scroll back by their height" {

@@ -411,6 +411,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const entries_ = t.entries.items;
     const complete = t.complete;
     const streaming = entries_.len > 0 and entries_[entries_.len - 1].status == .streaming;
+    if (subagent == null) if (a.view.tool_ui.settles.getPtr(drawn.box)) |s| s.tick(c.time);
     // Keep the prompt and current reply near the top, with enough runway
     // below a short turn to position it there. Completed history retains its
     // normal end position until a live turn has established an anchor.
@@ -437,13 +438,15 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         // A later turn can also come whole, from another computer or after a
         // sleep: the page someone has in front of them is held for it too.
         const held = if (previous) |x| x.turn == turn or c.rects.contains(x.turn) else false;
+        // The message sent on can be here in the frame that notices it was.
+        const landed = sent_on and !c.rects.contains(turn);
         if (!restored_viewport and (live or held)) {
             const slot = a.view.reply_anchors.getOrPut(a.gpa, drawn.box) catch null;
             if (slot) |s| {
                 if (!s.found_existing or s.value_ptr.turn != turn) s.value_ptr.* = .{
                     .turn = turn,
                     .index = i,
-                    .pending = own == null and (!c.scroll.contains(drawn.box) or followsEnd(c, a, drawn.box) or (s.found_existing and s.value_ptr.next)),
+                    .pending = own == null and (!c.scroll.contains(drawn.box) or followsEnd(c, a, drawn.box) or landed or (s.found_existing and s.value_ptr.next)),
                     .held = own != null,
                     .tallest = if (s.found_existing) s.value_ptr.tallest else 0,
                     .window_h = if (s.found_existing) s.value_ptr.window_h else 0,
@@ -465,7 +468,10 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // Just sent: past the end, which layout clamps to it, and moving the
     // offset there makes the box follow its end again (`follow_end`).
     if (sent_on) a.view.next_turn = false;
-    if (sent_on and anchor != null) anchor.?.next = true;
+    // Unless it is here already.
+    if (sent_on) if (anchor) |x| if (!x.pending) {
+        x.next = true;
+    };
     if (just_stuck and anchor != null) {
         a.view.stick_end = false;
         if (own == null) anchor.?.pending = true else anchor.?.held = true;
@@ -1052,6 +1058,12 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
     if (s.live) {
         s.live = false;
         s.frame = c.frame;
+        if (moves) {
+            // Its reader goes to a message as it ends.
+            s.kept = true;
+            s.next(s.reply, true, c.frame);
+            return s;
+        }
         const view = c.rects.get(box) orelse return s;
         // Drawn while it ran, in the layout before this frame: someone may
         // be reading it.
@@ -1086,6 +1098,7 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
         }
         s.y = (if (s.at_end) end.?.y else words_at.y) - view.y - moved;
         s.until = c.time + state.Settle.hold;
+        s.late = false;
         return s;
     }
     if (s.until == 0) return s;
@@ -1965,7 +1978,9 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     const override = if (live) live_key else settled_key;
     const settle: ?*const state.Settle = at.settle;
     const kept = if (settle) |s| s.keeps(at.reply()) else false;
-    const default_open = kept or compact.defaultWorkOpen(e.parts.items, live);
+    const default_open = kept or (compact.defaultWorkOpen(e.parts.items, live) and
+        // Steps a message came after have their answer under it.
+        (at.closes or compact.defaultWorkOpen(at.entries[at.index].parts.items, live)));
     var open = a.view.groups.get(override) orelse if (live) true else (a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse default_open);
     if (!open and at.quotes != null and quote_view.opens(a, at.entries[at.index].id, work)) {
         a.view.toggleGroup(a.gpa, override, open);

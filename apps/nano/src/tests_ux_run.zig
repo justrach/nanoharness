@@ -88,17 +88,18 @@ const Harness = struct {
         try h.apply(out.items);
     }
 
-    const Steered = struct { status: []const u8 = "streaming", history: usize = 0, paragraphs: usize = 0, rest: usize = 0, plan: bool = false };
+    const Steered = struct { status: []const u8 = "streaming", history: usize = 0, before: usize = 4, paragraphs: usize = 0, rest: usize = 0, plan: bool = false, thinks: bool = false };
 
-    /// A turn of narration and four reads that a message arrived in; with
-    /// `rest`, that many reads after it, a checklist (`plan`) and the answer.
+    /// A turn of narration and `before` reads that a message arrived in;
+    /// with `rest`, that many reads after it, a checklist (`plan`) and the
+    /// answer. `thinks`: it began with a thought rather than words.
     fn steered(h: *Harness, o: Steered) !void {
         const ar = h.arena.allocator();
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(ar, "{\"reset\":[");
         for (0..o.history) |i| try out.print(ar, "{{\"id\":\"old-{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"An earlier synthetic reply.\"}}]}},", .{i});
-        try out.print(ar, "{{\"id\":\"u\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Tidy the synthetic notes\"}}]}},{{\"id\":\"a\",\"role\":\"assistant\",\"status\":\"{s}\",\"durationMs\":65000,\"parts\":[{{\"id\":\"n\",\"kind\":\"text\",\"text\":\"{s}\"}}", .{ o.status, first_step });
-        for (0..4 + o.rest) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"readFile\",\"path\":\"notes/synthetic-{d}.md\"}}}}", .{ i, i });
+        try out.print(ar, "{{\"id\":\"u\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Tidy the synthetic notes\"}}]}},{{\"id\":\"a\",\"role\":\"assistant\",\"status\":\"{s}\",\"durationMs\":65000,\"parts\":[{{\"id\":\"n\",\"kind\":\"{s}\",\"text\":\"{s}\"}}", .{ o.status, if (o.thinks) "reasoning" else "text", first_step });
+        for (0..o.before + o.rest) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"readFile\",\"path\":\"notes/synthetic-{d}.md\"}}}}", .{ i, i });
         if (o.plan) try out.appendSlice(ar, ",{\"id\":\"plan\",\"kind\":\"tool\",\"resolved\":true,\"call\":{\"kind\":\"todo\",\"items\":[{\"text\":\"Read the synthetic notes\",\"done\":true}]}}");
         if (o.rest > 0) {
             try out.print(ar, ",{{\"id\":\"t\",\"kind\":\"text\",\"text\":\"{s}", .{first_words});
@@ -130,6 +131,16 @@ const Harness = struct {
         };
         std.debug.print("no \"{s}\" on screen\n", .{text});
         return error.TextMissing;
+    }
+
+    /// How many texts on screen have `text` in them.
+    fn times(h: *Harness, text: []const u8) usize {
+        var n: usize = 0;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| n += @intFromBool(std.mem.indexOf(u8, tx.str, text) != null),
+            else => {},
+        };
+        return n;
     }
 
     /// `text` stays where it is for the next half second.
@@ -179,6 +190,50 @@ test "ux run: a turn that ends folds its steps and leaves the paragraph being re
     try h.expectStill(reading, at);
     try testing.expect(h.t.hasText("Worked for 1m 5s"));
     try testing.expect(!h.t.containsText(first_step));
+}
+
+test "ux run: a turn's end drawn late moves the words being read no more than one in time" {
+    // A computer busy with the agent's own builds can leave half a second
+    // between two frames: while the steps fold, when they would have, and
+    // with the next message there by then.
+    for ([_]f64{ 0.05, 0.3, 2 }) |late| for ([_]usize{ 1, 4 }) |frames| for ([_]bool{ false, true }) |landed| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try h.turn(.{ .history = 24, .paragraphs = 60 });
+        h.t.settle(1);
+        h.t.scroll(550, 400, -520);
+        h.t.settle(0.5);
+        const at = try h.y(reading);
+        try h.turn(.{ .status = "complete", .history = 24, .paragraphs = 60 });
+        for (0..frames) |_| h.t.frame();
+        h.t.time += late;
+        if (landed) try follow(&h, "a", "landed", "A waiting synthetic note");
+        h.expectStill(reading, at) catch |err| {
+            std.debug.print("{d} s late after {d} frames, the next message there: {}\n", .{ late, frames, landed });
+            return err;
+        };
+        try testing.expect(!h.t.containsText(first_step));
+    };
+}
+
+test "ux run: a reader at the end sees what is added to it as the turn ends" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.turn(.{ .history = 24, .paragraphs = 60 });
+    h.t.settle(1);
+    h.t.scroll(550, 400, -9000);
+    h.t.settle(1);
+    try h.turn(.{ .status = "complete", .history = 24, .paragraphs = 60 });
+    for (0..3) |_| h.t.frame();
+    try h.turn(.{ .status = "complete", .history = 24, .paragraphs = 64 });
+    h.t.settle(1);
+    const end = try h.y("Paragraph 64 of the synthetic answer.");
+    try testing.expect(end > 400 and end < 700);
+    try follow(&h, "a", "landed", "A waiting synthetic note");
+    h.t.settle(1);
+    try testing.expect(try h.y("A waiting synthetic note") < 200);
 }
 
 test "ux run: a chat's first turn keeps its steps open until its reader sends a message" {
@@ -372,6 +427,96 @@ test "ux run: a waiting message that is sent on goes to the top when it lands, a
     }
 }
 
+test "ux run: a message sent just as a turn ends goes to the top, and stays there" {
+    // Sent with the turn's end, while its steps fold and once they have;
+    // read from the start of its answer and at the end; with steps that stay
+    // open and steps that fold. The engine takes it at once or a few frames
+    // later. It is sent from the message box, or is a waiting one sent on.
+    const text = "And the second synthetic note";
+    for ([_]bool{ false, true }) |waiting| for ([_]usize{ 0, 24 }) |history| for ([_]f32{ 0, -9000 }) |wheel| for ([_]usize{ 0, 6, 20 }) |later| for ([_]usize{ 0, 1, 5 }) |lands| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try connect(&h);
+        try h.status("chat", "working");
+        try h.turn(.{ .history = history, .paragraphs = 60 });
+        h.t.settle(1);
+        if (wheel != 0) h.t.scroll(550, 400, wheel);
+        h.t.settle(1);
+        if (waiting) try h.list(&h.a.queue,
+            \\[{"id":"q","text":"And the second synthetic note"}]
+        );
+        h.t.settle(0.5);
+        try h.turn(.{ .status = "complete", .history = history, .paragraphs = 60 });
+        try h.status("chat", "idle");
+        for (0..later) |_| h.t.frame();
+        if (waiting) @import("app_queue.zig").sendNow(&h.a, "q") else {
+            h.a.composer.set(text);
+            h.a.send();
+        }
+        const id = if (waiting) "landed" else try h.arena.allocator().dupe(u8, h.a.pending_sends.items[0].message);
+        var at: ?f32 = null;
+        for (0..24) |i| {
+            if (i == lands) {
+                if (waiting) try h.list(&h.a.queue, "[]");
+                try h.status("chat", "working");
+                try follow(&h, "a", id, text);
+            }
+            h.t.frame();
+            // One from the message box is there at once. The page goes to
+            // any other in the frame after it lands.
+            if ((waiting or lands == 0) and i <= lands) continue;
+            const now = h.y(text) catch -1;
+            if (now > 40 and now < 160 and @abs(now - (at orelse now)) <= 1) {
+                at = now;
+                continue;
+            }
+            std.debug.print("waiting {}, {d} replies above, wheel {d}, sent {d} frames after the end, taken {d} later: at {d} in frame {d}, was {?d}\n", .{ waiting, history, wheel, later, lands, now, i, at });
+            return error.MessageMoved;
+        }
+    };
+}
+
+test "ux run: a waiting message that lands as it is sent on moves the page once, and the next from elsewhere doesn't" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try connect(&h);
+    try h.status("chat", "working");
+    try h.turn(.{ .history = 4, .paragraphs = 60 });
+    h.t.settle(1);
+    try h.list(&h.a.queue,
+        \\[{"id":"q","text":"A waiting synthetic note"}]
+    );
+    h.t.settle(0.5);
+    try h.turn(.{ .status = "complete", .history = 4, .paragraphs = 60 });
+    try h.status("chat", "idle");
+    h.t.settle(1);
+    @import("app_queue.zig").sendNow(&h.a, "q");
+    try h.list(&h.a.queue, "[]");
+    try h.status("chat", "working");
+    try follow(&h, "a", "landed", "A waiting synthetic note");
+    h.t.settle(1);
+    const top = try h.y("A waiting synthetic note");
+    try testing.expect(top > 40 and top < 160);
+    // It is answered, and its reader goes back to the answer before it.
+    try h.apply(
+        \\{"upsert":[{"after":"landed","entry":{"id":"next","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"The first words of the next answer."}]}}]}
+    );
+    try h.status("chat", "idle");
+    h.t.settle(1);
+    h.t.scroll(550, 400, 300);
+    h.t.settle(1);
+    const at = try h.y("A waiting synthetic note");
+    try testing.expect(at > top + 200);
+    try h.status("chat", "working");
+    try h.apply(
+        \\{"upsert":[{"after":"next","entry":{"id":"far","role":"user","parts":[{"id":"p","kind":"text","text":"A synthetic note from another computer"}]}},
+        \\ {"after":"far","entry":{"id":"last","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":"The first words of the last answer."}]}}]}
+    );
+    try h.expectStill("A waiting synthetic note", at);
+}
+
 test "ux run: a turn nobody here sent leaves the reader's place alone" {
     var h: Harness = undefined;
     try h.init(.{});
@@ -501,15 +646,29 @@ test "ux run: a reader at the end goes on to a whole turn from elsewhere" {
 }
 
 test "ux run: a chat opened again shows the end of a whole turn it got meanwhile" {
-    // Back from another chat, and back from Settings.
-    for ([_]bool{ false, true }) |settings| {
+    // Back from another chat, and back from Settings; and after a message
+    // sent from here.
+    for ([_]bool{ false, true }) |settings| for ([_]bool{ false, true }) |own| {
         var h: Harness = undefined;
         try h.init(.{});
         defer h.deinit();
+        try connect(&h);
         try h.turn(.{ .paragraphs = 60 });
         h.t.settle(1);
         h.t.scroll(550, 400, -9000);
         h.t.settle(1);
+        const text = "A synthetic note of my own";
+        var id: []const u8 = "";
+        if (own) {
+            try h.turn(.{ .status = "complete", .paragraphs = 60 });
+            h.a.composer.set(text);
+            h.a.send();
+            h.t.settle(0.5);
+            id = try h.arena.allocator().dupe(u8, h.a.pending_sends.items[0].message);
+            try follow(&h, "a", id, text);
+            h.t.settle(1);
+            try testing.expect(try h.y(text) < 160);
+        }
         if (settings) h.a.view.settings_open = true else h.a.replaceCurrent("copy");
         h.t.settle(0.5);
         if (!settings) {
@@ -517,13 +676,20 @@ test "ux run: a chat opened again shows the end of a whole turn it got meanwhile
             h.t.settle(0.5);
         }
         try h.turn(.{ .status = "complete", .paragraphs = 60 });
-        try whole(&h, "a", 30);
+        if (own) try follow(&h, "a", id, text);
+        try whole(&h, if (own) "next" else "a", 30);
         h.t.settle(1);
         h.a.view.settings_open = false;
         h.t.settle(1);
-        const at = try h.y("Part 30 of the next answer.");
-        try testing.expect(at > 400 and at < 700);
-    }
+        // Back from Settings, someone who was reading at their own message
+        // is still there. Anyone else sees the end.
+        const stays = settings and own;
+        const at = h.y(if (stays) text else "Part 30 of the next answer.") catch -1;
+        if (if (stays) at < 40 or at > 160 else at < 400 or at > 700) {
+            std.debug.print("back from Settings: {}, a message sent from here: {}, at {d}\n", .{ settings, own, at });
+            return error.WrongPlace;
+        }
+    };
 }
 
 test "ux run: a reader who left the end is not taken to the message that lands next" {
@@ -551,6 +717,33 @@ test "ux run: a reader who left the end is not taken to the message that lands n
             return err;
         };
     }
+}
+
+test "ux run: scrolled up a little from a short answer, the next message leaves the page alone" {
+    // The answer's end is still in view, with blank space under it.
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.long(null, "");
+    h.t.settle(1);
+    try h.status("chat", "working");
+    try h.long("asked", "streaming");
+    h.t.settle(1);
+    try testing.expect(try h.y("An early synthetic note") < 160);
+    // At the very end as it ends.
+    h.t.scroll(550, 400, -9000);
+    h.t.settle(1);
+    try h.long("asked", "complete");
+    h.t.settle(1);
+    const words = "The first words of the next answer.";
+    h.t.scroll(550, 400, 100);
+    h.t.settle(0.5);
+    const at = try h.y(words);
+    try testing.expect(at < 500);
+    try h.apply(
+        \\{"upsert":[{"after":"next","entry":{"id":"landed","role":"user","parts":[{"id":"p","kind":"text","text":"A note from another computer"}]}}]}
+    );
+    try h.expectStill(words, at);
 }
 
 test "ux run: a reader at the end who goes on pushing down as the turn ends still follows it" {
@@ -640,28 +833,34 @@ test "ux run: a reader at the end goes on to the waiting message the engine send
         try h.turn(.{ .status = "complete", .history = history, .paragraphs = 60 });
         if (later > 0) h.t.advance(later);
         try follow(&h, "a", "landed", "A waiting synthetic note");
-        h.t.advance(1);
-        const landed = h.y("A waiting synthetic note") catch -1;
-        if (landed < 40 or landed > 160) {
-            std.debug.print("{d} s after the end, {d} replies above: the message is at {d}\n", .{ later, history, landed });
-            return error.PageStayed;
+        h.t.frame();
+        // At the top from the next frame on, and it stays there.
+        var at: ?f32 = null;
+        for (0..40) |_| {
+            h.t.frame();
+            const landed = h.y("A waiting synthetic note") catch -1;
+            if (landed < 40 or landed > 160 or @abs(landed - (at orelse landed)) > 1) {
+                std.debug.print("{d} s after the end, {d} replies above: the message is at {d}, was {?d}\n", .{ later, history, landed, at });
+                return error.PageStayed;
+            }
+            at = landed;
         }
     };
 }
 
 test "ux run: a turn steered on its way ends without moving the words being read" {
     // Read from the start of its answer and further on, with little or much
-    // above it to scroll back over.
-    for ([_]usize{ 0, 24 }) |history| for ([_]f32{ 0, -520 }) |wheel| {
+    // above it to scroll back over; begun with words or with a thought.
+    for ([_]bool{ false, true }) |thinks| for ([_]usize{ 0, 24 }) |history| for ([_]f32{ 0, -520 }) |wheel| {
         var h: Harness = undefined;
         try h.init(.{});
         defer h.deinit();
         try connect(&h);
         try h.status("chat", "working");
-        try h.steered(.{ .history = history });
+        try h.steered(.{ .history = history, .thinks = thinks });
         h.t.settle(1);
         // The rest of the turn is written under the message.
-        try h.steered(.{ .history = history, .paragraphs = 60, .rest = 4 });
+        try h.steered(.{ .history = history, .paragraphs = 60, .rest = 4, .thinks = thinks });
         h.t.settle(1);
         h.t.scroll(550, 400, -9000);
         h.t.settle(1);
@@ -675,12 +874,126 @@ test "ux run: a turn steered on its way ends without moving the words being read
         h.t.settle(1);
         const words = if (wheel == 0) first_words else reading;
         const at = try h.y(words);
-        try h.steered(.{ .status = "complete", .history = history, .paragraphs = 60, .rest = 4 });
+        try h.steered(.{ .status = "complete", .history = history, .paragraphs = 60, .rest = 4, .thinks = thinks });
         h.expectStill(words, at) catch |err| {
-            std.debug.print("{d} replies above, wheel {d}\n", .{ history, wheel });
+            std.debug.print("a thought first {}, {d} replies above, wheel {d}\n", .{ thinks, history, wheel });
             return err;
         };
+        // With room to scroll back over them, its steps are two closed
+        // lines, one on each side of the message.
+        if (history > 0) {
+            try testing.expect(!h.t.containsText("synthetic-0.md") and !h.t.containsText("synthetic-7.md"));
+            try testing.expectEqual(@as(usize, 2), h.times("ead 4 files") + h.times("Worked for"));
+        }
     };
+}
+
+/// The reply `a` in place, `thinks` or not first, with `reads` steps and an
+/// answer of `paragraphs`.
+fn grown(h: *Harness, now: []const u8, thinks: bool, reads: usize, paragraphs: usize) !void {
+    const ar = h.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(ar, "{{\"upsert\":[{{\"after\":\"u\",\"entry\":{{\"id\":\"a\",\"role\":\"assistant\",\"status\":\"{s}\",\"durationMs\":65000,\"parts\":[{{\"id\":\"n\",\"kind\":\"{s}\",\"text\":\"{s}\"}}", .{ now, if (thinks) "reasoning" else "text", first_step });
+    for (0..reads) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"readFile\",\"path\":\"notes/synthetic-{d}.md\"}}}}", .{ i, i });
+    if (paragraphs > 0) {
+        try out.print(ar, ",{{\"id\":\"t\",\"kind\":\"text\",\"text\":\"{s}", .{first_words});
+        for (1..paragraphs) |i| try out.print(ar, "\\n\\nParagraph {d} of the synthetic answer.", .{i});
+        try out.appendSlice(ar, "\"}");
+    }
+    try out.appendSlice(ar, "]}}]}");
+    try h.apply(out.items);
+}
+
+test "ux run: a message steered into a turn gets a reply of its own without moving the words being read" {
+    // As an engine sends them: the message under the running reply, the
+    // rest of that reply, its end, and a moment later another reply.
+    for ([_]bool{ true, false }) |thinks| for ([_]bool{ true, false }) |offscreen| for ([_]usize{ 0, 24 }) |history| for ([_]f64{ 0, 0.3 }) |late| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        h.a.offscreen = offscreen;
+        try connect(&h);
+        try h.status("chat", "working");
+        try h.turn(.{ .history = history });
+        try grown(&h, "streaming", thinks, 8, 0);
+        h.t.settle(1);
+        @import("app_queue.zig").steer(&h.a, "And the synthetic index", &.{});
+        h.t.advance(0.05);
+        try h.apply(
+            \\{"upsert":[{"after":"a","entry":{"id":"q","role":"user","parts":[{"id":"p","kind":"text","text":"And the synthetic index"}]}}]}
+        );
+        h.t.settle(1);
+        const sent = try h.y("And the synthetic index");
+        try testing.expect(sent > 40 and sent < 160);
+        try grown(&h, "streaming", thinks, 10, 0);
+        h.t.settle(0.5);
+        for (1..13) |n| {
+            try grown(&h, "streaming", thinks, 10, n * 3);
+            h.t.advance(0.1);
+        }
+        h.t.settle(1);
+        const words = "Paragraph 5 of the synthetic answer.";
+        const at = try h.y(words);
+        try grown(&h, "complete", thinks, 10, 36);
+        for (0..60) |i| {
+            if (i == 2) h.t.time += late;
+            if (i == 8) try h.apply(
+                \\{"upsert":[{"after":"q","entry":{"id":"next","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":"The first words of the next answer."}]}}]}
+            );
+            if (i == 40) {
+                try h.apply(
+                    \\{"upsert":[{"after":"q","entry":{"id":"next","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"The first words of the next answer. And its last."}]}}]}
+                );
+                try h.status("chat", "idle");
+            }
+            h.t.frame();
+            testing.expectApproxEqAbs(at, try h.y(words), 1) catch |err| {
+                std.debug.print("a thought first {}, offscreen {}, {d} replies above, {d} s late, frame {d}\n", .{ thinks, offscreen, history, late, i });
+                return err;
+            };
+        }
+    };
+}
+
+test "ux run: steps kept open far below close at once when a waiting message is sent from further up" {
+    // Out of sight they are only stood in for. They would fold once the page
+    // had gone to the message, and take it along.
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    h.a.offscreen = false;
+    try connect(&h);
+    try h.status("chat", "working");
+    try h.steered(.{ .before = 40 });
+    h.t.settle(1);
+    try h.steered(.{ .before = 40, .rest = 6, .paragraphs = 8 });
+    h.t.settle(1);
+    // Near the end, but not at it.
+    h.t.scroll(550, 400, -9000);
+    h.t.settle(1);
+    h.t.scroll(550, 400, 60);
+    h.t.settle(1);
+    const at = try h.y(first_words);
+    try h.steered(.{ .status = "complete", .before = 40, .rest = 6, .paragraphs = 8 });
+    try h.status("chat", "idle");
+    try h.expectStill(first_words, at);
+    try testing.expect(h.t.containsText("synthetic-45.md"));
+    h.t.scroll(550, 400, 9000);
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("synthetic-45.md"));
+    try h.list(&h.a.queue,
+        \\[{"id":"w","text":"A waiting synthetic note"}]
+    );
+    h.t.settle(0.5);
+    @import("app_queue.zig").sendNow(&h.a, "w");
+    h.t.settle(0.5);
+    try h.list(&h.a.queue, "[]");
+    try follow(&h, "q", "landed", "A waiting synthetic note");
+    h.t.frame();
+    h.t.frame();
+    const landed = try h.y("A waiting synthetic note");
+    try testing.expect(landed > 40 and landed < 160);
+    try h.expectStill("A waiting synthetic note", landed);
 }
 
 test "ux run: a steered turn's steps stay open when only some of them could fold" {
@@ -709,20 +1022,21 @@ test "ux run: a steered turn's steps stay open when only some of them could fold
 }
 
 test "ux run: steps fold from the height they have, before and after a message sent into the turn" {
-    for ([_]bool{ false, true }) |steers| {
+    // The steered one begun with words, and with a thought.
+    for ([_]bool{ false, true, true }, [_]bool{ false, false, true }) |steers, thinks| {
         var h: Harness = undefined;
         try h.init(.{ .height = 1100 });
         defer h.deinit();
         try connect(&h);
         try h.status("chat", "working");
         if (steers) {
-            try h.steered(.{ .history = 24 });
+            try h.steered(.{ .history = 24, .thinks = thinks });
             h.t.settle(1);
-            try h.steered(.{ .history = 24, .paragraphs = 60, .rest = 7 });
+            try h.steered(.{ .history = 24, .paragraphs = 60, .rest = 7, .thinks = thinks });
         } else try h.turn(.{ .history = 24, .paragraphs = 60 });
         h.t.settle(1);
         for (0..200) |_| {
-            if (try h.y(first_step) > 60) break;
+            if (try h.y(if (thinks) "synthetic-0.md" else first_step) > 60) break;
             h.t.scroll(550, 400, 40);
             h.t.settle(0.2);
         }
@@ -732,7 +1046,7 @@ test "ux run: steps fold from the height they have, before and after a message s
         var was: [3]f32 = undefined;
         for (rows, &was) |text, *y| y.* = try h.y(text);
         try testing.expect(was[1] > 60 and was[2] < 880);
-        if (steers) try h.steered(.{ .status = "complete", .history = 24, .paragraphs = 60, .rest = 7 }) else try h.turn(.{ .status = "complete", .history = 24, .paragraphs = 60 });
+        if (steers) try h.steered(.{ .status = "complete", .history = 24, .paragraphs = 60, .rest = 7, .thinks = thinks }) else try h.turn(.{ .status = "complete", .history = 24, .paragraphs = 60 });
         // The frame it ends in: nothing has folded yet, so nothing over the
         // answer jumps, but for a line whose place changes with the heading.
         h.t.frame();
@@ -757,9 +1071,11 @@ test "ux run: a chat's first turn, steered on its way, keeps its steps until its
         try h.steered(.{ .paragraphs = 8, .rest = 4, .plan = plan });
         h.t.settle(1);
         const at = try h.y(first_words);
+        const card = if (plan) try h.y("Read the synthetic notes") else 0;
         try h.steered(.{ .status = "complete", .paragraphs = 8, .rest = 4, .plan = plan });
         try h.status("chat", "idle");
         try h.expectStill(first_words, at);
+        if (plan) try testing.expectApproxEqAbs(card, try h.y("Read the synthetic notes"), 1);
         if (far) try whole(&h, "q", 30);
         try h.expectStill(first_words, at);
         // Those before the message and those after it.
