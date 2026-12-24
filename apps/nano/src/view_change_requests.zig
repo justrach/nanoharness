@@ -131,9 +131,8 @@ pub fn mergeControlsIn(c: *ui.Context, a: *App, k: theme.Colors, chat: workspace
     if (surface == .pane) return paneMergeControls(c, a, k, chat, s);
     const st = &a.change_requests;
     const busy = st.isBusy(chat.id);
-    const status = st.statusFor(chat.id);
     const open = s.state == .open;
-    if (!open and !busy and status == null) return;
+    if (!open and !busy and st.statusFor(chat.id) == null) return;
     const armed = st.isArmed(chat.id, s.number);
     const cluster = ui.div(c).row().gap(2).itemsCenter();
     defer cluster.end();
@@ -150,7 +149,8 @@ pub fn mergeControlsIn(c: *ui.Context, a: *App, k: theme.Colors, chat: workspace
     } else if (open) {
         if (chip(c, k, "Merge", k.muted)) merging.arm(a, chat.id, s.number);
     }
-    if (!busy) if (status) |v| {
+    // Looked up again: pressing Merge drops the last answer.
+    if (!busy) if (st.statusFor(chat.id)) |v| {
         var t = small;
         t.color = if (v.merged) k.success else k.danger;
         const d = ui.div(c).row().px(6);
@@ -165,9 +165,8 @@ pub fn mergeControlsIn(c: *ui.Context, a: *App, k: theme.Colors, chat: workspace
 fn paneMergeControls(c: *ui.Context, a: *App, k: theme.Colors, chat: workspace.Chat, s: cr.Summary) void {
     const st = &a.change_requests;
     const busy = st.isBusy(chat.id);
-    const status = st.statusFor(chat.id);
     const open = s.state == .open;
-    if (!open and !busy and status == null) return;
+    if (!open and !busy and st.statusFor(chat.id) == null) return;
     const armed = st.isArmed(chat.id, s.number);
     const cluster = ui.div(c).row().gap(8).itemsCenter();
     defer cluster.end();
@@ -179,7 +178,8 @@ fn paneMergeControls(c: *ui.Context, a: *App, k: theme.Colors, chat: workspace.C
     } else if (open) {
         if (kit.actionButton(c, k, "Merge", .{ .key = "pane-merge" })) merging.arm(a, chat.id, s.number);
     }
-    if (!busy) if (status) |v| {
+    // Looked up again: pressing Merge drops the last answer.
+    if (!busy) if (st.statusFor(chat.id)) |v| {
         const tone: kit.Tone = if (v.merged) .success else .danger;
         icons.icon(c, if (v.merged) .check else .@"danger-triangle", 12, kit.chipColors(k, tone).ink, 0);
         kit.ellipsisText(c, v.message, .{ .size = kit.text_body, .color = kit.chipColors(k, tone).ink }, 320);

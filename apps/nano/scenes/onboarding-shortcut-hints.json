@@ -13,7 +13,7 @@
     {"expect": "Ping you when it needs you?"},
     {"expectNot": "Command palette"},
     {"press": "enter"},
-    {"expect": "Your first agent is ready"},
+    {"expect": "Your first session"},
     {"expect": "Tour this project"},
     {"expect": "Fix a small bug"},
     {"snap": "ready"},
@@ -22,7 +22,7 @@
     {"expect": "Split chat right"},
     {"click": "Tour this project"},
     {"press": "enter"},
-    {"expectNot": "Your first agent is ready"},
+    {"expectNot": "Your first session"},
     {"expect": "Tour this project and tell me how it fits together"}
   ]
 }

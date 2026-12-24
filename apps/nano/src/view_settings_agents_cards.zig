@@ -129,7 +129,8 @@ pub fn deviceMenu(c: *ui.Context, a: *App, k: theme.Colors, at: ui.Rect) void {
         if (local) ui.text(c, "You", set.st(c, 10.5, .{ .color = k.muted }));
         kit.dot(c, 6, if (local) k.success else k.ink(0.2));
         if (active) icons.icon(c, .check, 12, k.muted, 0);
-        if (it.picked) setTarget(a, if (local) null else d.id);
+        // Nothing after it: this frees the id the rows compare with.
+        if (it.picked) return setTarget(a, if (local) null else d.id);
     }
 }
 

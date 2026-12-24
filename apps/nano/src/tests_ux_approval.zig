@@ -408,6 +408,11 @@ test "ux approval: every adapter's sentence splits into who wants what and the w
         .{ "The agent wants to use Look on `src/notes.md`. Allow it?", "The agent wants to use Look on", "src/notes.md" },
         // What the command itself holds is never mistaken for the sentence.
         .{ "The agent wants to run: echo `date`. Allow it?", "The agent wants to run", "echo `date`" },
+        // One Markdown code span is the command in it; two are not.
+        .{ "The agent wants to run: `make check`. Allow it?", "The agent wants to run", "make check" },
+        .{ "The agent wants to run: `echo \\`date\\``. Allow it?", "The agent wants to run", "echo `date`" },
+        .{ "The agent wants to run: `date` && `whoami`. Allow it?", "The agent wants to run", "`date` && `whoami`" },
+        .{ "The agent wants to run: ``. Allow it?", "The agent wants to run", "``" },
         .{ "The agent wants to run `echo \"a on `b`\"; ls`. Allow it?", "The agent wants to run", "echo \"a on `b`\"; ls" },
         .{ "The agent wants to run `echo x wants to run: y`. Allow it?", "The agent wants to run", "echo x wants to run: y" },
         // graff puts its own words for the tool in the same place.

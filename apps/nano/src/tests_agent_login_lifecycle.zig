@@ -215,3 +215,40 @@ test "agent login lifecycle paste-code flow renders input and completes via Comp
     try testing.expect(a.view.agents.sign_in == null);
     try testing.expectEqualStrings("", a.view.agents.sign_in_code.text());
 }
+
+test "agent login lifecycle Cancel beside a paste-code field ends the sign-in and leaves the page up" {
+    // The field under the row was drawn from the sign-in Cancel had just ended.
+    const ui = @import("nanoui").ui;
+    const set = @import("view_settings.zig");
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    try scene(&a,
+        \\{"StartAgentLogin":{"loginId":"ag-paste-2","url":"","mode":"paste-code"},
+        \\ "PollAgentLogin":{"status":"pending","message":"Finish signing in in your browser, then paste the code."},
+        \\ "CancelAgentLogin":{}}
+    );
+    const catalog = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"antigravity","name":"Antigravity","installed":true,"enabled":false,"canInstall":false,"version":"1.5.14"}]
+    , .{});
+    defer catalog.deinit();
+    a.settings.setSection(.harnesses);
+    set.open(&a);
+    for (a.engine.queued.items) |frame| a.gpa.free(frame);
+    a.engine.queued.clearRetainingCapacity();
+    page.setList(&a, catalog.value);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780 });
+    defer t.deinit();
+    t.settle(0.1);
+    page.startSignIn(&a, .antigravity);
+    try deliver(&a, 0, false);
+    t.settle(0.1);
+    try testing.expect(t.hasText("Submit"));
+    try t.clickText("Cancel");
+    t.settle(0.1);
+    try testing.expect(a.view.agents.sign_in == null);
+    try testing.expectEqual(@as(usize, 1), try cancellations(&a, "ag-paste-2"));
+    try testing.expect(!t.hasText("Submit"));
+    try testing.expect(t.hasText("Antigravity"));
+}

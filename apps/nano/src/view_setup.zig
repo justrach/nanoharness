@@ -695,6 +695,8 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer col.end();
         const first = c.focusable_ids.items.len;
         questionPane(c, a, k, s, m.left_w, true);
+        // Starting a session or skipping ends setup, and `s` with it.
+        if (a.view.setup == null) return;
         const rest = c.focusable_ids.items.len;
         _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
         const right_wrap = ui.div(c).column().w(m.right_w).pt(8).pb(16);
@@ -713,6 +715,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer root.end();
         const first = c.focusable_ids.items.len;
         questionPane(c, a, k, s, m.left_w, false);
+        if (a.view.setup == null) return;
         const rest = c.focusable_ids.items.len;
         _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .fill, .background = k.border }, .none, null);
         const right_bg = ui.div(c).column().grow().w(0).hFull().bg(opaqueColor(k.composer)).clip();
@@ -820,6 +823,7 @@ fn questionPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, pane_w: f32
         ui.text(c, why, set.st(c, 12.5, .{ .wrap = true, .color = k.danger_muted }));
     }
     if (!stacked) ui.spacer(c);
+    const last = s.step >= questions;
     {
         const blocked = s.step == 0 and s.installing != null;
         const r = ui.div(c).row().w(text_w).gap(8).itemsCenter();
@@ -836,14 +840,14 @@ fn questionPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, pane_w: f32
         var n = ui.div(c).row().px(18).py(9).rounded(9).bg(if (blocked) k.ink(0.18) else k.text);
         if (!blocked) n = n.hover(k.text.alpha(0.88));
         defer n.end();
-        const label = if (s.step >= questions) "Start a session" else "Next";
+        const label = if (last) "Start a session" else "Next";
         ui.text(c, label, set.st(c, 13, .{ .weight = .medium, .color = if (blocked) k.muted else k.on_solid }));
         if (controls.activate(c, n, k, label, true, false)) next(a);
     }
     {
         const r = ui.div(c).row().w(text_w).h(32).itemsCenter();
         defer r.end();
-        if (s.step >= questions) {
+        if (last) {
             ui.text(c, "Change any of this in Settings", set.st(c, 12, .{ .color = k.faint }));
         } else {
             ui.key(c, "setup-skip");

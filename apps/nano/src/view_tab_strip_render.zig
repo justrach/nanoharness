@@ -73,6 +73,9 @@ fn applyTabBox(div: ui.Div, k: theme.Colors, vis: TabVisual, active: bool) ui.Di
 }
 
 pub const Layout = struct {
+    /// The workspace it is for, and that workspace's panes.
+    workspace: usize = 0,
+    panes: usize = 0,
     targets: [tabs.max_panes + 2]strip.Panel = undefined,
     widths: [tabs.max_panes + 2]f32 = undefined,
     count: usize = 0,
@@ -353,7 +356,7 @@ pub fn offScreenState(a: *const App) status_view.Loudest {
 
 pub fn layout(c: *ui.Context, a: *const App) Layout {
     const left = @max(strip.leftInset(a), a.view.chrome.leading);
-    if (a.view.settings_open or strip.count(a) <= 1) return .{ .left = left };
+    if (a.view.settings_open or strip.count(a) <= 1) return .{ .workspace = a.tabs.active, .panes = strip.chatCount(a), .left = left };
     const ws_gutter = chrome.zen_gutter;
     var targets: [tabs.max_panes + 2]strip.Panel = undefined;
     var widths: [tabs.max_panes + 2]f32 = undefined;
@@ -390,6 +393,8 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
     const columns = in_row and a.view.chrome.width <= c.size.w - a.view.chrome.x + 0.5 and
         chrome.columns(widths[0..n], a.view.chrome.leading, left, 8 + right, &aligned);
     return .{
+        .workspace = a.tabs.active,
+        .panes = strip.chatCount(a),
         .targets = targets,
         .widths = widths,
         .count = n,
@@ -401,11 +406,13 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
     };
 }
 
-pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths: *const [tabs.max_panes]?f32) void {
+pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, planned: Layout, pane_widths: *const [tabs.max_panes]?f32) void {
     // Settings takes over the workspace. Back to chats restores all tabs.
     if (a.view.settings_open) return;
     if (!strip.hasHost(a)) a.view.strip.host_tab_rect = null;
     a.view.strip.glide = null;
+    // The body is drawn first, and a press in it can open another workspace.
+    const lane = if (planned.workspace == a.tabs.active and planned.panes == strip.chatCount(a)) planned else layout(c, a);
     if (lane.count == 0) return single(c, a, k, lane.left);
     const n = lane.count;
     const columns = lane.columns and !lane.pane_row;

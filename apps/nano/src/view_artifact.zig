@@ -26,7 +26,6 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *co
     const is_public = std.mem.eql(u8, vis, "public");
     const loading = if (st) |s| s.loading else false;
     const toggling = if (st) |s| s.toggling else false;
-    const err_text = if (st) |s| s.err else null;
 
     var share_buf: [64]u8 = undefined;
     const share_url = if (is_public)
@@ -88,7 +87,8 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *co
             }
         }
     }
-    if (err_text) |why| {
+    // Looked up here: Open and Share above drop the last answer.
+    if (state.errorFor(a, art_id)) |why| {
         const eb = ui.div(c).row().wFull().px(16).pb(10);
         defer eb.end();
         ui.text(c, why, kit.style(c, 11.5, 16, .{ .color = k.danger, .wrap = true }));

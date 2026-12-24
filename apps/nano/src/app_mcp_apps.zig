@@ -2186,18 +2186,21 @@ pub fn serverApps(a: *const App, server: []const u8) ?*const ServerApps {
 /// reads that server's config from; the apps open with the same one.
 pub fn listServerApps(a: *App, server: []const u8, cwd: ?[]const u8) void {
     const gpa = a.gpa;
-    const gop = a.mcp_apps.server_apps.getOrPut(gpa, server) catch return;
-    if (!gop.found_existing) {
+    // A server listed before keeps its place in the table: Settings is
+    // drawing it when Try again is pressed, and `getOrPut` may move it.
+    const l = if (a.mcp_apps.server_apps.getPtr(server)) |l| blk: {
+        if (l.phase == .loading and l.call != null) return;
+        l.deinit(gpa);
+        break :blk l;
+    } else blk: {
+        const gop = a.mcp_apps.server_apps.getOrPut(gpa, server) catch return;
         gop.key_ptr.* = gpa.dupe(u8, server) catch {
             a.mcp_apps.server_apps.removeByPtr(gop.key_ptr);
             return;
         };
         gop.value_ptr.* = .{};
-    } else {
-        if (gop.value_ptr.phase == .loading and gop.value_ptr.call != null) return;
-        gop.value_ptr.deinit(gpa);
-    }
-    const l = gop.value_ptr;
+        break :blk gop.value_ptr;
+    };
     l.cwd = if (cwd) |c| (gpa.dupe(u8, c) catch null) else null;
     if (!a.engine.up()) {
         l.phase = .failed;
@@ -3274,6 +3277,20 @@ test "Settings' app list and the app it opens read the same folder's config" {
     for (a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, "McpApp") != null) {
         try testing.expect(std.mem.indexOf(u8, frame, "\"cwd\":\"/synthetic/project\"") != null);
     };
+}
+
+test "listing a server's apps again leaves it where it is in the table, however full the table is" {
+    // Settings still draws the server's drawer after Try again is pressed.
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    listServerApps(&a, "board", null);
+    var buf: [16]u8 = undefined;
+    for (0..30) |i| {
+        const before = serverApps(&a, "board").?;
+        listServerApps(&a, "board", null);
+        try testing.expectEqual(before, serverApps(&a, "board").?);
+        listServerApps(&a, try std.fmt.bufPrint(&buf, "server-{d}", .{i}), null);
+    }
 }
 
 test "mcp app display: an app asking for a display mode this host doesn't offer hears the mode it is in" {

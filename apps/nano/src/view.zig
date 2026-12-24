@@ -774,6 +774,7 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     }
     // Panes that yielded their room to GitHub (#396): rails until it fits.
     const yielded: u32 = if (across) a.view.chrome.yielded else 0;
+    const count = s.panes.items.len;
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
         // While panes yield, the shares stay as the person left them: no
@@ -844,6 +845,10 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
             ui.div(c).w(ws_gutter).hFull().end();
             hostPanel(c, a, k);
         }
+        // A press in there can open another workspace, and a new one may
+        // move the list `s` is in. The frame is built again after a press.
+        const shown = a.tabs.layout() orelse return;
+        if (shown != s or shown.panes.items.len != count) return;
     }
     if (focus) |ix| {
         if (s.panes.items[ix]) |id| {

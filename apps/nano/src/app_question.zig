@@ -120,7 +120,8 @@ fn sentenceAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
 /// The title an agent that speaks ACP gives the thing it asks about: the
 /// command itself, or graff's words for it (`gateTool`, src/agent_tool_gate.zig
 /// in its repository).
-fn titled(arena: std.mem.Allocator, who: []const u8, title: []const u8) ?Ask {
+fn titled(arena: std.mem.Allocator, who: []const u8, sent: []const u8) ?Ask {
+    const title = codeSpan(arena, sent) orelse sent;
     const graffs = [_]struct { lead: []const u8, verb: []const u8 }{
         .{ .lead = "run: ", .verb = "run" },
         .{ .lead = "DESTRUCTIVE git — run: ", .verb = "run a git command that can lose work" },
@@ -133,6 +134,21 @@ fn titled(arena: std.mem.Allocator, who: []const u8, title: []const u8) ?Ask {
     for (graffs) |g| if (after(title, g.lead, "")) |x| return named(arena, who, g.verb, x);
     if (std.mem.eql(u8, title, "run python REPL")) return named(arena, who, "run Python", "");
     return named(arena, who, "run", title);
+}
+
+/// The command in a title sent as one Markdown code span, as the engine
+/// reads such a title (`unwrap_command_title`, crates/harness/src/acp).
+/// Null when it is anything else: two spans are not one command.
+fn codeSpan(arena: std.mem.Allocator, title: []const u8) ?[]const u8 {
+    const inner = after(title, "`", "`") orelse return null;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < inner.len) : (i += 1) {
+        if (inner[i] == '`') return null;
+        if (inner[i] == '\\' and i + 1 < inner.len and inner[i + 1] == '`') i += 1;
+        out.append(arena, inner[i]) catch return null;
+    }
+    return out.items;
 }
 
 /// What `text` holds between `lead` and `end`, unless that is nothing.

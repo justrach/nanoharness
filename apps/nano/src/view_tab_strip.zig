@@ -729,7 +729,7 @@ pub fn folder(a: *const App, panel: Panel) ?Folder {
         const space = a.findSpace(ch.space_id) orelse return .{ .name = rules.projectLabel(ch.cwd), .changeable = true };
         return .{ .name = space.name, .changeable = true };
     }
-    if (a.tabs.layout()) |s| if (pane != s.focus) {
+    if (a.tabs.layout()) |s| if (pane != s.focus and pane < s.drafts.items.len) {
         const draft = s.drafts.items[pane] orelse return .{ .name = rules.home_folder, .changeable = true };
         const space = parkedSpace(a, draft);
         return .{ .name = if (space) |sp| sp.name else rules.home_folder, .changeable = true };

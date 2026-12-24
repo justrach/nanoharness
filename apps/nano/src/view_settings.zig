@@ -200,6 +200,8 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (query.len > 0) {
             var buf: [catalog.max_found]catalog.Found = undefined;
             const found = catalog.search(query, &buf);
+            // Before Clear, which empties the field `query` is in.
+            const direct = @import("builtin").os.tag == .macos and catalog.matchesComputerUse(query);
             if (found.len == 0) {
                 const e = ui.div(c).column().wFull().px(8).py(6).gap(4);
                 defer e.end();
@@ -217,7 +219,6 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
                     a.redraw();
                 }
             }
-            const direct = @import("builtin").os.tag == .macos and catalog.matchesComputerUse(query);
             for (found, 0..) |f, i| {
                 const s = f.section;
                 const cua = direct and s == .harnesses and f.title == null;
