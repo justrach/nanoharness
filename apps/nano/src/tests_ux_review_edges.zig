@@ -101,6 +101,7 @@ const Harness = struct {
     a: App,
     t: ui.Tester,
     truncated: bool = false,
+    buf: [300]u8 = undefined,
 
     fn init(h: *Harness, width: f32, patch: []const u8) !void {
         @import("theme.zig").registerFonts();
@@ -346,6 +347,34 @@ const Harness = struct {
         var buf: [300]u8 = undefined;
         try h.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":[{{\"checkoutId\":\"{s}\",\"cwd\":\"{s}\",\"checksum\":\"{s}\"}}]}}", .{ watch, checkout, folder, sum }));
         h.rest();
+    }
+
+    /// The checksum `serve` gives a patch.
+    fn sumOf(h: *Harness, patch: []const u8) ![]const u8 {
+        return try std.fmt.bufPrint(&h.buf, "{x}", .{std.hash.Wyhash.hash(0, patch)});
+    }
+
+    /// The engine can't give a diff from now on, and says `why`.
+    fn refuseDiff(h: *Harness, why: []const u8) !void {
+        const text = try std.json.Stringify.valueAlloc(testing.allocator, .{ .GetCheckoutDiff = .{ .@"$err" = why }, .FocusChat = .{ .ok = true } }, .{});
+        defer testing.allocator.free(text);
+        const next = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{ .allocate = .alloc_always });
+        if (h.a.engine.scene) |*old| old.deinit();
+        h.a.engine.scene = next;
+    }
+
+    /// `file_one` read in `scope`, and the engine's first word on its folder.
+    /// The watch stays open, as it does in the app.
+    fn readIn(h: *Harness, scope: panels.Scope) !void {
+        h.a.engine.hold = true;
+        h.a.panels.scope = scope;
+        panels.showTab(&h.a, h.a.panels.active);
+        try h.release("src/one.zig");
+        try h.word("checkout", "/synthetic/project", try h.sumOf(file_one));
+        h.a.engine.hold = false;
+        // Only the working tree's own diff has the folder's checksum.
+        if (scope != .workingTree) try h.release("src/one.zig");
+        try testing.expect(h.inPanel("src/one.zig") != null);
     }
 
     fn asked(h: *Harness) usize {
@@ -2717,8 +2746,73 @@ test "ux review: Branch changes follows the folder again after a lost connection
     App.stateChanged(&h.a, .connected);
     try h.list(&.{ "a", "b" });
     try testing.expect(h.a.panels.w_diffs != null);
-    // What changed while nobody listened is there too.
+    // What changed while nobody listened is there too: the engine says first
+    // how the folder is.
+    try h.word("checkout", "/synthetic/project", "moved");
     try h.release("src/two.zig");
+    try testing.expect(h.inPanel("src/two.zig") != null);
+}
+
+test "ux review: a diff on screen stays while its computer is off, and what changed shows once it is back" {
+    for ([_]panels.Scope{ .workingTree, .branch, .turn }) |scope| {
+        errdefer std.debug.print("in {s}\n", .{scope.label()});
+        var h: Harness = undefined;
+        try h.init(1440, file_one);
+        defer h.deinit();
+        try h.readIn(scope);
+        // Off: the watch ends, and any call to that computer fails.
+        try h.refuseDiff("the device can't be reached");
+        try h.a.engine.mux.dispatch(try std.fmt.bufPrint(&h.buf, "{{\"id\":{d},\"err\":\"the device can't be reached\"}}", .{h.a.panels.w_diffs.?}));
+        h.rest();
+        for (0..2) |_| {
+            try h.list(&.{ "a", "b" });
+            try testing.expect(h.a.panels.w_diffs == null);
+            try testing.expect(h.inPanel("src/one.zig") != null);
+        }
+        // Back, with another file changed.
+        h.a.engine.hold = true;
+        try h.serve(file_two);
+        try h.list(&.{ "a", "b" });
+        try h.word("checkout", "/synthetic/project", "moved");
+        try h.release("src/two.zig");
+        try testing.expect(h.inPanel("src/two.zig") != null);
+    }
+}
+
+test "ux review: a diff on screen stays when a restarted engine has forgotten its turn, until the folder moves" {
+    for ([_]panels.Scope{ .workingTree, .branch, .turn }) |scope| {
+        errdefer std.debug.print("in {s}\n", .{scope.label()});
+        var h: Harness = undefined;
+        try h.init(1440, file_one);
+        defer h.deinit();
+        try h.readIn(scope);
+        const n = h.asked();
+        h.offline();
+        h.a.engine.hold = true;
+        try h.refuseDiff("no turn recorded");
+        h.a.engine.state = .connected;
+        App.stateChanged(&h.a, .connected);
+        try h.list(&.{ "a", "b" });
+        // The folder is as it was read.
+        try h.word("checkout", "/synthetic/project", try h.sumOf(file_one));
+        try testing.expectEqual(n, h.asked());
+        try testing.expect(h.inPanel("src/one.zig") != null);
+        try h.word("checkout", "/synthetic/project", "moved");
+        try testing.expectEqual(n + 1, h.asked());
+    }
+}
+
+test "ux review: a diff that couldn't be read is asked for again once its computer is back" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    try h.refuseDiff("the device can't be reached");
+    panels.setScope(&h.a, .branch);
+    h.rest();
+    try testing.expect(h.inPanel("the device can't be reached") != null);
+    try h.serve(file_two);
+    try h.list(&.{ "a", "b" });
+    try testing.expect(h.inPanel("the device can't be reached") == null);
     try testing.expect(h.inPanel("src/two.zig") != null);
 }
 

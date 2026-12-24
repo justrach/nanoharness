@@ -537,7 +537,7 @@ pub fn chatChanged(a: *App) void {
 }
 
 /// The chat list came: a panel opened before the chat's folder was known
-/// can fetch now, and one whose watch ended with the connection starts over.
+/// can fetch now, and one whose watch ended with the connection listens again.
 pub fn chatsArrived(a: *App) void {
     @import("app_git.zig").reconcile(a);
     @import("app_git_workflow.zig").reconcile(a);
@@ -548,9 +548,10 @@ pub fn chatsArrived(a: *App) void {
     if (p.host_open and p.history.target == null) if (p.activeTab()) |tab| if (tab.kind == .git) @import("app_git.zig").load(a, 0);
     if (p.host_open and p.github_repository.open and p.github_repository.target == null) if (p.activeTab()) |tab| if (tab.kind == .github) @import("app_github_repository.zig").show(a);
     @import("app_actions.zig").refresh(a);
-    if (p.host_open and (p.w_diffs == null or (p.diff == null and !p.diff_loading))) {
-        if (p.activeTab()) |t| if (t.kind == .diffs) openDiffs(a);
-    }
+    if (p.host_open) if (p.activeTab()) |t| if (t.kind == .diffs) {
+        const nothing = p.diff == null and !p.diff_loading;
+        if (nothing or (p.w_diffs == null and p.diff_error != null)) openDiffs(a) else watchFolder(a);
+    };
     if (p.files_open and p.w_git == null) openFiles(a);
 }
 
@@ -691,9 +692,17 @@ pub fn closeDesignCanvas(a: *App) void {
 }
 
 fn openDiffs(a: *App) void {
+    watchFolder(a);
+    fetchDiff(a);
+}
+
+/// Listens to the folder unless something does. The first word says how the
+/// folder is now, so a diff on screen is asked for again only if it moved.
+/// Asking at once would put an error in its place while the chat's computer
+/// is off, or once a restarted engine has forgotten the turn.
+fn watchFolder(a: *App) void {
     const p = &a.panels;
     if (p.w_diffs == null) p.w_diffs = a.send_(requests.watchDiffs(host(a)), .of(App, a, onDiffs));
-    fetchDiff(a);
 }
 
 /// The sessions were heard of again. When the open chat's turn ends,

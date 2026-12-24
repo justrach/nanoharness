@@ -116,10 +116,14 @@ In the same file, marked the same way.
 | RV-12 | Presses a number while a question waits and Changes is open | It answers the question | UI keyboard | `a number answers the question at once, with Changes open and the keyboard with no one` |
 | RV-13 | Writes a comment | Its Save is the one filled button | UI | `while a comment is being written its Save is the one filled button` |
 | RV-16 | Loses the connection with Changes open, and gets it back (defect) | Changes follows the folder again, and the chat list alone asks for nothing | failure | `once the engine is back Changes follows the folder again`, `Branch changes follows the folder again after a lost connection, and a chat list asks for nothing while it does` |
+| RV-16 | Reads a diff while the chat's computer goes off, or as the engine restarts and forgets the turn | The diff stays, and is asked for again only once the folder has moved. One that couldn't be read is asked for again | failure | `a diff on screen stays while its computer is off, and what changed shows once it is back`, `a diff on screen stays when a restarted engine has forgotten its turn, until the folder moves`, `a diff that couldn't be read is asked for again once its computer is back` |
 | RV-16 | Has a file change in this folder or another, or a turn end in this chat or another | The diff on screen is asked for once, and only when it can have changed | UI | `Branch changes is asked for once for each change of its own folder`, `a turn's end asks for a diff only for the open chat's Latest turn on screen` |
 
 A review whose chat was archived or deleted here is put aside until that is
-certain: Undo or a refusal brings it back, and the engine's agreement drops it.
+certain. Undo, a refusal or "Reopen closed tab" brings it back, and so does
+opening the chat while Undo is still offered. If the engine was away, the next
+chat list decides. After that it is dropped, and a chat taken out of the
+archive later starts with none.
 
 ## Who gets a key
 
