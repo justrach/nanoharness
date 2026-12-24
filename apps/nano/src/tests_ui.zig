@@ -2990,8 +2990,8 @@ test "a finished turn keeps edit results in its tree while Changes retains revie
     try testing.expect(h.a.panels.host_open);
     try testing.expect(h.a.panels.activeTab().?.kind == .diffs);
     try testing.expect(!h.t.hasText("Showing"));
-    // The working tree's diff ends on GPUI's review footer: Undo asks
-    // first, Keep changes closes the pane.
+    // The working tree's diff ends on a footer that throws the changes away
+    // and asks first. Nothing there claims to keep them: they are on disk.
     var d: @import("app_panels.zig").Diff = .{ .arena = .init(testing.allocator), .additions = 1, .deletions = 1 };
     d.files = try @import("diff.zig").parse(d.arena.allocator(),
         \\diff --git a/src/parser.rs b/src/parser.rs
@@ -3012,16 +3012,16 @@ test "a finished turn keeps edit results in its tree while Changes retains revie
         std.debug.print("assertion at {s}:{d}\n", .{ @src().file, @src().line });
         return err;
     };
-    try testing.expect(h.t.hasText("Undo reverts every uncommitted file."));
-    try h.t.clickText("Undo all changes");
+    try testing.expect(!h.t.containsText("Undo reverts"));
+    try h.t.clickText("Discard all changes");
     h.t.settle(1);
     try testing.expect(h.a.panels.discard_confirm);
     try testing.expect(h.t.hasText("Discard working tree changes?"));
     try h.t.clickText("Cancel");
     h.t.settle(1);
     try testing.expect(!h.a.panels.discard_confirm);
-    try h.t.clickText("Keep changes");
-    h.t.settle(1);
+    try testing.expect(!h.t.hasText("Keep changes"));
+    h.press(.{ .key = 'r', .cmd = true });
     try testing.expect(!h.a.panels.host_open);
     // Closing Changes leaves the line where it was, still the only one.
     try expectOneChangesLine(&h, "Done.");

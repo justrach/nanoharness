@@ -313,6 +313,7 @@ test {
     _ = @import("ux_rules.zig");
     _ = @import("tests_ux_proofs.zig");
     _ = @import("tests_ux_e2e.zig");
+    _ = @import("tests_ux_review.zig");
     _ = @import("tests_design_craft.zig");
     _ = @import("tests_craft_shots.zig");
     _ = @import("tests_craft_shots_menu_aim.zig");

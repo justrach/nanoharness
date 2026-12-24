@@ -276,6 +276,14 @@ fn host(a: *const App) ?[]const u8 {
     return dev;
 }
 
+/// How many chats, besides the one on screen, have a review kept for them:
+/// ticks, saved comments or a comment being written. Not written yet
+/// (docs/test-plans/changes-review-notes.md, RV-7).
+pub fn keptReviews(p: *const Panels) usize {
+    _ = p;
+    return 0;
+}
+
 /// A new chat was opened: what the panels showed was the last one's.
 pub fn chatChanged(a: *App) void {
     @import("app_previews.zig").sync(a);

@@ -100,6 +100,32 @@ pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (p.scope == .workingTree and !d.truncated) reviewFooter(c, a, k);
 }
 
+/// A key pressed while Changes is open, for `keyOwner`.
+pub const KeyPress = struct {
+    /// As `ui.Shortcut` has it: a letter in lower case.
+    key: u21,
+    shift: bool = false,
+    /// Command, Control or Option is held.
+    command: bool = false,
+    /// A text field has the keyboard.
+    text_field: bool = false,
+    /// A button or another control that isn't text has it.
+    control: bool = false,
+    /// Changes is on screen with no page, menu or dialog over it.
+    changes_shown: bool = true,
+    message_box_shown: bool = true,
+};
+
+/// Who a key belongs to; `as_before` is whoever had it without this rule.
+pub const KeyOwner = enum { review, message_box, as_before };
+
+/// The rule written down in docs/test-plans/changes-review-notes.md
+/// ("Who gets a key"). Not written yet.
+pub fn keyOwner(press: KeyPress) KeyOwner {
+    _ = press;
+    return .as_before;
+}
+
 pub fn keys(c: *ui.Context, a: *App) bool {
     const p = &a.panels;
     if (!p.host_open) return false;
