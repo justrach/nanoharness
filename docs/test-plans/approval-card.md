@@ -32,7 +32,7 @@ starts with `ux approval: `, left out below.
 | AP-8 | Has the keyboard in the side panel when the approval arrives | The card shows and works, the panel keeps the keyboard until then, and the draft stays | state | `the card works while a side panel has the keyboard` |
 | AP-8 | Opens and closes Settings | The card is back and works, and the draft stays | state | `the card is back after Settings closes` |
 | AP-9 | Opens another chat, then comes back | The other chat has no card. The first chat's card is back and answers for it | state | `another chat doesn't show the card and coming back does` |
-| AP-9 | Has two chats in a split, each asking | Each pane holds its own card, and an answer always goes to the chat whose card was pressed | state | `in a split each pane shows its own card and answers its own chat` |
+| AP-9 | Has two chats in a split, each asking, and presses a button in the pane without the keyboard, one after the other | Each pane holds its own card. One press answers at once, for the chat whose card was pressed, and brings that pane forward | state | `in a split each pane shows its own card and answers its own chat` |
 | AP-10 | Presses Stop with the card up, whether the chat is marked as working or as waiting | The turn is stopped once and nothing is answered | UI | `Stop still ends the turn while the card is up` |
 | AP-10 | Watches the request be withdrawn, or the turn finish or be cut short | The card goes, the draft and the keyboard stay | state | `the card goes away when the request or the turn ends` |
 | AP-11 | Presses **Allow** while the device is offline | The card stays, says the answer didn't go, and can be pressed again. The draft stays | failure | `an answer that can't be sent leaves the card and says so` |

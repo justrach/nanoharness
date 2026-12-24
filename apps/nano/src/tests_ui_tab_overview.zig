@@ -250,7 +250,8 @@ test "ux palette: replies carry the chat's own agent in ⌘K's preview and the t
     const graff = countText(&h, "Graff");
     const codex = countText(&h, "Codex");
     h.press(S.native(.{ .cmd = true, .key = 'k' }));
-    h.t.typeText("cedar");
+    // Both words: one alone also finds a background, and commands come first.
+    h.t.typeText("cedar layout");
     h.t.settle(1);
     try testing.expectEqual(graff, countText(&h, "Graff"));
     try testing.expectEqual(codex + 1, countText(&h, "Codex"));

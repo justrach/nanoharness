@@ -92,6 +92,47 @@ test "ux accounts: Sign in to CodeGraff is on the Accounts page and on GitHub CI
     }
 }
 
+test "ux accounts: finishing a CodeGraff sign-in refreshes the open Accounts and GitHub CI pages" {
+    const setup = @import("view_setup.zig");
+    for ([_]struct { Section, []const u8, []const u8 }{
+        .{ .agents, "CodegraffUsage", "grace@example.test" },
+        .{ .github_ci, "CodegraffGithubRunners", "Run GitHub Actions on Codegraff" },
+    }) |x| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        // A sign-in is open in the browser. Setup, which follows it, is
+        // skipped: pressing Sign in with an address in the scene would open
+        // a real browser.
+        try connect(&h, signed_out[0 .. signed_out.len - 1] ++
+            \\,"GetAutonomy":{"autonomy":"workspace"},"CodegraffAuthStatus":{"signedIn":false,"pending":true}}
+        );
+        setup.open(&h.a, 0);
+        h.t.advance(0.3);
+        try press(&h, "Skip setup");
+        open(&h, x[0]);
+        h.t.advance(0.3);
+        try testing.expect(h.t.hasText("Waiting for your browser"));
+        try testing.expect(control(&h, "Reopen browser to sign in to CodeGraff") != null);
+        const asked = try sentCount(&h, x[1]);
+        try testing.expect(asked > 0);
+
+        // The browser finishes it, and the next poll hears so.
+        h.a.engine.scene.?.deinit();
+        h.a.engine.scene = null;
+        try connect(&h,
+            \\{"CodegraffAuthStatus":{"signedIn":true,"pending":false},
+            \\ "CodegraffUsage":{"email":"grace@example.test","tier":"pro"},"CodegraffJobs":{"jobs":[]},
+            \\ "CodegraffGithubRunners":{"available":true,"enabled":true,"installations":[]}}
+        );
+        h.t.advance(3);
+        try testing.expectEqual(asked + 1, try sentCount(&h, x[1]));
+        try testing.expect(control(&h, "Sign in to CodeGraff") == null);
+        try testing.expect(control(&h, "Reopen browser to sign in to CodeGraff") == null);
+        try testing.expect(h.t.hasText(x[2]));
+    }
+}
+
 test "ux accounts: another computer's Accounts page says where to sign in, without a button" {
     var h: Harness = undefined;
     try h.init(false);
@@ -161,7 +202,10 @@ test "ux accounts: an agent with no login has one button, Sign in, and cloud com
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
-    try connect(&h, signed_out);
+    // One cloud computer to buy, and cloud sandboxes to make.
+    try connect(&h, signed_out[0 .. signed_out.len - 1] ++
+        \\,"CodegraffComputer":{"enabled":true,"freeSlots":1},"CodegraffSandboxes":{"enabled":true}}
+    );
     open(&h, .agents);
     // Claude Code has a login, so only it offers another.
     var adds: usize = 0;
@@ -173,8 +217,14 @@ test "ux accounts: an agent with no login has one button, Sign in, and cloud com
     };
     try testing.expectEqual(@as(usize, 1), adds);
     const at = control(&h, "Sign in to Codex") orelse return error.MissingControl;
-    if (h.t.findText("browse")) |r| try testing.expect(r.y > at.y);
-    if (h.t.findText("Cloud computer")) |r| try testing.expect(r.y > at.y);
+    const computers = h.t.findText("Cloud computer") orelse return error.MissingCloudComputers;
+    const machines = h.t.findText("Cloud sandboxes") orelse return error.MissingCloudSandboxes;
+    try testing.expect(computers.y > at.y and machines.y > at.y);
+    // The browse card is drawn on macOS only.
+    if (@import("builtin").os.tag == .macos) {
+        const browse = h.t.findText("browse") orelse return error.MissingBrowse;
+        try testing.expect(browse.y > at.y);
+    }
     try press(&h, "Sign in to Codex");
     try testing.expectEqual(@as(usize, 1), try sentCount(&h, "StartAgentLogin"));
 }

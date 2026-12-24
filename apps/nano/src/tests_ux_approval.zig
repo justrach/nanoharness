@@ -410,6 +410,14 @@ test "ux approval: every adapter's sentence splits into who wants what and the w
         .{ "The agent wants to run: echo `date`. Allow it?", "The agent wants to run", "echo `date`" },
         .{ "The agent wants to run `echo \"a on `b`\"; ls`. Allow it?", "The agent wants to run", "echo \"a on `b`\"; ls" },
         .{ "The agent wants to run `echo x wants to run: y`. Allow it?", "The agent wants to run", "echo x wants to run: y" },
+        // graff puts its own words for the tool in the same place.
+        .{ "The agent wants to run: run: make check. Allow it?", "The agent wants to run", "make check" },
+        .{ "The agent wants to run: DESTRUCTIVE git — run: git reset --hard. Allow it?", "The agent wants to run a git command that can lose work", "git reset --hard" },
+        .{ "The agent wants to run: run python: import made_up. Allow it?", "The agent wants to run Python that starts with", "import made_up" },
+        .{ "The agent wants to run: run python REPL. Allow it?", "The agent wants to run Python", "" },
+        .{ "The agent wants to run: edit_file src/notes.md. Allow it?", "The agent wants to change", "src/notes.md" },
+        .{ "The agent wants to run: write_file src/new.md. Allow it?", "The agent wants to change", "src/new.md" },
+        .{ "The agent wants to run: call MCP tool mcp__notes__find. Allow it?", "The agent wants to use", "mcp__notes__find" },
         // Nothing to set apart: the words as they were sent.
         .{ "The agent wants to use a tool. Allow it?", "The agent wants to use a tool. Allow it?", "" },
         .{ "The agent wants to run a command. Allow it?", "The agent wants to run a command. Allow it?", "" },
@@ -764,17 +772,13 @@ test "ux approval: in a split each pane shows its own card and answers its own c
         try testing.expect(b.rect.x >= pane.x and b.rect.x + b.rect.w <= pane.x + pane.w);
         try testing.expect(b.rect.y >= pane.y and b.rect.y + b.rect.h <= pane.y + pane.h);
     }
-    // The other pane's button may take a click to bring its pane forward,
-    // but it never answers for the pane that had the keyboard.
+    // One press answers, in the pane that hasn't the keyboard, for its own
+    // chat. The same press brings that pane forward.
+    try testing.expectEqualStrings(neighbor, h.a.selected.?);
     h.click(mine.rect);
-    h.wait(armed);
-    if ((try h.commands("respondInput")).len == 0) {
-        h.a.focusPane(0);
-        h.wait(armed);
-        try h.clickButton("Allow", run_tool.about);
-    }
     try h.expectAnswer(owner, "req-owner", "Yes");
-    h.a.focusPane(1);
+    try testing.expectEqualStrings(owner, h.a.selected.?);
+    // So now the card in the second pane is the one without it.
     h.wait(armed);
     try h.clickButton("Don't allow", run_command.about);
     const sent = try h.commands("respondInput");

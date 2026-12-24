@@ -426,7 +426,8 @@ test "opening an edit preserves its structured result and actual arguments" {
     try h.click(summary);
     try h.click("Edited");
     try testing.expect(h.t.hasText("src/parser.zig"));
-    try testing.expect(h.t.containsText("editFile"));
+    // Its path and its counts, not the call's own JSON (Tool access has that).
+    try testing.expect(!h.t.containsText("editFile"));
     try testing.expect(h.t.hasText("+8"));
 }
 

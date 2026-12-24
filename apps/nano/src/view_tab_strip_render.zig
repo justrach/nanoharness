@@ -302,13 +302,27 @@ pub fn attentionName(c: *ui.Context, base: []const u8, state: session_state.Stat
     };
 }
 
-/// The loudest state among every chat the closed sidebar would list, in any
-/// project, but the ones already on screen.
-pub fn sidebarState(a: *const App) status_view.Loudest {
+/// The chat the closed sidebar's button points at: of those it would list,
+/// in any project, and that aren't on screen, one that needs the person,
+/// else one that failed. Drawn on every frame, so it goes through the
+/// session rows and the chats once each, and looks closely only at chats
+/// whose run stopped for the person or whose transcript holds a question.
+/// `frame` lasts until the frame is drawn.
+pub fn sidebarState(frame: std.mem.Allocator, a: *const App) status_view.Loudest {
+    var stopped: std.StringHashMapUnmanaged(workspace.Session) = .empty;
+    for (a.sessions.items) |s| switch (s.status) {
+        .awaiting_input, .errored => stopped.put(frame, s.chat_id, s) catch {},
+        else => {},
+    };
     var out: status_view.Loudest = .{};
+    const now = a.nowMs();
     for (a.chats.items) |ch| {
-        if (ch.archived or ch.parent_chat_id != null or chatOnScreen(a, ch.id)) continue;
-        const state = status_view.of(a, ch);
+        if (ch.archived or ch.parent_chat_id != null) continue;
+        const row = stopped.get(ch.id);
+        const question = @import("app_question.zig").needsInput(a, ch.id);
+        if ((row == null and !question) or chatOnScreen(a, ch.id)) continue;
+        const state = session_state.of(ch, row, a.sessions.outcomes.evidence(ch.id), question, a.optimistic.isStopping(ch.id), now);
+        if (!session_state.wantsYou(state)) continue;
         if (session_state.rank(state) > session_state.rank(out.state)) out = .{ .state = state, .chat = ch.id };
         if (state == .needs_you) break;
     }

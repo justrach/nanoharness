@@ -385,3 +385,36 @@ test "ux tabs: the Changes tab says which project it shows" {
     const title = barText(&h, strip.title(&h.a, .host), 0) orelse return error.MissingChangesTab;
     try testing.expect(barText(&h, "fieldnotes", title.x - 2) != null);
 }
+
+test "ux tabs: the closed sidebar's button costs the same few looks however many chats there are" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // A made-up history: every chat has a finished run, one a question.
+    const many = 1500;
+    var chats: std.ArrayList(u8) = .empty;
+    var sessions: std.ArrayList(u8) = .empty;
+    for (0..many) |i| {
+        const lead: []const u8 = if (i == 0) "[" else ",";
+        try chats.print(ar, "{s}{{\"id\":\"made-up-chat-{d:0>6}\",\"deviceId\":\"local\",\"title\":\"Chat {d}\",\"spaceId\":\"local-project\",\"archived\":false}}", .{ lead, i, i });
+        try sessions.print(ar, "{s}{{\"chatId\":\"made-up-chat-{d:0>6}\",\"status\":\"{s}\"}}", .{ lead, i, if (i + 1 == many) "awaitingInput" else "idle" });
+    }
+    try chats.append(ar, ']');
+    try sessions.append(ar, ']');
+    try replace(&h.a.chats, chats.items);
+    try replace(&h.a.sessions, sessions.items);
+    const clock = std.Io.Clock.awake;
+    // Looking each chat's run up, one after another.
+    var slow: status_view.Loudest = .{};
+    const start = clock.now(testing.io).toNanoseconds();
+    for (h.a.chats.items) |ch| slow.take(&h.a, ch.id);
+    const between = clock.now(testing.io).toNanoseconds();
+    const fast = strip.rendering.sidebarState(ar, &h.a);
+    const end = clock.now(testing.io).toNanoseconds();
+    try testing.expectEqual(slow.state, fast.state);
+    try testing.expectEqualStrings(slow.chat.?, fast.chat.?);
+    try testing.expect(between - start > 5 * (end - between));
+}

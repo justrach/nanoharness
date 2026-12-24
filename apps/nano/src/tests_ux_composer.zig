@@ -103,9 +103,45 @@ const Harness = struct {
         h.t.advance(1);
         return h.t.tooltipText() orelse "";
     }
+
+    /// Return, or Command Return: offered to the app first, then to the
+    /// message box, as a window does.
+    fn pressReturn(h: *Harness, cmd: bool) void {
+        const taken = h.t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = cmd });
+        if (!taken and !cmd) h.t.key(.enter);
+        h.wait(0.5);
+    }
+
+    /// The answers the engine holds back (`Engine.hold`) arrive. What they
+    /// lead the app to ask is held again.
+    fn release(h: *Harness) !void {
+        const e = &h.a.engine;
+        try e.queued.appendSlice(e.gpa, e.held.items);
+        e.held.clearRetainingCapacity();
+        h.wait(0.5);
+    }
+
+    /// "Send" on the row of the waiting message `text`: the arrow's name, or
+    /// the button's word.
+    fn sendOf(h: *Harness, text: []const u8) !ui.Rect {
+        const row = h.t.findText(text) orelse return error.MissingMessage;
+        const middle = row.y + row.h / 2;
+        for (h.t.ctx.a11y_items.items) |item| {
+            const r = h.t.ctx.node(item.node_index).rect;
+            if (std.mem.eql(u8, item.label, "Send") and r.y <= middle and middle <= r.y + r.h) return r;
+        }
+        for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, "Send") and n.rect.y <= middle and middle <= n.rect.y + n.rect.h) return n.rect,
+            else => {},
+        };
+        return error.MissingSend;
+    }
 };
 
 const one_waits = "[{\"id\":\"q0\",\"text\":\"Then update the notes\"}]";
+const two_wait =
+    \\[{"id":"q0","text":"Then update the notes"},{"id":"q1","text":"Then tidy the drafts"}]
+;
 
 test "ux composer: while a turn runs, the empty box says what Return will do" {
     for ([_][2][]const u8{ .{ "near", "Add to the queue…" }, .{ "steers", "Steer this turn…" } }) |case| {
@@ -159,6 +195,31 @@ test "ux composer: Return queues where the turn can't be steered, instead of ref
     };
 }
 
+test "ux composer: Command Return queues where the agent can't be steered" {
+    // Whichever of the two is chosen, the other key must not try to steer.
+    for ([_][]const u8{ "far", "fixed" }) |chat| for ([_][]const u8{ "steer", "queue" }) |chosen| {
+        var h: Harness = undefined;
+        try h.init(chat);
+        defer h.deinit();
+        try h.connect(
+            \\{"QueueMessage":{"id":"queued-1"}}
+        );
+        h.a.settings.setText("followUpBehavior", chosen);
+        try h.status("working");
+        h.wait(0.5);
+        for ([_][]const u8{ "Then update the notes", "Then tidy the drafts" }, 1..) |text, n| {
+            h.t.typeText(text);
+            try testing.expectEqualStrings(text, h.a.composer.text());
+            h.pressReturn(n == 2);
+            try testing.expectEqual(n, h.sent("\"QueueMessage\"", ""));
+            try testing.expectEqual(@as(usize, 1), h.sent("\"QueueMessage\"", text));
+            try testing.expectEqual(@as(usize, 0), h.sent("\"SteerQueuedMessageNow\"", ""));
+            try testing.expect(h.a.noticeText() == null);
+            try testing.expectEqualStrings("", h.a.composer.text());
+        }
+    };
+}
+
 test "ux composer: messages left when nothing runs are on hold, and nothing offers to steer or interrupt" {
     var h: Harness = undefined;
     try h.init("steers");
@@ -190,6 +251,33 @@ test "ux composer: messages left when nothing runs are on hold, and nothing offe
     h.wait(0.5);
     try testing.expect(!h.t.hasText("On hold"));
     try testing.expect(h.t.hasText("Send now"));
+}
+
+test "ux composer: pressing Send on a held message sends it" {
+    // A word on a wide row, an arrow on a narrow one.
+    for ([_]f32{ 1200, 500 }) |width| {
+        var h: Harness = undefined;
+        try h.init("steers");
+        defer h.deinit();
+        if (width < 1000) h.a.view.sidebar_open = false;
+        h.t.resize(width, 780);
+        try h.connect(
+            \\{"SendQueuedMessageNow":{"sent":true}}
+        );
+        try h.status("working");
+        try h.queue(two_wait);
+        h.wait(0.5);
+        try h.status("idle");
+        h.wait(1.5);
+        try testing.expect(h.t.hasText("On hold"));
+        try testing.expectEqual(width > 1000, h.t.hasText("Send"));
+        const send = try h.sendOf("Then tidy the drafts");
+        h.t.click(send.x + send.w / 2, send.y + send.h / 2);
+        h.wait(0.5);
+        try testing.expectEqual(@as(usize, 1), h.sent("\"SendQueuedMessageNow\"", ""));
+        try testing.expectEqual(@as(usize, 1), h.sent("\"SendQueuedMessageNow\"", "\"params\":{\"chatId\":\"steers\",\"id\":\"q1\"}"));
+        try testing.expect(h.a.noticeText() == null);
+    }
 }
 
 test "ux composer: Queue and Steer show only while a turn runs or messages wait, and nothing else moves" {
@@ -245,6 +333,49 @@ test "ux composer: Merge back, Archive and Remove can all be seen beside a copy 
     }
 }
 
+test "ux composer: Archive, Remove and Discard anyway each send their own command, as words and as icons" {
+    for ([_]f32{ 1200, 520 }) |width| {
+        const wide = width > 1000;
+        var h: Harness = undefined;
+        try h.init("copy");
+        defer h.deinit();
+        if (!wide) h.a.view.sidebar_open = false;
+        h.t.resize(width, 780);
+        // Only the answer to Remove says the work is nowhere else.
+        try h.connect(
+            \\{"GraffWorktreeAction":{"$seq":[
+            \\ {"outcome":"failed","message":"✗ your working tree has uncommitted changes"},
+            \\ {"outcome":"kept","message":"kept /work/fieldnotes/.graff/worktrees/3f9c2a7be01d84c6 — has changes"},
+            \\ {"outcome":"kept","message":"kept /work/fieldnotes/.graff/worktrees/3f9c2a7be01d84c6 — 2 commits ONLY on this branch"},
+            \\ {"outcome":"done","message":"✓ removed /work/fieldnotes/.graff/worktrees/3f9c2a7be01d84c6"}]}}
+        );
+        h.wait(1);
+        if (wide) {
+            try testing.expect(h.t.hasText("Merge back"));
+        } else try testing.expect(!h.t.hasText("Archive") and !h.t.hasText("Remove"));
+        for ([_][2][]const u8{
+            .{ "Merge back", "merge" },
+            .{ "Archive", "archive" },
+            .{ "Remove", "remove" },
+            .{ "Discard anyway", "discard" },
+        }, 1..) |x, presses| {
+            if (presses < 4) {
+                try testing.expectError(error.MissingControl, h.below("Discard anyway"));
+            } else try testing.expectEqual(wide, h.t.hasText("Discard anyway"));
+            const r = try h.below(x[0]);
+            h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+            // Away, so no tooltip shows a name an icon doesn't.
+            h.t.moveTo(5, 5);
+            // The answer comes, and the actions work again.
+            h.wait(1);
+            var buf: [96]u8 = undefined;
+            const params = try std.fmt.bufPrint(&buf, "\"params\":{{\"chatId\":\"copy\",\"action\":\"{s}\"}}", .{x[1]});
+            try testing.expectEqual(presses, h.sent("\"GraffWorktreeAction\"", ""));
+            try testing.expectEqual(@as(usize, 1), h.sent("\"GraffWorktreeAction\"", params));
+        }
+    }
+}
+
 test "ux composer: a worktree's answer is a full sentence above the message box" {
     const graff = @import("app_graff_worktree.zig");
     var h: Harness = undefined;
@@ -292,6 +423,38 @@ test "ux composer: the account ring loads without opening Settings, for the chat
         }
         try testing.expect(context);
     }
+}
+
+test "ux composer: one computer's account limits must not show for a chat on another" {
+    var h: Harness = undefined;
+    try h.init("plan");
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.connect(
+        \\{"ListAgentAccounts":{"$seq":[
+        \\ {"accounts":[{"id":"one","harness":"claude-code","email":"ada@example.test","active":true,"switchable":true,
+        \\  "usageWindows":[{"label":"5h","usedFraction":0.38,"resetsAt":"2099-01-01T00:00:00Z"}]}],"warnings":[]},
+        \\ {"accounts":[{"id":"two","harness":"claude-code","email":"grace@example.test","active":true,"switchable":true,
+        \\  "usageWindows":[{"label":"5h","usedFraction":0.71,"resetsAt":"2099-01-01T00:00:00Z"}]}],"warnings":[]}]}}
+    );
+    h.wait(0.3);
+    try testing.expectEqual(@as(usize, 1), h.sent("\"ListAgentAccounts\"", ""));
+    // To the chat on the other computer, by its row, before the answer.
+    const row = for (h.t.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Plan far")) break h.t.ctx.node(item.node_index).rect;
+    } else return error.MissingRow;
+    h.t.click(row.x + row.w / 2, row.y + row.h / 2);
+    h.wait(0.3);
+    try testing.expectEqualStrings("plan-far", h.a.selected orelse return error.NoChatOpen);
+    // The first computer answers, too late.
+    try h.release();
+    try testing.expect(!h.t.hasText("38%"));
+    try testing.expectEqual(@as(usize, 2), h.sent("\"ListAgentAccounts\"", ""));
+    try testing.expectEqual(@as(usize, 1), h.sent("\"ListAgentAccounts\"", "\"targetDeviceId\":\"e\""));
+    // Then the chat's own.
+    try h.release();
+    try testing.expect(h.t.hasText("71%"));
+    try testing.expect(!h.t.hasText("38%"));
 }
 
 test "ux composer: the context card counts once, and says what happens when it fills up" {

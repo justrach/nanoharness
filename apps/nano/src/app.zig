@@ -2132,6 +2132,8 @@ pub const App = struct {
             .item => |v| {
                 a.sessions.replace(v) catch {};
                 @import("app_optimistic.zig").reconcileSessions(a);
+                // Its turn may run and end while its chat isn't on screen.
+                for (a.sessions.items) |s| if (s.status == .working) a.graff_worktree.turnRuns(a.gpa, s.chat_id);
             },
             .done, .err => a.ended(&a.w_sessions),
             .ok => {},

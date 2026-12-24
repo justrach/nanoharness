@@ -279,6 +279,127 @@ test "ux run: a turn that changed a separate copy says so under it, and Merge ba
     try testing.expect(h.button("Merge back") == null);
 }
 
+/// The Merge back on the line under the turn, not the one under the message box.
+fn mergeBack(h: *Harness) ?ui.Rect {
+    const said = h.t.findText("In a separate copy") orelse return null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (item.role == .button and item.enabled and std.mem.eql(u8, item.label, "Merge back") and @abs(r.y + r.h / 2 - said.y - said.h / 2) < 4) return r;
+    }
+    return null;
+}
+
+/// Opens the chat that works in graff's copy and presses its Merge back. The
+/// engine's answers wait until `release`.
+fn pressMergeBack(h: *Harness) !void {
+    h.a.openChat("copy", null);
+    try h.apply(edited);
+    h.t.settle(1);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"GraffWorktreeAction":{"outcome":"done","message":"✓ landed harness-ab12 → current branch as one commit, removed the worktree"},
+        \\ "WatchSessions":{"$items":[
+        \\  [{"chatId":"copy","status":"working","startedAt":"2026-01-01T00:00:00Z","updatedAt":"2099-01-01T00:00:00Z"}],
+        \\  [{"chatId":"copy","status":"idle","startedAt":"2026-01-01T00:00:00Z","updatedAt":"2099-01-01T00:00:00Z"}]]}}
+    , .{});
+    h.a.engine.hold = true;
+    const r = mergeBack(h) orelse return error.MergeBackMissing;
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.settle(0.3);
+    try testing.expectEqual(@as(usize, 1), h.sent("GraffWorktreeAction"));
+}
+
+/// The engine's held answers arrive.
+fn release(h: *Harness) !void {
+    const engine = &h.a.engine;
+    engine.hold = false;
+    try engine.queued.appendSlice(engine.gpa, engine.held.items);
+    engine.held.clearRetainingCapacity();
+    h.t.advance(0.3);
+}
+
+/// `edited`, then another turn that changed a file and is `now`.
+fn editedAgain(comptime now: []const u8) []const u8 {
+    return "{\"reset\":[" ++
+        "{\"id\":\"u\",\"role\":\"user\",\"parts\":[{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Tidy the synthetic notes\"}]}," ++
+        "{\"id\":\"a\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{\"id\":\"t\",\"kind\":\"text\",\"text\":\"The synthetic notes are tidy now.\"}]}," ++
+        "{\"id\":\"u2\",\"role\":\"user\",\"parts\":[{\"id\":\"p\",\"kind\":\"text\",\"text\":\"And the synthetic index\"}]}," ++
+        "{\"id\":\"a2\",\"role\":\"assistant\",\"status\":\"" ++ now ++ "\",\"parts\":[" ++
+        "{\"id\":\"e\",\"kind\":\"tool\",\"resolved\":true,\"call\":{\"kind\":\"editFile\",\"path\":\"notes/index.md\"},\"diffStats\":[{\"path\":\"notes/index.md\",\"additions\":2,\"deletions\":1}]}," ++
+        "{\"id\":\"t\",\"kind\":\"text\",\"text\":\"The synthetic index is tidy too.\"}]}]}";
+}
+
+test "ux run: a merge answer that arrives while another chat is open names its own chat" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try pressMergeBack(&h);
+    try testing.expect(drawn(&h, "Merging back…") > 0);
+    try testing.expect(mergeBack(&h) == null);
+    h.a.openChat("chat", null);
+    try h.apply(edited);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), drawn(&h, "Merging back…"));
+    try release(&h);
+    try testing.expect(h.t.containsText("Tidy a copy: Merged into your project's current branch as one commit."));
+    // Back in its own chat, the line under the turn says so.
+    h.a.openChat("copy", null);
+    try h.apply(edited);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Merged back"));
+    try testing.expect(mergeBack(&h) == null);
+    // Another turn changes the copy again: that work isn't merged.
+    try h.status("copy", "working");
+    try h.apply(editedAgain("streaming"));
+    h.t.settle(0.5);
+    try h.status("copy", "idle");
+    try h.apply(editedAgain("complete"));
+    h.t.settle(1);
+    try testing.expect(!h.t.hasText("Merged back"));
+    try testing.expect(mergeBack(&h) != null);
+}
+
+test "ux run: a turn that ran behind another chat has its own work to merge back" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try pressMergeBack(&h);
+    try release(&h);
+    try testing.expect(h.t.hasText("Merged back"));
+    h.a.openChat("chat", null);
+    try h.apply(edited);
+    h.t.settle(1);
+    // The engine says the first chat works, then that it is done.
+    h.a.w_sessions = .{ .retry_at = h.a.now };
+    h.t.advance(0.3);
+    try testing.expectEqual(@as(usize, 1), h.sent("WatchSessions"));
+    h.a.openChat("copy", null);
+    try h.apply(editedAgain("complete"));
+    h.t.settle(1);
+    try testing.expect(!h.t.hasText("Merged back"));
+    try testing.expect(mergeBack(&h) != null);
+}
+
+/// How many times `text` is drawn on its own.
+fn drawn(h: *Harness, text: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| n += @intFromBool(std.mem.eql(u8, tx.str, text)),
+        else => {},
+    };
+    return n;
+}
+
+/// Presses the message box's Stop, whose request the engine takes.
+fn pressStop(h: *Harness) !void {
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{\"ok\":true}}", .{});
+    const stop = h.button("Stop turn") orelse return error.MissingStop;
+    h.t.click(stop.x + stop.w / 2, stop.y + stop.h / 2);
+    h.t.settle(0.2);
+    var sent: usize = 0;
+    for (h.a.engine.sent.items) |req| sent += @intFromBool(std.mem.indexOf(u8, req, "\"interrupt\"") != null);
+    try testing.expectEqual(@as(usize, 1), sent);
+}
+
 test "ux run: after Stop the line under the turn says Stopping, with no loader word" {
     var h: Harness = undefined;
     try h.init(.{});
@@ -290,16 +411,37 @@ test "ux run: after Stop the line under the turn says Stopping, with no loader w
     h.t.settle(0.2);
     const word = @import("view_working.zig").word("chat", 0);
     try testing.expect(h.t.containsText(word));
-    try h.a.optimistic.pending_interrupts.append(h.a.gpa, .{ .call_id = null, .chat_id = try h.a.gpa.dupe(u8, "chat"), .awaiting_idle = false });
-    h.t.settle(0.2);
+    try pressStop(&h);
     try testing.expect(!h.t.containsText(word));
     try testing.expect(!h.t.containsText("Working out the next step"));
-    var said: usize = 0;
-    for (h.t.ctx.nodes.items) |n| switch (n.content) {
-        .text => |tx| said += @intFromBool(std.mem.eql(u8, tx.str, "Stopping…")),
-        else => {},
-    };
-    try testing.expect(said > 0);
+    try testing.expect(drawn(&h, "Stopping…") > 0);
+    // Until the turn is over.
+    try h.status("chat", "idle");
+    @import("app_optimistic.zig").reconcileSessions(&h.a);
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 0), drawn(&h, "Stopping…"));
+}
+
+test "ux run: Stop while the agent waits for an answer says Stopping until the turn ends" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.apply(
+        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Tidy the synthetic notes"}]},
+        \\ {"id":"a","role":"assistant","status":"streaming","parts":[{"id":"q","kind":"input","requestId":"req-1","resolved":false,"questions":[{"id":"q0","header":"Approve tool","question":"The agent wants to run: make check. Allow it?","options":["Yes","No"]}]}]}]}
+    );
+    try h.status("chat", "awaitingInput");
+    h.t.settle(0.2);
+    try pressStop(&h);
+    // The stop was taken; the turn still waits until it lands.
+    try h.status("chat", "awaitingInput");
+    @import("app_optimistic.zig").reconcileSessions(&h.a);
+    h.t.settle(0.2);
+    try testing.expect(h.a.optimistic.isStopping("chat"));
+    try testing.expect(drawn(&h, "Stopping…") > 0);
+    try h.status("chat", "idle");
+    @import("app_optimistic.zig").reconcileSessions(&h.a);
+    try testing.expect(!h.a.optimistic.isStopping("chat"));
 }
 
 test "ux run: a failed command that left no output has nothing to open and no Show failure" {
@@ -391,9 +533,19 @@ test "ux run: a message for a computer that is off names it, and its time counts
     defer queue.deinit();
     @import("app_send_feedback.zig").syncRemote(&h.a, "chat", queue.value);
     h.t.settle(0.2);
-    try testing.expect(h.t.hasText("Synthetic Studio is offline. This sends when it is back."));
+    try testing.expect(h.t.hasText("Synthetic Studio is offline. This sends if it is back within a day."));
     try testing.expect(!h.t.hasText("Waiting for host"));
     try testing.expect(h.t.hasText("2m 5s") or h.t.hasText("2m 6s"));
+    // Files are only kept a quarter of an hour (crates/engine/src/doc_host.rs).
+    const files = try std.fmt.allocPrint(h.arena.allocator(),
+        \\{{"items":[],"pendingPrompts":[{{"messageId":"m","text":"A synthetic follow-up","issuedAt":{d},"waitingForAttachments":true}}]}}
+    , .{h.a.nowMs() - 125_000});
+    const with_files = try std.json.parseFromSlice(std.json.Value, testing.allocator, files, .{});
+    defer with_files.deinit();
+    @import("app_send_feedback.zig").syncRemote(&h.a, "chat", with_files.value);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Synthetic Studio is offline. This sends if it is back within 15 minutes."));
+    @import("app_send_feedback.zig").syncRemote(&h.a, "chat", queue.value);
     // Heard from again: the wait is the ordinary one.
     h.a.devices.items[0].last_seen_ms = h.a.nowMs();
     h.t.settle(0.2);

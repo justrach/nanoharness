@@ -990,8 +990,10 @@ fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]con
         const header_view = @import("view_chat_header.zig");
         header_view.draw(c, a, k, id, w, false);
         const peer_top: f32 = if (header_view.shownInMode(a)) 16 else 8;
+        if (a.peer(id)) |p| _ = transcript_view.entries(c, a, k, &p.transcript, w, p.watch != null, peer_top);
+        // Looked up again: a press in there can bring this pane forward,
+        // and its transcript moves to the open chat's place at once.
         if (a.peer(id)) |p| {
-            _ = transcript_view.entries(c, a, k, &p.transcript, w, p.watch != null, peer_top);
             // Its own approval can be answered from here too.
             ui.key(c, "pane-approval");
             const dock = ui.div(c).column().wFull().px(16).itemsCenter();
@@ -1586,7 +1588,7 @@ fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {
     var badge_buf: [64]u8 = undefined;
     const badge = tip.boundBadge(&badge_buf, &a.settings, "toggleSidebar");
     // Closed, it stands for the chats it hides: it says when one waits.
-    const hidden: @import("session_state.zig").State = if (a.view.sidebar_open) .idle else strip.rendering.sidebarState(a).state;
+    const hidden: @import("session_state.zig").State = if (a.view.sidebar_open) .idle else strip.rendering.sidebarState(c.alloc(), a).state;
     const name = strip.rendering.attentionName(c, tip.sidebarToggleTip(&.{}, a.view.sidebar_open, ""), hidden);
     const box = ui.div(c).row().size(24, 24);
     defer box.end();

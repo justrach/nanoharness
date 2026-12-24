@@ -711,14 +711,19 @@ pub fn onInterruptReply(a: *App, call_id: u64, reply: rpc.Reply) void {
     }
 }
 
-/// Clear any optimistic Stopping indicator once the session is no longer working.
+/// Clear any optimistic Stopping indicator once the session's turn is over. One
+/// that waits for an answer is still running until the stop reaches it.
 pub fn reconcileSessions(a: *App) void {
     if (a.optimistic.pending_interrupts.items.len == 0) return;
     var i = a.optimistic.pending_interrupts.items.len;
     while (i > 0) {
         i -= 1;
         const chat_id = a.optimistic.pending_interrupts.items[i].chat_id;
-        if (workspace.statusOf(a.sessions.items, chat_id) != .working) {
+        const over = switch (workspace.statusOf(a.sessions.items, chat_id)) {
+            .working, .awaiting_input => false,
+            else => true,
+        };
+        if (over) {
             var removed = a.optimistic.pending_interrupts.orderedRemove(i);
             removed.deinit(a.gpa);
         }

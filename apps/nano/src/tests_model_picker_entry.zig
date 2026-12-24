@@ -143,11 +143,12 @@ const Harness = struct {
         h.t.settle(1);
     }
 
-    /// `label` drawn in the card, above the chip.
+    /// `label` drawn in the card, above the chip and under the title bar,
+    /// where the tab's second line names the model too.
     fn inCard(h: *Harness, label: []const u8) ?ui.Rect {
         const chip_rect = h.a.view.chip_anchor orelse return null;
         for (h.t.ctx.nodes.items) |n| switch (n.content) {
-            .text => |t| if (std.mem.eql(u8, t.str, label) and n.rect.y + n.rect.h < chip_rect.y) return n.rect,
+            .text => |t| if (std.mem.eql(u8, t.str, label) and n.rect.y + n.rect.h < chip_rect.y and n.rect.y > @import("panel_chrome.zig").header_height) return n.rect,
             else => {},
         };
         return null;

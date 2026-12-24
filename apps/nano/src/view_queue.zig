@@ -139,10 +139,11 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
         if (compact) {
             if (rowButton(c, k, .@"fast-tier", "Steer into active turn", true)) queue_mod.steerRowNow(a, r.id);
         } else {
-            var sb = ui.div(c).row().h(28).px(8).center().rounded(5).opacity(0.72).hover(k.ink(0.07));
+            ui.key(c, "queue-steer");
+            var sb = ui.div(c).row().h(28).px(8).center().rounded(5).opacity(0.72).hover(k.ink(0.07)).control();
             sb = tip.on(sb, k, .{ .text = "Steer into active turn", .look = .queue });
             defer sb.end();
-            if (sb.clicked()) queue_mod.steerRowNow(a, r.id);
+            if (@import("control_behavior.zig").activate(c, sb, k, "Steer into active turn", true, false)) queue_mod.steerRowNow(a, r.id);
             ui.text(c, "Steer", .{ .size = 11.5, .color = k.muted });
         }
     }
@@ -153,12 +154,13 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
     if (compact) {
         if (rowButton(c, k, .@"arrow-up", send_tip, can_send)) a.queueSendNow(r.id);
     } else {
-        var b = ui.div(c).row().size(72, 28).center().rounded(5).opacity(if (can_send) 0.72 else 0.45);
+        ui.key(c, "queue-send");
+        var b = ui.div(c).row().size(72, 28).center().rounded(5).opacity(if (can_send) 0.72 else 0.45).control();
         if (can_send) b = b.hover(k.ink(0.07));
         // The button already reads "Send" on hold.
         b = tip.on(b, k, .{ .text = if (can_send and a.queue_hold.held) "" else send_tip, .look = .queue });
         defer b.end();
-        if (b.clicked() and can_send) a.queueSendNow(r.id);
+        if (@import("control_behavior.zig").activate(c, b, k, send_tip, can_send, false)) a.queueSendNow(r.id);
         ui.text(c, label, .{ .size = 11.5, .color = k.muted });
     }
 }

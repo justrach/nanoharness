@@ -377,7 +377,7 @@ fn navigationEnds(c: *ui.Context, a: *App) void {
     const bar_x = a.view.sidebar_width;
     if (!a.view.sidebar_open and !a.view.settings_open and !a.view.fs_left_peek and a.view.fs_left_peek_w < 0.5 and bar_x < 0.5) {
         ui.key(c, "fullscreen-sidebar-toggle");
-        const hidden = strip.rendering.sidebarState(a).state;
+        const hidden = strip.rendering.sidebarState(c.alloc(), a).state;
         const name = strip.rendering.attentionName(c, "Show sidebar", hidden);
         const button = tip.on(ui.div(c).fixed().offset(8, 5).size(32, 32).center().rounded(6)
             .hover(ui.Color.white.alpha(0.14)).layer(3).control(), dk, .{

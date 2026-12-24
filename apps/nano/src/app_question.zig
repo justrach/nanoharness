@@ -103,7 +103,7 @@ fn sentenceAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
     const who = body[0..at];
     const what = body[at + mark.len ..];
     if (who.len == 0 or who.len > 40) return null;
-    if (after(what, "run: ", "")) |x| return named(arena, who, "run", x);
+    if (after(what, "run: ", "")) |x| return titled(arena, who, x);
     if (after(what, "run `", "`")) |x| return named(arena, who, "run", x);
     if (!std.mem.eql(u8, what, "modify files")) if (after(what, "modify ", "")) |x| return named(arena, who, "change", x);
     const use = after(what, "use ", "`") orelse return null;
@@ -115,6 +115,24 @@ fn sentenceAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
     if (std.mem.eql(u8, tool, "Write") or std.mem.eql(u8, tool, "Edit")) return named(arena, who, "change", x);
     const verb = std.fmt.allocPrint(arena, "use {s} on", .{tool}) catch return null;
     return named(arena, who, verb, x);
+}
+
+/// The title an agent that speaks ACP gives the thing it asks about: the
+/// command itself, or graff's words for it (`gateTool`, src/agent_tool_gate.zig
+/// in its repository).
+fn titled(arena: std.mem.Allocator, who: []const u8, title: []const u8) ?Ask {
+    const graffs = [_]struct { lead: []const u8, verb: []const u8 }{
+        .{ .lead = "run: ", .verb = "run" },
+        .{ .lead = "DESTRUCTIVE git — run: ", .verb = "run a git command that can lose work" },
+        // Only the first line of it, and at most 80 characters.
+        .{ .lead = "run python: ", .verb = "run Python that starts with" },
+        .{ .lead = "edit_file ", .verb = "change" },
+        .{ .lead = "write_file ", .verb = "change" },
+        .{ .lead = "call MCP tool ", .verb = "use" },
+    };
+    for (graffs) |g| if (after(title, g.lead, "")) |x| return named(arena, who, g.verb, x);
+    if (std.mem.eql(u8, title, "run python REPL")) return named(arena, who, "run Python", "");
+    return named(arena, who, "run", title);
 }
 
 /// What `text` holds between `lead` and `end`, unless that is nothing.

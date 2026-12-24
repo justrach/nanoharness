@@ -398,6 +398,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     };
     const restored_viewport = if (restored_position) |position| position.restored else false;
     const entries_ = t.entries.items;
+    const complete = t.complete;
     const streaming = entries_.len > 0 and entries_[entries_.len - 1].status == .streaming;
     // Keep the prompt and current reply near the top, with enough runway
     // below a short turn to position it there. Completed history retains its
@@ -728,7 +729,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // A frame can rebuild the tree more than once before layout. Its rects
     // must be combined with the offset from that layout, not a correction
     // made earlier in the same frame.
-    if (restored_position) |position| if (position.pending and !loading and t.complete and position.alignment_frame != c.frame) {
+    if (restored_position) |position| if (position.pending and !loading and complete and position.alignment_frame != c.frame) {
         if (c.scroll_max.get(drawn.box)) |max_offset| {
             var next_offset: ?f32 = null;
             var follow_end = false;
@@ -781,9 +782,12 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         c.animationFrame();
     };
     const trailer_start = c.nodes.items.len;
+    // A press above may have brought this pane forward: its transcript is
+    // the open chat's from then on, and `t` holds it no more.
+    const here = holds(a, t, chat_id);
     if (subagent == null) {
         var pending_count: usize = 0;
-        if (chat_id) |id| for (a.pending_sends.items) |pending| {
+        if (chat_id) |id| if (here) for (a.pending_sends.items) |pending| {
             if (!@import("app_send_feedback.zig").visible(pending, id, t)) continue;
             if (entries_.len > 0 or pending_count > 0) _ = c.leaf(.{ .height = .{ .px = 16 } }, .none, null);
             ui.key(c, c.print("pending-{s}-{s}", .{ pending.chat, pending.message }));
@@ -791,7 +795,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             _ = user(c, a, k, &entry, col, chat_id);
             pending_count += 1;
         };
-        @import("view_working.zig").trailer(c, a, k, chat_id, t, col);
+        if (here) @import("view_working.zig").trailer(c, a, k, chat_id, t, col);
         if (anchor != null) {
             const end = c.leaf(.{ .width = .fill, .height = .{ .px = 0 } }, .none, null);
             c.node(end).id = turn_end;
@@ -916,6 +920,13 @@ const Place = struct {
         }
     }
 };
+
+/// Whether `t` is still the transcript of `chat`, a split pane's or the open
+/// chat's.
+fn holds(a: *const App, t: *const tr.Transcript, chat: ?[]const u8) bool {
+    for (a.peers.items) |*p| if (&p.transcript == t) return chat != null and std.mem.eql(u8, p.id, chat.?);
+    return t == &a.transcript;
+}
 
 /// Follows the last reply across the end of its turn (`state.Settle`): in
 /// the frame it ends, whether its steps fold or stay open, and which words

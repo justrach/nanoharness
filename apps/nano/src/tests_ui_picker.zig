@@ -97,12 +97,13 @@ test "model picker search uses GPUI's rendered text metrics" {
     try testing.expect(found);
 }
 
-/// `label` in the picker, not the composer chip's (which names the model
-/// too): the docked new-chat picker opens above its footer chip.
+/// `label` in the picker, not the composer chip's or the tab's second line
+/// (which name the model too): the docked new-chat picker opens above its
+/// footer chip, under the title bar.
 fn inPicker(h: *Harness, label: []const u8) ?ui.Rect {
     const chip = h.a.view.chip_anchor orelse return null;
     for (h.t.ctx.nodes.items) |n| switch (n.content) {
-        .text => |t| if (std.mem.eql(u8, t.str, label) and n.rect.y + n.rect.h < chip.y) return n.rect,
+        .text => |t| if (std.mem.eql(u8, t.str, label) and n.rect.y + n.rect.h < chip.y and n.rect.y > @import("panel_chrome.zig").header_height) return n.rect,
         else => {},
     };
     return null;
@@ -316,7 +317,7 @@ test "picker detail: a card that opens left near the window's right edge holds t
     var h: Harness = undefined;
     // The sidebar pushes the composer's chip right; at this width the
     // picker meets the window's right edge and its card hangs to the left.
-    try h.initWith(true, .{ .width = 820, .sidebar = true });
+    try h.initWith(true, .{ .width = 860, .sidebar = true });
     defer h.deinit();
     const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
     const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;

@@ -4,6 +4,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
+const ws = @import("ws.zig");
 const panels = @import("app_panels.zig");
 const view_diffs = @import("view_diffs.zig");
 const strip = @import("view_tab_strip.zig");
@@ -80,6 +81,37 @@ const file_two =
 ;
 
 const two_files = file_one ++ file_two;
+
+/// Two added lines that read the same: L11 and L13.
+const twin_lines =
+    \\diff --git a/src/twin.zig b/src/twin.zig
+    \\--- a/src/twin.zig
+    \\+++ b/src/twin.zig
+    \\@@ -10,3 +10,5 @@
+    \\ open_first();
+    \\+}
+    \\ open_second();
+    \\+}
+    \\ end_second();
+    \\
+;
+
+/// The same file with two lines added above: the first of the two is L13
+/// now, where the second was, and the second is L15.
+const twin_lines_moved =
+    \\diff --git a/src/twin.zig b/src/twin.zig
+    \\--- a/src/twin.zig
+    \\+++ b/src/twin.zig
+    \\@@ -10,3 +10,7 @@
+    \\+head_one();
+    \\+head_two();
+    \\ open_first();
+    \\+}
+    \\ open_second();
+    \\+}
+    \\ end_second();
+    \\
+;
 
 /// Two files, each with a line wider than the panel, so each scrolls
 /// sideways. The same row of both is a different line: L2 and L32.
@@ -166,6 +198,17 @@ const Harness = struct {
         h.t.frame();
         h.t.frame();
         h.t.settle(0.4);
+    }
+
+    /// Delivers the held answer that has `words` in it, and no other.
+    fn release(h: *Harness, words: []const u8) !void {
+        const e = &h.a.engine;
+        const at = for (e.held.items, 0..) |text, i| {
+            if (std.mem.indexOf(u8, text, words) != null) break i;
+        } else return error.NoSuchAnswer;
+        try e.queued.ensureUnusedCapacity(e.gpa, 1);
+        e.queued.appendAssumeCapacity(e.held.orderedRemove(at));
+        h.rest();
     }
 
     fn openChanges(h: *Harness) !void {
@@ -427,6 +470,28 @@ test "ux review: comments stay on their lines when an edit above moved them" {
     try h.expectBetween("Half a thought", "const new_one = 2;", "const more_one = 3;");
 }
 
+test "ux review: a comment on one of two identical lines stays on that one when an edit above moved both" {
+    var h: Harness = undefined;
+    try h.init(1440, twin_lines);
+    defer h.deinit();
+    try h.openChanges();
+    // The "+" of the second "}": the row under this one, 21 points down.
+    const above = h.t.findText("open_second();") orelse return error.LineMissing;
+    h.t.click(above.x - 12 - 14, above.y + above.h / 2 + 21);
+    h.rest();
+    h.write("Close it later");
+    try h.save();
+    try h.expectBetween("Close it later", "open_second();", "end_second();");
+    try testing.expect(h.inPanel("L13") != null);
+    try h.goTo("b");
+    try h.serve(twin_lines_moved);
+    try h.goTo("a");
+    try testing.expect(h.t.hasText("head_one();"));
+    try h.expectBetween("Close it later", "open_second();", "end_second();");
+    try h.addToChat();
+    try h.expectMessage("`src/twin.zig:L15` — Close it later", true);
+}
+
 test "ux review: a tick lapses when that file changed while away, and the others stay" {
     var h: Harness = undefined;
     try h.init(1440, two_files);
@@ -479,6 +544,58 @@ test "ux review: another chat with the same changes shows none of the first chat
     try testing.expect(h.inPanel("Half a thought") == null);
     try testing.expect(h.inPanel("Comment on L") == null);
     try testing.expect(h.addButton() == null);
+}
+
+test "ux review: a diff asked for by the last chat never shows in this one" {
+    for ([_]bool{ false, true }) |late_one_is_last| {
+        var h: Harness = undefined;
+        try h.init(1440, file_one);
+        defer h.deinit();
+        h.a.engine.hold = true;
+        panels.addDiffsTab(&h.a);
+        h.rest();
+        try testing.expect(h.inPanel("Preparing diff…") != null);
+        try h.serve(file_two);
+        try h.goTo("b");
+        if (late_one_is_last) {
+            try h.release("src/two.zig");
+        } else {
+            // The first chat's comes first: this one is still waiting.
+            try h.release("src/one.zig");
+            try testing.expect(h.inPanel("src/one.zig") == null);
+            try testing.expect(h.inPanel("Discard all changes") == null);
+            try testing.expect(h.inPanel("Preparing diff…") != null);
+        }
+        try h.release(if (late_one_is_last) "src/one.zig" else "src/two.zig");
+        try testing.expect(h.inPanel("src/two.zig") != null);
+        try testing.expect(h.inPanel("new_two();") != null);
+        try testing.expect(h.inPanel("src/one.zig") == null);
+        try testing.expect(h.t.hasText("0/1 reviewed"));
+    }
+}
+
+test "ux review: a diff that can't be asked for says so instead of Preparing diff" {
+    // A socket that fails when it is written to.
+    const dead = try testing.allocator.create(ws.Client);
+    defer testing.allocator.destroy(dead);
+    dead.* = .{ .io = testing.io, .stream = undefined, .rd = undefined, .wr = undefined };
+    dead.wr.interface = .failing;
+    const Case = struct { client: ?*ws.Client, says: []const u8 };
+    for ([_]Case{ .{ .client = null, .says = "not connected" }, .{ .client = dead, .says = "send failed" } }) |case| {
+        var h: Harness = undefined;
+        try h.init(1440, two_files);
+        defer h.deinit();
+        // Only while Changes opens; the scene answers everything after it.
+        const scene = h.a.engine.scene;
+        h.a.engine.scene = null;
+        h.a.engine.client = case.client;
+        panels.addDiffsTab(&h.a);
+        h.a.engine.client = null;
+        h.a.engine.scene = scene;
+        h.rest();
+        try testing.expect(h.inPanel("Preparing diff…") == null);
+        try testing.expect(h.inPanel(case.says) != null);
+    }
 }
 
 test "ux review: each chat's comments go into its own message and clear only there" {

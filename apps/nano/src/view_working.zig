@@ -119,11 +119,14 @@ pub fn buildWaitLabel(buf: []u8, wait: ?@import("app_tool_progress.zig").BuildWa
 }
 
 /// What a message on its way to the computer that runs its chat waits for.
-/// One that is off is named: nothing here can hurry it.
+/// One that is off is named, with how long the engine keeps the message for
+/// it: a day (`COMMAND_DEFAULT_TTL_MS`, crates/doc/src/constants.rs), and a
+/// quarter of an hour with files (`ATTACHMENT_WAIT_MAX`,
+/// crates/engine/src/doc_host.rs).
 fn hostWait(c: *ui.Context, a: *const App, chat_id: []const u8, attachments: bool) []const u8 {
     if (a.findChat(chat_id)) |chat| if (!@import("view_sidebar_menus.zig").online(a, chat.device_id, a.nowMs())) {
         for (a.devices.items) |d| if (std.mem.eql(u8, d.id, chat.device_id.?))
-            return c.print("{s} is offline. This sends when it is back.", .{if (d.name.len > 0) d.name else "Its computer"});
+            return c.print("{s} is offline. This sends if it is back within {s}.", .{ if (d.name.len > 0) d.name else "Its computer", if (attachments) "15 minutes" else "a day" });
     };
     return if (attachments) "Waiting for attachments" else "Waiting for host";
 }

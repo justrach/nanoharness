@@ -673,7 +673,12 @@ pub fn fetchDiff(a: *App) void {
         return;
     };
     p.diff_loading = true;
-    const id = a.send_(requests.getDiff(dir, @tagName(p.scope), if (p.scope == .branch) p.base_ref else null, if (p.scope == .turn) a.selected else null, host(a)), .of(App, a, onDiff));
+    const id = a.send_(requests.getDiff(dir, @tagName(p.scope), if (p.scope == .branch) p.base_ref else null, if (p.scope == .turn) a.selected else null, host(a)), .of(App, a, onDiff)) orelse {
+        // It never went out, so nothing else ends the wait. `onDiff` may
+        // have heard so already, but not known it was for this chat.
+        if (p.diff_loading) onDiff(a, 0, .{ .err = "send failed" });
+        return;
+    };
     if (p.diff_first == null) p.diff_first = id;
 }
 
@@ -1083,6 +1088,113 @@ fn spotOf(mark: Mark, f: diff.File) ?Spot {
         } else if (gap == 0) numbered = .{ .hunk = hunk, .line = line, .no = no };
     };
     return found orelse numbered orelse nearest;
+}
+
+test "ux review: a comment stays on its own line among identical, removed, changed and missing ones" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const head = "diff --git a/src/one.zig b/src/one.zig\n--- a/src/one.zig\n+++ b/src/one.zig\n";
+    // `line` is the one commented on, in the first hunk of `was`.
+    const Case = struct { what: []const u8, was: []const u8, line: usize, now: []const u8, spot: Spot };
+    const cases = [_]Case{
+        // Moved down three, the first "}" has the number the second had.
+        .{ .what = "identical lines, told apart by the line before", .was =
+        \\@@ -10,4 +10,6 @@
+        \\ open_a();
+        \\+}
+        \\ rest();
+        \\ open_b();
+        \\+}
+        \\ rest();
+        , .line = 4, .now =
+        \\@@ -10,4 +10,9 @@
+        \\+one();
+        \\+two();
+        \\+three();
+        \\ open_a();
+        \\+}
+        \\ rest();
+        \\ open_b();
+        \\+}
+        \\ rest();
+        , .spot = .{ .hunk = 0, .line = 7, .no = 17, .same_text = true } },
+        .{ .what = "identical lines, told apart by the line after", .was =
+        \\@@ -10,4 +10,6 @@
+        \\ open();
+        \\+}
+        \\ end_a();
+        \\ open();
+        \\+}
+        \\ end_b();
+        , .line = 4, .now =
+        \\@@ -10,4 +10,9 @@
+        \\+one();
+        \\+two();
+        \\+three();
+        \\ open();
+        \\+}
+        \\ end_a();
+        \\ open();
+        \\+}
+        \\ end_b();
+        , .spot = .{ .hunk = 0, .line = 7, .no = 17, .same_text = true } },
+        // The added one has the number and the neighbours the removed one had.
+        .{ .what = "a removed line that reads the same as an added one", .was =
+        \\@@ -10,3 +10,2 @@
+        \\ above();
+        \\-moved();
+        \\ below();
+        , .line = 1, .now =
+        \\@@ -10,2 +10,3 @@
+        \\ above();
+        \\+moved();
+        \\ below();
+        \\@@ -20,3 +21,2 @@
+        \\ later();
+        \\-moved();
+        \\ last();
+        , .spot = .{ .hunk = 1, .line = 1, .no = 21, .same_text = true } },
+        .{ .what = "a line that reads differently now", .was =
+        \\@@ -10,3 +10,3 @@
+        \\ above();
+        \\-const x = 1;
+        \\+const x = 2;
+        \\ below();
+        , .line = 2, .now =
+        \\@@ -10,3 +10,3 @@
+        \\ above();
+        \\-const x = 1;
+        \\+const x = 3;
+        \\ below();
+        , .spot = .{ .hunk = 0, .line = 2, .no = 11 } },
+        .{ .what = "a line that has gone", .was =
+        \\@@ -34,2 +34,3 @@
+        \\ above();
+        \\+gone();
+        \\ below();
+        , .line = 1, .now =
+        \\@@ -1,2 +1,3 @@
+        \\ first();
+        \\+second();
+        \\ third();
+        \\@@ -40,2 +41,3 @@
+        \\ later();
+        \\+more();
+        \\ last();
+        , .spot = .{ .hunk = 1, .line = null, .no = 35 } },
+    };
+    for (cases) |case| {
+        const was = try diff.parse(ar, try std.mem.concat(ar, u8, &.{ head, case.was }));
+        const now = try diff.parse(ar, try std.mem.concat(ar, u8, &.{ head, case.now }));
+        const mark = markOf(ar, was, "src/one.zig", 0, case.line) orelse return error.NotMarked;
+        const spot = spotOf(mark, now[0]) orelse return error.NoSpot;
+        testing.expectEqual(case.spot, spot) catch |err| {
+            std.debug.print("{s}\n", .{case.what});
+            return err;
+        };
+    }
 }
 
 /// Another diff came: each comment, and the one being written, goes to

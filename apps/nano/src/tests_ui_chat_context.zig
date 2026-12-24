@@ -173,7 +173,8 @@ test "minimal full screen keeps project, chat title, branch, host, and clickable
     try testing.expect(h.t.hasText("fieldnotes"));
     try testing.expect(h.t.hasText("Cedar layout audit for desktop shell"));
     try testing.expect(h.t.hasText("feat/context-bar"));
-    try testing.expect(h.t.hasText("Studio Mac"));
+    // This computer goes by one name everywhere, not by its stored one.
+    try testing.expect(h.t.hasText(@import("strip_device.zig").localLabel()));
     try testing.expect(h.t.hasText(kbd));
     h.snap("context-after-fullscreen");
 

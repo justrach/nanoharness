@@ -82,7 +82,8 @@ const known = [_]struct { says: []const u8, text: []const u8 }{
     .{ .says = "git commit failed", .text = "Git couldn't commit the changes to your project, so nothing was merged. This copy was kept." },
     .{ .says = "could not run git merge", .text = "Git couldn't merge in your project's folder. Check that it is a git repository, then merge back." },
     .{ .says = "no such task workspace", .text = "This copy no longer exists." },
-    .{ .says = "removal may discard unique work", .text = only_here },
+    // It refuses before it looks: this copy may hold nothing at all.
+    .{ .says = "removal may discard unique work", .text = "This copy was kept. Discard anyway deletes it, with any work that isn't merged back." },
     .{ .says = "ONLY on this branch", .text = only_here },
     .{ .says = " — has changes", .text = "This copy was kept because it has uncommitted changes. Ask the agent to commit them, then try again." },
     .{ .says = "could not verify it is safe to remove", .text = "This copy was kept because its changes couldn't be checked. Merge it back first, then try again." },
@@ -131,6 +132,9 @@ test "Graff's answers become sentences that say what to do; an unknown one is sh
         .{ "✗ workspace targets release/2 — land from that branch's checkout", "This copy belongs to another branch. Switch your project to release/2, then merge back." },
         .{ "kept /w/app/.graff/worktrees/3f9c2a7be01d84c6 — has changes", "This copy was kept because it has uncommitted changes. Ask the agent to commit them, then try again." },
         .{ "✓ archived /w/app/.graff/worktrees/3f9c2a7be01d84c6 (removed checkout and branch graff/3f9c2a7be01d84c6)", "Archived this copy. Its folder and branch were removed." },
+        // Refused without looking, then after a look.
+        .{ "✗ removal may discard unique work — confirm with `graff worktree remove 3f9c2a7be01d84c6 --discard`, or use archive to keep unmerged changes", "This copy was kept. Discard anyway deletes it, with any work that isn't merged back." },
+        .{ "kept /w/app/.graff/worktrees/3f9c2a7be01d84c6 — 2 commits ONLY on this branch", "This copy was kept because it has work found nowhere else. Merge it back to keep that work, or choose Discard anyway to delete it." },
         .{ "✗ something new about /w/app/.graff/worktrees/3f9c2a7be01d84c6\nmore", "something new about 3f9c2a7be01d84c6" },
         .{ "not connected", "not connected" },
         .{ "", "Graff didn't say" },
