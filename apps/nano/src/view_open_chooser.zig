@@ -132,7 +132,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                 return;
             }
         }
-        if (row(c, a, k, .close, "Don't work in a project", s.cursor == list.projects.len)) {
+        if (row(c, a, k, .folder, @import("rules.zig").home_folder, s.cursor == list.projects.len)) {
             choose(a, list.projects, list.projects.len);
             return;
         }

@@ -25,8 +25,10 @@ starts with `ux approval: `, left out below.
 | AP-4 | Looks at the card with a message queued | The card, the queue and the message box are in that order. The card says what is asked and has no answer box, page buttons or old panel buttons | UI | `the card sits above the queue and the message box and has no answer box` |
 | AP-5 | Clicks a button, or presses it with assistive technology, a tenth and three tenths of a second after the card appears, then after 0.7 seconds | The early presses do nothing. The late one answers | UI | `the buttons wait half a second before they work` |
 | AP-5 | Clicks as a second approval takes the first one's place | The second one waits half a second of its own | UI | `a second approval waits half a second of its own` |
+| AP-5 | Holds the pointer down on a button before the half second is up and lets go after it | Nothing is answered | UI | `a press that began before the buttons work doesn't answer` |
 | AP-6 | Clicks **Allow** twice, or **Allow** and then **Don't allow**, before the engine replies | One answer, "Yes" | UI | `two quick clicks send one answer` |
 | AP-7 | Presses Tab from the message box, then Return or Space on a button | The button is pressed once and the draft isn't sent. Each button is at least 32 by 32 pt, and its name begins with its words and includes the command or path | UI | `Tab reaches both buttons, and Return or Space presses one` |
+| AP-7 | Answers with a button that has the keyboard, then types | The letters land in the message box, the first one included | UI | `after an answer the next letters land in the message box` |
 | AP-8 | Has the keyboard in the side panel when the approval arrives | The card shows and works, the panel keeps the keyboard until then, and the draft stays | state | `the card works while a side panel has the keyboard` |
 | AP-8 | Opens and closes Settings | The card is back and works, and the draft stays | state | `the card is back after Settings closes` |
 | AP-9 | Opens another chat, then comes back | The other chat has no card. The first chat's card is back and answers for it | state | `another chat doesn't show the card and coming back does` |
@@ -37,11 +39,14 @@ starts with `ux approval: `, left out below.
 | AP-11 | Presses **Allow** and the agent's device refuses the answer | The same | failure | `an answer the agent refuses leaves the card and says so` |
 | AP-12 | Gets a request sent as JSON, with the old or the new field names, one path or several, or a kind not seen before | A plain sentence with no JSON in it, and every command or path it is about. The patterns offered for always allowing are not shown as the request | rule | `a request sent as JSON reads as a sentence and what it is about` |
 | AP-12 | Gets a request that can't be read | The text as sent, cut to at most 600 bytes and never in the middle of a character | rule | `a request it can't read is shown as sent, cut to a sensible length` |
+| AP-12 | Gets a request in the words each adapter writes, some around a command that holds the same words | Who wants what, and the whole command or path. With nothing to set apart, the words as sent | rule | `every adapter's sentence splits into who wants what and the whole command` |
 | AP-12 | Looks at the card for such a request | The path or command is there. No braces or request numbers anywhere, the buttons' names included | UI | `the card shows a sentence and the path, never JSON` |
 | AP-13 | Gets one very long line, or a hundred short ones, in a 960 by 680 window, with and without eight queued messages | At least three lines of the command are in view. The card, both buttons and the message box are inside the window, in that order, and the buttons work | UI | `a long command stays readable and the message box stays on screen` |
+| AP-13 | Has a tall, a short or a tiny pane | The command may take ten lines, less where that keeps the chat in view, three at least, or what a tiny pane has | rule | `the command keeps three lines, or what the pane has` (`view_approval.zig`) |
+| AP-1, AP-4 | Types "1 more thing" while the card is up, in a window and in fullscreen, light and dark | The card shows the command, **Allow** and **Don't allow**, and the words are in the message box | scene | `apps/nano/scenes/approval-card.json`, `approval-card-dark.json` |
 | Q-1 | With a question hidden by the side panel, presses an empty part of the chat, its text, or the row that says it is waiting | The question is back | UI | `pressing the chat brings back a question a side panel hid` |
 | Q-1 | The same in a split | The question is back | UI | `pressing the chat in a split brings back a question a side panel hid` |
-| Q-1 | Closes the panel with its shortcut, with **Keep changes**, or closes Files | The question is back | UI | `closing the side panel brings back the question it hid` |
+| Q-1 | Closes the panel with its shortcut, closes its last tab, or closes Files | The question is back | UI | `closing the side panel brings back the question it hid` |
 | Q-2 | Presses **Stop turn** on a question | The turn is ended once. Nothing is called "Cancel question" | UI | `the button that ends the turn says Stop turn` |
 | Q-2 | Reads any message about ending the turn | It doesn't use the button's old name | rule | `no message about ending the turn uses the button's old name` |
 | Q-2 | Presses Escape on a question nobody has touched, then picks an answer and presses Escape twice | Nothing happens. The pick is cleared, and the last Escape does nothing | UI | `Escape on a question nobody has touched does nothing` |
@@ -65,12 +70,10 @@ and that **Stop turn** ends the turn. No other assertion changed.
 
 ## Left open
 
-- No scene for `zig build snap` is included. Add one with the pictures of the
-  card in a window and in fullscreen, in Codegraff Light and Dark.
-- A press that starts before the half second is up and ends after it is not
-  covered.
-- Whether coming back to a chat, or closing Settings, starts the half second
-  again is not covered. The tests wait it out either way.
+- Coming back to a chat, or closing Settings, starts the half second again.
+  The tests wait it out either way, so none of them says so.
+- Two approvals open at once in one chat show one card, the newest, as
+  questions do.
 
 ## Running them
 

@@ -1044,26 +1044,27 @@ test "Settings › Shortcuts: a chip takes the next keys; a clash is refused, as
     try h.init();
     defer h.deinit();
     const shortcuts = @import("shortcuts.zig");
+    const mac = @import("builtin").os.tag == .macos;
     @import("view_settings.zig").open(&h.a);
     h.a.settings.section = .shortcuts;
     h.t.settle(1);
     try testing.expect(h.t.hasText("Keyboard shortcuts"));
-    try h.t.clickText("Cmd+S");
+    try h.t.clickText(if (mac) "⌘S" else "Ctrl+S");
     h.t.settle(1);
     try testing.expect(h.t.hasText("Press keys…"));
     // While it records, ⌘B is the chip's, not the sidebar's.
     h.press(.{ .key = 'b', .cmd = true, .alt = true });
     try testing.expectEqualStrings("mod-alt-b", h.a.settings.combo(shortcuts.all[0]));
-    try testing.expect(h.t.hasText("Cmd+Opt+B"));
+    try testing.expect(h.t.hasText(if (mac) "⌥⌘B" else "Ctrl+Alt+B"));
     try testing.expect(h.t.hasText("Reset"));
     // The follow-up card above the groups puts Browser under the fold.
     h.t.scroll(700, 400, -400);
     h.t.settle(1);
-    try h.t.clickText("Cmd+Shift+R");
+    try h.t.clickText(if (mac) "⇧⌘R" else "Ctrl+Shift+R");
     h.t.settle(1);
     h.press(.{ .key = 'b', .cmd = true, .alt = true });
     try testing.expectEqualStrings("mod-shift-r", h.a.settings.combo(shortcuts.all[1]));
-    try testing.expect(h.t.hasText("Cmd+Opt+B is already assigned to Save file."));
+    try testing.expect(h.t.hasText(if (mac) "⌥⌘B is already assigned to Save file." else "Ctrl+Alt+B is already assigned to Save file."));
     h.t.scroll(700, 400, 2000);
     h.t.settle(1);
     try h.t.clickText("Restore defaults");
@@ -2077,7 +2078,8 @@ test "Settings › GitHub CI: each answer shows its panel" {
     defer h.deinit();
     openGithubCi(&h);
     try githubRunners(&h, "null");
-    try testing.expect(h.t.hasText("Sign in with Codegraff from the account menu to run GitHub Actions on Codegraff."));
+    try testing.expect(h.t.hasText("Sign in to run GitHub Actions"));
+    try testing.expect(h.t.hasText("Sign in"));
     try testing.expect(!h.t.hasText("Engine not connected"));
     try githubRunners(&h, "{}");
     try testing.expect(h.t.hasText("GitHub CI isn't available on Codegraff yet. This page fills in once it is."));
@@ -2268,7 +2270,7 @@ test "Settings › Agents: with no engine, the GPUI app's waiting page" {
     for ([_][]const u8{
         "Agents",
         "This device",
-        "This GUI drives whatever agent is installed on the selected device. A custom build can point at its binary with that agent's *_EXECUTABLE variable. Downloads start only when you choose Install.",
+        "Install agents and choose which ones CodeGraff can use.",
         "Experimental Graff ACP child agents",
         "Session titles",
         "Loading title settings…",
@@ -2404,7 +2406,7 @@ test "Settings › Agents: session titles name the agent and model; the agent li
     h.t.settle(1);
     // Setup cards can put title controls below the viewport. Bring them into
     // view before clicking, as a person would, rather than clicking clipped text.
-    h.t.scroll(800, 700, -1200);
+    h.t.scroll(800, 700, -5000);
     h.t.settle(1);
     try testing.expect(h.t.hasText("Title harness"));
     try testing.expect(h.t.hasText("Automatic (cheapest model)"));
@@ -2557,7 +2559,7 @@ test "Settings › Accounts: without an engine, as the GPUI app's: loading cards
     try testing.expect(!h.t.containsText("graff login chatgpt-new"));
     try testing.expect(!h.t.hasText("graff providers"));
     try testing.expect(h.t.containsText("Switching rewrites the CLI"));
-    try testing.expect(!h.t.hasText("Sign out"));
+    try testing.expect(!h.t.containsText("Sign out"));
     try testing.expect(!h.t.hasText("Add account"));
     try testing.expect(!h.t.hasText("Claude Code"));
     // Retrying without an engine fails again, in place.
@@ -2597,7 +2599,7 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
     for ([_][]const u8{
         // Three accounts and the CodeGraff sign-in.
         "4",
-        "Sign out",
+        "Sign out of CodeGraff",
         "cg@example.com",
         "Graff CLI account on this device",
         "$12.34 credits available",
@@ -2627,7 +2629,7 @@ test "Settings › Accounts: accounts with plans, Active, meters; empty provider
         "Kit",
         "Credentials unavailable",
         "Keychain didn't let CodeGraff read the Codex login.",
-        "No Codex login on this device. Sign in with \u{201C}codex\u{201D} or add an account.",
+        "Not signed in",
         "Cursor isn't connected on this device. Connect it to run Cursor sessions.",
         "Add account",
     }) |want| {
@@ -3119,11 +3121,14 @@ test "the context ring sits at the footer's right; resting on it opens the card 
     h.t.advance(0.3);
     h.snap("context-card");
     // The counter rolls a character at a time, so each is its own text.
-    for ([_][]const u8{ "Context", "reading", "4", "6", "k", "of 200k", "Files", "9.0k", "Commands", "2.0k", "System & other", "153k free of 200k", "24k", "saved by graff", "46,200 / 200,000 tokens", "153,800 tokens remaining" }) |t|
+    for ([_][]const u8{ "Context", "reading", "4", "6", "k", "of 200k", "Files", "9.0k", "Commands", "2.0k", "System & other", "24k", "saved by graff" }) |t|
         if (!h.t.hasText(t)) {
             std.debug.print("missing {s}\n", .{t});
             return error.MissingText;
         };
+    // The count is said once, at the top.
+    for ([_][]const u8{ "153k free of 200k", "46,200 / 200,000 tokens", "153,800 tokens remaining" }) |t|
+        try testing.expect(!h.t.hasText(t));
     // It stays while the pointer crosses into it, and goes half a second
     // after the pointer leaves both.
     const card = h.a.view.context.card orelse return error.NoCard;
@@ -3290,7 +3295,10 @@ test "Settings Devices and the sidebar footer surface desktop app updates and ho
     h.snap("settings-devices-update-card");
     try testing.expect(h.t.hasText("CodeGraff v99.0.0 is available."));
     try testing.expect(h.t.hasText("Update to v99.0.0"));
-    try testing.expect(h.t.hasText("Automatic update checks"));
+    // How often it checks is in the switch's own line, not a row with
+    // nothing to press.
+    try testing.expect(!h.t.hasText("Automatic update checks"));
+    try testing.expect(h.t.containsText("checks for updates every hour") or h.t.containsText("checks hourly"));
     try testing.expect(!h.t.hasText("Restart automatically to install updates"));
     try testing.expect(h.t.hasText("Update available · Details"));
 }

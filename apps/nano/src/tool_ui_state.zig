@@ -65,9 +65,72 @@ pub const Fold = struct {
     }
 };
 
+/// A chat's last reply around the end of its turn: what keeps the words
+/// being read where they are while the steps above them fold.
+pub const Settle = struct {
+    /// How long the words are held: the fold's 140 ms and the frame after.
+    pub const hold: f64 = 0.2;
+
+    /// The reply (`replyKey`), 0 when the last message isn't one.
+    reply: u64 = 0,
+    /// Its turn still ran in the last frame drawn.
+    live: bool = false,
+    /// The first block of the reply in view: its part, its place in it, and
+    /// its box in the last layout.
+    part: u64 = 0,
+    block: usize = 0,
+    box: u64 = 0,
+    /// The reply's first part, and the boxes it and the steps start at.
+    first: u64 = 0,
+    words: u64 = 0,
+    steps: u64 = 0,
+    /// The chat has less above than the steps are tall: they stay open until
+    /// the next message, since folding them would move the words.
+    kept: bool = false,
+    /// Until when the box is held `y` below the transcript's top.
+    until: f64 = 0,
+    y: f32 = 0,
+    /// The reader was at the end: the end is held rather than a block.
+    at_end: bool = false,
+    /// It followed the end, and does again after.
+    follow: bool = false,
+    /// The frame `y` last took the wheel in.
+    frame: u64 = 0,
+    /// The frame the steps start to fold in, and their own height then.
+    folds_in: u64 = 0,
+    steps_h: f32 = 0,
+    /// A reply whose kept steps close in `closed_in`, without motion.
+    closed: u64 = 0,
+    closed_in: u64 = 0,
+
+    pub fn replyKey(entry: []const u8) u64 {
+        return std.hash.Wyhash.hash(0x5345_5454, entry) | 1;
+    }
+
+    /// Whether this is `entry`'s and its steps look as they did while it ran.
+    pub fn asLive(s: *const Settle, entry: []const u8, now: f64) bool {
+        return s.reply == replyKey(entry) and (s.kept or now < s.until);
+    }
+};
+
+/// Whether steps `steps` tall above the words being read may fold: the page
+/// must be scrolled at least that far, or the words would move up.
+pub fn roomToFold(scrolled: f32, steps: f32) bool {
+    return scrolled >= steps;
+}
+
+test "steps fold only when the page can scroll back by their height" {
+    try std.testing.expect(roomToFold(300, 240));
+    try std.testing.expect(roomToFold(240, 240));
+    try std.testing.expect(!roomToFold(239, 240));
+    try std.testing.expect(!roomToFold(0, 40));
+}
+
 pub const State = struct {
     rows: std.AutoHashMapUnmanaged(u64, Row) = .empty,
     folds: std.AutoHashMapUnmanaged(u64, Fold) = .empty,
+    /// By transcript (its scroll box), one each.
+    settles: std.AutoHashMapUnmanaged(u64, Settle) = .empty,
     veils: @import("veil.zig").Store = .{},
     access_chat: ?[]u8 = null,
     selected_agent: usize = 0,
@@ -80,6 +143,7 @@ pub const State = struct {
     pub fn deinit(s: *State, a: Allocator) void {
         s.rows.deinit(a);
         s.folds.deinit(a);
+        s.settles.deinit(a);
         s.veils.deinit(a);
         var maps = s.maps.valueIterator();
         while (maps.next()) |map| map.deinit();

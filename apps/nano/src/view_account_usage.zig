@@ -37,6 +37,8 @@ pub const State = struct {
     last_forced_at: ?f64 = null,
     probed_key: [160]u8 = undefined,
     probed_key_len: usize = 0,
+    /// The computer the load on its way was asked of (its `slotKey`).
+    load_for: ?[]u8 = null,
     remote_target: ?[]u8 = null,
     remote_slot: view_accounts.Slot(accounts.Snapshot) = .{},
     remote_graff: view_accounts.Slot([]const accounts.GraffLogin) = .{},
@@ -44,6 +46,7 @@ pub const State = struct {
     pub fn deinit(s: *State, gpa: Allocator) void {
         if (s.switching_prev_id) |p| gpa.free(p);
         if (s.switching_harness) |h| gpa.free(h);
+        if (s.load_for) |lf| gpa.free(lf);
         if (s.remote_target) |rt| gpa.free(rt);
         s.err.deinit(gpa);
         s.remote_slot.deinit(gpa);
@@ -142,22 +145,27 @@ fn canAutoProbeAny(a: *const App, harness_wire: []const u8) bool {
     return canAutoProbe(a) or (std.mem.eql(u8, harness_wire, "graff") and canAutoProbeGraff(a));
 }
 
-fn maybeProbe(c: *ui.Context, a: *App) void {
+/// Asks the open chat's computer for its limits: once for each computer and
+/// agent, then every five minutes while a turn runs. The footer calls it
+/// before it decides whether there is a ring to draw.
+pub fn maybeProbe(c: *ui.Context, a: *App) void {
     const s = &a.view.account_usage;
     if (a.selected == null) return;
+    // One load at a time: its answer brings another look.
+    if (s.loading or s.graff_loading) return;
     const t = agent.target(a);
     const is_graff = std.mem.eql(u8, t.harness, "graff");
     if (!is_graff and !accounts.reportsUsage(t.harness)) return;
-    const key = std.fmt.bufPrint(&s.probed_key, "{s}:{s}", .{ slotKey(chatTargetDevice(a)), t.harness }) catch "";
+    var buf: [160]u8 = undefined;
+    const key = std.fmt.bufPrint(&buf, "{s}:{s}", .{ slotKey(chatTargetDevice(a)), t.harness }) catch return;
     if (!std.mem.eql(u8, s.probed_key[0..s.probed_key_len], key)) {
         const have_snap = constSnapshot(a) != null;
         const have_graff = !is_graff or constGraffLogins(a) != null;
-        if ((!have_snap or !have_graff) and canAutoProbeAny(a, t.harness)) {
-            s.probed_key_len = key.len;
-            requestLoad(a, c.time, false);
-        } else if (have_snap and have_graff) {
-            s.probed_key_len = key.len;
-        }
+        const have = have_snap and have_graff;
+        if (!have and !canAutoProbeAny(a, t.harness)) return;
+        @memcpy(s.probed_key[0..key.len], key);
+        s.probed_key_len = key.len;
+        if (!have) requestLoad(a, c.time, false);
         return;
     }
     if (a.selectedStatus() == .working) {
@@ -203,6 +211,12 @@ fn requestLoad(a: *App, now_s: f64, force_usage: bool) void {
         return;
     };
     if (!a.engine.up()) return;
+    if (s.loading or s.graff_loading) {
+        if (!loadIsForOpenChat(a)) return;
+    } else {
+        if (s.load_for) |old| a.gpa.free(old);
+        s.load_for = a.gpa.dupe(u8, slotKey(dev)) catch null;
+    }
     const is_graff = std.mem.eql(u8, agent.target(a).harness, "graff");
     var issued = false;
     if (!s.loading and canAutoProbe(a)) {
@@ -226,9 +240,25 @@ fn requestLoad(a: *App, now_s: f64, force_usage: bool) void {
     if (issued) s.last_loaded_at = now_s;
 }
 
+fn loadIsForOpenChat(a: *const App) bool {
+    const asked = a.view.account_usage.load_for orelse return false;
+    return std.mem.eql(u8, asked, slotKey(chatTargetDevice(a)));
+}
+
+/// Whether an answer still belongs to the open chat's computer. If the
+/// person moved to a chat elsewhere meanwhile it is dropped, or one
+/// computer's limits would show for another, and that chat asks anew.
+fn stillWanted(a: *App) bool {
+    if (loadIsForOpenChat(a)) return true;
+    a.view.account_usage.probed_key_len = 0;
+    a.redraw();
+    return false;
+}
+
 fn onGraffLoginsLoaded(a: *App, _: u64, r: rpc.Reply) void {
     const s = &a.view.account_usage;
     s.graff_loading = false;
+    if (!stillWanted(a)) return;
     switch (r) {
         .ok => |val| {
             var ar: std.heap.ArenaAllocator = .init(a.gpa);
@@ -247,6 +277,7 @@ fn onGraffLoginsLoaded(a: *App, _: u64, r: rpc.Reply) void {
 fn onLoaded(a: *App, _: u64, r: rpc.Reply) void {
     const s = &a.view.account_usage;
     s.loading = false;
+    if (!stillWanted(a)) return;
     switch (r) {
         .ok => |val| {
             var ar: std.heap.ArenaAllocator = .init(a.gpa);
@@ -283,7 +314,6 @@ pub fn hasRing(a: *const App) bool {
 /// The account usage ring rendered immediately left of `#context-usage`.
 pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.view.account_usage;
-    maybeProbe(c, a);
     const f = fraction(a) orelse {
         s.anchor = null;
         s.open = false;
@@ -316,6 +346,12 @@ pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
 
     var pill = ui.div(c).row().h(24).px(6).gap(5).itemsCenter().rounded(6);
     if (hovered or s.open) pill = pill.bg(k.ink(0.05));
+    const pct_num: u32 = @intFromFloat(@round(std.math.clamp(f, 0, 1) * 100.0));
+    // Two rings and two percentages stand side by side: this one says which
+    // it is. Its own menu says it while open.
+    const name = c.print("{s} account limit, {d}% used", .{ agent.harnessName(a, agent.target(a).harness), pct_num });
+    pill = @import("view_tooltip.zig").on(pill, k, .{ .text = if (s.open) "" else name });
+    c.addA11y(pill.index, .button, name, "", s.open, true);
     defer pill.end();
     if (c.rects.get(c.node(pill.index).id)) |r| s.anchor = r;
     if (pill.clicked() or hit.clicked()) {
@@ -331,7 +367,6 @@ pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
         c.changed = true;
     }
     @import("view_context.zig").drawRing(c, f, arc_color, k.faint.alpha(0.25));
-    const pct_num: u32 = @intFromFloat(@round(std.math.clamp(f, 0, 1) * 100.0));
     ui.text(c, c.print("{d}%", .{pct_num}), .{ .tabular = true, .size = 12, .line_height = 12 * 1.618, .color = text_color });
 }
 

@@ -53,6 +53,7 @@ test "composer dock queue layout wraps priority actions only when they no longer
 }
 
 pub fn tray(c: *ui.Context, a: *App, k: theme.Colors, w: f32) bool {
+    if (@import("app_queue.zig").look(a, c.time)) |again| c.frameIn(@floatCast(again));
     if (a.queue.items.len == 0) return false;
     const compact = w < 520;
     var width: f32 = 0;
@@ -68,6 +69,14 @@ pub fn tray(c: *ui.Context, a: *App, k: theme.Colors, w: f32) bool {
     // Reuse PR #844's row-only scroll-region approach: surface decoration
     // cannot consume scroll range or hide the last row underneath the input.
     const pane_h = @import("view_transcript.zig").paneHeight(c, a) orelse c.size.h;
+    if (a.queue_hold.held) {
+        ui.key(c, "queue-on-hold");
+        const head = ui.div(c).row().wFull().h(24).px(8).itemsCenter();
+        defer head.end();
+        ui.text(c, "On hold", kit.style(c, 11.5, 16, .{ .weight = .medium, .color = k.muted }));
+    }
+    // Keyed: the heading must not reset where the rows are scrolled to.
+    ui.key(c, "queue-rows");
     const rows = ui.div(c).column().wFull().maxH(@max(row_height, pane_h * 0.3 - 14))
         .scrollY().scrollbar(.{ .overlay = k.muted.alpha(0.5) });
     defer rows.end();
@@ -139,18 +148,26 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, newest: bool, com
     }
     const can_send = a.caps.actions and !gated;
     // `QueuePrimaryAction::tooltip`, or why it waits.
-    const send_tip = if (can_send) "Send now (interrupt)" else "Waiting for provider capabilities";
-    const label = if (newest and c.input.cmd) "⌘ Enter" else "Send now";
+    const send_tip = sendTip(a, can_send);
+    const label = if (newest and c.input.cmd) "⌘ Enter" else if (a.queue_hold.held) "Send" else "Send now";
     if (compact) {
         if (rowButton(c, k, .@"arrow-up", send_tip, can_send)) a.queueSendNow(r.id);
     } else {
         var b = ui.div(c).row().size(72, 28).center().rounded(5).opacity(if (can_send) 0.72 else 0.45);
         if (can_send) b = b.hover(k.ink(0.07));
-        b = tip.on(b, k, .{ .text = send_tip, .look = .queue });
+        // The button already reads "Send" on hold.
+        b = tip.on(b, k, .{ .text = if (can_send and a.queue_hold.held) "" else send_tip, .look = .queue });
         defer b.end();
         if (b.clicked() and can_send) a.queueSendNow(r.id);
         ui.text(c, label, .{ .size = 11.5, .color = k.muted });
     }
+}
+
+/// `QueuePrimaryAction::tooltip`, or why it waits. On hold there is no turn
+/// to interrupt.
+fn sendTip(a: *const App, can_send: bool) []const u8 {
+    if (!can_send) return "Waiting for provider capabilities";
+    return if (a.queue_hold.held) "Send" else "Send now (interrupt)";
 }
 
 const Action = enum { edit, steer, remove, send, save, cancel };
@@ -189,7 +206,7 @@ fn narrowActions(c: *ui.Context, a: *App, k: theme.Colors, r: queue.Row, editing
                 .edit => "Edit",
                 .steer => "Steer into active turn",
                 .remove => "Remove",
-                .send => if (enabled) "Send now (interrupt)" else "Waiting for provider capabilities",
+                .send => sendTip(a, enabled),
                 .save => "Save to queue",
                 .cancel => "Cancel",
             };

@@ -14,7 +14,15 @@ const outcome = @import("question_outcome.zig");
 /// are exactly Yes and No, in either order. It is answered on its card and
 /// never borrows the message box.
 pub fn isApproval(questions: []const tr.Question) bool {
-    _ = questions; // Not built yet: docs/test-plans/approval-card.md.
+    if (questions.len != 1) return false;
+    const q = questions[0];
+    if (q.mcp_proposal != null or q.options.len != 2) return false;
+    const eql = std.mem.eql;
+    const no: usize = if (eql(u8, q.options[0], "Yes")) 1 else 0;
+    if (!eql(u8, q.options[1 - no], "Yes") or !eql(u8, q.options[no], "No")) return false;
+    for ([_][]const u8{ "Approve tool", "Approve command", "Approve file change", "Permission" }) |header| {
+        if (eql(u8, q.header, header)) return true;
+    }
     return false;
 }
 
@@ -26,13 +34,109 @@ pub const Ask = struct { sentence: []const u8, subject: []const u8 = "" };
 /// sentence and its subject; text that can't be read is the sentence as it
 /// was sent, cut to at most `ask_max` bytes between two characters.
 pub fn approvalAsk(arena: std.mem.Allocator, text: []const u8) Ask {
-    _ = arena;
-    _ = text; // Not built yet: docs/test-plans/approval-card.md.
-    return .{ .sentence = "" };
+    if (std.mem.startsWith(u8, text, json_ask)) {
+        return jsonAsk(arena, text[json_ask.len..]) orelse .{ .sentence = cutText(arena, text, ask_max) };
+    }
+    return sentenceAsk(arena, text) orelse .{ .sentence = cutText(arena, text, ask_max) };
 }
 
 /// The longest sentence shown for a request that can't be read.
 pub const ask_max = 600;
+
+/// The words crates/harness/src/opencode puts before a permission's JSON.
+const json_ask = "Allow this OpenCode request once? ";
+
+/// A permission as OpenCode sends it: `action` and `resources`, or
+/// `permission` and `patterns` from older releases. Null when it is neither.
+fn jsonAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
+    const Value = std.json.Value;
+    const root = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch return null;
+    if (root != .object) return null;
+    const kind = root.object.get("action") orelse root.object.get("permission") orelse return null;
+    const about = root.object.get("resources") orelse root.object.get("patterns") orelse return null;
+    if (kind != .string or about != .array) return null;
+    var subject: std.ArrayList(u8) = .empty;
+    for (about.array.items) |item| {
+        if (item != .string) return null;
+        const part = std.mem.trim(u8, item.string, " \t\r\n");
+        if (part.len == 0) continue;
+        if (subject.items.len > 0) subject.append(arena, '\n') catch return null;
+        subject.appendSlice(arena, part) catch return null;
+    }
+    const verbs = std.StaticStringMap([]const u8).initComptime(.{
+        .{ "bash", "The agent wants to run" },
+        .{ "shell", "The agent wants to run" },
+        .{ "read", "The agent wants to read" },
+        .{ "edit", "The agent wants to change" },
+        .{ "write", "The agent wants to change" },
+        .{ "patch", "The agent wants to change" },
+        .{ "webfetch", "The agent wants to open" },
+        .{ "websearch", "The agent wants to search the web for" },
+        .{ "external_directory", "The agent wants to use a folder outside the project" },
+    });
+    if (subject.items.len > 0) if (verbs.get(kind.string)) |sentence| return .{ .sentence = sentence, .subject = subject.items };
+    return .{ .sentence = kindSentence(arena, kind.string), .subject = subject.items };
+}
+
+/// A kind of permission without words of its own, by the name it was sent
+/// under when that reads as one.
+fn kindSentence(arena: std.mem.Allocator, kind: []const u8) []const u8 {
+    const plain = "The agent asks for permission";
+    if (kind.len == 0 or kind.len > 40) return plain;
+    const name = arena.dupe(u8, kind) catch return plain;
+    for (name) |*ch| switch (ch.*) {
+        'a'...'z', 'A'...'Z', '0'...'9' => {},
+        '_', '-', '.', ' ' => ch.* = ' ',
+        else => return plain,
+    };
+    return std.fmt.allocPrint(arena, plain ++ ": {s}", .{name}) catch plain;
+}
+
+/// The sentences this app's adapters write ("… wants to run `make`. Allow
+/// it?"), split into who wants what and the command or path.
+fn sentenceAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
+    const tail = ". Allow it?";
+    if (!std.mem.endsWith(u8, text, tail)) return null;
+    const body = text[0 .. text.len - tail.len];
+    const mark = " wants to ";
+    const at = std.mem.indexOf(u8, body, mark) orelse return null;
+    const who = body[0..at];
+    const what = body[at + mark.len ..];
+    if (who.len == 0 or who.len > 40) return null;
+    if (after(what, "run: ", "")) |x| return named(arena, who, "run", x);
+    if (after(what, "run `", "`")) |x| return named(arena, who, "run", x);
+    if (!std.mem.eql(u8, what, "modify files")) if (after(what, "modify ", "")) |x| return named(arena, who, "change", x);
+    const use = after(what, "use ", "`") orelse return null;
+    const split = std.mem.indexOf(u8, use, " on `") orelse return null;
+    const tool = use[0..split];
+    const x = std.mem.trim(u8, use[split + " on `".len ..], " \t\r\n");
+    if (x.len == 0 or tool.len == 0 or tool.len > 80) return null;
+    if (std.mem.eql(u8, tool, "Bash")) return named(arena, who, "run", x);
+    if (std.mem.eql(u8, tool, "Write") or std.mem.eql(u8, tool, "Edit")) return named(arena, who, "change", x);
+    const verb = std.fmt.allocPrint(arena, "use {s} on", .{tool}) catch return null;
+    return named(arena, who, verb, x);
+}
+
+/// What `text` holds between `lead` and `end`, unless that is nothing.
+fn after(text: []const u8, lead: []const u8, end: []const u8) ?[]const u8 {
+    if (text.len < lead.len + end.len or !std.mem.startsWith(u8, text, lead) or !std.mem.endsWith(u8, text, end)) return null;
+    const inner = std.mem.trim(u8, text[lead.len .. text.len - end.len], " \t\r\n");
+    return if (inner.len > 0) inner else null;
+}
+
+fn named(arena: std.mem.Allocator, who: []const u8, verb: []const u8, subject: []const u8) ?Ask {
+    const sentence = std.fmt.allocPrint(arena, "{s} wants to {s}", .{ who, verb }) catch return null;
+    return .{ .sentence = sentence, .subject = subject };
+}
+
+/// `text` in at most `max` bytes, cut between two characters with "…".
+pub fn cutText(arena: std.mem.Allocator, text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    const more = "…";
+    var end = max -| more.len;
+    while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
+    return std.mem.concat(arena, u8, &.{ text[0..end], more }) catch text[0..end];
+}
 
 /// Later assistant status messages do not resolve an earlier input. Only a
 /// resolved transcript part does that; a submitted answer waits on the host.
@@ -66,13 +170,34 @@ pub fn pendingInput(a: *const App) ?*const tr.Part {
     return p;
 }
 
+/// The approval waiting in `chat`, whose transcript this is. An answer on
+/// its way takes it down, until that answer is known to have failed.
+pub fn approvalIn(a: *const App, chat: []const u8, transcript: *const tr.Transcript) ?*const tr.Part {
+    const p = latestIn(transcript) orelse return null;
+    if (p.resolved or !isApproval(p.questions)) return null;
+    if (a.question_drafts.find(chat, p.request_id)) |saved| if (saved.phase != .draft) return null;
+    return p;
+}
+
+/// The approval waiting in the open chat.
+pub fn approval(a: *const App) ?*const tr.Part {
+    return approvalIn(a, a.selected orelse return null, &a.transcript);
+}
+
 /// Selection identifies the transcript, not keyboard ownership: a host or
 /// files pane can be active while the selected chat remains on screen.
 pub fn ownsActivePane(a: *const App) bool {
     if (a.selected == null or a.view.settings_open or a.view.write_open or a.bots.page != .none) return false;
     const pane = if (a.tabs.layout()) |s| s.focus else 0;
-    const owner: @import("view_tab_strip.zig").Panel = .{ .chat = pane };
-    if (!@import("view_tab_strip.zig").same(a.view.strip.focused, owner)) return false;
+    const strip = @import("view_tab_strip.zig");
+    const owner: strip.Panel = .{ .chat = pane };
+    // A panel that has closed no longer has the focus it was left with.
+    const closed = switch (a.view.strip.focused) {
+        .chat => false,
+        .host => !strip.hasHost(a),
+        .files => !strip.hasFiles(a),
+    };
+    if (!closed and !strip.same(a.view.strip.focused, owner)) return false;
     if (a.view.strip.expanded) |expanded| if (!@import("view_tab_strip.zig").same(expanded, owner)) return false;
     return true;
 }
@@ -114,6 +239,8 @@ pub fn syncWizard(a: *App) void {
     }
     if (!ownsActivePane(a)) return;
     const p = pending orelse return;
+    // Its card (view_approval.zig) leaves the message box alone.
+    if (isApproval(p.questions)) return;
     const chat = a.selected orelse return;
     const saved = a.question_drafts.find(chat, p.request_id);
     const w = if (saved != null and saved.?.wizard != null) blk: {
@@ -215,7 +342,12 @@ pub fn tick(a: *App, now: f64) ?f64 {
         const here = if (a.selected) |chat| std.mem.eql(u8, chat, saved.chat) else false;
         // Words belong to the chat on screen. Another chat's waiting notice
         // is said once it is selected again; never in this composer.
-        if (step.say) |notice| if (here) {
+        // Why an approval is open again is said on its card, whose chat may
+        // be in another pane.
+        if (step.say) |notice| if (saved.approval and step.reopen) {
+            var buf: [200]u8 = undefined;
+            saved.setNote(outcome.approvalText(&buf, notice, saved.resolution));
+        } else if (here) {
             saved.said = notice;
             var buf: [200]u8 = undefined;
             const words = outcome.text(&buf, notice, saved.kind, saved.resolution);
@@ -282,6 +414,7 @@ fn submit(a: *App) void {
 /// A fresh command for this (chat, request): forget the last one's outcome.
 fn send(a: *App, saved: *Entry, kind: outcome.Kind) void {
     saved.clearCommand();
+    saved.setNote(null);
     saved.kind = kind;
     saved.phase = .in_flight;
     saved.since = a.now;
@@ -337,6 +470,13 @@ fn onAnswered(saved: *Entry, _: u64, reply: rpc.Reply) void {
             saved.phase = .draft;
             saved.call = null;
             saved.clearCommand();
+            // An approval's card says it, wherever its chat is on screen.
+            if (saved.approval) {
+                const words = std.fmt.allocPrint(a.gpa, "Couldn't send your answer: {s}", .{err}) catch null;
+                defer if (words) |text| a.gpa.free(text);
+                saved.setNote(words orelse "Couldn't send your answer");
+                return a.redraw();
+            }
             // A late failure is owned by the old chat. Never replace the
             // answer or composer of the newly selected conversation.
             if (a.selected) |chat| if (std.mem.eql(u8, chat, saved.chat)) {
@@ -360,6 +500,27 @@ pub fn deinit(a: *App) void {
     a.retired_wizard = null;
     a.question_drafts.deinit(a.gpa);
     a.draft_stash.deinit(a.gpa);
+}
+
+/// The approval card's answer (view_approval.zig) to `p`, which waits in
+/// `chat`, through the same acknowledgement path as `submit`. Never a
+/// dismissal, which would stop the turn, and never the message box's text.
+pub fn answerApproval(a: *App, chat: []const u8, p: *const tr.Part, allow: bool) void {
+    if (p.resolved or !isApproval(p.questions)) return;
+    const saved = a.question_drafts.ensure(a, chat, p.request_id) catch return;
+    if (saved.phase != .draft) return;
+    saved.approval = true;
+    const answers = [_]@import("wizard.zig").Answer{.{ .questionId = p.questions[0].id, .labels = &.{if (allow) "Yes" else "No"} }};
+    send(a, saved, .answer);
+    const req = requests.respondInput(saved.chat, saved.request, &answers);
+    saved.call = a.engine.call(req.method, req.params, .of(Entry, saved, onAnswered));
+    a.redraw();
+}
+
+/// Why the last answer to an approval didn't get through, for its card.
+pub fn approvalNote(a: *const App, chat: []const u8, request: []const u8) ?[]const u8 {
+    const saved = a.question_drafts.find(chat, request) orelse return null;
+    return saved.note;
 }
 
 /// The proposal card's answer (view_question.zig `proposal`): exactly

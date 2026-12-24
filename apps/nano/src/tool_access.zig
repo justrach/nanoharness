@@ -160,7 +160,7 @@ fn agentModel(a: Allocator, p: *const tr.Part) []const u8 {
 }
 
 /// The map's JSON-shaped INPUT, matching the release desktop's compact
-/// invocation projection. The full real ToolCall stays in the tree detail.
+/// invocation projection.
 pub fn input(a: Allocator, p: *const tr.Part) []const u8 {
     const parsed: ?std.json.Value = if (p.invocation.len > 0) std.json.parseFromSliceLeaky(std.json.Value, a, p.invocation, .{}) catch null else null;
     const call = if (parsed != null and parsed.? == .object) parsed.?.object else std.json.ObjectMap.empty;

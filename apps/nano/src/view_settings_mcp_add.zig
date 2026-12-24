@@ -376,6 +376,30 @@ fn scopeOf(source: []const u8) ?requests.McpScope {
     return null;
 }
 
+/// Opens a file with the app the system has for it; a test puts its own here.
+pub var open_saved_file: *const fn ([]const u8) bool = @import("nanoui").shell.openPath;
+
+/// The home folder, for the path that starts with "~".
+fn homeOf(a: *const App) ?[]const u8 {
+    const env = a.env orelse return null;
+    return env.get("HOME") orelse env.get("USERPROFILE");
+}
+
+/// Whether the page's project is on another device, whose files don't open here.
+fn elsewhere(a: *const App) bool {
+    const p = page_mcp.project(a) orelse return true;
+    const on = p.device_id orelse return false;
+    return !std.mem.eql(u8, on, a.device_id orelse return false);
+}
+
+/// The file a drawn path names on this device; null when it can't be opened
+/// from here.
+pub fn savedFile(ar: std.mem.Allocator, path: []const u8, home: ?[]const u8, on_another_device: bool) ?[]const u8 {
+    if (on_another_device) return null;
+    if (std.mem.startsWith(u8, path, "~/")) return std.fs.path.join(ar, &.{ home orelse return null, path[2..] }) catch null;
+    return if (std.fs.path.isAbsolute(path)) path else null;
+}
+
 fn buttonW(c: *ui.Context, label: []const u8, icon: bool) f32 {
     return 2 * 12 + (if (icon) @as(f32, 14 + 6) else 0) + @ceil(c.text.width(label, .{ .size = 12, .weight = .medium }));
 }
@@ -397,11 +421,24 @@ pub fn removeRow(c: *ui.Context, a: *App, k: theme.Colors, s: page_mcp.Server, a
         // proposal card's "Saves to" (design revision P2).
         const path = if (scope == .project) (if (page_mcp.project(a)) |p| c.print("{s}/.mcp.json", .{p.path}) else ".mcp.json") else user_file;
         const where = c.print("Saved to {s}", .{path});
+        const file = savedFile(c.alloc(), path, homeOf(a), scope == .project and elsewhere(a));
         // The row's gaps: words, spacer, button.
-        const words = ui.div(c).column().w(@max(room - buttonW(c, "Remove", true) - 2 * 8, 80));
+        const words = ui.div(c).column().w(@max(room - buttonW(c, "Remove", true) - 2 * 8, 80)).justifyCenter().rounded(6);
         {
             defer words.end();
-            ui.richText(c, where, @import("view_mcp_preview.zig").monoAfter(c, "Saved to ".len, path.len), .{ .size = 12, .line_height = 18, .wrap = true, .color = k.muted });
+            const spans = c.alloc().dupe(ui.Span, @import("view_mcp_preview.zig").monoAfter(c, "Saved to ".len, path.len)) catch &.{};
+            var hot = false;
+            if (file) |f| {
+                // The file is where a wrong address or command is put right.
+                c.node(words.index).style.min_height = 32;
+                hot = words.control().hovered();
+                for (spans) |*s_| s_.underline = true;
+                if (@import("control_behavior.zig").activate(c, words, k, c.print("Open {s}", .{path}), true, false) and !open_saved_file(f)) {
+                    m.notice.clearRetainingCapacity();
+                    m.notice.appendSlice(a.gpa, c.print("Couldn't open {s}", .{path})) catch {};
+                }
+            }
+            ui.richText(c, where, spans, .{ .size = 12, .line_height = 18, .wrap = true, .color = if (hot) k.text else k.muted });
         }
         ui.spacer(c);
         const name = c.print("Remove {s}", .{s.name});
@@ -467,4 +504,18 @@ fn onRemoved(a: *App, id: u64, r: rpc.Reply) void {
         else => {},
     }
     a.redraw();
+}
+
+test "a drawn path opens only when its file is on this device" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    if (@import("builtin").os.tag != .windows) {
+        try t.expectEqualStrings("/home/ada/.codegraff/mcp.json", savedFile(ar, user_file, "/home/ada", false).?);
+        try t.expectEqualStrings("/work/notes/.mcp.json", savedFile(ar, "/work/notes/.mcp.json", null, false).?);
+    }
+    try t.expect(savedFile(ar, user_file, null, false) == null);
+    try t.expect(savedFile(ar, ".mcp.json", "/home/ada", false) == null);
+    try t.expect(savedFile(ar, "/work/notes/.mcp.json", "/home/ada", true) == null);
 }

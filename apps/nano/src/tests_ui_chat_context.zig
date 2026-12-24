@@ -245,7 +245,7 @@ test "3-pane split draft always exposes clickable folder and computer selectors 
     h.t.settle(1);
 
     // Focused 3rd pane is a ~380px draft split off pane 2 ("rowan" on "builder"): developer mode keeps labeled Project and Computer pills reachable.
-    try testing.expect(h.t.hasText("No project") or h.t.hasText("harbor"));
+    try testing.expect(h.t.hasText("Home folder") or h.t.hasText("harbor"));
     try testing.expect(h.t.hasText("Run on: Build box") or h.t.hasText("Build box"));
     h.snap("browse-narrow-zen-draft");
 
@@ -254,7 +254,7 @@ test "3-pane split draft always exposes clickable folder and computer selectors 
     h.a.setFullScreen(true);
     h.t.settle(1);
     try testing.expect(h.t.hasText("Build box"));
-    try testing.expect(h.t.hasText("No project") or h.t.hasText("harbor"));
+    try testing.expect(h.t.hasText("Home folder") or h.t.hasText("harbor"));
     h.snap("browse-fs-draft-targets");
 }
 

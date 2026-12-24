@@ -854,6 +854,49 @@ test "ux review: after a tick, other letters still go to the message box" {
     try testing.expect(h.t.hasText("Hunk 1/3"));
 }
 
+test "ux review: Return after pressing a tick is the message box's, not another press" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.openChanges();
+    try h.tick("src/one.zig");
+    try testing.expect(h.t.hasText("1/2 reviewed"));
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.enter });
+    h.t.key(.enter);
+    h.rest();
+    try testing.expect(h.t.hasText("1/2 reviewed"));
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+}
+
+test "ux review: Escape in the message box leaves the comment being written" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.openChanges();
+    try h.startComment("const new_one = 2;");
+    h.write("Half a thought");
+    h.a.view.focus_composer = true;
+    h.rest();
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+    h.rest();
+    try h.expectBetween("Half a thought", "const new_one = 2;", "const more_one = 3;");
+}
+
+test "ux review: undo in a new comment box never brings back another comment's words" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.openChanges();
+    try h.startComment("const new_one = 2;");
+    h.write("First thought");
+    try h.startComment("const more_one = 3;");
+    h.t.ctx.undo_op = .undo;
+    h.rest();
+    try testing.expectEqual(@as(usize, 1), h.countInPanel("First thought"));
+    try testing.expectEqualStrings("", h.a.panels.comment_draft.?.text.text());
+}
+
 test "ux review: a letter pressed in Settings does nothing to the review behind it" {
     var h: Harness = undefined;
     try h.init(1440, two_files);

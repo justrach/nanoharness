@@ -12,7 +12,7 @@
   "steps": [
     {"expect": "Typography"},
     {"expect": "Interface font"},
-    {"expect": "Interface scale"},
+    {"expect": "Text size"},
     {"expect": "100%"},
     {"expect": "Message preview · 15 px"},
     {"expect": "Conversation width"},

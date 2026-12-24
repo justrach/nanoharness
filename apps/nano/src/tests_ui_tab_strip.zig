@@ -786,7 +786,7 @@ test "unified strip: parked draft metadata names its own folder and computer" {
     strip.queue(&h.a, .{ .folder = .{ .panel = .{ .chat = 1 }, .index = null } });
     h.t.settle(1);
     try testing.expect(h.a.new_no_project);
-    try testing.expectEqualStrings("No project", strip.folder(&h.a, .{ .chat = 1 }).?.name);
+    try testing.expectEqualStrings("Home folder", strip.folder(&h.a, .{ .chat = 1 }).?.name);
 }
 
 /// The states the sidebar and the tab strip drew for `chat` this frame.

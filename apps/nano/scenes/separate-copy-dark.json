@@ -1,0 +1,134 @@
+{
+  "width": 1280,
+  "height": 820,
+  "dark": true,
+  "scale": 2,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "workspaceScope": "local",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "space-syn",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "chat-syn",
+      "deviceId": "dev-syn",
+      "title": "Retry failed photo uploads",
+      "spaceId": "space-syn",
+      "cwd": "/work/fieldnotes/.graff/worktrees/harness-ab12",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "example-model"
+      },
+      "branch": "harness-ab12",
+      "sourceContext": {
+        "checkoutId": "co-syn",
+        "repoRoot": "/work/fieldnotes",
+        "cwd": "/work/fieldnotes/.graff/worktrees/harness-ab12",
+        "branch": "harness-ab12"
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "chatId": "chat-syn",
+      "status": "idle",
+      "updatedAt": 1000
+    }
+  ],
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "ListCommands": [],
+    "ListSkills": [],
+    "FetchToolBlob": {},
+    "QueueCommand": {}
+  },
+  "open": "chat-syn",
+  "transcripts": {
+    "chat-syn": [
+      {
+        "id": "u1",
+        "role": "user",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Make failed uploads try again."
+          }
+        ]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 94000,
+        "createdAt": 10000,
+        "parts": [
+          {
+            "id": "e1",
+            "kind": "tool",
+            "resolved": true,
+            "call": {
+              "kind": "editFile",
+              "path": "src/upload.zig"
+            },
+            "diffStats": [
+              {
+                "path": "src/upload.zig",
+                "additions": 9,
+                "deletions": 2
+              }
+            ]
+          },
+          {
+            "id": "o",
+            "kind": "text",
+            "text": "Uploads now try again up to four times, with a growing delay."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.8
+    },
+    {
+      "expectExact": "In a separate copy"
+    },
+    {
+      "expectExact": "Merge back"
+    },
+    {
+      "snap": "separate-copy-dark-window"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expectExact": "In a separate copy"
+    },
+    {
+      "expectExact": "Merge back"
+    },
+    {
+      "snap": "separate-copy-dark-fullscreen"
+    }
+  ]
+}

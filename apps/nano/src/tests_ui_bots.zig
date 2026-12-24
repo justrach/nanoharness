@@ -426,7 +426,7 @@ test "the main bot: what it started in any project, under it, on its page and in
     for ([_][]const u8{ "Main bot · every project", "In progress", "Scheduled", "Completed", "Working", "Its own routines" }) |want| try testing.expect(h.t.hasText(want));
     try testing.expect(h.t.hasText("notes · Every 6 hours · Draft the release notes"));
     try testing.expect(h.t.hasText("in 1h 52m"));
-    try testing.expect(!h.t.hasText("No project"));
+    try testing.expect(!h.t.hasText("Works in your home folder"));
     h.snap("bots-main-page");
 
     // The catch-up names the work and where it is, and reads that chat.

@@ -31,6 +31,7 @@ the change doesn't break what works. Every other test must fail first.
 | RV-9 | The same with "+ Comment" on another hunk | The same | UI pointer | `a comment on another hunk saves the one being written` |
 | RV-9 | Presses "+" again on the line being written about | The words are there, once | UI pointer | `pressing the same line again keeps what is written there` |
 | RV-9 | Presses another line with the box empty, or with only spaces in it (guard) | The box moves; nothing is saved | UI pointer | `an empty comment box just moves to the next line pressed` |
+| RV-9 | Writes a comment, opens a box on another line and presses Undo in it | The new box stays empty | UI keyboard | `undo in a new comment box never brings back another comment's words` |
 | RV-10 | Presses "Next unreviewed" three times over three tall files | Each time the next file's first line is on screen, the hunk count is its first hunk's, and after the last file it goes round to the first | UI geometry | `Next unreviewed brings the next file into view, at its first hunk` |
 | RV-11 | Presses n, ] and r after "Review" under a turn | Next hunk, next file, tick; the message box stays empty | UI keyboard | `n, ] and r work after pressing Review` |
 | RV-11 | The same after a file's chevron | The same | UI keyboard | `n, ] and r work after pressing a file's chevron` |
@@ -38,6 +39,8 @@ the change doesn't break what works. Every other test must fail first.
 | RV-11 | Types those keys in the message box and in a comment box (guard) | They are letters; no hunk or tick moves | UI keyboard | `the review keys are only letters while a text field has the keyboard` |
 | RV-12 | Presses "Review", then types "look here", or "Nice work" | The whole words are in the message box, first letter included; no hunk or tick moves | UI keyboard | `after Review, other letters go to the message box without a click` |
 | RV-12 | Ticks a file, then types "look here" (guard) | The same | UI keyboard | `after a tick, other letters still go to the message box` |
+| RV-12 | Ticks a file, then presses Return | The file stays ticked, and the message box has the keyboard | UI keyboard | `Return after pressing a tick is the message box's, not another press` |
+| RV-12 | Presses Escape in the message box with a comment half written | The comment being written stays | UI keyboard | `Escape in the message box leaves the comment being written` |
 | RV-12 | Presses r and n in Settings with the panel open behind it | Nothing is ticked or moved | UI keyboard | `a letter pressed in Settings does nothing to the review behind it` |
 | RV-11, RV-12 | Every row of "Who gets a key" | As written there | rule | `the rule for who gets a key` |
 | RV-13 | Looks at files, ticks one, unticks it | "Mark reviewed", "✓ Reviewed", "Mark reviewed" | UI | `a file says Mark reviewed until it is` |
@@ -58,7 +61,9 @@ no page, menu or dialog over it, and no text field has the keyboard:
    characters, so "Nice" can start a message. From then on the message box
    has the keyboard, and n is a letter.
 3. **Everything else is as it was**: anything with Command, Control or Option
-   held, Return, Escape, Tab, Backspace, arrows and function keys. Space
+   held, Return, Escape, Tab, Backspace, arrows and function keys. A press in
+   Changes used to hand the message box the keyboard at once, so after one,
+   Return, Backspace and Command shortcuts still go to the box. Space
    presses the button that has the keyboard; with none, it is a character.
 
 A text field that has the keyboard keeps every key. When the panel fills the

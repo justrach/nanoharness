@@ -61,17 +61,19 @@ fn foldable(p: tr.Part) bool {
 /// The group's header (`tool_group_label`): its segments joined with " · ",
 /// only the first letter capitalized.
 pub fn label(buf: []u8, parts: []const tr.Part) []const u8 {
-    return groupLabel(buf, parts, false);
+    return groupLabel(buf, parts, false, false);
 }
 
 /// Prioritize errors in desktop disclosures without changing the shared
 /// toolGroupSummary order used by other clients.
-pub fn desktopLabel(buf: []u8, parts: []const tr.Part) []const u8 {
-    return groupLabel(buf, parts, true);
+/// `live`: the turn still runs, so a command without its result is running.
+pub fn desktopLabel(buf: []u8, parts: []const tr.Part, live: bool) []const u8 {
+    return groupLabel(buf, parts, true, live);
 }
 
-fn groupLabel(buf: []u8, parts: []const tr.Part, failures_first: bool) []const u8 {
+fn groupLabel(buf: []u8, parts: []const tr.Part, failures_first: bool, live: bool) []const u8 {
     var thoughts: usize = 0;
+    var running: usize = 0;
     var commands: usize = 0;
     var reads: usize = 0;
     var searches: usize = 0;
@@ -89,7 +91,11 @@ fn groupLabel(buf: []u8, parts: []const tr.Part, failures_first: bool) []const u
         if (p.kind != .tool) continue;
         tools += 1;
         switch (p.tool) {
-            .exec => commands += 1,
+            .exec => if (live and !p.resolved and !p.is_error and p.output.len == 0 and p.output_ref.len == 0) {
+                running += 1;
+            } else {
+                commands += 1;
+            },
             .readFile => reads += 1,
             .writeFile, .editFile, .applyPatch => {
                 const seen = for (edited[0..edits]) |e| {
@@ -120,6 +126,7 @@ fn groupLabel(buf: []u8, parts: []const tr.Part, failures_first: bool) []const u
     };
     if (thoughts == 1) S.seg(&w, &first, "thought process", .{});
     if (thoughts > 1) S.seg(&w, &first, "thought {d} times", .{thoughts});
+    if (running > 0) S.seg(&w, &first, "running {d} command{s}", .{ running, S.s(running) });
     if (commands > 0) S.seg(&w, &first, "ran {d} command{s}", .{ commands, S.s(commands) });
     if (edits > 0) S.seg(&w, &first, "edited {d} file{s}", .{ edits, S.s(edits) });
     if (reads > 0) S.seg(&w, &first, "read {d} file{s}", .{ reads, S.s(reads) });
@@ -243,6 +250,16 @@ test "labels read as the desktop's" {
     try testing.expectEqualStrings("Edited 2 files", label(&b, &edits));
     const thought = [_]tr.Part{part(.reasoning, .unknown, "", false)};
     try testing.expectEqualStrings("Thought process", label(&b, &thought));
+}
+
+test "ux run: a command that has not finished is running, not ran" {
+    var b: [128]u8 = undefined;
+    var two = [_]tr.Part{ part(.tool, .exec, "", false), part(.tool, .exec, "", false) };
+    try testing.expectEqualStrings("Running 2 commands", desktopLabel(&b, &two, true));
+    two[0].resolved = true;
+    try testing.expectEqualStrings("Running 1 command · ran 1 command", desktopLabel(&b, &two, true));
+    // A turn that is over runs nothing, whatever its last call says.
+    try testing.expectEqualStrings("Ran 2 commands", desktopLabel(&b, &two, false));
 }
 
 fn appPart(id: []const u8, call_server: []const u8) tr.Part {

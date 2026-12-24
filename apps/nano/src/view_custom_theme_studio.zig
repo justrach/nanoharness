@@ -47,6 +47,7 @@ pub fn open(a: *App) void {
     a.view.custom_theme_open = true;
     a.view.custom_theme_error.clearRetainingCapacity();
     focus_prompt_pending = true;
+    a.view.focus_composer = false;
     a.redraw();
 }
 
@@ -69,6 +70,7 @@ pub fn close(a: *App) void {
         a.view.custom_theme_req_id = null;
     }
     focus_prompt_pending = false;
+    a.view.focus_composer = true;
     a.redraw();
 }
 
@@ -165,8 +167,9 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer scrim.end();
 
     const card_w = @min(660, @max(320, c.size.w - 36));
-    const max_h = @max(280, c.size.h - 40);
-    const card = kit.shadowLg(ui.div(c).w(card_w).maxH(max_h).column().rounded(16).bg(k.overlay).border(k.border).borderW(1).clip());
+    // One height whatever the gallery's filter leaves in it.
+    const card_h = @min(760, @max(280, c.size.h - 40));
+    const card = kit.shadowLg(ui.div(c).w(card_w).h(card_h).column().rounded(16).bg(k.overlay).border(k.border).borderW(1).clip());
     defer card.end();
     _ = card.interaction();
     if (scrim.clicked() and !card.hovered()) {
@@ -196,7 +199,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.div(c).wFull().h(1).bg(k.border.alpha(0.6)).end();
 
     // Scrollable studio body
-    const body = ui.div(c).column().wFull().grow().h(0).maxH(@max(160, max_h - 86)).scrollY().px(20).py(16);
+    const body = ui.div(c).column().wFull().grow().h(0).scrollY().px(20).py(16);
     defer body.end();
     studioBody(c, a, k, card_w - 42, true);
 }
@@ -229,7 +232,10 @@ pub fn studioBody(c: *ui.Context, a: *App, k: theme.Colors, inner_w: f32, modal:
                     .line_height = 20,
                 });
                 const field_id = c.node(@intCast(at)).id;
-                if (modal and focus_prompt_pending) {
+                // The dialog keeps the keys: whatever closed to open it, or a
+                // press on its ground, would hand them to the chat behind.
+                if (modal) a.view.focus_composer = false;
+                if (modal and (focus_prompt_pending or c.focus == 0 or c.focus == a.view.composer_id) and c.focus != field_id) {
                     c.focus = field_id;
                     c.changed = true;
                     focus_prompt_pending = false;

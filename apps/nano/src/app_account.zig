@@ -347,7 +347,7 @@ fn signInFailure(reason: []const u8) []const u8 {
     }) |message| {
         if (std.mem.eql(u8, reason, message)) return "Codegraff · " ++ message;
     }
-    return "Codegraff sign-in failed. Try again from the account menu.";
+    return "Codegraff sign-in failed. Try again.";
 }
 
 fn onCodegraff(a: *App, _: u64, r: rpc.Reply) void {
@@ -373,7 +373,7 @@ fn onCodegraff(a: *App, _: u64, r: rpc.Reply) void {
             acc.poll_at = null;
             if (a.view.setup) |*setup| {
                 setup.sign_in_error = "Codegraff sign-in didn’t finish. Try again.";
-            } else a.setNotice(signInFailure(reason));
+            } else report(a, signInFailure(reason));
         } else acc.codegraff.pending = true;
     }
     // A sign-in just finished: the account may already have a sandbox
@@ -381,6 +381,8 @@ fn onCodegraff(a: *App, _: u64, r: rpc.Reply) void {
     if (got.signed_in and !got.pending and acc.poll_at != null) {
         @import("app_sandboxes.zig").refresh(a);
         @import("app_computer.zig").refresh(a);
+        @import("view_settings_accounts.zig").codegraffSignedIn(a);
+        @import("view_settings_github_ci.zig").codegraffSignedIn(a);
     }
     if (got.signed_in) acc.poll_at = null;
     a.redraw();
@@ -425,10 +427,31 @@ fn onEnableSync(a: *App, _: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
-/// "Sign out": signs out of workspace sync (`SignOut`).
+/// "Sign out of sync". The synced engine stops when it signs out, and every
+/// chat running on this computer stops with it, so that asks first; with
+/// none running it signs out at once.
 pub fn signOut(a: *App) void {
     a.view.account_menu = false;
+    if (signOutStops(a) > 0) return @import("view_chat_menu.zig").askSignOut(a);
+    signOutNow(a);
+}
+
+/// Signs out of workspace sync (`SignOut`), once nothing is left to ask.
+pub fn signOutNow(a: *App) void {
     a.request(requests.none("SignOut"), .of(App, a, onSignOut));
+}
+
+/// How many chats signing out of sync stops: those working, or waiting for
+/// an answer, on this computer. A local or development engine keeps running.
+pub fn signOutStops(a: *App) usize {
+    if ((a.account.scope orelse .synced) != .synced) return 0;
+    const me = a.device_id orelse return 0;
+    var n: usize = 0;
+    for (a.chats.items) |ch| {
+        if (!std.mem.eql(u8, ch.device_id orelse me, me)) continue;
+        if (@import("app_reauth.zig").running(a, ch)) n += 1;
+    }
+    return n;
 }
 
 fn onSignOut(a: *App, _: u64, r: rpc.Reply) void {
@@ -452,11 +475,22 @@ fn onSignOut(a: *App, _: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
+/// A CodeGraff sign-in's problem, where it can be read: over the Settings
+/// page with its button, else above the message box.
+fn report(a: *App, message: []const u8) void {
+    if (a.view.settings_open) switch (a.settings.section) {
+        .agents => return @import("view_settings_accounts.zig").setNotice(a, message),
+        .github_ci => return @import("view_settings_github_ci.zig").setNotice(a, message),
+        else => {},
+    };
+    a.setNotice(message);
+}
+
 fn signInProblem(a: *App, message: []const u8) void {
     // Setup covers the composer where account notices normally appear.
     if (a.view.setup) |*setup| {
         setup.sign_in_error = message;
-    } else a.setNotice(message);
+    } else report(a, message);
     a.redraw();
 }
 
@@ -474,7 +508,7 @@ fn onSignIn(a: *App, _: u64, r: rpc.Reply) void {
         .err => |e| {
             if (a.view.setup != null) return signInProblem(a, "Couldn’t start Codegraff sign-in. Try again.");
             var buf: [200]u8 = undefined;
-            a.setNotice(std.fmt.bufPrint(&buf, "Codegraff sign-in: {s}", .{e}) catch e);
+            report(a, std.fmt.bufPrint(&buf, "Codegraff sign-in: {s}", .{e}) catch e);
         },
         else => {},
     }
@@ -714,7 +748,7 @@ test "Codegraff browser sign-in hides an unfamiliar terminal error" {
     try testing.expect(a.account.poll_at == null);
     try testing.expect(!a.account.codegraff.pending);
     const notice = a.noticeText() orelse return error.MissingSignInNotice;
-    try testing.expectEqualStrings("Codegraff sign-in failed. Try again from the account menu.", notice);
+    try testing.expectEqualStrings("Codegraff sign-in failed. Try again.", notice);
 }
 
 test "Codegraff browser sign-in ignores stale errors while waiting and after approval" {

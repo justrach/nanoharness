@@ -27,6 +27,15 @@ pub const Entry = struct {
     resolution: ?[]u8 = null,
     said: ?outcome.Notice = null,
     attachment_paths: std.ArrayList([]u8) = .empty,
+    /// Answered from an approval's card, which also shows `note`: why the
+    /// last answer didn't get through.
+    approval: bool = false,
+    note: ?[]u8 = null,
+
+    pub fn setNote(e: *Entry, words: ?[]const u8) void {
+        if (e.note) |old| e.app.gpa.free(old);
+        e.note = if (words) |text| e.app.gpa.dupe(u8, text) catch null else null;
+    }
 
     pub fn clearAttachments(e: *Entry) void {
         for (e.attachment_paths.items) |path| e.app.gpa.free(path);
@@ -138,6 +147,7 @@ pub const State = struct {
             e.retireWizard();
             e.clearAttachments();
             e.clearCommand();
+            e.setNote(null);
             a.gpa.free(e.chat);
             a.gpa.free(e.request);
             a.gpa.destroy(e);
@@ -150,6 +160,7 @@ pub const State = struct {
             if (e.wizard) |*w| w.deinit();
             e.clearAttachments();
             e.clearCommand();
+            e.setNote(null);
             gpa.free(e.chat);
             gpa.free(e.request);
             gpa.destroy(e);

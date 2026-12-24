@@ -698,12 +698,10 @@ pub fn graffStatus(buf: []u8, p: GraffLogin) []const u8 {
     return signedInLine(buf, p, null);
 }
 
-/// What an empty provider card says.
+/// What an empty provider card says. Claude Code's and Codex's have a Sign
+/// in button instead (`signInRow`).
 pub fn emptyCopy(buf: []u8, p: Provider) []const u8 {
-    return (if (p.harness == .cursor)
-        std.fmt.bufPrint(buf, "{s} isn't connected on this device. Connect it to run Cursor sessions.", .{p.name})
-    else
-        std.fmt.bufPrint(buf, "No {s} login on this device. Sign in with \u{201C}{s}\u{201D} or add an account.", .{ p.name, p.cli })) catch "";
+    return std.fmt.bufPrint(buf, "{s} isn't connected on this device. Connect it to run Cursor sessions.", .{p.name}) catch "";
 }
 
 /// An avatar's letter: the first character, upper case, or "?".
@@ -1307,7 +1305,6 @@ test "CodeGraff usage, money, the key budget, avatars and empty copy" {
     try testing.expectEqualStrings("A", initial(&ib, "ada@example.com"));
     try testing.expectEqualStrings("?", initial(&ib, ""));
     // accounts-by-agent AB-C2: plain copy, no em dashes.
-    try testing.expectEqualStrings("No Codex login on this device. Sign in with \u{201C}codex\u{201D} or add an account.", emptyCopy(&buf, providers[1]));
     try testing.expectEqualStrings("Cursor isn't connected on this device. Connect it to run Cursor sessions.", emptyCopy(&buf, providers[2]));
 }
 

@@ -735,7 +735,7 @@ test "activity card ui a running call shows its running state in the status slot
     try f.init(.{ .doc = running });
     defer f.deinit();
     // A live tail group opens itself on some platforms; open it if not.
-    if (f.t.findText("zig build test --summary all") == null) try f.click("Ran 1 command");
+    if (f.t.findText("zig build test --summary all") == null) try f.click("Running 1 command");
     const c = f.node(cardAround(&f.t, f.colors(), f.t.findText("zig build test --summary all") orelse return error.RowsMissing) orelse return error.ActivityCardMissing).rect;
     const hit = try findRow(&f.t, c, "Running", "zig build test --summary all");
     try testing.expect(hit.row.h >= 36 and hit.row.h <= 40);

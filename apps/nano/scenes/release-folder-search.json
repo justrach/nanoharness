@@ -28,7 +28,7 @@
     {"press":"cmd+d"},
     {"type":"no such synthetic folder"},
     {"expect":"No folders match"},
-    {"expect":"Don't work in a project"},
+    {"expect":"Home folder"},
     {"expect":"New project…"},
     {"snap":"no-matches-safe-action"},
     {"press":"escape"},

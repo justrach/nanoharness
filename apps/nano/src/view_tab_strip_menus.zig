@@ -11,9 +11,10 @@ const rules = @import("rules.zig");
 const mk = @import("view_menu_kit.zig");
 const tbm = @import("top_bar_motion.zig");
 const workspace = @import("workspace.zig");
+const status_view = @import("view_status.zig");
 const S = ui.Shortcut;
 
-const HistoryItem = struct { title: []const u8, current: bool, action: strip.Action };
+const HistoryItem = struct { title: []const u8, current: bool, state: status_view.Loudest, action: strip.Action };
 
 /// The "+N" list: the window's tabs, or a pane's own when its chip opened
 /// it, under a filter that has the keys as it opens (type to find a tab).
@@ -33,7 +34,7 @@ fn historyMenu(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32) voi
             const group = &s.groups[pane];
             for (0..group.count()) |ix| {
                 const chat = if (ix == group.active) strip.chatId(a, pane) else group.items.items[ix].chat;
-                items.append(c.alloc(), .{ .title = label(a, chat), .current = ix == group.active, .action = .{ .panel_tab = .{ .pane = pane, .tab = ix } } }) catch return;
+                items.append(c.alloc(), .{ .title = label(a, chat), .current = ix == group.active, .state = .one(a, chat), .action = .{ .panel_tab = .{ .pane = pane, .tab = ix } } }) catch return;
             }
         };
     } else if (strip.count(a) <= 1) {
@@ -43,11 +44,16 @@ fn historyMenu(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32) voi
                 .global => |ws| .{ .global_tab = ws },
                 .panel => |pt| .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } },
             };
-            items.append(c.alloc(), .{ .title = label(a, render.singleItemChat(a, spec, ix)), .current = ix == spec.selected, .action = action }) catch return;
+            const chat = render.singleItemChat(a, spec, ix);
+            const state_of: status_view.Loudest = switch (action) {
+                .global_tab => |ws| render.workspaceState(a, ws),
+                else => .one(a, chat),
+            };
+            items.append(c.alloc(), .{ .title = label(a, chat), .current = ix == spec.selected, .state = state_of, .action = action }) catch return;
         }
     } else {
         for (0..a.tabs.items.items.len) |ix| {
-            items.append(c.alloc(), .{ .title = label(a, render.workspaceChatId(a, ix)), .current = ix == a.tabs.active, .action = .{ .global_tab = ix } }) catch return;
+            items.append(c.alloc(), .{ .title = label(a, render.workspaceChatId(a, ix)), .current = ix == a.tabs.active, .state = render.workspaceState(a, ix), .action = .{ .global_tab = ix } }) catch return;
         }
     }
     {
@@ -74,7 +80,7 @@ fn historyMenu(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32) voi
     }
     for (matches) |ix| {
         const it = items.items[ix];
-        if (row(c, a, k, .@"chat-round-line", it.title, it.current, cursor_node)) strip.queue(a, it.action);
+        if (rowImpl(c, a, k, .@"chat-round-line", it.title, it.current, "", it.state, cursor_node)) strip.queue(a, it.action);
     }
     if (state.query.text().len == 0) {
         separator(c, k);
@@ -227,7 +233,9 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
         },
         .files => {},
     }
-    if (rowHint(c, a, k, .plus, "New tab", binding(c, a, "newSession"), &cursor_node)) strip.queue(a, .{ .new = target });
+    // The key opens a chat's tab. Beside a side panel this row adds one of
+    // the panel's own, so it carries no key.
+    if (rowHint(c, a, k, .plus, "New tab", if (target == .chat) binding(c, a, "newSession") else "", &cursor_node)) strip.queue(a, .{ .new = target });
     if (target == .chat) {
         if (rowHint(c, a, k, .@"alt-arrow-right", "Split right", binding(c, a, "splitTerminal"), &cursor_node)) strip.queue(a, .{ .split_right = target });
         if (row(c, a, k, .@"alt-arrow-down", "Split down", false, &cursor_node)) strip.queue(a, .{ .split_down = target });
@@ -251,16 +259,16 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn row(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, selected, "", cursor_node);
+    return rowImpl(c, a, k, glyph, label, selected, "", .{}, cursor_node);
 }
 
 /// A row with its shortcut's badge at the right end.
 fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, badge: []const u8, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, false, badge, cursor_node);
+    return rowImpl(c, a, k, glyph, label, false, badge, .{}, cursor_node);
 }
 
 fn folderRow(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, selected, "", cursor_node);
+    return rowImpl(c, a, k, glyph, label, selected, "", .{}, cursor_node);
 }
 
 /// The user's binding for `key`, as a badge in this frame's memory.
@@ -275,7 +283,8 @@ fn chord(c: *ui.Context, s: ui.Shortcut) []const u8 {
     return c.alloc().dupe(u8, @import("shortcuts.zig").chordBadge(&buf, s)) catch "";
 }
 
-fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, badge: []const u8, cursor_node: ?*?u32) bool {
+/// `state`: a chat row's, drawn in its icon's place as a tab draws it.
+fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, badge: []const u8, state: status_view.Loudest, cursor_node: ?*?u32) bool {
     const index = a.view.strip.rows;
     a.view.strip.rows += 1;
     var box = ui.div(c).row().wFull().h(32).px(8).gap(10).itemsCenter().rounded(menu_surface.inner_radius).control();
@@ -296,8 +305,10 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: [
         if (a.view.strip.cursor == index) box = box.bg(k.selected);
     }
     defer box.end();
-    icons.icon(c, glyph, 16, k.muted, 0);
-    kit.ellipsisText(c, label, .{ .size = 13, .color = k.text }, if (a.view.strip.footer_folder) 216 else 170);
+    if (!status_view.glyph(c, k, state.state, .{ .box = 16, .dot = 7, .surface = .tab, .chat = state.chat })) icons.icon(c, glyph, 16, k.muted, 0);
+    // The tick and the gaps round it come out of the label's room.
+    const room: f32 = if (a.view.strip.footer_folder) 216 else 170;
+    kit.ellipsisText(c, label, .{ .size = 13, .color = k.text }, if (selected) room - 20 else room);
     ui.spacer(c);
     mk.hintText(c, k, badge);
     if (selected) icons.icon(c, .check, 12, k.muted, 0);
@@ -406,9 +417,9 @@ fn folderMenu(c: *ui.Context, a: *App, k: theme.Colors, opened_at: ui.Rect) void
     const new_project_key = binding(c, a, "newProject");
     if (footer) {
         if (rowHint(c, a, k, .plus, "New project…", new_project_key, &cursor_node)) strip.queue(a, .{ .add_folder = target });
-        if (folderRow(c, a, k, .close, "Don't work in a project", a.new_no_project, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = null } });
+        if (folderRow(c, a, k, .folder, rules.home_folder, a.new_no_project, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = null } });
     } else {
-        if (folderRow(c, a, k, .close, "Don't work in a project", false, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = null } });
+        if (folderRow(c, a, k, .folder, rules.home_folder, false, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = null } });
         if (rowHint(c, a, k, .plus, "New project…", new_project_key, &cursor_node)) strip.queue(a, .{ .add_folder = target });
     }
 }

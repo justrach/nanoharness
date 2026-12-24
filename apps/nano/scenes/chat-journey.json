@@ -23,7 +23,7 @@
     {"resize": [320, 812]}, {"click": "Yes, ping me"}, {"snap": "compact-notifications"},
     {"click": "Next"}, {"expect": "Voice dictation on your Mac"}, {"snap": "compact-voice"},
     {"click": "Next"}, {"expect": "Your first session"}, {"expect": "Desktop banners on"}, {"snap": "compact-review"},
-    {"resize": [1160, 786]}, {"expect": "No project"}, {"snap": "review"},
+    {"resize": [1160, 786]}, {"expect": "home folder"}, {"snap": "review"},
     {"click": "Start a session"}, {"expect": "What should Graff do?"}, {"snap": "new-chat"},
     {"type": "Where is the reading list saved?"},
     {"click": "Build something new"}, {"expect": "Where is the reading list saved?"}, {"snap": "draft"}

@@ -391,6 +391,7 @@ fn terminalKeys(c: *ui.Context, a: *App, k: theme.Colors, r: *actions.Run) void 
         r.want_focus = false;
     }
     const focused = ready and c.focus == id;
+    if (focused) a.actions.typing_in = id;
     icons.icon(c, .terminal, 12, if (focused) k.accent else k.muted, 0);
     ui.text(c, if (r.opening != null) "Opening terminal…" else if (!ready) "Terminal is not accepting input" else if (focused) "Terminal focused · Ctrl+C to interrupt" else "Click to type in terminal", .{ .size = 11, .color = if (focused) k.text else k.muted });
     if (!focused or a.actions.command_review != null) return;

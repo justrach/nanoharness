@@ -187,9 +187,9 @@ test "the palette's arrows go round; Escape, ⌘K and a press outside close it; 
     try h.init(two, "a");
     defer h.deinit();
     h.press(cmd_k);
-    // Five actions, then the two chats.
+    // The other chat, then five actions; the open chat isn't listed.
     h.press(.{ .key = S.up });
-    try testing.expectEqual(@as(usize, 6), h.a.view.palette.active);
+    try testing.expectEqual(@as(usize, 5), h.a.view.palette.active);
     h.press(.{ .key = S.down });
     try testing.expectEqual(@as(usize, 0), h.a.view.palette.active);
     h.press(.{ .key = S.down });
@@ -427,7 +427,9 @@ test "other tools' conversations come after the chats, five until something's ty
         external += 1;
     };
     try testing.expectEqual(@as(usize, 5), external);
-    try testing.expect(idle[5] == .import_all);
+    // The other chat and the five actions come first.
+    try testing.expect(idle[0] == .chat);
+    try testing.expect(idle[6] == .import_all);
     try testing.expect(idle[idle.len - 1] == .external);
     const typed = try palette.entries(&h.a, testing.allocator, "codex app");
     defer testing.allocator.free(typed);
@@ -583,4 +585,190 @@ test "/resume sent from the composer opens the palette that replaces the current
     h.press(.{ .key = S.enter });
     try testing.expectEqualStrings("b", h.selected());
     try testing.expectEqual(@as(usize, 1), h.tabCount());
+}
+
+/// The middle of the search's ×, left of the result count.
+fn clearButton(h: *Harness) !ui.Point {
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |t| if (t.str.len > 0 and std.ascii.isDigit(t.str[0]) and std.mem.indexOf(u8, t.str, " result") != null)
+            return .{ .x = node.rect.x - 28, .y = node.rect.y + node.rect.h / 2 },
+        else => {},
+    };
+    return error.MissingResultCount;
+}
+
+fn sessionsAre(h: *Harness, rows: []const u8) !void {
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, rows, .{});
+    defer parsed.deinit();
+    try h.a.sessions.replace(parsed.value);
+    for (h.a.sessions.items) |*s| s.updated_ms = h.a.nowMs();
+    h.t.settle(1);
+}
+
+fn iconCount(h: *Harness, comptime name: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .image => |im| if (im.source == .encoded and std.mem.eql(u8, im.source.encoded, @import("icons_svg").get(name))) {
+            n += 1;
+        },
+        else => {},
+    };
+    return n;
+}
+
+test "ux palette: the search's × clears it while results are showing" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.press(cmd_k);
+    h.typed("beta");
+    const at = try clearButton(&h);
+    h.t.click(at.x, at.y);
+    h.t.settle(1);
+    try testing.expect(h.a.view.palette.open);
+    try testing.expectEqualStrings("", h.a.view.palette.query.text());
+    try testing.expect(h.t.hasText("New project"));
+}
+
+test "ux palette: Delete and forward Delete correct the search while results are showing" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.press(cmd_k);
+    h.typed("beta");
+    h.t.key(.backspace);
+    h.t.settle(1);
+    try testing.expect(h.a.view.palette.open);
+    try testing.expectEqualStrings("bet", h.a.view.palette.query.text());
+    h.t.key(.left);
+    h.t.key(.delete);
+    h.t.settle(1);
+    try testing.expect(h.a.view.palette.open);
+    try testing.expectEqualStrings("be", h.a.view.palette.query.text());
+}
+
+test "ux palette: Return on Chat history opens it" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.press(cmd_k);
+    h.typed("history");
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expect(h.a.view.palette.open);
+    try testing.expectEqual(palette.Navigation.chat_history, h.a.view.palette.navigation);
+    try testing.expect(h.t.hasText("All chats"));
+}
+
+test "ux palette: a chat that waits for an answer says Needs you, open in a tab or not" {
+    for ([_]bool{ false, true }) |in_tab| {
+        var h: Harness = undefined;
+        try h.init(two, "a");
+        defer h.deinit();
+        if (in_tab) {
+            h.a.openChatInTab("b");
+            h.a.openChatInTab("a");
+        }
+        try sessionsAre(&h, "[{\"chatId\":\"b\",\"status\":\"awaitingInput\"}]");
+        const before = h.count("Needs you");
+        h.press(cmd_k);
+        h.typed("beta");
+        const list = try palette.entries(&h.a, testing.allocator, "beta");
+        defer testing.allocator.free(list);
+        try testing.expect(if (in_tab) list[0] == .open_tab else list[0] == .chat);
+        // Its row and the preview beside it.
+        try testing.expectEqual(before + 2, h.count("Needs you"));
+        try testing.expect(!h.t.containsText("Running"));
+    }
+}
+
+test "ux palette: with nothing typed the chats that need you and the recent ones come before the commands" {
+    var rows: std.ArrayList(u8) = .empty;
+    defer rows.deinit(testing.allocator);
+    try rows.append(testing.allocator, '[');
+    // c0 is the newest, c8 the oldest.
+    for (0..9) |i| try rows.print(testing.allocator, "{s}{{\"id\":\"c{d}\",\"deviceId\":\"d\",\"title\":\"Topic {d}\",\"archived\":false,\"lastMessageAt\":\"2026-10-{d:0>2}T00:00:00Z\",\"createdAt\":\"2026-10-01T00:00:00Z\"}}", .{ if (i == 0) "" else ",", i, i, 20 - i });
+    try rows.append(testing.allocator, ']');
+    for ([_]bool{ true, false }) |waiting| {
+        var h: Harness = undefined;
+        try h.init(rows.items, "c0");
+        defer h.deinit();
+        if (waiting) try sessionsAre(&h, "[{\"chatId\":\"c8\",\"status\":\"awaitingInput\"}]");
+        const list = try palette.entries(&h.a, testing.allocator, "");
+        defer testing.allocator.free(list);
+        const lead: []const []const u8 = if (waiting) &.{ "c8", "c1", "c2", "c3", "c4", "c5" } else &.{ "c1", "c2", "c3", "c4", "c5" };
+        const tail: []const []const u8 = if (waiting) &.{ "c6", "c7" } else &.{ "c6", "c7", "c8" };
+        try testing.expectEqual(lead.len + 5 + tail.len, list.len);
+        for (lead, list[0..lead.len]) |want, got| try testing.expectEqualStrings(want, got.chat);
+        try testing.expect(list[lead.len] == .new_chat);
+        try testing.expect(list[lead.len + 3].eql(.{ .theme = .toggle }));
+        try testing.expect(list[lead.len + 4].eql(.{ .theme = .system }));
+        for (tail, list[lead.len + 5 ..]) |want, got| try testing.expectEqualStrings(want, got.chat);
+        // The chat on screen is still found by its name.
+        const named = try palette.entries(&h.a, testing.allocator, "topic 0");
+        defer testing.allocator.free(named);
+        try testing.expectEqualStrings("c0", named[named.len - 1].chat);
+        h.press(cmd_k);
+        try testing.expect(h.t.hasText("Recent Sessions"));
+        try testing.expect(h.t.hasText("More chats"));
+        h.press(.{ .key = S.enter });
+        try testing.expectEqualStrings(lead[0], h.selected());
+    }
+}
+
+test "ux palette: the footer names what ⌘Del does to the lit row, and an archived row says so" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.press(cmd_k);
+    h.typed("new project");
+    try testing.expect(!h.t.hasText("Archive"));
+    try testing.expectEqual(@as(usize, 1), h.count("Close"));
+    h.press(cmd_k);
+    h.press(cmd_k);
+    h.typed("beta");
+    try testing.expect(h.t.hasText("Archive"));
+    try testing.expectEqual(@as(usize, 1), h.count("Close"));
+    h.press(S.native(.{ .cmd = true, .key = S.backspace }));
+    try testing.expect(h.a.findChat("b").?.archived);
+    try testing.expect(h.a.view.palette.open);
+    try testing.expect(!h.t.hasText("Archive"));
+    const said = h.count("Archived");
+    h.press(.{ .key = S.escape });
+    // Its row and the preview beside it.
+    try testing.expectEqual(h.count("Archived") + 2, said);
+}
+
+test "ux palette: an open tab offers Close tab with a ×, not a trash can" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.a.openChatInTab("b");
+    h.a.openChatInTab("a");
+    h.t.settle(1);
+    const before = iconCount(&h, "trash-bin-minimalistic");
+    h.press(cmd_k);
+    h.typed("beta");
+    try testing.expect(h.t.hasText("Close tab"));
+    try testing.expectEqual(before, iconCount(&h, "trash-bin-minimalistic"));
+}
+
+test "ux palette: one match is 1 result" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.press(cmd_k);
+    h.typed("beta");
+    try testing.expect(h.t.hasText("1 result"));
+}
+
+test "ux palette: archive chat finds the command that archives this chat" {
+    var h: Harness = undefined;
+    try h.init(two, "a");
+    defer h.deinit();
+    h.press(cmd_k);
+    h.typed("archive chat");
+    try testing.expect(!h.t.hasText("No results"));
+    h.press(.{ .key = S.enter });
+    try testing.expect(h.a.findChat("a").?.archived);
 }

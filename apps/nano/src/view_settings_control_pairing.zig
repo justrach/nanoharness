@@ -434,17 +434,32 @@ fn pairedKeys(c: *ui.Context, a: *App, k: theme.Colors, paired: []const Key) voi
     }
 }
 
+const offer_label = "Send pairing offer";
+
+/// Whether `d`'s row has "Send pairing offer": another computer, and online,
+/// since an offer can't reach one that isn't.
+pub fn offers(a: *App, d: Device, on: bool) bool {
+    const s = state(a);
+    const local = a.device_id orelse return false;
+    if (!on or same(u8, d.id, local) or a.account.scope == .local or !s.supported() or !s.offer_supported) return false;
+    const desktop = same(u8, d.platform, "darwin") or same(u8, d.platform, "macos") or same(u8, d.platform, "windows") or same(u8, d.platform, "linux");
+    if (!desktop) return false;
+    if (s.offer_target) |target| if (same(u8, d.id, target)) return false;
+    return true;
+}
+
+/// What `offerButton` takes across.
+pub fn offerW(c: *ui.Context) f32 {
+    return rows.wordW(c, offer_label, false);
+}
+
 /// The opposite direction: offer this computer's key to the selected host.
 /// The destination owns confirmation; this view only presents its code.
-pub fn offerButton(c: *ui.Context, a: *App, k: theme.Colors, d: Device) void {
+pub fn offerButton(c: *ui.Context, a: *App, k: theme.Colors, d: Device, on: bool) void {
+    if (!offers(a, d, on)) return;
     const s = state(a);
-    const local = a.device_id orelse return;
-    if (same(u8, d.id, local) or a.account.scope == .local or !s.supported() or !s.offer_supported) return;
-    const desktop = same(u8, d.platform, "darwin") or same(u8, d.platform, "macos") or same(u8, d.platform, "windows") or same(u8, d.platform, "linux");
-    if (!desktop) return;
-    if (s.offer_target) |target| if (same(u8, d.id, target)) return;
     ui.key(c, "send-device-pairing-offer");
-    if (rows.word(c, k, "Send pairing offer", c.print("Send pairing offer to {s}", .{d.name}), false, !s.fresh or s.mutation() != null)) {
+    if (rows.word(c, k, offer_label, c.print("Send pairing offer to {s}", .{d.name}), false, !s.fresh or s.mutation() != null)) {
         const target = a.gpa.dupe(u8, d.id) catch return;
         s.clearOffer(a.gpa);
         s.offer_target = target;

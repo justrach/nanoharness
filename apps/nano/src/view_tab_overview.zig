@@ -10,8 +10,9 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const rules = @import("rules.zig");
+const status_view = @import("view_status.zig");
+const session_state = @import("session_state.zig");
 const pal = @import("palette.zig");
-const workspace = @import("workspace.zig");
 const view_palette = @import("view_palette.zig");
 const view_tab_strip_render = @import("view_tab_strip_render.zig");
 const tip = @import("view_tooltip.zig");
@@ -99,14 +100,16 @@ fn appendIfMatches(
     const ch = if (chat_id) |cid| a.findChat(cid) else null;
     const title = if (ch) |chat| view_palette.firstLine(chat.title orelse "Untitled session") else "New tab";
     const proj_id: ?[]const u8 = if (ch) |chat| chat.space_id else if (ws_ix) |wi| a.workspaceProject(wi) else null;
-    const project: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else if (proj_id == null and ch != null) "No project" else "";
+    const project: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else if (proj_id == null and ch != null) rules.projectLabel(ch.?.cwd) else "";
     const branch: ?[]const u8 = if (ch) |chat| if (chat.branch) |b| blk: {
         const trimmed = std.mem.trim(u8, b, " ");
         break :blk if (trimmed.len > 0) trimmed else null;
     } else null else null;
-    const device: []const u8 = if (ch) |chat| view_palette.deviceOrEmpty(a, chat.device_id) else "";
+    const device: []const u8 = if (ch) |chat| view_palette.deviceName(a, chat.device_id) else "";
+    // This computer is found by its own name too, not only as shown.
+    const own_device: []const u8 = if (ch) |chat| view_palette.deviceOrEmpty(a, chat.device_id) else "";
     var buf: [1024]u8 = undefined;
-    const hay = std.fmt.bufPrint(&buf, "{s} {s} {s} {s} {s}", .{ title, project, branch orelse "", device, kind_label }) catch title;
+    const hay = std.fmt.bufPrint(&buf, "{s} {s} {s} {s} {s} {s}", .{ title, project, branch orelse "", device, own_device, kind_label }) catch title;
     if (!pal.matchesQuery(query, hay)) return;
     try out.append(gpa, .{
         .target = target,
@@ -419,20 +422,24 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                         }
                     }
 
-                    const st_val = if (item.chat_id) |cid| workspace.statusOf(a.sessions.items, cid) else .idle;
-                    const running = st_val == .working or st_val == .awaiting_input;
+                    const state = status_view.ofId(a, item.chat_id);
+                    const look = session_state.look(state);
                     const ch = if (item.chat_id) |cid| a.findChat(cid) else null;
 
                     var child_hit: enum { none, split, close } = .none;
                     {
                         const hdr = ui.div(c).row().wFull().h(36).px(12).gap(6).itemsCenter();
                         defer hdr.end();
-                        const dot_c = if (running or item.active) k.accent else k.muted.alpha(0.55);
-                        ui.div(c).size(6, 6).rounded(3).bg(dot_c).end();
+                        // The state's own mark; the open card says "Active".
+                        if (!status_view.glyph(c, k, state, .{ .box = 8, .surface = .tab, .chat = item.chat_id })) {
+                            const slot = ui.div(c).size(8, 8).center();
+                            defer slot.end();
+                            kit.dot(c, 6, k.muted.alpha(0.55));
+                        }
                         {
                             const tw = ui.div(c).row().grow().w(0).clip();
                             defer tw.end();
-                            const title_room = @max(40, card_w - 24 - 12 - (if (item.active) @as(f32, 46) else 0) - (if (hot or is_sel) @as(f32, 52) else 0));
+                            const title_room = @max(40, card_w - 24 - 14 - (if (item.active) @as(f32, 46) else 0) - (if (hot or is_sel) @as(f32, 52) else 0));
                             kit.ellipsisText(c, item.title, .{ .size = 13, .line_height = 18, .weight = .semibold, .color = k.text }, title_room);
                         }
                         if (item.active) {
@@ -468,6 +475,8 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                         {
                             const meta = ui.div(c).row().wFull().gap(6).itemsCenter().clip();
                             defer meta.end();
+                            // First, so the chips can't push it off the card.
+                            if (look.label) |word| ui.text(c, word, .{ .size = 10.5, .line_height = 14, .weight = theme.ui_medium_weight, .color = status_view.color(k, look.role) });
                             if (item.project.len > 0) metaChip(c, k, .folder, item.project);
                             if (item.branch) |br| metaChip(c, k, .@"git-branch", br);
                             if (item.device.len > 0) metaChip(c, k, .monitor, item.device);
@@ -493,8 +502,10 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                                         drew = true;
                                         const row_line = ui.div(c).row().wFull().gap(5).itemsCenter();
                                         defer row_line.end();
-                                        ui.text(c, if (te.role == .user) "You" else "Graff", .{ .size = 10.5, .line_height = 15, .weight = .medium, .color = if (te.role == .user) k.accent else k.muted });
-                                        kit.ellipsisText(c, view_palette.firstLine(snip), .{ .size = 11.5, .line_height = 16, .color = k.text.alpha(0.85) }, @max(40, preview_w - 42));
+                                        const who = if (te.role == .user) "You" else view_palette.agentName(a, ch);
+                                        const who_st: ui.TextStyle = .{ .size = 10.5, .line_height = 15, .weight = .medium, .color = if (te.role == .user) k.accent else k.muted };
+                                        ui.text(c, who, who_st);
+                                        kit.ellipsisText(c, view_palette.firstLine(snip), .{ .size = 11.5, .line_height = 16, .color = k.text.alpha(0.85) }, @max(40, preview_w - 5 - @ceil(c.text.width(who, who_st))));
                                     }
                                 }
                             }

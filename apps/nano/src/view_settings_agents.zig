@@ -984,9 +984,10 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.spacer(c);
         cards.switcher(c, a, k);
     }
-    set.subtitle(c, k, "This GUI drives whatever agent is installed on the selected device. A custom build can point at its binary with that agent's *_EXECUTABLE variable. Downloads start only when you choose Install.", true);
+    set.subtitle(c, k, "Install agents and choose which ones CodeGraff can use.", true);
     if (p.err.items.len > 0) _ = errorStrip(c, k, p.err.items, set.inner_w);
     if (p.install_notice.items.len > 0) set.subtitle(c, k, p.install_notice.items, false);
+    if (@import("view_setup.zig").enabled) cards.accessCard(c, a, k);
     switch (p.phase) {
         .idle, .loading => {
             const cd = set.card(c, k);
@@ -1014,7 +1015,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     cards.draftCard(c, a, k);
     cards.botsCard(c, a, k);
     cards.titlesCard(c, a, k);
-    if (@import("view_setup.zig").enabled) cards.autonomyCard(c, a, k);
+    if (@import("view_setup.zig").enabled) cards.setupCard(c, a, k);
 }
 
 pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {

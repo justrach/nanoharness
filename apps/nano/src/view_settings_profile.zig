@@ -138,11 +138,12 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
 
                 ui.key(c, "account-sign-out");
                 const so = ui.div(c).row().h(34).px(16).center().rounded(10).border(k.border).borderW(1).hover(k.hover).control();
+                const pressed = @import("control_behavior.zig").activate(c, so, k, "Sign out of sync", true, false);
                 {
                     defer so.end();
-                    ui.text(c, "Sign out", set.st(c, 13, .{ .weight = .medium, .color = k.text }));
+                    ui.text(c, "Sign out of sync", set.st(c, 13, .{ .weight = .medium, .color = k.text }));
                 }
-                if (so.clicked()) account.signOut(a);
+                if (pressed) account.signOut(a);
             }
         }
 
@@ -383,5 +384,5 @@ test "view_settings_profile renders signed-out preview and signed-in member card
     try testing.expect(h.t.hasText("Nov 14, 2023"));
     try testing.expect(h.t.hasText("Card edition"));
     try testing.expect(h.t.hasText("Founder 1/1 \u{00b7} GOLDEN CRANES"));
-    try testing.expect(h.t.hasText("Sign out"));
+    try testing.expect(h.t.hasText("Sign out of sync"));
 }

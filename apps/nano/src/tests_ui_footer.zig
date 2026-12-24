@@ -80,7 +80,12 @@ test "a Graff worktree: its label and actions; an action's verdict, and Discard 
     defer h.deinit();
     h.snap("footer-graff");
     try testing.expect(h.t.hasText("Graff worktree"));
-    try testing.expect(h.t.hasText("wt-ab12"));
+    // Its branch is the copy's own name again, so it isn't said.
+    const pill = h.a.view.composer_anchor orelse return error.MissingComposer;
+    for (h.t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (n.rect.y >= pill.y + pill.h) try testing.expect(std.mem.indexOf(u8, tx.str, "wt-ab12") == null),
+        else => {},
+    };
     try testing.expect(h.t.hasText("Merge back"));
     try testing.expect(h.t.hasText("Archive"));
     try testing.expect(h.t.hasText("Remove"));
@@ -95,7 +100,7 @@ test "a Graff worktree: its label and actions; an action's verdict, and Discard 
     h.a.graff_worktree.busy_tree = try testing.allocator.dupe(u8, "/work/fieldnotes/.graff/worktrees/harness-ab12");
     graff.apply(&h.a, "graff", .kept, "Kept /work/fieldnotes/.graff/worktrees/harness-ab12: 2 commits ONLY on this branch\nrerun with --discard");
     h.t.settle(1);
-    try testing.expect(h.t.hasText("Kept harness-ab12: 2 commits ONLY on this branch"));
+    try testing.expect(h.t.containsText("work found nowhere else"));
     try testing.expect(h.t.hasText("Discard anyway"));
 }
 
@@ -131,10 +136,19 @@ test "the footer sits in its 24-point slot 8 under the pill, and follows the pil
 
 test "the footer follow-up chip defaults to Steer on GPT-6.0+ and toggles between Steer and Queue" {
     const queue_mod = @import("app_queue.zig");
+    // It shows only while it means something: a turn runs in both chats.
+    const working = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"graff","status":"working","updatedAt":"2099-01-01T00:00:00Z"},
+        \\ {"chatId":"local","status":"working","updatedAt":"2099-01-01T00:00:00Z"}]
+    , .{});
+    defer working.deinit();
     {
         var h: Harness = undefined;
         try h.init("graff");
         defer h.deinit();
+        try testing.expect(!h.t.hasText("Steer"));
+        try h.a.sessions.replace(working.value);
+        h.t.settle(1);
         try testing.expectEqual(queue_mod.FollowUp.steer, queue_mod.followUpBehavior(&h.a));
         try testing.expect(h.t.hasText("gpt-6.1-sol"));
         try testing.expect(h.t.hasText("High"));
@@ -157,6 +171,9 @@ test "the footer follow-up chip defaults to Steer on GPT-6.0+ and toggles betwee
         var h: Harness = undefined;
         try h.init("local");
         defer h.deinit();
+        try testing.expect(!h.t.hasText("Queue"));
+        try h.a.sessions.replace(working.value);
+        h.t.settle(1);
         try testing.expectEqual(queue_mod.FollowUp.queue, queue_mod.followUpBehavior(&h.a));
         try testing.expect(h.t.hasText("Queue"));
     }

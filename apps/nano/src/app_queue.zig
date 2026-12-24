@@ -122,9 +122,91 @@ pub fn queuedFor(a: *const App, chat: []const u8) ?usize {
 /// Whether a message sent now waits in the queue: the agent is working
 /// (or waiting on a question) and the engine queues.
 pub fn queues(a: *const App) bool {
-    if (!a.caps.queue or a.selected == null) return false;
+    return a.caps.queue and turnRuns(a);
+}
+
+/// Whether the open chat has a turn running, or one waiting on an answer.
+fn turnRuns(a: *const App) bool {
+    if (a.selected == null) return false;
     const s = a.selectedStatus();
     return s == .working or s == .awaiting_input;
+}
+
+/// How long nothing runs before what still waits is on hold. The engine
+/// sends the next message a moment after a turn ends, and the tray must not
+/// change its words in between.
+pub const hold_after_s: f64 = 1;
+
+/// Whether the open chat's queue is on hold. After a stop, a failed run or a
+/// restart the engine keeps the queue until the person sends something, and
+/// doesn't say so; that nothing runs any more is what shows it.
+pub const Hold = struct {
+    chat: u64 = 0,
+    running: bool = false,
+    idle_since: ?f64 = null,
+    held: bool = false,
+
+    /// Looks at `chat` at `now`; how soon to look again while a turn's end
+    /// may still be followed by the next one.
+    pub fn see(h: *Hold, chat: u64, running: bool, now: f64) ?f64 {
+        if (h.chat != chat or running) {
+            h.* = .{ .chat = chat, .running = running };
+            if (running) return null;
+        }
+        if (h.running) {
+            h.running = false;
+            h.idle_since = now;
+        }
+        if (h.idle_since) |since| {
+            const left = hold_after_s - (now - since);
+            if (left > 0) return left;
+        }
+        h.held = true;
+        return null;
+    }
+
+    /// A turn has just ended and the next may be on its way.
+    pub fn between(h: Hold) bool {
+        return h.idle_since != null and !h.held;
+    }
+};
+
+test "a queue is on hold a second after the last turn, and at once in a chat opened with nothing running" {
+    const t = std.testing;
+    var h: Hold = .{};
+    try t.expect(h.see(1, true, 10) == null);
+    try t.expect(!h.held and !h.between());
+    // The turn ends; the next one starts within the second.
+    try t.expect(h.see(1, false, 20).? <= hold_after_s);
+    try t.expect(!h.held and h.between());
+    try t.expect(h.see(1, false, 20.5) != null);
+    try t.expect(h.see(1, true, 20.6) == null);
+    try t.expect(!h.held and !h.between());
+    // It ends and nothing follows.
+    _ = h.see(1, false, 30);
+    try t.expect(!h.held);
+    try t.expect(h.see(1, false, 31) == null);
+    try t.expect(h.held and !h.between());
+    // Another chat, idle when it is opened.
+    _ = h.see(1, true, 40);
+    try t.expect(h.see(2, false, 40.1) == null);
+    try t.expect(h.held);
+}
+
+/// Looks at the open chat, once a frame while its tray may draw.
+pub fn look(a: *App, now: f64) ?f64 {
+    const id = a.selected orelse {
+        a.queue_hold = .{};
+        return null;
+    };
+    return a.queue_hold.see(std.hash.Wyhash.hash(0, id), turnRuns(a), now);
+}
+
+/// Whether Queue or Steer means anything in the open chat now: a turn runs,
+/// one has just ended, or messages wait.
+pub fn followUpMatters(a: *const App) bool {
+    if (a.selected == null) return false;
+    return turnRuns(a) or a.queue.items.len > 0 or a.queue_hold.between();
 }
 
 pub fn queueMessage(a: *App, text: []const u8, prompt_quotes: []const requests.PromptQuote) void {
@@ -190,6 +272,12 @@ pub fn followUpBehavior(a: *const App) FollowUp {
     if (std.mem.eql(u8, v, "steer")) return .steer;
     if (std.mem.eql(u8, v, "queue")) return .queue;
     return defaultFollowUp(a);
+}
+
+/// What Return does during the open chat's turn: the person's choice where a
+/// turn can be steered, else the queue, since the message must go somewhere.
+pub fn followUpHere(a: *const App) FollowUp {
+    return if (targetSteersMidTurn(a)) followUpBehavior(a) else .queue;
 }
 
 pub fn setFollowUpBehavior(a: *App, f: FollowUp) void {
@@ -265,18 +353,17 @@ test "Codex and GPT-6.0+ models default to Steer; older and non-GPT models defau
     try t.expectEqual(FollowUp.steer, followUpBehavior(&a));
 }
 
-/// "With text: …" under the Queue | Steer switch (`follow_up_hint`).
+/// The keys that send one message the other way, under the Queue | Steer
+/// switch (`follow_up_hint`).
 pub fn followUpHint(on_enter: bool, mac: bool) []const u8 {
-    if (on_enter) return if (mac)
-        "With text: Cmd+Enter uses the opposite behaviour; Cmd+Option+Enter is an alias. Empty: Cmd+Enter sends the newest queued message; the alias does nothing."
-    else
-        "With text: Ctrl+Enter uses the opposite behaviour; Ctrl+Alt+Enter is an alias. Empty: Ctrl+Enter sends the newest queued message; the alias does nothing.";
-    return if (mac) "With text: Cmd+Option+Enter uses the opposite behaviour. Empty composer: no action." else "With text: Ctrl+Alt+Enter uses the opposite behaviour. Empty composer: no action.";
+    if (on_enter) return if (mac) "⌘Enter or ⌥⌘Enter uses the other one for that message." else "Ctrl+Enter or Ctrl+Alt+Enter uses the other one for that message.";
+    return if (mac) "⌥⌘Enter uses the other one for that message." else "Ctrl+Alt+Enter uses the other one for that message.";
 }
 
 test "the follow-up hint tracks the send profile (follow_up_hint_tracks_the_composer_send_profile)" {
-    try std.testing.expectEqualStrings("With text: Cmd+Option+Enter uses the opposite behaviour. Empty composer: no action.", followUpHint(false, true));
-    try std.testing.expectEqualStrings("With text: Ctrl+Alt+Enter uses the opposite behaviour. Empty composer: no action.", followUpHint(false, false));
+    try std.testing.expectEqualStrings("⌘Enter or ⌥⌘Enter uses the other one for that message.", followUpHint(true, true));
+    try std.testing.expectEqualStrings("⌥⌘Enter uses the other one for that message.", followUpHint(false, true));
+    try std.testing.expectEqualStrings("Ctrl+Alt+Enter uses the other one for that message.", followUpHint(false, false));
 }
 
 pub fn harnessSteersMidTurn(a: *const App, harness: []const u8) bool {
@@ -290,13 +377,17 @@ pub fn harnessSteersMidTurn(a: *const App, harness: []const u8) bool {
         std.mem.eql(u8, harness, "pi");
 }
 
+pub fn onAnotherComputer(a: *const App) bool {
+    return a.device_id != null and host(a) != null;
+}
+
 pub fn targetSteersMidTurn(a: *const App) bool {
-    if (a.device_id != null and host(a) != null) return false;
+    if (onAnotherComputer(a)) return false;
     return harnessSteersMidTurn(a, a.target().harness);
 }
 
 pub fn rowCanSteer(a: *const App, r: @import("queue.zig").Row) bool {
-    return a.caps.actions and host(a) == null and r.gate == .none and a.queue_edit == null and r.attachments == 0 and targetSteersMidTurn(a);
+    return a.caps.actions and !a.queue_hold.held and host(a) == null and r.gate == .none and a.queue_edit == null and r.attachments == 0 and targetSteersMidTurn(a);
 }
 
 /// Steers an already-queued row into the active turn without interrupting.

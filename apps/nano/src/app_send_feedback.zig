@@ -143,7 +143,8 @@ pub fn syncRemote(a: *App, chat: []const u8, value: std.json.Value) void {
         const text = item.object.get("text") orelse continue;
         const issued = item.object.get("issuedAt") orelse continue;
         if (id != .string or id.string.len == 0 or text != .string or issued != .integer or issued.integer <= 0) continue;
-        const millis = std.math.mul(i64, issued.integer, 1000) catch continue;
+        // Epoch milliseconds, as the engine keeps them (`issued_at`).
+        const millis = issued.integer;
         const attached = item.object.get("waitingForAttachments");
         const waiting = if (attached) |v| (v == .bool and v.bool) else false;
         var found: ?*Pending = null;

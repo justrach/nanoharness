@@ -1,0 +1,134 @@
+{
+  "width": 1280,
+  "height": 820,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "workspaceScope": "local",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "space-syn",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "chat-syn",
+      "deviceId": "dev-syn",
+      "title": "Retry failed photo uploads",
+      "spaceId": "space-syn",
+      "cwd": "/work/fieldnotes",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "example-model"
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "chatId": "chat-syn",
+      "status": "idle",
+      "updatedAt": 1000
+    }
+  ],
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "ListCommands": [],
+    "ListSkills": [],
+    "FetchToolBlob": {},
+    "QueueCommand": {},
+    "WatchQueue": []
+  },
+  "open": "chat-syn",
+  "queue": [
+    {
+      "id": "q1",
+      "text": "Add the reason to the release notes"
+    },
+    {
+      "id": "q2",
+      "text": "Then check it with a screen reader"
+    }
+  ],
+  "transcripts": {
+    "chat-syn": [
+      {
+        "id": "u1",
+        "role": "user",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Make failed uploads try again."
+          }
+        ]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 94000,
+        "createdAt": 10000,
+        "parts": [
+          {
+            "id": "o",
+            "kind": "text",
+            "text": "Uploads now try again up to four times, with a growing delay."
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 1.6
+    },
+    {
+      "expectExact": "On hold"
+    },
+    {
+      "expect": "Add the reason to the release notes"
+    },
+    {
+      "expectNot": "Steer"
+    },
+    {
+      "expectNot": "Send now"
+    },
+    {
+      "snap": "queue-on-hold-window"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expectExact": "On hold"
+    },
+    {
+      "expect": "Add the reason to the release notes"
+    },
+    {
+      "expectNot": "Steer"
+    },
+    {
+      "expectNot": "Send now"
+    },
+    {
+      "snap": "queue-on-hold-fullscreen"
+    }
+  ]
+}

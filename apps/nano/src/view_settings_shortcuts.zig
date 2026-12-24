@@ -1,8 +1,7 @@
-//! Settings › Shortcuts, as the GPUI app's (settings/shortcuts.rs,
-//! settings/completion.rs): how Enter sends, composer completion, every
-//! rebindable shortcut by group (click its chip, press the keys), the
-//! window's fixed keys, and Escape stopping the agent. Rebinding writes the
-//! GPUI app's own `keymap`.
+//! Settings › Shortcuts, as the GPUI app's (settings/shortcuts.rs): how
+//! Enter sends, every rebindable shortcut by group (click its chip, press
+//! the keys), the window's fixed keys, and Escape stopping the agent.
+//! Rebinding writes the GPUI app's own `keymap`.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -31,11 +30,11 @@ pub fn capture(c: *ui.Context, a: *App) void {
     var buf: [64]u8 = undefined;
     const combo = shortcuts.fromShortcut(&buf, s) orelse {
         _ = c.shortcut(s);
-        return refuse(a, "Use Control, Option or Command with a letter, number, function key or navigation key.");
+        return refuse(a, if (@import("builtin").os.tag == .macos) "Use ⌃, ⌥ or ⌘ with a letter, number or arrow key." else "Use Ctrl or Alt with a letter, number or arrow key.");
     };
     _ = c.shortcut(s);
     var shown: [64]u8 = undefined;
-    if (shortcuts.reserved(combo)) return refuse(a, c.print("{s} is reserved for the composer.", .{shortcuts.display(&shown, combo)}));
+    if (shortcuts.reserved(combo)) return refuse(a, c.print("{s} is reserved for the composer.", .{shortcuts.platformBadge(&shown, combo)}));
     const kp = @import("ux_rules.zig").KeymapPartition;
     const cand: kp.Chord = .{
         .code = s.key,
@@ -45,17 +44,19 @@ pub fn capture(c: *ui.Context, a: *App) void {
         .shift = s.shift,
     };
     if (kp.memChord(cand, &kp.fixed_window_chords) or shortcuts.isWorkspaceModeBinding(combo)) {
-        return refuse(a, c.print("{s} is a fixed window shortcut.", .{shortcuts.display(&shown, combo)}));
+        return refuse(a, c.print("{s} is a fixed window shortcut.", .{shortcuts.platformBadge(&shown, combo)}));
     }
     for (shortcuts.all, 0..) |other, j| if (j != ix and std.mem.eql(u8, a.settings.combo(other), combo)) {
-        return refuse(a, c.print("{s} is already assigned to {s}.", .{ shortcuts.display(&shown, combo), other.title }));
+        return refuse(a, c.print("{s} is already assigned to {s}.", .{ shortcuts.platformBadge(&shown, combo), other.title }));
     };
     a.settings.setCombo(shortcuts.all[ix], combo);
     a.view.recording = null;
     a.view.shortcut_notice.clearRetainingCapacity();
 }
 
+/// Why the keys were refused, kept with the row that asked for them.
 fn refuse(a: *App, why: []const u8) void {
+    a.view.shortcut_notice_row = a.view.recording;
     a.view.recording = null;
     a.view.shortcut_notice.clearRetainingCapacity();
     a.view.shortcut_notice.appendSlice(a.gpa, why) catch {};
@@ -66,21 +67,11 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     sendCard(c, a, k);
     followUpCard(c, a, k);
     set.space(c, 28);
-    completion(c, a, k);
-    set.space(c, 28);
     {
         const groups = ui.div(c).column().wFull().gap(28);
         defer groups.end();
         inline for (comptime std.enums.values(shortcuts.Group)) |g| group(c, a, k, g);
         fixedGroup(c, k);
-    }
-    {
-        set.space(c, 12);
-        const h = ui.div(c).row().wFull().px(4).itemsCenter();
-        defer h.end();
-        strut(c, 20);
-        const note = if (a.view.recording != null) "Press Escape to cancel." else if (a.view.shortcut_notice.items.len > 0) a.view.shortcut_notice.items else "Shortcuts must be unique.";
-        ui.text(c, note, set.st(c, 12, .{ .color = k.muted }));
     }
     escapeCard(c, a, k);
 }
@@ -136,7 +127,11 @@ fn sendCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     set.space(c, 32 - 24);
     const cd = set.card(c, k);
     defer cd.end();
-    const r = tallRow(c, k, "Send messages with", "Choose whether Enter sends immediately or starts a new paragraph. Cmd/Ctrl+Enter always submits; with an empty composer it sends the most recently queued message. Shift+Enter always inserts a line break.", 170);
+    var mod_buf: [64]u8 = undefined;
+    var shift_buf: [64]u8 = undefined;
+    const mod_enter = c.print("{s}", .{shortcuts.platformBadge(&mod_buf, "mod-enter")});
+    const copy = c.print("Choose whether Enter sends immediately or starts a new paragraph. {s} always submits; with an empty composer it sends the most recently queued message. {s} always inserts a line break.", .{ mod_enter, shortcuts.platformBadge(&shift_buf, "shift-enter") });
+    const r = tallRow(c, k, "Send messages with", copy, 170);
     defer r.end();
     ui.spacer(c);
     const on_enter = sendsOnEnter(a);
@@ -150,15 +145,19 @@ fn sendCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     const track = ui.div(c).row().p(2).rounded(9).bg(k.ink(0.04));
     defer track.end();
-    inline for (.{ .{ "Enter", "enter", true }, .{ "⌘ Enter", "mod-enter", false } }) |opt| {
-        const selected = on_enter == opt[2];
+    const choices = [_]struct { label: []const u8, value: []const u8, on_enter: bool }{
+        .{ .label = "Enter", .value = "enter", .on_enter = true },
+        .{ .label = mod_enter, .value = "mod-enter", .on_enter = false },
+    };
+    for (choices) |opt| {
+        const selected = on_enter == opt.on_enter;
         var seg = ui.div(c).row().minW(72).px(12).py(6).rounded(7).justifyCenter();
         // The selected one's border is outside, as GPUI's: a point larger.
         seg = if (selected) seg.bg(k.background).border(k.border.alpha(0.8)).borderW(1).p(1).px(13).py(7) else seg;
         defer seg.end();
         const hot = seg.hovered();
-        ui.text(c, opt[0], .{ .size = 12, .line_height = 12 * 1.618, .mono = true, .color = if (selected or hot) k.text else k.muted });
-        if (!selected and seg.clicked()) a.settings.setText("composerSendBehavior", opt[1]);
+        ui.text(c, opt.label, .{ .size = 12, .line_height = 12 * 1.618, .mono = true, .color = if (selected or hot) k.text else k.muted });
+        if (!selected and seg.clicked()) a.settings.setText("composerSendBehavior", opt.value);
     }
 }
 
@@ -169,7 +168,7 @@ const queue_mod = @import("app_queue.zig");
 fn followUpCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     // `mt(12)` in place of the section card's own 24.
     set.space(c, 12);
-    const cd = ui.div(c).column().wFull().p(1).rounded(12).border(k.border).borderW(1).bg(if (k.frosted) k.card else k.shell);
+    const cd = set.cardBox(c, k);
     defer cd.end();
     const copy = c.print("Queue waits until the current turn finishes. Steer adds your message to the current turn (default for Codex and GPT-6.0+ models). {s}", .{queue_mod.followUpHint(sendsOnEnter(a), @import("builtin").os.tag == .macos)});
     const r = tallRow(c, k, "Messages while the agent is working", copy, 170);
@@ -189,41 +188,11 @@ fn followUpCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 }
 
-fn completion(c: *ui.Context, a: *App, k: theme.Colors) void {
-    const box = ui.div(c).column().wFull().gap(12);
-    defer box.end();
-    {
-        const h = ui.div(c).column().wFull().gap(4);
-        defer h.end();
-        set.fieldLabel(c, k, "Composer completion");
-        const s = ui.div(c).column().w(@min(set.inner_w, 512));
-        defer s.end();
-        ui.text(c, "For active agents on this device. Completion preferences apply across your devices.", .{ .size = 13, .line_height = 20, .wrap = true, .color = k.muted });
-    }
-    if (a.harnesses.items.len > 0) {
-        // Per-agent switches ($ for skills, / commands) aren't here yet.
-        set.subtitle(c, k, "Completion for each agent isn't in the CodeGraff app yet: set it in CodeGraff.", false);
-        return;
-    }
-    const r = ui.div(c).row().wFull().gap(12).itemsCenter();
-    defer r.end();
-    {
-        const l = ui.div(c).column();
-        defer l.end();
-        set.space(c, 4);
-        ui.text(c, "Unable to load active agents.", set.st(c, 13, .{ .color = k.muted }));
-    }
-    const retry = ui.div(c).row().px(11).py(7).rounded(8);
-    defer retry.end();
-    ui.text(c, "Retry", set.st(c, 12, .{ .color = k.muted }));
-    if (retry.clicked()) a.request(@import("requests.zig").none("ListHarnesses"), .of(App, a, App.onNotice));
-}
-
 fn group(c: *ui.Context, a: *App, k: theme.Colors, comptime g: shortcuts.Group) void {
     const box = ui.div(c).column().wFull().gap(8);
     defer box.end();
     set.fieldLabel(c, k, g.label());
-    const cd = ui.div(c).column().wFull().p(1).rounded(12).border(k.border).borderW(1).bg(if (k.frosted) k.card else k.shell).clip();
+    const cd = set.cardBox(c, k).clip();
     defer cd.end();
     var first_row = true;
     for (shortcuts.all, 0..) |sc, ix| if (sc.group == g) {
@@ -238,30 +207,46 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, sc: shortcuts.Shortcut, ix: usi
     // GPUI's separator is the row's top border, inside its 72.
     const r = minRow(c, if (first) 72 else 71, 20, 0, 20);
     defer r.end();
+    const combo = a.settings.combo(sc);
+    const recording_this = a.view.recording == ix;
+    const refused = a.view.recording == null and a.view.shortcut_notice_row == ix and a.view.shortcut_notice.items.len > 0;
     {
-        const w = ui.div(c).column().w(@max(set.inner_w - 2 - 40 - 20 - 96 - 70, 80));
+        const words_w = @max(set.inner_w - 2 - 40 - 20 - 96 - 70, 80);
+        const w = ui.div(c).column().w(words_w);
         defer w.end();
         ui.text(c, sc.title, set.st(c, 13, .{ .weight = .medium, .color = k.text }));
         set.space(c, 2);
-        ui.text(c, sc.description, set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+        // How to back out, or why the keys were refused, stands where the
+        // description was and keeps its height, so no row moves.
+        const line = set.st(c, 12, .{ .wrap = true, .color = if (refused) k.danger_muted else k.muted });
+        const box = ui.div(c).column().wFull();
+        defer box.end();
+        if (recording_this or refused) {
+            const lines: f32 = @floatFromInt(c.text.wrap(sc.description, line, words_w).len);
+            c.node(box.index).style.min_height = lines * line.line_height;
+        }
+        ui.text(c, if (recording_this) "Press Escape to cancel." else if (refused) a.view.shortcut_notice.items else sc.description, line);
     }
     ui.spacer(c);
-    const combo = a.settings.combo(sc);
-    const recording_this = a.view.recording == ix;
     if (!recording_this and !std.mem.eql(u8, combo, sc.default)) {
         const reset = ui.div(c).row().itemsCenter();
         defer reset.end();
         strut(c, 24);
         const hot = reset.hovered();
         ui.text(c, "Reset", set.st(c, 11, .{ .color = if (hot) k.text else k.muted.alpha(0.7) }));
-        if (reset.clicked()) a.settings.setCombo(sc, null);
+        if (reset.clicked()) {
+            a.settings.setCombo(sc, null);
+            a.view.shortcut_notice.clearRetainingCapacity();
+        }
     }
     var chip = ui.div(c).row().minW(96).px(13).py(7).rounded(8).justifyCenter().borderW(1);
     chip = if (recording_this) chip.bg(k.text).border(k.text.alpha(0.3)) else chip.bg(k.background).border(k.border).hover(k.ink(0.03));
     defer chip.end();
     var buf: [64]u8 = undefined;
-    const label = if (recording_this) "Press keys…" else shortcuts.display(&buf, combo);
-    ui.text(c, c.print("{s}", .{label}), .{ .size = 12, .line_height = 12 * 1.618, .mono = true, .color = if (recording_this) k.on_solid else k.text });
+    const unset = combo.len == 0;
+    const label = if (recording_this) "Press keys…" else if (unset) "None" else c.print("{s}", .{shortcuts.platformBadge(&buf, combo)});
+    ui.text(c, label, .{ .size = 12, .line_height = 12 * 1.618, .mono = true, .color = if (recording_this) k.on_solid else if (unset) k.muted else k.text });
+    c.addA11y(chip.index, .button, c.print("Keys for {s}", .{sc.title}), label, recording_this, true);
     if (chip.clicked()) {
         a.view.recording = if (recording_this) null else ix;
         a.view.shortcut_notice.clearRetainingCapacity();
@@ -272,7 +257,7 @@ fn fixedGroup(c: *ui.Context, k: theme.Colors) void {
     const box = ui.div(c).column().wFull().gap(8);
     defer box.end();
     set.fieldLabel(c, k, shortcuts.fixed_label);
-    const cd = ui.div(c).column().wFull().p(1).rounded(12).border(k.border).borderW(1).bg(if (k.frosted) k.card else k.shell).clip();
+    const cd = set.cardBox(c, k).clip();
     defer cd.end();
     for (shortcuts.fixed, 0..) |f, i| {
         if (i > 0) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
@@ -281,7 +266,7 @@ fn fixedGroup(c: *ui.Context, k: theme.Colors) void {
         ui.text(c, f.title, set.st(c, 13, .{ .color = k.text }));
         ui.spacer(c);
         var buf: [64]u8 = undefined;
-        const keys = if (f.chord) |chord| c.print("{s}", .{shortcuts.chordBadge(&buf, chord)}) else f.keys;
+        const keys = c.print("{s}", .{if (f.chord) |chord| shortcuts.chordBadge(&buf, chord) else shortcuts.platformBadge(&buf, f.combo)});
         ui.text(c, keys, .{ .size = 12, .line_height = 12 * 1.618, .mono = true, .color = k.muted });
     }
 }

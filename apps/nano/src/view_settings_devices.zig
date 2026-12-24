@@ -1,7 +1,8 @@
 //! Settings › Devices, as the GPUI app's (settings/devices.rs): this build's
 //! version, then a card of the workspace's devices, each with its platform
-//! on a tile that carries its presence, a quiet line of platform, version,
-//! when it was last seen and added, and its id; this one marked.
+//! on a tile that carries its presence, a quiet line of whether it's online,
+//! its platform, version and id; this one marked. Then pairing, updates and
+//! remote control.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -312,9 +313,19 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     const devices = a.devices.items;
     set.header(c, k, "Devices", if (devices.len > 0) devices.len else null);
     set.subtitle(c, k, subtitle(a.account.scope), false);
+    if (p.failure.items.len > 0) {
+        if (@import("view_settings_accounts_rows.zig").errorStrip(c, k, p.failure.items, false)) p.failure.clearRetainingCapacity();
+    }
+    if (p.copied.items.len > 0) {
+        if (c.time >= p.copied_until) p.copied.clearRetainingCapacity() else c.frameIn(@floatCast(t_rem: {
+            break :t_rem p.copied_until - c.time;
+        }));
+    }
+    const now = a.nowMs();
+    deviceList(c, a, k, now);
     // Keep the time-limited code and its controls above the update details.
     pairing_panel.panel(c, a, k);
-    const now = a.nowMs();
+    approvals(c, a, k);
     const upd = @import("view_updates.zig");
     var summary_buf: [200]u8 = undefined;
     const summary = upd.updateSummary(&summary_buf, a, now);
@@ -342,19 +353,6 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             }
         }
         {
-            ui.key(c, "automatic-update-checks");
-            const r = set.row(c, k, false, false);
-            defer r.end();
-            set.tile(c, k, .refresh);
-            set.words(
-                c,
-                k,
-                "Automatic update checks",
-                "CodeGraff checks for new releases every hour, including across sleep. Checks never restart the app or interrupt agents.",
-                0,
-            );
-        }
-        {
             ui.key(c, "automatically_install_updates");
             const enabled = a.updates.app_can_install;
             const r = set.row(c, k, false, !enabled);
@@ -367,9 +365,9 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             const windows = a.updates.windowsUI();
             set.words(c, k, if (windows) "Download updates automatically" else "Install updates automatically", if (enabled)
                 (if (windows)
-                    "Download verified updates in the background. Choose Restart to update when your local engine is idle."
+                    "CodeGraff checks for updates every hour and downloads them in the background. Choose Restart to update when no chat is running."
                 else
-                    "Download and install verified updates in the background. Restart when you're ready; your running chats won't be interrupted. Turning this off doesn't cancel an installation already underway.")
+                    "CodeGraff checks for updates every hour and installs them in the background. Restart when you're ready; your running chats won't be interrupted. Turning this off doesn't cancel an installation already underway.")
             else
                 "This installation still checks hourly; install updates manually.", 40);
             if (set.toggle(c, k, a.settings.get(.automatically_install_updates), enabled) or (enabled and r.clicked())) {
@@ -405,15 +403,12 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         );
         if (set.toggle(c, k, p.remote_on, live) or (live and r.clicked())) setRemote(a, !p.remote_on);
     }
-    approvals(c, a, k);
-    if (p.failure.items.len > 0) {
-        if (@import("view_settings_accounts_rows.zig").errorStrip(c, k, p.failure.items, false)) p.failure.clearRetainingCapacity();
-    }
-    if (p.copied.items.len > 0) {
-        if (c.time >= p.copied_until) p.copied.clearRetainingCapacity() else c.frameIn(@floatCast(t_rem: {
-            break :t_rem p.copied_until - c.time;
-        }));
-    }
+}
+
+/// The workspace's devices, one row each.
+fn deviceList(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
+    const p = &a.view.devices;
+    const devices = a.devices.items;
     const card = set.card(c, k);
     defer card.end();
     if (devices.len == 0) {
@@ -425,26 +420,37 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     for (devices, 0..) |d, ix| {
         ui.key(c, d.id);
         const local = if (a.device_id) |me| std.mem.eql(u8, me, d.id) else false;
-        const on = online(d.last_seen_ms, now);
+        // This one is running the page, so it's online, as the sidebar has it.
+        const on = local or online(d.last_seen_ms, now);
         defer updates_panel.panel(c, a, k, d, local, on);
         defer pairing_panel.offerPanel(c, a, k, d);
         const r = set.row(c, k, ix == 0, false);
         defer r.end();
         presenceTile(c, k, platformIcon(d.platform), on);
+        const removable = !on and !local;
+        const confirming = removable and std.mem.eql(u8, p.confirm_remove.items, d.id);
+        const remove: []const u8 = if (confirming) "Remove?" else "Remove";
+        const mark: []const u8 = if (a.account.scope == .local) "Local only" else "This device";
+        const mark_st: ui.TextStyle = .{ .size = 10.5, .line_height = 10.5 * 1.618, .color = k.muted };
         {
+            // The words get what the row's controls leave, and are cut there.
+            var trailing = actionW(c, true, "Rename");
+            if (local) trailing += 14 + c.text.width(mark, mark_st);
+            if (pairing_panel.offers(a, d, on)) trailing += 14 + pairing_panel.offerW(c);
+            if (removable) trailing += 14 + actionW(c, false, remove);
+            const room = set.wordsWidth(trailing);
             const w = ui.div(c).column().grow().w(0).gap(1);
             defer w.end();
-            ui.text(c, d.name, set.st(c, 13, .{ .weight = .medium, .color = k.text }));
-            meta(c, a, k, d, on, now);
+            kit.ellipsisText(c, d.name, set.st(c, 13, .{ .weight = .medium, .color = k.text }), room);
+            meta(c, a, k, d, on, now, room);
         }
-        if (local) ui.text(c, if (a.account.scope == .local) "Local only" else "This device", .{ .size = 10.5, .line_height = 10.5 * 1.618, .color = k.muted });
-        pairing_panel.offerButton(c, a, k, d);
+        if (local) ui.text(c, mark, mark_st);
+        pairing_panel.offerButton(c, a, k, d, on);
         if (action(c, k, .pen, "Rename", false)) openRename(a, d);
         // Only offline devices, never this one: the engine refuses an online
         // one, which would vanish until it restarted. A second click removes.
-        if (!on and !local) {
-            const confirming = std.mem.eql(u8, p.confirm_remove.items, d.id);
-            if (action(c, k, null, if (confirming) "Remove?" else "Remove", confirming)) {
+        if (removable) {
+            if (action(c, k, null, remove, confirming)) {
                 if (confirming) forget(a, d.id) else setTo(a.gpa, &p.confirm_remove, d.id);
             }
         }
@@ -491,43 +497,37 @@ fn presenceTile(c: *ui.Context, k: theme.Colors, icon: icons.Name, on: bool) voi
     dot.end();
 }
 
-/// platform · version · last seen (offline) · added · id, quiet, joined by
-/// dots fainter still (`meta_line`).
-fn meta(c: *ui.Context, a: *App, k: theme.Colors, d: workspace.Device, on: bool, now: i64) void {
-    const line = ui.div(c).row().gap(8).itemsCenter();
+/// Whether it's online, or when it last was; its platform, version and id.
+/// Quiet, and cut where `room` ends: the id goes first.
+fn meta(c: *ui.Context, a: *App, k: theme.Colors, d: workspace.Device, on: bool, now: i64, room: f32) void {
+    const gap: f32 = 12;
+    const line = ui.div(c).row().gap(gap).itemsCenter();
     defer line.end();
     const st = set.st(c, 12, .{ .color = k.muted.alpha(0.65) });
-    var first = true;
-    const Frag = struct {
-        fn sep(cx: *ui.Context, kk: theme.Colors, is_first: *bool) void {
-            if (!is_first.*) ui.text(cx, "·", set.st(cx, 12, .{ .color = kk.muted.alpha(0.3) }));
-            is_first.* = false;
-        }
-    };
-    Frag.sep(c, k, &first);
-    ui.text(c, platformLabel(d.platform), st);
-    if (d.version) |v| if (v.len > 0) {
-        Frag.sep(c, k, &first);
-        ui.text(c, c.print("v{s}", .{v}), st);
-    };
     var buf: [32]u8 = undefined;
-    if (!on) {
-        Frag.sep(c, k, &first);
-        ui.text(c, c.print("Last seen {s}", .{lastSeen(&buf, d.last_seen_ms, now)}), st);
+    const parts = [_][]const u8{
+        if (on) "Online" else if (d.last_seen_ms == 0) "Never seen" else c.print("Last seen {s}", .{lastSeen(&buf, d.last_seen_ms, now)}),
+        platformLabel(d.platform),
+        if (d.version) |v| (if (v.len > 0) c.print("v{s}", .{v}) else "") else "",
+    };
+    var left = room;
+    for (parts) |part| {
+        if (part.len == 0) continue;
+        kit.ellipsisText(c, part, st, left);
+        left -= c.text.width(part, st) + gap;
+        if (left <= 0) return;
     }
-    if (d.created_ms != 0) {
-        Frag.sep(c, k, &first);
-        ui.text(c, c.print("Added {s}", .{lastSeen(&buf, d.created_ms, now)}), st);
-    }
-    Frag.sep(c, k, &first);
+    var idb: [64]u8 = undefined;
+    const id = c.print("{s}", .{shortId(&idb, d.id)});
+    const id_st: ui.TextStyle = .{ .size = 10.5, .line_height = 12 * 1.618, .mono = true };
+    if (c.text.width(id, id_st) > left) return;
     // The id chip: a click copies the whole id, and it says so a moment.
     const p = &a.view.devices;
     const copied = std.mem.eql(u8, p.copied.items, d.id);
     const chip = ui.div(c).row();
     defer chip.end();
-    var idb: [64]u8 = undefined;
     const color = if (copied) k.success_muted.alpha(0.9) else if (chip.hovered()) k.muted else k.muted.alpha(0.5);
-    ui.text(c, if (copied) "Copied" else c.print("{s}", .{shortId(&idb, d.id)}), .{ .size = 10.5, .line_height = 12 * 1.618, .mono = true, .color = color });
+    ui.text(c, if (copied) "Copied" else id, .{ .size = 10.5, .line_height = 12 * 1.618, .mono = true, .color = color });
     if (chip.clicked()) {
         c.clipboard.write(c.clipboard.ctx, d.id);
         setTo(a.gpa, &p.copied, d.id);
@@ -602,6 +602,11 @@ fn action(c: *ui.Context, k: theme.Colors, icon: ?icons.Name, label: []const u8,
     return b.clicked();
 }
 
+/// What `action` takes across.
+fn actionW(c: *ui.Context, icon: bool, label: []const u8) f32 {
+    return 20 + (if (icon) @as(f32, 14 + 6) else 0) + c.text.width(label, set.st(c, 12, .{}));
+}
+
 const testing = std.testing;
 
 test {
@@ -620,7 +625,8 @@ test "native updater settings describe hourly checks without an inert restart to
     defer t.deinit();
     t.settle(1);
     const label = if (@import("builtin").os.tag == .windows) "Download updates automatically" else "Install updates automatically";
-    try std.testing.expect(t.hasText("Automatic update checks"));
+    try std.testing.expect(!t.hasText("Automatic update checks"));
+    try std.testing.expect(t.containsText("checks hourly"));
     try std.testing.expect(t.hasText(label));
     try std.testing.expect(a.settings.get(.automatically_install_updates));
     try std.testing.expect(!t.hasText("Restart automatically to install updates"));

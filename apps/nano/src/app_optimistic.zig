@@ -206,6 +206,7 @@ pub fn archiveChat(a: *App, chat_id: []const u8, archived: bool, show_undo: bool
             a.chats.revision +%= 1;
         }
     }
+    if (archived) @import("app_panels.zig").dropReview(a, chat_id);
     if (show_undo and archived) {
         a.optimistic.setUndo(a.gpa, chat_id, "Session archived", prev, a.now + undo_ttl_s);
     } else if (!archived) {
@@ -294,6 +295,7 @@ pub fn renameChat(a: *App, chat_id: []const u8, new_title: []const u8) void {
 
 /// Immediately remove `chat_id` from local state (snapshotted for rollback) and send `deleteChat`.
 pub fn deleteChat(a: *App, chat_id: []const u8) void {
+    @import("app_panels.zig").dropReview(a, chat_id);
     var owned_id: ?[]u8 = a.gpa.dupe(u8, chat_id) catch null;
     if (findChatIndex(a, chat_id)) |ix| {
         var snap_arena = std.heap.ArenaAllocator.init(a.gpa);

@@ -9,6 +9,8 @@ fn open(h: *Harness, scene: []const u8) !void {
     h.a.engine.state = .connected;
     h.a.settings.setSection(.devices);
     settings.open(&h.a);
+    // Tall enough for every card under the device list.
+    h.t.resize(1200, 1400);
     h.t.settle(0.2);
 }
 
@@ -293,6 +295,8 @@ test "direct control pairing sends a peer offer from local IPC and confirms only
     , .{});
     defer devices.deinit();
     try h.a.devices.replace(devices.value);
+    // An offer goes to a computer that's online.
+    h.a.devices.items[1].last_seen_ms = h.a.nowMs();
     try open(&h, "{" ++ control ++
         \\"GetControlPairing":
     ++ idle ++

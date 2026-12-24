@@ -353,7 +353,7 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node
     if (m.action) |act| {
         const clicked = switch (act) {
             .enable_sync => menuRow(c, a, k, cursor_node, .global, k.muted, "Enable sync", 1),
-            .sign_out => menuRow(c, a, k, cursor_node, .@"logout-2", k.muted, "Sign out", 1),
+            .sign_out => menuRow(c, a, k, cursor_node, .@"logout-2", k.muted, "Sign out of sync", 1),
         };
         if (clicked) {
             switch (act) {

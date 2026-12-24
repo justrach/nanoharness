@@ -118,6 +118,8 @@ test "settings audit browse Disconnect reports failure while connected and clear
     h.a.engine.state = .connected;
     h.a.settings.section = .agents;
     @import("view_settings.zig").open(&h.a);
+    // browse comes after every sign-in: room for the whole page.
+    h.t.resize(1200, 2000);
     h.t.advance(0.2);
     try testing.expect(h.t.hasText("Connected"));
 
@@ -157,6 +159,7 @@ test "settings audit browse retries a failed status check without repeating Disc
     h.a.engine.state = .connected;
     h.a.settings.section = .agents;
     @import("view_settings.zig").open(&h.a);
+    h.t.resize(1200, 2000);
     h.t.advance(0.2);
     try h.t.clickText("Disconnect");
     h.t.advance(0.2);

@@ -1,0 +1,193 @@
+{
+  "width": 1280,
+  "height": 820,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "workspaceScope": "local",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "space-syn",
+      "deviceId": "dev-syn",
+      "path": "/work/fieldnotes",
+      "gitDetected": true
+    }
+  ],
+  "chats": [
+    {
+      "id": "chat-syn",
+      "deviceId": "dev-syn",
+      "title": "Retry failed photo uploads",
+      "spaceId": "space-syn",
+      "cwd": "/work/fieldnotes",
+      "archived": false,
+      "config": {
+        "harness": "graff",
+        "model": "example-model"
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "chatId": "chat-syn",
+      "status": "awaitingInput",
+      "updatedAt": 1000
+    }
+  ],
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "ListCommands": [],
+    "ListSkills": [],
+    "FetchToolBlob": {},
+    "QueueCommand": {}
+  },
+  "open": "chat-syn",
+  "transcripts": {
+    "chat-syn": [
+      {
+        "id": "u1",
+        "role": "user",
+        "parts": [
+          {
+            "id": "t",
+            "kind": "text",
+            "text": "Clean the build folder and build it again."
+          }
+        ]
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "status": "streaming",
+        "createdAt": 10000,
+        "parts": [
+          {
+            "id": "w",
+            "kind": "text",
+            "text": "The old build is in the way. I'll remove it first."
+          },
+          {
+            "id": "ask-syn-1",
+            "kind": "input",
+            "requestId": "ask-syn-1",
+            "resolved": false,
+            "questions": [
+              {
+                "id": "q",
+                "header": "Approve tool",
+                "question": "The agent wants to run: rm -rf build/cache. Allow it?",
+                "options": [
+                  "Yes",
+                  "No"
+                ],
+                "multiSelect": false,
+                "multiline": false,
+                "requiresHumanUi": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "wait": 0.8
+    },
+    {
+      "expectExact": "The agent wants to run"
+    },
+    {
+      "expectExact": "rm -rf build/cache"
+    },
+    {
+      "expectExact": "Allow"
+    },
+    {
+      "expectExact": "Don't allow"
+    },
+    {
+      "expectNot": "Allow it?"
+    },
+    {
+      "expectNot": "Submit"
+    },
+    {
+      "expectNot": "Type your own answer"
+    },
+    {
+      "type": "1 more thing: keep the log"
+    },
+    {
+      "wait": 0.2
+    },
+    {
+      "expect": "1 more thing: keep the log"
+    },
+    {
+      "expectExact": "The agent wants to run"
+    },
+    {
+      "expectExact": "rm -rf build/cache"
+    },
+    {
+      "expectExact": "Allow"
+    },
+    {
+      "expectExact": "Don't allow"
+    },
+    {
+      "expectNot": "Allow it?"
+    },
+    {
+      "expectNot": "Submit"
+    },
+    {
+      "expectNot": "Type your own answer"
+    },
+    {
+      "snap": "approval-card-window"
+    },
+    {
+      "press": "ctrl+cmd+f"
+    },
+    {
+      "wait": 0.8
+    },
+    {
+      "expectExact": "The agent wants to run"
+    },
+    {
+      "expectExact": "rm -rf build/cache"
+    },
+    {
+      "expectExact": "Allow"
+    },
+    {
+      "expectExact": "Don't allow"
+    },
+    {
+      "expectNot": "Allow it?"
+    },
+    {
+      "expectNot": "Submit"
+    },
+    {
+      "expectNot": "Type your own answer"
+    },
+    {
+      "expect": "1 more thing: keep the log"
+    },
+    {
+      "snap": "approval-card-fullscreen"
+    }
+  ]
+}

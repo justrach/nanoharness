@@ -396,6 +396,34 @@ test "ux approval: a request it can't read is shown as sent, cut to a sensible l
     }
 }
 
+test "ux approval: every adapter's sentence splits into who wants what and the whole command" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const cases = [_][3][]const u8{
+        .{ run_tool.text, "The agent wants to run", "npm run build" },
+        .{ use_tool.text, "The agent wants to run", "rm -r out/old" },
+        .{ run_command.text, "The agent wants to run", "make deploy" },
+        .{ change_file.text, "The agent wants to change", "src/notes.md" },
+        .{ "The agent wants to use Edit on `src/notes.md`. Allow it?", "The agent wants to change", "src/notes.md" },
+        .{ "The agent wants to use Look on `src/notes.md`. Allow it?", "The agent wants to use Look on", "src/notes.md" },
+        // What the command itself holds is never mistaken for the sentence.
+        .{ "The agent wants to run: echo `date`. Allow it?", "The agent wants to run", "echo `date`" },
+        .{ "The agent wants to run `echo \"a on `b`\"; ls`. Allow it?", "The agent wants to run", "echo \"a on `b`\"; ls" },
+        .{ "The agent wants to run `echo x wants to run: y`. Allow it?", "The agent wants to run", "echo x wants to run: y" },
+        // Nothing to set apart: the words as they were sent.
+        .{ "The agent wants to use a tool. Allow it?", "The agent wants to use a tool. Allow it?", "" },
+        .{ "The agent wants to run a command. Allow it?", "The agent wants to run a command. Allow it?", "" },
+        .{ "The agent wants to modify files. Allow it?", "The agent wants to modify files. Allow it?", "" },
+        .{ "The agent wants to run: . Allow it?", "The agent wants to run: . Allow it?", "" },
+        .{ "", "", "" },
+    };
+    for (cases) |case| {
+        const ask = question.approvalAsk(arena.allocator(), case[0]);
+        try testing.expectEqualStrings(case[1], ask.sentence);
+        try testing.expectEqualStrings(case[2], ask.subject);
+    }
+}
+
 test "ux approval: no message about ending the turn uses the button's old name" {
     const outcome = @import("question_outcome.zig");
     for (std.enums.values(outcome.Notice)) |notice| {
@@ -596,6 +624,48 @@ test "ux approval: two quick clicks send one answer" {
         }
         h.wait(armed);
         try h.expectAnswer(owner, "req-1", "Yes");
+    }
+}
+
+test "ux approval: a press that began before the buttons work doesn't answer" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.arrive("req-1", run_command);
+    const r = (try h.button("Allow", run_command.about)).rect;
+    h.t.moveTo(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.ctx.input.click_count = 1;
+    h.t.ctx.pointerDown();
+    h.t.frame();
+    h.wait(armed);
+    h.t.ctx.pointerUp();
+    h.t.frame();
+    h.draw();
+    try h.expectUnanswered();
+}
+
+test "ux approval: after an answer the next letters land in the message box" {
+    for ([_]bool{ true, false }) |pointer| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try h.box();
+        h.t.typeText("Also rename the file");
+        try h.arrive("req-1", run_command);
+        h.wait(armed);
+        const allow = try h.button("Allow", run_command.about);
+        if (pointer) h.click(allow.rect) else {
+            for (0..64) |_| {
+                if (h.t.ctx.focus == allow.id) break;
+                h.t.key(.tab);
+            }
+            h.press(.enter);
+        }
+        try h.expectAnswer(owner, "req-1", "Yes");
+        try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+        h.t.typeText(" today");
+        h.draw();
+        try testing.expectEqualStrings("Also rename the file today", h.a.composer.text());
     }
 }
 
@@ -931,8 +1001,8 @@ test "ux approval: pressing the chat in a split brings back a question a side pa
 }
 
 test "ux approval: closing the side panel brings back the question it hid" {
-    const Close = enum { toggle, keep_changes, files };
-    for ([_]Close{ .toggle, .keep_changes, .files }) |how| {
+    const Close = enum { toggle, close_tab, files };
+    for ([_]Close{ .toggle, .close_tab, .files }) |how| {
         var h: Harness = undefined;
         try h.init(.{ .width = 1400 });
         defer h.deinit();
@@ -962,7 +1032,7 @@ test "ux approval: closing the side panel brings back the question it hid" {
         try expectOrdinary(&h, false);
         switch (how) {
             .toggle => panels.toggleHost(&h.a),
-            .keep_changes => try h.t.clickText("Keep changes"),
+            .close_tab => panels.closeTab(&h.a, h.a.panels.active),
             .files => @import("app_files.zig").toggle(&h.a),
         }
         h.draw();

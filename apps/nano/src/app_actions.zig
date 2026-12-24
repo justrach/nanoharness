@@ -148,6 +148,9 @@ pub const Actions = struct {
     runs: std.ArrayList(Run) = .empty,
     dock_open: bool = false,
     dock_active: usize = 0,
+    /// The terminal line that last had the keyboard: it takes typing, but
+    /// isn't a text field to nanoui (`Context.focus_is_text`).
+    typing_in: u64 = 0,
 
     pub fn init(gpa: Allocator) Actions {
         return .{ .gpa = gpa, .arena = .init(gpa) };
@@ -401,6 +404,9 @@ pub fn hasVisibleRun(x: *const Actions, chat: ?[]const u8) bool {
 
 pub const no_runs_tip = "No terminal or action runs in this chat yet";
 const no_runs_notice = "No terminal or action runs in this chat yet. Run a project action to open one.";
+/// The actions are in a bar that is off in most modes: where to turn it on,
+/// by the names the sidebar's ⋯ menu uses.
+const no_runs_bar_off = "No terminal or action runs in this chat yet. To run a project action, turn on Actions bar in Sidebar view options (⋯).";
 
 /// The terminal and action-runs dock under the chat: the title bar's
 /// button, ⌘J (`toggleTerminal`) and the palette's "Toggle terminal". With
@@ -409,7 +415,8 @@ pub fn toggleDock(a: *App) void {
     const x = &a.actions;
     if (!hasVisibleRun(x, a.selected)) {
         x.dock_open = false;
-        a.setNotice(no_runs_notice);
+        // Nothing failed, so it isn't said as an error.
+        a.setCalmNotice(if (a.settings.hierarchyProfile().shows_action_toolbar) no_runs_notice else no_runs_bar_off);
         return a.redraw();
     }
     x.dock_open = !x.dock_open;

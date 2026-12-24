@@ -110,8 +110,10 @@ pub const Entry = union(enum) {
     }
 
     /// Extra query keywords for command matching while keeping `label` concise.
+    /// The commands about a chat are found by each word people use for one.
     pub fn searchText(e: Entry) ?[]const u8 {
         return switch (e) {
+            .new_chat => "New chat session conversation",
             .theme => |m| switch (m) {
                 .system => "Default system theme switch to system theme auto macos reset",
                 else => e.label(),
@@ -125,16 +127,16 @@ pub const Entry = union(enum) {
             .toggle_side_panel => "Toggle right side panel diff changes browser",
             .toggle_files => "Toggle files explorer panel",
             .toggle_terminal => "Toggle terminal actions dock",
-            .chat_history => "Chat history recent sessions",
+            .chat_history => "Chat history recent sessions conversations",
             .open_model_picker => "Switch model agent reasoning",
             .open_diffs => "Open diffs review changes patch",
             .open_preview => "Open live preview dev server localhost webview browser",
             .export_review_html => "Export review HTML share report design canvas screenshots",
-            .archive_chat => "Archive current session hide",
-            .toggle_pin_chat => "Pin unpin star current session",
-            .rename_chat => "Rename current session title",
-            .stop_run => "Stop running session interrupt cancel",
-            .copy_chat_link => "Copy session link url",
+            .archive_chat => "Archive current session chat conversation hide",
+            .toggle_pin_chat => "Pin unpin star current session chat conversation",
+            .rename_chat => "Rename current session chat conversation title",
+            .stop_run => "Stop running session chat conversation interrupt cancel",
+            .copy_chat_link => "Copy session chat conversation link url",
             else => e.label(),
         };
     }
@@ -320,7 +322,9 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
     };
     const trimmed = std.mem.trim(u8, query, " \t\n\r");
     if (trimmed.len == 0) {
+        // The theme pair closes the list, after what a person came to do.
         for (core) |e| {
+            if (e == .theme) continue;
             out.items[out.len] = e;
             out.len += 1;
         }
@@ -340,6 +344,11 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
                     out.len += 1;
                 }
             }
+        }
+        for (core) |e| {
+            if (e != .theme) continue;
+            out.items[out.len] = e;
+            out.len += 1;
         }
         return out;
     }
@@ -600,24 +609,75 @@ pub fn matchRanges(gpa: std.mem.Allocator, text: []const u8, query: []const u8) 
     return merged.toOwnedSlice(gpa);
 }
 
-/// The sidebar search's sessions (`matching_chats`): top-level ones, the
-/// archived too when asked, in `project` when given, whose name ("New
-/// session" without a title) has the query, case aside; in the sidebar's
-/// order (`compare_sidebar_chats`). The caller owns the slice.
-pub fn matchingChats(gpa: std.mem.Allocator, chats: []const workspace.Chat, query: []const u8, project: ?[]const u8, include_archived: bool, by_created: bool) ![]workspace.Chat {
+/// Whether `text` has `query` in it, case and the space round it aside.
+pub fn hasQuery(text: []const u8, query: []const u8) bool {
     var qbuf: [512]u8 = undefined;
-    const q = foldBuf(&qbuf, std.mem.trim(u8, query, " \t\n\r"));
+    var tbuf: [1024]u8 = undefined;
+    return std.mem.indexOf(u8, foldBuf(&tbuf, text), foldBuf(&qbuf, std.mem.trim(u8, query, " \t\n\r"))) != null;
+}
+
+/// Whether the sidebar search found `ch` by its name.
+pub fn nameHas(ch: workspace.Chat, query: []const u8) bool {
+    return hasQuery(ch.title orelse "New session", query);
+}
+
+/// The branch the sidebar search knows `ch` by.
+pub fn branchOf(ch: workspace.Chat) ?[]const u8 {
+    return ch.branch orelse ch.row_branch;
+}
+
+/// The start of an ID says which session it is; fewer characters are a word.
+const id_prefix_min = 6;
+
+fn idIs(ch: workspace.Chat, query: []const u8) bool {
+    const q = std.mem.trim(u8, query, " \t\n\r");
+    for ([_]?[]const u8{ ch.id, ch.harness_session_id }) |known| {
+        const id = known orelse continue;
+        if (std.ascii.eqlIgnoreCase(id, q)) return true;
+        if (q.len >= id_prefix_min and std.ascii.startsWithIgnoreCase(id, q)) return true;
+    }
+    return false;
+}
+
+/// The projects and computers whose names the sidebar search reads.
+pub const Places = struct {
+    spaces: []const workspace.Space = &.{},
+    devices: []const workspace.Device = &.{},
+};
+
+/// The sidebar search's sessions (`matching_chats`): top-level ones, the
+/// archived too when asked, in `project` when given. First those whose name
+/// ("New session" without a title) has the query, case aside, then those
+/// whose project, computer or branch has it, or whose ID it is; each part
+/// in the sidebar's order (`compare_sidebar_chats`). The caller owns the slice.
+pub fn matchingChats(gpa: std.mem.Allocator, chats: []const workspace.Chat, places: Places, query: []const u8, project: ?[]const u8, include_archived: bool, by_created: bool) ![]workspace.Chat {
+    // The names are read once, not once for each of their chats.
+    var in_places: std.StringHashMapUnmanaged(void) = .empty;
+    defer in_places.deinit(gpa);
+    var on_devices: std.StringHashMapUnmanaged(void) = .empty;
+    defer on_devices.deinit(gpa);
+    for (places.spaces) |sp| if (hasQuery(sp.name, query)) try in_places.put(gpa, sp.id, {});
+    for (places.devices) |d| if (hasQuery(d.name, query)) try on_devices.put(gpa, d.id, {});
     var out: std.ArrayList(workspace.Chat) = .empty;
     errdefer out.deinit(gpa);
+    var elsewhere: std.ArrayList(workspace.Chat) = .empty;
+    defer elsewhere.deinit(gpa);
     for (chats) |ch| {
         if (ch.parent_chat_id != null) continue;
         if (ch.archived and !include_archived) continue;
         if (project) |p| if (ch.space_id == null or !std.mem.eql(u8, ch.space_id.?, p)) continue;
-        var tbuf: [1024]u8 = undefined;
-        if (std.mem.indexOf(u8, foldBuf(&tbuf, ch.title orelse "New session"), q) == null) continue;
-        try out.append(gpa, ch);
+        if (nameHas(ch, query)) {
+            try out.append(gpa, ch);
+        } else if ((if (ch.space_id) |id| in_places.contains(id) else false) or
+            (if (ch.device_id) |id| on_devices.contains(id) else false) or
+            (if (branchOf(ch)) |b| hasQuery(b, query) else false) or idIs(ch, query))
+        {
+            try elsewhere.append(gpa, ch);
+        }
     }
     workspace.sortChatsBy(out.items, by_created);
+    workspace.sortChatsBy(elsewhere.items, by_created);
+    try out.appendSlice(gpa, elsewhere.items);
     return out.toOwnedSlice(gpa);
 }
 
@@ -797,9 +857,11 @@ test "action search hides an empty section and keeps the order" {
     try expectActions(&.{ .new_chat, .new_project, .settings, .{ .theme = .toggle }, .{ .theme = .system } }, "", true);
     const fs_idle = actionsForContext("", true, true);
     try testing.expectEqual(@as(usize, 8), fs_idle.len);
-    try testing.expect(fs_idle.slice()[5].eql(.{ .full_screen = true }));
-    try testing.expect(fs_idle.slice()[6].eql(.toggle_sidebar));
-    try testing.expect(fs_idle.slice()[7].eql(.split_right));
+    try testing.expect(fs_idle.slice()[3].eql(.{ .full_screen = true }));
+    try testing.expect(fs_idle.slice()[4].eql(.toggle_sidebar));
+    try testing.expect(fs_idle.slice()[5].eql(.split_right));
+    try testing.expect(fs_idle.slice()[6].eql(.{ .theme = .toggle }));
+    try testing.expect(fs_idle.slice()[7].eql(.{ .theme = .system }));
     try expectActions(&.{ .new_chat, .new_project }, "new", true);
     try expectActions(&.{.settings}, "settings", true);
     try expectActions(&.{ .{ .theme = .toggle }, .{ .theme = .system }, .{ .theme = .light }, .{ .theme = .dark } }, "theme", true);
@@ -818,6 +880,18 @@ test "Switch theme and Default system theme stay searchable while light/dark sta
     try expectActions(&.{.{ .theme = .light }}, "light", false);
     try expectActions(&.{.{ .theme = .dark }}, "dark", true);
     try expectActions(&.{.{ .theme = .dark }}, "dark", false);
+}
+
+test "ux palette: each word for a chat finds its commands" {
+    const ctx: Context = .{ .dark = true, .has_selected_chat = true, .chat_running = true };
+    for ([_][]const u8{ "chat", "session", "conversation" }) |word| {
+        inline for (.{ .{ "new", Entry.new_chat }, .{ "archive", Entry.archive_chat }, .{ "rename", Entry.rename_chat }, .{ "pin", Entry.toggle_pin_chat }, .{ "stop", Entry.stop_run } }) |x| {
+            var buf: [64]u8 = undefined;
+            const got = actionsForFullContext(try std.fmt.bufPrint(&buf, "{s} {s}", .{ x[0], word }), ctx);
+            try testing.expect(got.len > 0);
+            try testing.expect(got.slice()[0].eql(x[1]));
+        }
+    }
 }
 
 test "open panes lead, then actions, then history, then other tools'" {
@@ -895,15 +969,52 @@ test "sidebar search matches names and every archived one" {
     try chats.append(gpa, chat("target", "SÍDEBAR experiments", true, "project"));
     try chats.append(gpa, chat("active", "Sídebar polish", false, "project"));
     try chats.append(gpa, chat("metadata", "Unrelated title", false, "sídebar"));
-    const a = try matchingChats(gpa, chats.items, "  síDEBAR  ", null, false, false);
+    const places: Places = .{ .spaces = &.{
+        .{ .id = "project", .path = "/work/notes", .name = "notes" },
+        .{ .id = "sídebar", .path = "/work/sidebar", .name = "Sídebar kit" },
+    } };
+    const a = try matchingChats(gpa, chats.items, places, "  síDEBAR  ", null, false, false);
     defer gpa.free(a);
-    try expectIds(&.{"active"}, a);
-    const b = try matchingChats(gpa, chats.items, "  síDEBAR  ", null, true, false);
+    // The names first, then the one whose project has it.
+    try expectIds(&.{ "active", "metadata" }, a);
+    const b = try matchingChats(gpa, chats.items, places, "  síDEBAR  ", null, true, false);
     defer gpa.free(b);
-    try expectIds(&.{ "active", "target" }, b);
-    const none = try matchingChats(gpa, chats.items, "no such title", null, true, true);
+    try expectIds(&.{ "active", "target", "metadata" }, b);
+    const none = try matchingChats(gpa, chats.items, places, "no such title", null, true, true);
     defer gpa.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
+}
+
+test "ux sidebar: search also finds by project, computer, branch and session ID" {
+    const gpa = testing.allocator;
+    var chats = [_]workspace.Chat{ chat("chat-aaaa-1111", "Tide tables", false, "field"), chat("chat-bbbb-2222", "Trail map", false, "field"), chat("chat-cccc-3333", "Packing list", false, "home") };
+    chats[0].device_id = "far";
+    chats[1].branch = "feature/contours";
+    chats[2].harness_session_id = "0f3c9a52-made-up";
+    const places: Places = .{
+        .spaces = &.{ .{ .id = "field", .path = "/work/field", .name = "Field guide" }, .{ .id = "home", .path = "/work/home", .name = "House" } },
+        .devices = &.{.{ .id = "far", .name = "Attic computer" }},
+    };
+    const cases = .{
+        .{ "field GUIDE", &[_][]const u8{ "chat-aaaa-1111", "chat-bbbb-2222" } },
+        .{ "attic", &[_][]const u8{"chat-aaaa-1111"} },
+        .{ "contours", &[_][]const u8{"chat-bbbb-2222"} },
+        .{ " 0F3C9A52-made-up ", &[_][]const u8{"chat-cccc-3333"} },
+        .{ "0f3c9a", &[_][]const u8{"chat-cccc-3333"} },
+        // Too short to be an ID's beginning.
+        .{ "0f3c", &[_][]const u8{} },
+        .{ "chat-cccc-3333", &[_][]const u8{"chat-cccc-3333"} },
+    };
+    inline for (cases) |x| {
+        const got = try matchingChats(gpa, &chats, places, x[0], null, true, false);
+        defer gpa.free(got);
+        try testing.expectEqual(x[1].len, got.len);
+        for (x[1]) |id| {
+            for (got) |ch| {
+                if (std.mem.eql(u8, ch.id, id)) break;
+            } else return error.MissingResult;
+        }
+    }
 }
 
 test "sidebar search keeps to the project, top-level sessions and the sidebar's order" {
@@ -918,7 +1029,7 @@ test "sidebar search keeps to the project, top-level sessions and the sidebar's 
         .{ @as(?[]const u8, "missing"), true, &[_][]const u8{} },
     };
     inline for (cases) |x| {
-        const got = try matchingChats(gpa, &chats, "sidebar", x[0], true, x[1]);
+        const got = try matchingChats(gpa, &chats, .{}, "sidebar", x[0], true, x[1]);
         defer gpa.free(got);
         try expectIds(x[2], got);
     }
@@ -929,11 +1040,11 @@ test "sidebar search: literal names, untitled sessions and a large archive" {
     const rows = [_]workspace.Chat{ chat("symbols", "Fix [draft].* + (v2)?", false, "one"), chat("emoji", "部署 🚀 sidebar", true, "two"), chat("untitled", null, false, "one") };
     const cases = .{ .{ "[draft].*", "symbols" }, .{ "(v2)?", "symbols" }, .{ "部署 🚀", "emoji" }, .{ "new SESSION", "untitled" } };
     inline for (cases) |x| {
-        const got = try matchingChats(gpa, &rows, x[0], null, true, true);
+        const got = try matchingChats(gpa, &rows, .{}, x[0], null, true, true);
         defer gpa.free(got);
         try expectIds(&.{x[1]}, got);
     }
-    const empty = try matchingChats(gpa, &.{}, "", null, true, true);
+    const empty = try matchingChats(gpa, &.{}, .{}, "", null, true, true);
     defer gpa.free(empty);
     try testing.expectEqual(@as(usize, 0), empty.len);
     var archive: std.ArrayList(workspace.Chat) = .empty;
@@ -941,7 +1052,7 @@ test "sidebar search: literal names, untitled sessions and a large archive" {
     const names = try gpa.alloc([16]u8, 2000);
     defer gpa.free(names);
     for (0..2000) |i| try archive.append(gpa, chat(try std.fmt.bufPrint(&names[i], "archived-{d:0>4}", .{i}), "Archived match", true, "one"));
-    const found = try matchingChats(gpa, archive.items, "match", null, true, true);
+    const found = try matchingChats(gpa, archive.items, .{}, "match", null, true, true);
     defer gpa.free(found);
     // No archive shelf or palette limit.
     try testing.expectEqual(@as(usize, 2000), found.len);

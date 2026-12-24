@@ -87,11 +87,15 @@ pub fn filtering(a: *const App) bool {
     return s.open and (s.include_archived or std.mem.trim(u8, s.query.text(), " \t\n\r").len > 0);
 }
 
+fn places(a: *const App) pal.Places {
+    return .{ .spaces = a.spaces.items, .devices = a.devices.items };
+}
+
 /// The results' ids, in their order (`sidebar_search_ids`).
 pub fn ids(a: *const App, gpa: std.mem.Allocator) ![]const []const u8 {
     const s = &a.view.search;
     if (!s.open) return &.{};
-    const found = try pal.matchingChats(gpa, a.chats.items, s.query.text(), a.view.filter, s.include_archived, a.settings.sort() == .created);
+    const found = try pal.matchingChats(gpa, a.chats.items, places(a), s.query.text(), a.view.filter, s.include_archived, a.settings.sort() == .created);
     defer gpa.free(found);
     const out = try gpa.alloc([]const u8, found.len);
     for (found, 0..) |ch, i| out[i] = ch.id;
@@ -246,7 +250,7 @@ pub fn results(c: *ui.Context, a: *App, k: theme.Colors) bool {
     const s = &a.view.search;
     syncScope(c, a);
     if (!filtering(a)) return false;
-    const found = pal.matchingChats(c.alloc(), a.chats.items, s.query.text(), a.view.filter, s.include_archived, a.settings.sort() == .created) catch return false;
+    const found = pal.matchingChats(c.alloc(), a.chats.items, places(a), s.query.text(), a.view.filter, s.include_archived, a.settings.sort() == .created) catch return false;
     const list = c.alloc().alloc([]const u8, found.len) catch return false;
     for (found, 0..) |ch, i| list[i] = ch.id;
     _ = s.cursor.reconcile(list);
@@ -269,11 +273,14 @@ pub fn results(c: *ui.Context, a: *App, k: theme.Colors) bool {
         ui.key(c, c.print("sidebar-search-result-{s}", .{ch.id}));
         const w = ui.div(c).column().wFull();
         defer w.end();
-        const project = if (a.findSpace(ch.space_id)) |sp| sp.name else "~";
+        const project = if (a.findSpace(ch.space_id)) |sp| sp.name else @import("rules.zig").projectLabel(ch.cwd);
         const device = deviceName(a, ch.device_id);
         const where = if (device) |d| c.print("{s} @ {s}", .{ project, d }) else project;
         const folder = if (ch.archived) c.print("Archived · {s}", .{where}) else where;
-        const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = i == s.cursor.active, .query = query, .inner = sidebar.cardInnerW(a) - 16 - 16, .follow_compact = true });
+        // Found by something its name doesn't say, a row shows what.
+        const elsewhere = !pal.nameHas(ch, query);
+        const branch = if (elsewhere) (if (pal.branchOf(ch)) |b| (if (pal.hasQuery(b, query)) b else null) else null) else null;
+        const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = i == s.cursor.active, .query = query, .inner = sidebar.cardInnerW(a) - 16 - 16, .follow_compact = true, .elsewhere = elsewhere, .branch = branch });
         if (hit.pressed) s.cursor.pick(i, ch.id);
         if (hit.clicked) chosen = i;
         if (s.reveal and i == s.cursor.active) revealRow(c, s.scroll_id, w);

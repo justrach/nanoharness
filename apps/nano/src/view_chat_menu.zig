@@ -34,6 +34,8 @@ pub const Dialogs = struct {
     /// They're a project's (the project menu's Rename… and Remove…), not
     /// a session's.
     space: bool = false,
+    /// `delete` asks about signing out of sync; its id is empty.
+    sign_out: bool = false,
 
     pub fn deinit(d: *Dialogs, gpa: std.mem.Allocator) void {
         @import("text_buffer.zig").deinit(&d.name);
@@ -146,6 +148,15 @@ pub fn removeSpace(a: *App, space_id: []const u8) void {
     if (a.view.dialogs.delete) |*old| old.deinit(a.gpa);
     a.view.dialogs.delete = id;
     a.view.dialogs.space = true;
+    a.view.dialogs.sign_out = false;
+}
+
+/// "Sign out of sync" while chats run on this computer: asks first.
+pub fn askSignOut(a: *App) void {
+    endDelete(a);
+    a.view.dialogs.delete = .empty;
+    a.view.dialogs.sign_out = true;
+    a.redraw();
 }
 
 /// History and the row menu share the same confirmed deletion flow.
@@ -155,6 +166,7 @@ pub fn deleteChat(a: *App, chat_id: []const u8) void {
     if (a.view.dialogs.delete) |*old| old.deinit(a.gpa);
     a.view.dialogs.delete = id;
     a.view.dialogs.space = false;
+    a.view.dialogs.sign_out = false;
 }
 
 /// Escape: the dialog, else the menu.
@@ -209,7 +221,9 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                 return setPinned(a, ch.id, !pinned);
             }
             var key_buf: [64]u8 = undefined;
-            const archive_key = @import("view_menu_kit.zig").bindingBadge(&key_buf, &a.settings, "archiveSession");
+            // The key archives the open chat, so only its menu prints it.
+            const open_chat = if (a.selected) |id| std.mem.eql(u8, id, ch.id) else false;
+            const archive_key = if (open_chat) @import("view_menu_kit.zig").bindingBadge(&key_buf, &a.settings, "archiveSession") else "";
             if (rowHint(c, a, k, &cursor_node, .@"archive-minimalistic", "Archive", k.muted, k.text.alpha(0.9), false, archive_key)) {
                 close(a);
                 return a.setArchived(ch.id, true);
@@ -461,6 +475,7 @@ fn endRename(a: *App) void {
 
 fn deleteDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     const id = (a.view.dialogs.delete orelse return).items;
+    if (a.view.dialogs.sign_out) return signOutDialog(c, a, k);
     if (a.view.dialogs.space) return removeSpaceDialog(c, a, k, id);
     const back = scrim(c, k);
     defer back.end();
@@ -469,13 +484,54 @@ fn deleteDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     const title = if (a.findChat(id)) |ch| (ch.title orelse "New session") else "New session";
     ui.text(c, "Delete session?", .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
     _ = c.leaf(.{ .height = .{ .px = 6 } }, .none, null);
-    ui.text(c, c.print("\u{201C}{s}\u{201D} will be permanently deleted. This can\u{2019}t be undone.", .{firstLine(title)}), .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });
+    const gone = c.print("\u{201C}{s}\u{201D} will be permanently deleted. This can\u{2019}t be undone.", .{firstLine(title)});
+    const own_copy = if (a.findChat(id)) |ch| workedInCopy(ch, a.findSpace(ch.space_id)) else false;
+    const words = if (own_copy) c.print("{s} Its work is in its own copy of the project. Anything not merged back stays only there.", .{gone}) else gone;
+    ui.text(c, words, .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });
     const pressed = buttons(c, k, "Delete", true);
     if (pressed == .cancel) return endDelete(a);
     if (pressed == .confirm) {
         @import("app_optimistic.zig").deleteChat(a, id);
         a.tabs.forget(id);
         endDelete(a);
+    }
+}
+
+/// The chat worked in its own checkout: one Graff made, or a folder outside
+/// its git project. A folder inside the project is still the project.
+fn workedInCopy(ch: workspace.Chat, space: ?workspace.Space) bool {
+    const cwd = ch.cwd orelse return false;
+    if (@import("graff_worktree.zig").GraffWorktree.fromPath(cwd) != null) return true;
+    const sp = space orelse return false;
+    if (!sp.git or @import("view_session_footer.zig").checkoutOf(ch, sp) == .local) return false;
+    const root = std.mem.trimEnd(u8, sp.path, "/");
+    return !(std.mem.startsWith(u8, cwd, root) and (cwd.len == root.len or cwd[root.len] == '/'));
+}
+
+/// "Sign out of sync?": how many chats on this computer it stops.
+fn signOutDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const account = @import("app_account.zig");
+    const back = scrim(c, k);
+    defer back.end();
+    const card = dialog(c, k);
+    defer card.end();
+    ui.text(c, "Sign out of sync?", .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
+    _ = c.leaf(.{ .height = .{ .px = 6 } }, .none, null);
+    // Counted as it's drawn: a chat may finish while this is open.
+    const n = account.signOutStops(a);
+    const words: []const u8 = switch (n) {
+        0 => "No chats are running on this computer now.",
+        1 => "1 chat running on this computer will stop.",
+        else => c.print("{d} chats running on this computer will stop.", .{n}),
+    };
+    ui.text(c, words, .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });
+    switch (buttons(c, k, "Sign out", true)) {
+        .none => {},
+        .cancel => endDelete(a),
+        .confirm => {
+            endDelete(a);
+            account.signOutNow(a);
+        },
     }
 }
 
@@ -518,6 +574,7 @@ fn removeCopy(c: *ui.Context, a: *const App, id: []const u8, space: ?workspace.S
 fn endDelete(a: *App) void {
     if (a.view.dialogs.delete) |*r| r.deinit(a.gpa);
     a.view.dialogs.delete = null;
+    a.view.dialogs.sign_out = false;
 }
 
 fn firstLine(s: []const u8) []const u8 {
@@ -538,4 +595,24 @@ test "the conversation link and the copied path as the GPUI app's" {
     try testing.expect(copyPath(ch) == null);
     ch.cwd = "C:\\work";
     try testing.expect(copyPath(ch) != null);
+}
+
+test "ux sidebar: only a checkout of its own counts as a copy of the project" {
+    const project: workspace.Space = .{ .id = "p", .path = "/work/notes", .name = "notes", .git = true };
+    var ch: workspace.Chat = .{ .id = "c", .title = null, .space_id = "p", .archived = false, .preview = null, .harness = null, .model = null, .cwd = null };
+    try testing.expect(!workedInCopy(ch, project));
+    for ([_][]const u8{ "/work/notes", "/work/notes/", "/work/notes/drafts" }) |cwd| {
+        ch.cwd = cwd;
+        try testing.expect(!workedInCopy(ch, project));
+    }
+    for ([_][]const u8{ "/work/notes/.graff/worktrees/amber-fern", "/work/notes-two", "/copies/amber-fern" }) |cwd| {
+        ch.cwd = cwd;
+        try testing.expect(workedInCopy(ch, project));
+    }
+    // Without git there are no copies, only another folder.
+    var plain = project;
+    plain.git = false;
+    ch.cwd = "/copies/amber-fern";
+    try testing.expect(!workedInCopy(ch, plain));
+    try testing.expect(!workedInCopy(ch, null));
 }

@@ -108,7 +108,7 @@ fn openSettingsAgents(a: *App, t: *ui.Tester, dark: bool) !void {
     const h = try std.json.parseFromSlice(std.json.Value, testing.allocator, mock_harnesses, .{});
     defer h.deinit();
     agents_view.setList(a, h.value);
-    try t.init(testing.allocator, .init(a, @import("view.zig").view), .{ .width = 1120, .height = 2000, .dark = dark });
+    try t.init(testing.allocator, .init(a, @import("view.zig").view), .{ .width = 1120, .height = 2300, .dark = dark });
     t.settle(0.2);
 }
 
@@ -755,7 +755,7 @@ test "cua ui: active Graff turn actions fit in narrow Settings and remain usable
     const tok = a.cua.hub.turn_input_grants.claim(testing.allocator, 1) orelse return error.ExpectedToken;
     defer tok.release(testing.allocator);
     for ([_]f32{ 546, 660, 708, 1120 }) |width| {
-        t.resize(width, 2000);
+        t.resize(width, 2300);
         t.settle(0.3);
         const stop = try controlBounds(&t, "Stop");
         const count = t.findText("Input allowed for 1 Graff turn") orelse return error.MissingCount;
@@ -766,7 +766,7 @@ test "cua ui: active Graff turn actions fit in narrow Settings and remain usable
             try testing.expect(r.h >= 32);
         }
     }
-    t.resize(708, 2000);
+    t.resize(708, 2300);
     t.settle(0.3);
     try testing.expect(!t.containsText("turn(s)"));
     try t.clickText("Allow input for another turn");

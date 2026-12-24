@@ -47,7 +47,7 @@ fn openSettingsAgents(a: *App, t: *ui.Tester, dark: bool, status_json: []const u
     const st = try std.json.parseFromSlice(std.json.Value, testing.allocator, status_json, .{});
     defer st.deinit();
     agents_view.setFlintStatus(a, st.value);
-    try t.init(testing.allocator, .init(a, @import("view.zig").view), .{ .width = 1120, .height = 920, .dark = dark });
+    try t.init(testing.allocator, .init(a, @import("view.zig").view), .{ .width = 1120, .height = 1200, .dark = dark });
     t.settle(1);
 }
 
