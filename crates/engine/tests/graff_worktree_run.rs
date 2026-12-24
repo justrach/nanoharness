@@ -372,6 +372,59 @@ async fn unchanged_checkout_keeps_its_complete_source_context() {
     core.shutdown().await;
 }
 
+/// Graff can't copy a project that has no commit either: it launches in the
+/// project's own folder, without a tree name, and the chat stays there.
+#[tokio::test(flavor = "multi_thread")]
+async fn graff_first_message_in_a_project_without_a_commit_runs_in_the_project_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_path = tmp.path().canonicalize().unwrap();
+    let repo = tmp_path.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let cwd = repo.to_string_lossy().into_owned();
+    git(&cwd, &["init", "-b", "main"]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(FakeGraff { seen: seen.clone() }));
+    let core = EngineCore::assemble(
+        &tmp_path.join("data"),
+        Arc::new(registry),
+        HarnessId::Graff,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(CHAT, None, Some(&core.device_id), None, Some(cwd.clone()))
+        .unwrap();
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    let spec = WorktreeSpec {
+        repo_path: cwd.clone(),
+        base: String::new(),
+        space_id: None,
+        agent_name: None,
+    };
+    core.doc_host
+        .queue_command(CHAT, run("msg-1", &cwd, Some(spec)))
+        .unwrap();
+    wait_for(|| completed_turns(&core) == 1, "first turn").await;
+    core.doc_host
+        .queue_message(CHAT, "And the sign-up page", Vec::new())
+        .unwrap();
+    wait_for(|| completed_turns(&core) == 2, "queued turn").await;
+    let chat = core.workspace.chat(CHAT).unwrap().unwrap();
+    core.shutdown().await;
+
+    let runs = seen.lock().unwrap().clone();
+    assert_eq!(runs.len(), 2);
+    for run in &runs {
+        assert_eq!(run.cwd, cwd);
+        assert_eq!(run.agent_name, None, "no tree is asked for");
+    }
+    assert_eq!(runs[1].resume.as_deref(), Some("sess-graff"));
+    assert_eq!(chat.cwd.as_deref(), Some(cwd.as_str()));
+    assert_eq!(chat.branch.as_deref(), Some("main"));
+    assert!(!repo.join(".graff").exists());
+}
+
 /// Channel-backed Graff harness for mid-turn `session_info_update` (`workspace use`)
 /// + `show_image` sequencing (#1737).
 struct LiveGraff {
