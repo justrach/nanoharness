@@ -79,12 +79,12 @@ change was built is in `apps/nano/src/tests_ux_approval_edges.zig`.
 |---|---|---|---|---|
 | AP-4 | Presses, opens other chats and gets replies in every order | Nothing is answered that nobody pressed | state | `no order of presses, chats and replies answers what nobody pressed` |
 | AP-5 | Holds either button while the request changes | No request but its own is answered | UI pointer | `a press held on either button answers no request but its own` |
-| AP-7 | Presses Return again within half a second of a button, or holds it down | The draft isn't sent. After a click, a letter or half a second it is | UI keyboard | `a second Return anywhere in the half second, or one held down, doesn't send the draft`, `Return sends the draft at once after a click, a letter, or half a second`, `Return sends the draft at once after a button is clicked or pressed for the person` |
+| AP-7 | Presses Return again within half a second of a button, or holds it down | The draft isn't sent. After a click, a letter or half a second it is | UI keyboard | `a second Return anywhere in the half second, or one held down, doesn't send the draft`, `Return sends the draft at once after a click, a letter, or half a second`, `Return sends the draft at once after a button is clicked or pressed for the person`, `Return still down from opening a chat doesn't send the words waiting in it` |
 | AP-7 | Has Return set to start a new line, then presses it twice on a button, or holds it down | One answer, and no lines are added to the draft. Once let go and held down in the message box, it adds lines | UI keyboard | `Return pressed twice, or held, doesn't add lines to the draft`, `Return still down from a button adds no lines, and pressed on purpose it does` |
 | AP-9 | Answers in either pane of a split | Only that pane comes forward | state | `only the pane that was answered comes forward, whichever it is` |
 | AP-10 | Deletes the open chat, or another one | The tab beside it shows with its own card. Another chat's end changes nothing here | state | `deleting the open chat shows the tab beside it with its own card`, `deleting another chat leaves the open one as it is` |
 | AP-10 | Deletes the open chat with a prompt typed in a new chat beside it, or under it in the same tab | The prompt is in the message box, as after closing the tab | state | `a new chat's prompt is still there after the chat beside it is deleted`, `words typed in a new chat come back when the chat beside or over them is deleted` |
-| AP-10 | Deletes the chat in front in a split of two or three panes, in a tab behind this one, among a pane's own tabs, or open in two places | Only that chat's pane or tab closes. The chat beside it is on screen with its card, its draft and the keyboard. The tab on screen doesn't change when the deleted chat was in another | state | `deleting a chat in a split leaves the chat beside it on screen`, `deleting the chat in the middle of three panes keeps the other two and their words`, `deleting a chat in a tab behind this one leaves the chat beside it there`, `a chat open in two places leaves both when it is deleted`, `deleting the chat in front of a pane's own tabs shows the tab beside it` |
+| AP-10 | Deletes the chat in front in a split of two or three panes, in a tab behind this one, among a pane's own tabs, or open in two places | Only that chat's pane or tab closes. The chat beside it is on screen with its card, its draft and the keyboard. The tab on screen doesn't change when the deleted chat was in another | state | `deleting a chat in a split leaves the chat beside it on screen`, `deleting the chat in the middle of three panes keeps the other two and their words`, `deleting a chat in a tab behind this one leaves the chat beside it there`, `a chat open in two places leaves both when it is deleted`, `deleting the chat in front of a pane's own tabs shows the tab beside it`, `deleting the chat in front of a lone pane's own tabs shows the tab beside it`, `deleting a chat keeps the pane beside it, whether a chat is there or only words` |
 | AP-11 | Answers in both panes of a split, and the pane that isn't in front is refused, before or after its answer is acknowledged | That card comes back and says why. An ordinary question says why once its chat is in front again, never in the other chat | failure | `a refused answer brings its card back though the other pane's was answered next`, `a refusal that comes before its answer is acknowledged still opens the card, in either pane`, `a question whose answer was refused behind another pane says why once it is in front`, `what a queue last said is kept for a few chats, and not for a deleted one` |
 | AP-12 | Gets text with characters that hide some of it, in the command, in who asks, or in a request that can't be read | Every one is written out, and nothing else is | security | `every character that hides text or breaks a line is written out, and only those`, `who asks, and a request that can't be read, hide nothing either` |
 | AP-12 | Gets a JSON request that leaves something out, or one that names a path and "*" | The first is shown as sent. The second says both, in the order they were sent, and "*" alone names nothing | security | `a JSON request that leaves something out is shown as sent`, `a request for everything and one more thing says everything`, `a star is said where it was sent, and names nothing when it is alone` |
@@ -113,10 +113,16 @@ and that **Stop turn** ends the turn. No other assertion changed.
 ## Mutation result
 
 Two breakers who had not seen the change being built went at it one after the
-other. The second ran 105 mutants, the first one's among them, in `view_approval.zig`, `app_question.zig`, `question_outcome.zig`,
+other. The second ran 105 mutants, the first one's among them, in
+`view_approval.zig`, `app_question.zig`, `question_outcome.zig`,
 `question_drafts.zig`, `view_chat_menu.zig` and the lines that place the card:
 104 were killed. The last changes nothing anyone could tell. Seven had
 survived until the breakers wrote the tests for them that are in their tables.
+
+Another 24 were run in the fixes for what the second breaker found, in
+`app.zig`, `app_question.zig`, `app_progress.zig`, `question_drafts.zig`,
+`tabs.zig` and `view_composer.zig`. All were killed, four of them only once
+three tests were added for them.
 
 The attacks found eighteen defects, each a row above. Seventeen are fixed in
 the same change: characters that disguise a command, blank lines that hide its
