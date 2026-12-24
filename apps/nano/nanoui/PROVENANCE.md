@@ -48,6 +48,9 @@ App and window options:
   `src/ui/text_{mac,tt}.zig`.
 
 Text and selection:
+- In `src/ui/text_mac_wrap.zig`, a paragraph's characters are placed in one
+  pass (`Carets`, `CTLineEnumerateCaretOffsets` in `src/ui/cf.zig`), so
+  breaking one long line no longer takes time that grows with its square.
 - In `src/ui/text_tt.zig`, the portable renderer skips CR and LF when
   advancing the pen and resets kerning at line breaks. This keeps a link
   preview that fits on two lines from wrapping onto a third line.
