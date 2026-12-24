@@ -15,7 +15,9 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt};
 
-use harness_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
+use harness_doc::{
+    MessageRole, MessageStatus, SessionCommandPayload, SessionCommandStatus, SessionMessageEntry,
+};
 use harness_engine::{EngineCore, HarnessRegistry};
 use harness_adapters::{Harness, HarnessError, RunControls};
 use harness_proto::{
@@ -24,6 +26,23 @@ use harness_proto::{
 };
 
 const CHAT: &str = "chat-worktree-run";
+
+/// The engine reads `HARNESS_WORKTREES_DIR` once, while it assembles. Tests in
+/// this binary run at the same time, so each sets it and assembles under this.
+static ASSEMBLE: Mutex<()> = Mutex::new(());
+
+fn assemble(
+    data_dir: &std::path::Path,
+    worktrees_root: &std::path::Path,
+    cwds: &Arc<Mutex<Vec<String>>>,
+) -> EngineCore {
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let _env = ASSEMBLE.lock().unwrap_or_else(|held| held.into_inner());
+    unsafe { std::env::set_var("HARNESS_WORKTREES_DIR", worktrees_root) };
+    EngineCore::assemble(data_dir, Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine core assembles")
+}
 
 /// Completes a one-line turn and records the cwd each run spawned with.
 struct RecordingHarness {
@@ -159,7 +178,6 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool) {
     // macOS tempdirs live behind the /var → /private/var symlink.
     let tmp_path = tmp.path().canonicalize().unwrap();
     let worktrees_root = tmp_path.join("worktrees");
-    unsafe { std::env::set_var("HARNESS_WORKTREES_DIR", &worktrees_root) };
 
     let repo_dir = tmp_path.join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
@@ -191,15 +209,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool) {
     };
 
     let cwds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let registry = HarnessRegistry::new();
-    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
-    let core = EngineCore::assemble(
-        &tmp_path.join("data"),
-        Arc::new(registry),
-        HarnessId::Mock,
-        None,
-    )
-    .expect("engine core assembles");
+    let core = assemble(&tmp_path.join("data"), &worktrees_root, &cwds);
     let scenario = Scenario {
         repo_dir,
         repo_path,
@@ -407,4 +417,138 @@ async fn exercise_worktree_setup_and_reuse(core: &EngineCore, scenario: &Scenari
     assert_eq!(resumed_context.checkout_id, context.checkout_id);
     assert_eq!(resumed_context.head_sha, context.head_sha);
     assert_eq!(resumed.checkout_id.as_deref(), Some(identity.id.as_str()));
+}
+
+fn command_outcome(core: &EngineCore, id: &str) -> (SessionCommandStatus, Option<String>) {
+    core.doc_host
+        .open(CHAT)
+        .expect("open chat")
+        .doc()
+        .read_commands()
+        .expect("read commands")
+        .into_iter()
+        .find(|c| c.id == id)
+        .map(|c| (c.status, c.resolution))
+        .expect("the command is in the chat")
+}
+
+async fn settled_outcome(core: &EngineCore, id: &str) -> (SessionCommandStatus, Option<String>) {
+    wait_for(
+        || command_outcome(core, id).0 != SessionCommandStatus::Pending,
+        "the command to settle",
+    )
+    .await;
+    command_outcome(core, id)
+}
+
+/// A project with no commit yet has nothing to copy: a first message that asks
+/// for a copy without naming a base runs in the project's own folder, and so
+/// does everything sent after it. A base named explicitly is still refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_message_in_a_project_without_a_commit_runs_in_the_project_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_path = tmp.path().canonicalize().unwrap();
+    let worktrees_root = tmp_path.join("worktrees");
+    let repo_dir = tmp_path.join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    git(&repo_dir, &["init", "-b", "main"]);
+    git(&repo_dir, &["config", "user.email", "t@example.com"]);
+    git(&repo_dir, &["config", "user.name", "Test"]);
+    std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+    let repo_path = repo_dir.to_string_lossy().to_string();
+
+    let cwds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let core = assemble(&tmp_path.join("data"), &worktrees_root, &cwds);
+    core.workspace
+        .create_space(
+            "space-no-commit",
+            &core.device_id,
+            &repo_path,
+            Some("Repo".into()),
+            true,
+        )
+        .expect("create project");
+    // This row starts without the project's folder, so the run has to record it.
+    core.workspace
+        .create_chat(CHAT, None, Some(&core.device_id), None, None)
+        .expect("create chat");
+    core.workspace
+        .rename_chat(CHAT, "Pre-titled")
+        .expect("rename chat");
+
+    let mut first = run_payload("msg-new-1", &repo_path, Some("space-no-commit"));
+    if let SessionCommandPayload::Run { request, .. } = &mut first {
+        request.worktree.as_mut().unwrap().base.clear();
+    }
+    let first = core
+        .doc_host
+        .queue_command(CHAT, first)
+        .expect("queue first message");
+    assert_eq!(
+        settled_outcome(&core, &first).await,
+        (SessionCommandStatus::Applied, None),
+        "the first message is not refused"
+    );
+    wait_for(|| complete_assistant_count(&core) == 1, "first turn").await;
+    assert_eq!(*cwds.lock().unwrap(), vec![repo_path.clone()]);
+    assert!(!worktrees_root.exists(), "no copy was made");
+    let setup = core
+        .project_actions
+        .take_setup_handoff(&first, CHAT)
+        .expect("the sender still learns that no setup ran");
+    assert!(setup.setup_action.is_none());
+    assert!(setup.setup_error.is_none());
+
+    // The chat records the project's folder, as a chat in it does.
+    let chat = core.workspace.chat(CHAT).unwrap().expect("chat row");
+    assert_eq!(chat.cwd.as_deref(), Some(repo_path.as_str()));
+    assert_eq!(chat.branch.as_deref(), Some("main"));
+    let identity = core.repos.checkout_identity(&repo_dir).await.unwrap();
+    assert_eq!(chat.checkout_id.as_deref(), Some(identity.id.as_str()));
+    let context = chat.source_context.expect("source context");
+    assert_eq!(context.cwd, repo_path);
+    assert_eq!(context.repo_root, repo_path);
+    assert_eq!(context.branch, "main");
+    assert_eq!(context.head_sha, None);
+
+    // The composer's next message carries the chat's folder and no directive.
+    let mut second = run_payload("msg-new-2", &repo_path, None);
+    if let SessionCommandPayload::Run { request, .. } = &mut second {
+        request.worktree = None;
+    }
+    core.doc_host
+        .queue_command(CHAT, second)
+        .expect("queue second message");
+    wait_for(|| complete_assistant_count(&core) == 2, "second turn").await;
+
+    let named = core
+        .doc_host
+        .queue_command(CHAT, run_payload("msg-new-3", &repo_path, None))
+        .expect("queue a message that names its base");
+    let (status, reason) = settled_outcome(&core, &named).await;
+    assert_eq!(
+        status,
+        SessionCommandStatus::Rejected,
+        "a named base that does not exist is refused: {reason:?}"
+    );
+    assert_eq!(
+        cwds.lock().unwrap().len(),
+        2,
+        "the refused message never ran"
+    );
+
+    // The project's first commit does not move the chat, and a message from
+    // the queue runs where the chat does.
+    git(&repo_dir, &["add", "."]);
+    git(&repo_dir, &["commit", "-m", "first"]);
+    core.doc_host
+        .queue_message(CHAT, "And the sign-up page", Vec::new())
+        .expect("queue a message");
+    wait_for(|| complete_assistant_count(&core) == 3, "queued turn").await;
+    assert_eq!(*cwds.lock().unwrap(), vec![repo_path.clone(); 3]);
+    let chat = core.workspace.chat(CHAT).unwrap().expect("chat row");
+    assert_eq!(chat.cwd.as_deref(), Some(repo_path.as_str()));
+    tokio::time::timeout(SHUTDOWN_DEADLINE, core.shutdown())
+        .await
+        .expect("engine shutdown finishes in bounded time");
 }

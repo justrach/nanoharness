@@ -6043,6 +6043,7 @@ impl DocHost {
                 // and steer→new-turn fallbacks reuse the created path instead of
                 // minting another checkout.
                 let mut worktree_spec = request.worktree.take();
+                let mut nothing_to_copy = false;
                 if let Some(spec) = worktree_spec.as_mut()
                     && spec.base.is_empty()
                 {
@@ -6051,16 +6052,27 @@ impl DocHost {
                         .repos
                         .get()
                         .ok_or_else(|| EngineError::Other("repositories unavailable".into()))?;
-                    spec.base = repos
-                        .branches(Path::new(&spec.repo_path))
-                        .await?
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| {
-                            EngineError::Other("No committed base for a new worktree.".into())
-                        })?;
+                    let repo = Path::new(&spec.repo_path);
+                    if let Some(base) = repos.branches(repo).await?.into_iter().next() {
+                        spec.base = base;
+                    } else if repos.head_sha(repo).await?.is_none() {
+                        // No commit yet, so there is nothing to copy: run in
+                        // the project's own folder, as a run without the
+                        // directive does.
+                        nothing_to_copy = true;
+                    } else {
+                        return Err(EngineError::Other(
+                            "No committed base for a new worktree.".into(),
+                        ));
+                    }
                 }
                 let fresh_worktree = match &worktree_spec {
+                    Some(spec) if nothing_to_copy => {
+                        tracing::info!(chat = %chat_id, repo = %spec.repo_path,
+                            "worktree spec: no commit to copy; running in the project folder");
+                        request.cwd = spec.repo_path.clone();
+                        None
+                    }
                     // Graff owns its worktrees: the adapter launches
                     // `graff acp -w <name>` from the repo, and Graff creates
                     // (or reuses) the tree and runs its own workspace setup.
@@ -6116,6 +6128,11 @@ impl DocHost {
                         if let Err(err) = ws.set_chat_branch(chat_id, &wt.branch) {
                             tracing::warn!(chat = %chat_id, error = %err, "worktree branch stamp failed");
                         }
+                    }
+                    // The queue rebuilds later runs from the row, so it names
+                    // the folder this chat runs in here too.
+                    if nothing_to_copy && let Err(err) = ws.set_chat_cwd(chat_id, &request.cwd) {
+                        tracing::warn!(chat = %chat_id, error = %err, "project cwd stamp failed");
                     }
                 }
                 if let Some(spec) = worktree_spec.as_ref()
