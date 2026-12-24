@@ -1244,6 +1244,8 @@ test "ux approval: a few words from right to left don't break a command into scr
 
 test "ux approval: breaking a command into lines keeps no memory" {
     var h: Fixture = undefined;
+    // Only a Mac's text lays a line out to find where it breaks.
+    if (!@hasDecl(std.meta.Child(@TypeOf(h.t.text)), "breakAtGlyphs")) return error.SkipZigTest;
     try h.init(.{});
     defer h.deinit();
     const text = "echo a synthetic step of the build; echo another one";
