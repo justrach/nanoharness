@@ -593,7 +593,7 @@ pub fn chatHeader(
         const pill_chrome: f32 = 12 + 10 + 4 + (if (icons_visible) @as(f32, 11 + 4) else 0);
         const chip_cap = if (labels) pill_room - pill_chrome else 0;
 
-        focusDot(c, k, focused);
+        focusDot(c, focused and is_split);
         {
             ui.key(c, c.print("fs-draft-folder-{d}", .{pane_ix}));
             var fpill = tip.on(

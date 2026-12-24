@@ -426,7 +426,7 @@ pub fn removeRow(c: *ui.Context, a: *App, k: theme.Colors, s: page_mcp.Server, a
         const words = ui.div(c).column().w(@max(room - buttonW(c, "Remove", true) - 2 * 8, 80)).justifyCenter().rounded(6);
         {
             defer words.end();
-            const spans = c.alloc().dupe(ui.Span, @import("view_mcp_preview.zig").monoAfter(c, "Saved to ".len, path.len)) catch &.{};
+            const spans: []ui.Span = c.alloc().dupe(ui.Span, @import("view_mcp_preview.zig").monoAfter(c, "Saved to ".len, path.len)) catch &.{};
             var hot = false;
             if (file) |f| {
                 // The file is where a wrong address or command is put right.
