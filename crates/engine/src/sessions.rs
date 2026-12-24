@@ -3539,6 +3539,30 @@ fn runaway_chain_done(resumes: u32, elapsed: std::time::Duration) -> AgentEvent 
     }
 }
 
+/// What the chat says when an agent can't start: its own words, or the typed
+/// failure whose card offers the way out.
+fn start_failure(err: &harness_adapters::HarnessError) -> AgentEvent {
+    use harness_adapters::HarnessError;
+    match err {
+        HarnessError::ReauthRequired { provider } => AgentEvent::ReauthRequired {
+            provider: *provider,
+        },
+        HarnessError::RunFailed { class, message } => AgentEvent::RunFailed {
+            class: *class,
+            message: message.clone(),
+        },
+        HarnessError::Protocol(message) => AgentEvent::Error {
+            message: message.clone(),
+        },
+        HarnessError::NotInstalled(hint) => AgentEvent::Error {
+            message: format!("The agent isn't installed on the computer running this chat: {hint}"),
+        },
+        other => AgentEvent::Error {
+            message: other.to_string(),
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive_run(
     inner: Arc<Inner>,
@@ -3604,6 +3628,8 @@ async fn drive_run(
             .as_ref()
             .map(|monitor| monitor.path().to_path_buf());
     }
+    let start_called = now_ms();
+    let start_called_instant = std::time::Instant::now();
     let started = match prepared {
         Ok(()) => {
             let mut wire_request = request;
@@ -3634,6 +3660,25 @@ async fn drive_run(
                     session_id: None,
                 },
             );
+            // There is no stream to fold the reason into the chat, which is
+            // what people see.
+            let mut folded = Vec::new();
+            fold_event_into_parts(&mut folded, &start_failure(&err));
+            if let Err(err) = finish_segment(
+                &doc,
+                None,
+                &new_id(),
+                &device_id,
+                start_called,
+                start_called_instant
+                    .elapsed()
+                    .as_millis()
+                    .min(i64::MAX as u128) as i64,
+                &folded,
+                MessageStatus::Complete,
+            ) {
+                tracing::warn!(chat = %chat_id, error = %err, "start failure could not be written");
+            }
             inner.recover_orphaned_steers(&chat_id, &run_id, SessionStatus::Errored);
             inner.remove_run(&chat_id, &run_id);
             inner.set_status(&chat_id, SessionStatus::Errored, false);
