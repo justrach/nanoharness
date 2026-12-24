@@ -356,9 +356,24 @@ pub const max_title_len: usize = 200;
 /// or zero-width format character written as a visible `\u{XXXX}`, never
 /// applied, and an invalid byte as U+FFFD.
 pub fn shownText(arena: Allocator, raw: []const u8, max: usize) ![]const u8 {
+    return shown(arena, raw, max, false);
+}
+
+/// A command someone is asked to allow, whole: as `shownText`, but its line
+/// breaks and tabs stay its own.
+pub fn shownCommand(arena: Allocator, raw: []const u8) ![]const u8 {
+    return shown(arena, raw, std.math.maxInt(usize), true);
+}
+
+fn shown(arena: Allocator, raw: []const u8, max: usize, own_lines: bool) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < raw.len) {
+        if (own_lines and (raw[i] == '\n' or raw[i] == '\t' or std.mem.startsWith(u8, raw[i..], "\r\n"))) {
+            try out.append(arena, raw[i]);
+            i += 1;
+            continue;
+        }
         // A byte that starts no sequence (a lone continuation byte, 0xF8 and
         // up) is one invalid byte: `utf8Decode` would take it as Latin-1.
         const lead = std.unicode.utf8ByteSequenceLength(raw[i]) catch null;
@@ -393,12 +408,16 @@ pub fn promptArmed(shown_at: ?f64, now: f64) bool {
 }
 
 /// A character a prompt shows as `\u{XXXX}` rather than applies: C0, DEL,
-/// C1, and the bidi and zero-width format characters that can reorder or
-/// hide what a person reads.
+/// C1, the bidi, zero-width and tag characters that can reorder or hide what
+/// a person reads, the separators that break a line and the letters drawn
+/// as nothing.
 fn shownAsEscape(c: u21) bool {
-    return c < 0x20 or (c >= 0x7f and c <= 0x9f) or
-        (c >= 0x200b and c <= 0x200f) or (c >= 0x202a and c <= 0x202e) or
-        (c >= 0x2060 and c <= 0x2069) or c == 0xfeff or c == 0x061c or c == 0x00ad;
+    return switch (c) {
+        0...0x1f, 0x7f...0x9f, 0x00ad, 0x061c, 0x180e, 0xfeff => true,
+        0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfff9...0xfffb, 0xe0000...0xe007f => true,
+        0x115f, 0x1160, 0x3164, 0xffa0 => true,
+        else => false,
+    };
 }
 
 // ── A2: an app that styles nothing ───────────────────────────────────────

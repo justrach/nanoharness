@@ -151,6 +151,9 @@ pub const View = struct {
     /// A prompt was just sent: position the new turn near the top, even
     /// when the reader was browsing older work.
     stick_end: bool = false,
+    /// The person sent a waiting message on, or steered the running turn:
+    /// the turn it starts goes to the top of the page when it arrives.
+    next_turn: bool = false,
     /// Where the messages sent while a turn worked arrived in its reply.
     steer: @import("steer_order.zig").Store = .{},
     /// Each transcript owns its current-turn anchor, including split peers.
@@ -314,8 +317,13 @@ pub const View = struct {
     seam_inset: f32 = 0,
     /// Stable compact-capacity decision, with the GPUI composer's hysteresis.
     composer_expanded: bool = false,
+    /// The footer's own Merge back, as last drawn (view_session_footer.zig).
+    tree_merge: @import("view_session_footer.zig").MergeBack = .{},
     /// Each pane's approval as last drawn (view_approval.zig).
     approvals: [tabs_mod.max_panes]@import("view_approval.zig").Seen = @splat(.{}),
+    /// Until when Return in the message box is taken for one meant for the
+    /// approval that just gave it the keyboard.
+    return_waits: f64 = 0,
     /// The composer's caret as of its last frame: where dictated words go.
     composer_caret: usize = 0,
     /// The prompt rail's hover and glide (view_rail.zig).
@@ -1743,6 +1751,7 @@ pub const App = struct {
         }
         a.tabs.park(a.tabs.active, a.tabs.layout().?.focus - 1, d);
         reveal.new_index = a.tabs.layout().?.focus;
+        a.view.strip.focused = .{ .chat = reveal.new_index };
         a.view.split_reveal = reveal;
         a.select(null, null);
         drafts.adopt(a, fresh);
@@ -1774,6 +1783,8 @@ pub const App = struct {
         var d = drafts.canvas(a) catch return;
         if (!(a.tabs.split(axis) catch false)) return d.deinit(a.gpa);
         a.tabs.park(a.tabs.active, a.tabs.layout().?.focus - 1, d);
+        // The keys follow it: its question shows and ⌘↑ scrolls it at once.
+        a.view.strip.focused = .{ .chat = a.tabs.layout().?.focus };
         a.tabs.detach(chat_id);
         a.tabs.setCurrent(chat_id);
         a.select(chat_id, null);
@@ -2132,6 +2143,7 @@ pub const App = struct {
             .item => |v| {
                 a.sessions.replace(v) catch {};
                 @import("app_optimistic.zig").reconcileSessions(a);
+                @import("app_panels.zig").turnSeen(a);
                 // Its turn may run and end while its chat isn't on screen.
                 for (a.sessions.items) |s| if (s.status == .working) a.graff_worktree.turnRuns(a.gpa, s.chat_id);
             },
@@ -2611,8 +2623,6 @@ pub const App = struct {
                     return a.redraw();
                 }
                 queue_mod.steer(a, prompt, prompt_quotes);
-                // It lands in the transcript, as a prompt does: show it.
-                a.view.stick_end = true;
             } else queue_mod.queueMessage(a, prompt, prompt_quotes);
             attachments.clear(a);
             quotes.clear(a);

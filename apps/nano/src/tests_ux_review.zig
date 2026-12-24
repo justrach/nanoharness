@@ -82,6 +82,17 @@ const file_two =
 
 const two_files = file_one ++ file_two;
 
+const long_path =
+    \\diff --git a/packages/uploader/src/tests_upload_resume.zig b/packages/uploader/src/tests_upload_resume.zig
+    \\--- a/packages/uploader/src/tests_upload_resume.zig
+    \\+++ b/packages/uploader/src/tests_upload_resume.zig
+    \\@@ -5,2 +5,2 @@ fn resumed() void {
+    \\-old_resume();
+    \\+new_resume();
+    \\ end_resume();
+    \\
+;
+
 /// Two added lines that read the same: L11 and L13.
 const twin_lines =
     \\diff --git a/src/twin.zig b/src/twin.zig
@@ -866,6 +877,72 @@ test "ux review: Next unreviewed brings the next file into view, at its first hu
     }
 }
 
+test "ux review: Next unreviewed is whole in a narrow window" {
+    for ([_]panels.Scope{ .workingTree, .turn }) |scope| {
+        for ([_]f32{ 1440, 1000, 820, 700 }) |width| {
+            var h: Harness = undefined;
+            try h.init(width, two_files);
+            defer h.deinit();
+            h.a.panels.scope = scope;
+            try h.openChanges();
+            const words = h.inPanel("Next unreviewed") orelse return error.ButtonMissing;
+            const edge = h.a.view.chrome.x + h.a.view.chrome.width;
+            testing.expect(words.x + words.w <= edge) catch |err| {
+                std.debug.print("{s} at {d}: the words end at {d}, the panel at {d}\n", .{ scope.label(), width, words.x + words.w, edge });
+                return err;
+            };
+            // What it has to give up goes from the least needed on.
+            if (h.inPanel("−3") != null) try testing.expect(h.inPanel("0/2 reviewed") != null);
+            if (width == 1440) try testing.expect(h.inPanel("−3") != null);
+        }
+    }
+}
+
+/// How often `method` has been called.
+fn calls(h: *Harness, method: []const u8) usize {
+    var n: usize = 0;
+    for (h.a.engine.sent.items) |frame| n += @intFromBool(std.mem.indexOf(u8, frame, method) != null);
+    return n;
+}
+
+test "ux review: Latest turn is asked for again when a file changes and when a turn ends" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    // The engine's word on the folder stays open, as it does in the app.
+    h.a.engine.hold = true;
+    @import("view_turn_work.zig").review(&h.a, "a", true);
+    h.rest();
+    h.a.engine.hold = false;
+    try h.release("checkout");
+    try testing.expect(h.inPanel("src/one.zig") != null);
+    try testing.expect(h.inPanel("src/two.zig") == null);
+    const watch = h.a.panels.w_diffs orelse return error.NotWatched;
+    // The next turn changes a second file: it shows by itself, once.
+    try h.serve(two_files);
+    var buf: [200]u8 = undefined;
+    const word = try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":[{{\"checkoutId\":\"checkout\",\"cwd\":\"/synthetic/project\",\"checksum\":\"after\"}}]}}", .{watch});
+    const asked = calls(&h, "GetCheckoutDiff");
+    for (0..2) |_| {
+        try h.a.engine.mux.dispatch(word);
+        h.rest();
+        try testing.expect(h.inPanel("src/two.zig") != null);
+        try testing.expectEqual(asked + 1, calls(&h, "GetCheckoutDiff"));
+    }
+    // One that changes nothing: there is no word on the folder then.
+    try h.serve("");
+    for ([_][]const u8{ "working", "awaitingInput", "working", "idle", "idle" }) |status| {
+        const text = try std.fmt.bufPrint(&buf, "[{{\"chatId\":\"a\",\"status\":\"{s}\"}}]", .{status});
+        const list = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+        defer list.deinit();
+        try h.a.sessions.replace(list.value);
+        panels.turnSeen(&h.a);
+        h.rest();
+    }
+    try testing.expectEqual(asked + 2, calls(&h, "GetCheckoutDiff"));
+    try testing.expect(h.t.hasText("No changes this turn"));
+}
+
 // ---- Keys ----
 
 test "ux review: n, ] and r work after pressing Review" {
@@ -959,6 +1036,27 @@ test "ux review: after Review, other letters go to the message box without a cli
     }
 }
 
+test "ux review: a letter typed after a press in Changes goes on with a message already started" {
+    for ([_][]const u8{ "n", "p", "r", "[", "]" }) |letter| {
+        var h: Harness = undefined;
+        try h.init(1440, two_files);
+        defer h.deinit();
+        try h.openChanges();
+        h.a.view.focus_composer = true;
+        h.rest();
+        h.write("Looks good, ");
+        // A look at a line in the middle of the message.
+        h.clickRect(h.inPanel("const new_one = 2;") orelse return error.LineMissing);
+        try testing.expect(h.t.ctx.focus != h.a.view.composer_id);
+        h.strike(letter);
+        h.strike("un the tests");
+        var whole: [64]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&whole, "Looks good, {s}un the tests", .{letter}), h.a.composer.text());
+        try testing.expect(h.t.hasText("0/2 reviewed"));
+        try testing.expect(h.t.hasText("Hunk 1/3"));
+    }
+}
+
 test "ux review: after a tick, other letters still go to the message box" {
     var h: Harness = undefined;
     try h.init(1440, two_files);
@@ -1044,6 +1142,14 @@ test "ux review: the rule for who gets a key" {
         .{ .press = .{ .key = ']' }, .owner = .review },
         .{ .press = .{ .key = '[' }, .owner = .review },
         .{ .press = .{ .key = 'n', .control = true }, .owner = .review },
+        // A message has been started: they are its next letters.
+        .{ .press = .{ .key = 'n', .message_started = true }, .owner = .message_box },
+        .{ .press = .{ .key = 'p', .message_started = true }, .owner = .message_box },
+        .{ .press = .{ .key = 'r', .message_started = true }, .owner = .message_box },
+        .{ .press = .{ .key = '[', .message_started = true, .control = true }, .owner = .message_box },
+        .{ .press = .{ .key = ']', .message_started = true }, .owner = .message_box },
+        // With Changes over the whole window it can't be gone on with.
+        .{ .press = .{ .key = 'n', .message_started = true, .message_box_shown = false }, .owner = .review },
         // Everything else that types is a message.
         .{ .press = .{ .key = 'l' }, .owner = .message_box },
         .{ .press = .{ .key = 'l', .control = true }, .owner = .message_box },
@@ -1082,6 +1188,22 @@ test "ux review: the rule for who gets a key" {
             return err;
         };
     }
+}
+
+test "ux review: a narrow file header cuts the folders and keeps the file's own name" {
+    var h: Harness = undefined;
+    try h.init(960, long_path);
+    defer h.deinit();
+    try h.openChanges();
+    const name = h.inPanel("tests_upload_resume.zig") orelse return error.NameCut;
+    try testing.expect(h.inPanel("packages/uploader/src/tests_upload_resume.zig") == null);
+    // It has all the room there is: no more than a letter is left over.
+    const revert = h.inHeader("tests_upload_resume.zig", "Revert") orelse return error.RevertMissing;
+    const gap = revert.x - name.x - name.w;
+    try testing.expect(gap >= 8 and gap < 24);
+    h.t.moveTo(name.x + 20, name.y + name.h / 2);
+    h.t.advance(1.5);
+    try testing.expectEqualStrings("packages/uploader/src/tests_upload_resume.zig", h.t.tooltipText() orelse return error.PathMissing);
 }
 
 // ---- Words ----

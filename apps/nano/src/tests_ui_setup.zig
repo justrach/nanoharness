@@ -223,7 +223,7 @@ test "journey: opening setup during an existing browser sign-in observes complet
     try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffSignIn"));
 }
 
-test "journey: projectless setup explains the editable draft and where to sign in" {
+test "journey: projectless setup says where the chat runs and where to sign in, and offers no prompt" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -231,11 +231,12 @@ test "journey: projectless setup explains the editable draft and where to sign i
     h.t.settle(1);
     try testing.expect(!journeyText(&h.t, "Graff is live"));
     try testing.expect(h.t.hasText("Your first session"));
-    try testing.expect(journeyText(&h.t, "draft") and journeyText(&h.t, "home folder"));
+    try testing.expect(journeyText(&h.t, "home folder"));
     try testing.expect(journeyText(&h.t, "Settings › Accounts") and journeyText(&h.t, "Sign in with Codegraff"));
-    try h.t.clickText("Fix a small bug");
+    try testing.expect(!h.t.hasText("Tour this project") and !h.t.hasText("Fix a small bug"));
     h.press(.{ .key = S.enter });
-    try testing.expect(std.mem.startsWith(u8, h.a.composer.text(), "Find one small bug"));
+    try testing.expect(h.a.view.setup == null);
+    try testing.expectEqualStrings("", h.a.composer.text());
     try testing.expect(h.a.selected == null and h.a.newChatSpace() == null);
     try testing.expectEqual(0, journeyCalls(&h.a, "CreateChat"));
 }

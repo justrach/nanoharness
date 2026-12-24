@@ -709,7 +709,7 @@ test "ux palette: with nothing typed the chats that need you and the recent ones
         defer testing.allocator.free(named);
         try testing.expectEqualStrings("c0", named[named.len - 1].chat);
         h.press(cmd_k);
-        try testing.expect(h.t.hasText("Recent Sessions"));
+        try testing.expect(h.t.hasText("Recent chats"));
         try testing.expect(h.t.hasText("More chats"));
         h.press(.{ .key = S.enter });
         try testing.expectEqualStrings(lead[0], h.selected());

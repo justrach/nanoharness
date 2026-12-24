@@ -428,7 +428,7 @@ test "deep shortcuts stopped inactive peer drops thinking trailer through real s
     h.a.splitPane(.horizontal);
     h.a.openChat("b", null);
     h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
-        \\{"WatchSessions":[{"chatId":"a","status":"working"}],"WatchDocMessages":{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic peer prompt"}]},{"id":"reply","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":"Synthetic peer partial reply"}]}]}}
+        \\{"WatchSessions":[{"chatId":"a","status":"working"}],"WatchDocMessages":{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic peer prompt"}]},{"id":"reply","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":"Synthetic peer partial reply"},{"id":"done","kind":"tool","resolved":true,"call":{"kind":"exec","command":"true"}}]}]}}
     , .{});
     h.a.engine.state = .connected;
     // Retry goes through the normal sidebar-watch setup and its private

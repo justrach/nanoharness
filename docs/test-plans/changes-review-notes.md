@@ -37,6 +37,9 @@ the change doesn't break what works. Every other test must fail first.
 | RV-9 | Presses another line with the box empty, or with only spaces in it (guard) | The box moves; nothing is saved | UI pointer | `an empty comment box just moves to the next line pressed` |
 | RV-9 | Writes a comment, opens a box on another line and presses Undo in it | The new box stays empty | UI keyboard | `undo in a new comment box never brings back another comment's words` |
 | RV-10 | Presses "Next unreviewed" three times over three tall files | Each time the next file's first line is on screen, the hunk count is its first hunk's, and after the last file it goes round to the first | UI geometry | `Next unreviewed brings the next file into view, at its first hunk` |
+| RV-10 | Makes the window narrow | "Next unreviewed" is whole; the line counts give way first, and "0/2 reviewed" after them | UI geometry | `Next unreviewed is whole in a narrow window` |
+| RV-10 | Has a file deep in folders, in a narrow panel | The folders are cut, and the file's own name is whole | UI geometry | `a narrow file header cuts the folders and keeps the file's own name` |
+| RV-16 | Has "Latest turn" open while the agent changes a file, and when its turn ends | The diff is asked for again both times | UI | `Latest turn is asked for again when a file changes and when a turn ends` |
 | RV-11 | Presses n, ] and r after "Review" under a turn | Next hunk, next file, tick; the message box stays empty | UI keyboard | `n, ] and r work after pressing Review` |
 | RV-11 | The same after a file's chevron | The same | UI keyboard | `n, ] and r work after pressing a file's chevron` |
 | RV-11 | The same after a tick | The same | UI keyboard | `n, ] and r work after pressing a tick` |
@@ -47,10 +50,51 @@ the change doesn't break what works. Every other test must fail first.
 | RV-12 | Presses Escape in the message box with a comment half written | The comment being written stays | UI keyboard | `Escape in the message box leaves the comment being written` |
 | RV-12 | Presses r and n in Settings with the panel open behind it | Nothing is ticked or moved | UI keyboard | `a letter pressed in Settings does nothing to the review behind it` |
 | RV-11, RV-12 | Every row of "Who gets a key" | As written there | rule | `the rule for who gets a key` |
+| RV-11 | Writes half a message, presses a line in Changes and types on with one of the review's letters | The letter goes on with the message; nothing is ticked and the hunk stays | UI | `a letter typed after a press in Changes goes on with a message already started` |
 | RV-13 | Looks at files, ticks one, unticks it | "Mark reviewed", "✓ Reviewed", "Mark reviewed" | UI | `a file says Mark reviewed until it is` |
 | RV-13 | Saves one comment, then two, and presses the button | "Add 1 comment to chat", "Add 2 comments to chat"; the words are in the message box, which has the keyboard, and nothing was sent | UI | `the button says the comments go to the chat, and nothing is sent` |
 | RV-13 | Does it with the panel filling the window | The panes come back, Changes still open, with the message box drawn and holding the keyboard | UI | `adding comments from a zoomed panel brings the message box back` |
 | RV-14 | Reads the footer and the bin icon, discards everything | No "Keep changes", no "Undo"; "Discard all changes" asks first, and "Discard changes" does it, once | UI | `the footer only discards, and calls it that all the way` |
+
+## What the breaker added
+
+These are in `apps/nano/src/tests_ux_review_edges.zig`. "Defect" marks a test
+that failed when it was written; each is fixed in the same change.
+
+| Id | What the person does | Then | Layer | Test |
+|---|---|---|---|---|
+| RV-1 | Comments on a whole hunk, then leaves, or the agent changes lines above and in it | The comment is still on the hunk, and says which line that hunk changed | UI | `a comment on a hunk is still on the hunk after a visit, and says which`, `a comment on a hunk stays with the line that hunk changed` |
+| RV-1 | Comments on a line that moves, and moves again | The comment follows both times | UI | `a comment follows its line through one move after another` |
+| RV-1 | Comments on a line the agent then changes, while another line still reads as it did (defect) | The comment stays where the changed line is | UI | `a changed line keeps its comment though another line reads as it did` |
+| RV-1 | Comments on a line that then goes, or that has two equal ones as near | It goes to the first of the two, every time | UI | `a comment whose line has gone goes to the first of two hunks as near`, `a comment between two equal lines as near goes to the first` |
+| RV-1 | Looks at "Latest turn", which has only part of the changes, and goes back (defect) | The comment is on the line it was written on | UI | `a look at a smaller diff and back leaves a comment on its line` |
+| RV-1 | Goes back and forth before any diff has come, has a diff fail, or closes Changes and its tab | Ticks and comments are there | failure | `going back and forth before any answer comes keeps the review`, `a review outlives a diff that fails, and closing Changes and its tab` |
+| RV-2 | Types a comment while the agent adds a file above it, or writes a line wider than the panel | The next letters go on in the comment | UI keyboard | `a comment being typed goes on while the agent adds a file above it`, `a comment being typed goes on when the agent writes a line wider than the panel` |
+| RV-2 | Has a comment half written when its file leaves the diff and comes back | The words are there | UI | `a comment's words are there again when its file leaves the diff and comes back` |
+| RV-2 | Leaves the box empty, or comes back to one half written | An empty box isn't kept. The message box keeps the keyboard on the way back | UI | `a comment box left empty is not kept with its chat`, `coming back to a half-written comment leaves the keyboard with the message box` |
+| RV-2 | Presses Escape in the comment box | That comment is thrown away | UI keyboard | `Escape in the comment box throws away that comment` |
+| RV-3 | Changes the scope while the last one's diff is still on its way (defect) | Only the scope on screen shows | UI | `a diff asked for by the last scope never shows in this one` |
+| RV-3 | Closes Changes, or opens a new tab, while a diff is on its way | Nothing is left "Preparing diff…", and no other chat shows it | UI | `an answer to the last chat is not kept for a chat with Changes closed`, `a new tab opened while a diff loads is not left preparing one` |
+| RV-4 | Ticks a file again after it changed; ticks the second file, then presses r | One press ticks it. r unticks that second file | UI | `a file that changed after its tick is ticked again with one press`, `r after ticking the second file unticks the second` |
+| RV-6 | Adds comments with a message begun and another comment being written | Both stay, and each comment is on a line of its own | UI | `adding comments keeps the message begun and the comment being written` |
+| RV-6 | Presses the button twice | The comments are added once | UI | `pressing Add twice adds the comments once` |
+| RV-6 | Adds comments after the changes were committed (defect: the button had gone) | They go into the message | UI | `saved comments can still go to the chat once the changes are committed` |
+| RV-6 | Comments with long, right-to-left and combined text, or on a file whose path is over 500 characters (defect) | All of it is in the message, and the file is named | UI | `huge, right-to-left and combined text goes into the message whole`, `Comment on a file with a very long path still names it in the message` |
+| RV-7 | Archives or deletes a chat, and the engine refuses (defect) | The review is there with the chat | failure | `a review comes back when the engine refuses to archive or delete its chat` |
+| RV-7 | Gets the chat list again; has the open chat deleted on another device | Reviews of chats still in it stay. The deleted chat leaves nothing behind | UI | `the chat list coming again keeps the reviews of chats still in it`, `the open chat deleted on another device with a comment half written leaves nothing behind` |
+| RV-9 | Comments on the same line number of another file | It is another comment | rule | `the same place in another file is another line` |
+| RV-10 | Goes to a folded file, or past a long list of comments | The file opens, and its first line is on screen | UI geometry | `Next unreviewed and n open a folded file they go to`, `Next unreviewed finds the file under a long list of comments` |
+| RV-11, RV-12 | Presses the review's keys with a menu open, another tab over Changes, Settings opening, Option or Control held, or nothing to review | The review doesn't move; with nothing to review the letters go to the message | UI keyboard | `a letter pressed with a menu open does nothing to the review behind it`, `with another tab over Changes its keys do nothing`, `a key pressed as Settings opens is not the review's`, `with Option or Control held the review's letters are not its own`, `with nothing to review its letters go to the message` |
+| RV-11 | Presses ] and [ | One file on, one file back | UI keyboard | `] and [ go one file on and one back` |
+| RV-12 | Presses Return after a hunk arrow, a comment's cross (defect) or Save | It is the message box's | UI keyboard | `Return after pressing a hunk arrow or a comment's cross goes to the message box`, `Return after Save goes to the message box`, `Return saves the comment and the next Return is the message box's` |
+| RV-12 | Presses Tab, Escape or Return on a button Tab went to, or clicks outside Changes | Tab and Escape stay in Changes, Return presses that button, and a click outside gives the message box the keyboard at once | UI keyboard | `Tab and Escape after a press in Changes do not go to the message box`, `Return presses the button Tab went to after a tick`, `a press outside Changes gives the message box the keyboard at once` |
+| RV-12 | Picks out words in the conversation after a tick | They can be copied | UI keyboard | `words picked out in the conversation after a tick can be copied` |
+| RV-12 | Types a character from above the function keys | It is typed | rule | `characters past the function keys still type` |
+| RV-13 | Presses the cross on one of two comments | That one goes and the other stays | UI | `the cross on a comment deletes that comment and no other` |
+| RV-14 | Discards everything, and the engine refuses | The changes, the ticks and the comments stay, and it says why | failure | `discarding that the engine refuses keeps the changes and the review` |
+
+A review whose chat was archived or deleted here is put aside until that is
+certain: Undo or a refusal brings it back, and the engine's agreement drops it.
 
 ## Who gets a key
 
@@ -59,7 +103,8 @@ not stop a person from writing their message. While Changes is on screen with
 no page, menu or dialog over it, and no text field has the keyboard:
 
 1. **n, p, r, [ and ]**, on their own, belong to the review: next and
-   previous hunk, tick, previous and next file.
+   previous hunk, tick, previous and next file. Once the message box holds
+   words, a file or a quote, they are that message's next letters instead.
 2. **Every other character** goes to the message box, and so does the
    keyboard. That first character is typed too. Capitals count as other
    characters, so "Nice" can start a message. From then on the message box
@@ -73,10 +118,11 @@ no page, menu or dialog over it, and no text field has the keyboard:
 A text field that has the keyboard keeps every key. When the panel fills the
 window there is no message box, so rule 2 does nothing.
 
-So the review wins for its five keys, and the message box wins for the rest.
-The cost: a message that begins with a lower-case n, p or r after pressing
-"Review" needs a click in the message box first. The other way round, the keys
-would never work after the presses that lead to them.
+So the review wins for its five keys while no message has been started, and
+the message box wins for the rest. The cost: a message that begins with a
+lower-case n, p or r after pressing "Review" needs a click in the message box
+first. The other way round, the keys would never work after the presses that
+lead to them.
 
 ## Tests changed on purpose
 
@@ -93,6 +139,14 @@ would never work after the presses that lead to them.
   change is renamed.
 - Nothing is kept once the app quits; coming back means within one run.
 
-## Mutation pass
+## Mutation result
 
-To be filled in by the breaker.
+A breaker who had not seen the change being built tried 92 mutants, one at a
+time, in `app_panels.zig`, `view_diffs.zig`, `app_optimistic.zig` and the lines
+in `view.zig` that notice a press in Changes. The tests above the breaker's
+killed 52 of them, and the breaker's first ones 24 more. For the 16 that were
+left it wrote more tests, which are in its table.
+
+The breaker's attack found eight defects, all fixed in the same change: the
+seven marked in its table, and a "Next unreviewed" cut off in a narrow window,
+which a test above holds.

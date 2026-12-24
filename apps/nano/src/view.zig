@@ -838,7 +838,7 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                     if (p.tab == @import("pane_gesture.zig").context(a, c) and p.pane == ix) focus = ix;
                 };
                 const neighbor_w = @max(0, slot_w - a.view.seam_inset);
-                if (neighbor(c, a, k, ix, chat, neighbor_w)) return;
+                if (neighbor(c, a, k, ix, chat, neighbor_w)) focus = ix;
             }
         }
         if (owns_child) {
@@ -988,8 +988,9 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
 }
 
 /// A pane other than the focused one (`render_peer_chat_pane`): its title
-/// and a ✕ that closes it, over its chat's transcript, dimmed; or, empty,
-/// where a click starts a chat. True when the ✕ closed it.
+/// over its chat's transcript, dimmed; or, empty, where a click starts a
+/// chat. True when its approval was answered from here, which brings it
+/// forward as a click does: only the open chat hears how an answer went.
 fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]const u8, w: f32) bool {
     if (chat_id) |id| {
         const header_view = @import("view_chat_header.zig");
@@ -1003,7 +1004,7 @@ fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]con
             ui.key(c, "pane-approval");
             const dock = ui.div(c).column().wFull().px(16).itemsCenter();
             defer dock.end();
-            @import("view_approval.zig").card(c, a, k, .{
+            return @import("view_approval.zig").card(c, a, k, .{
                 .chat = id,
                 .transcript = &p.transcript,
                 .pane = ix,

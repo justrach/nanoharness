@@ -203,10 +203,11 @@ pub fn look(a: *App, now: f64) ?f64 {
 }
 
 /// Whether Queue or Steer means anything in the open chat now: a turn runs,
-/// one has just ended, or messages wait.
+/// or one has just ended and the next may follow. On hold it means nothing:
+/// Return sends the new message at once.
 pub fn followUpMatters(a: *const App) bool {
     if (a.selected == null) return false;
-    return turnRuns(a) or a.queue.items.len > 0 or a.queue_hold.between();
+    return turnRuns(a) or a.queue_hold.between();
 }
 
 pub fn queueMessage(a: *App, text: []const u8, prompt_quotes: []const requests.PromptQuote) void {
@@ -394,6 +395,7 @@ pub fn rowCanSteer(a: *const App, r: @import("queue.zig").Row) bool {
 pub fn steerRowNow(a: *App, row: []const u8) void {
     const chat = a.selected orelse return;
     a.request(requests.steerQueuedNow(chat, row, host(a)), .of(App, a, onSteered));
+    a.view.next_turn = true;
 }
 
 /// Whether the open chat's run would take a steer now, and if not, why.
@@ -429,6 +431,8 @@ pub fn steer(a: *App, text: []const u8, prompt_quotes: []const requests.PromptQu
         a.gpa.free(owned);
         if (h) |x| a.gpa.free(x);
     };
+    // It lands in the transcript, as a prompt does: show it then.
+    a.view.next_turn = true;
 }
 
 fn onQueuedSteer(a: *App, id: u64, r: rpc.Reply) void {
@@ -476,6 +480,7 @@ pub fn sendNow(a: *App, row: []const u8) void {
     } else return;
     if (queued.gate != .none) return;
     a.request(requests.sendQueuedNow(chat, row, host(a)), .of(App, a, onSent));
+    a.view.next_turn = true;
 }
 
 fn onSent(a: *App, _: u64, r: rpc.Reply) void {

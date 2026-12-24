@@ -582,6 +582,14 @@ test "design craft: diff review tracks hunk signatures, comments, shortcuts, and
     h.t.frame();
     try testing.expect(!panels.isReviewed(&h.a.panels, files[1]));
 
+    // The comment has started a message, so letters go on with it until it
+    // is sent or cleared.
+    h.t.ctx.focus = 0;
+    _ = h.t.shortcut(.{ .key = ']' });
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_file);
+    h.a.composer.set("");
+
     h.t.ctx.focus = 0;
     _ = h.t.shortcut(.{ .key = ']' });
     h.t.frame();

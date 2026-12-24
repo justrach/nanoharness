@@ -359,6 +359,17 @@ fn treeMinWidth(a: *const App) f32 {
     return tree_lead + n * tree_glyph_w + (n - 1) * tree_gap;
 }
 
+/// The chat whose Merge back the footer's card last drew, and when
+/// (`View.tree_merge`).
+pub const MergeBack = struct { chat: u64 = 0, frame: u64 = 0 };
+
+/// Whether the card under the message box has Merge back for `chat_id`, so
+/// the line under the reply (view_turn_work.zig) leaves it to that one.
+pub fn holdsMergeBack(c: *const ui.Context, a: *const App, chat_id: []const u8) bool {
+    const last = a.view.tree_merge;
+    return last.chat == std.hash.Wyhash.hash(0, chat_id) and last.frame + 1 >= c.frame;
+}
+
 /// What of a Graff worktree's label and actions is in words.
 pub const TreeFit = struct {
     label: Label,
@@ -436,6 +447,10 @@ fn tree(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, room: f32
         used += (if (words) widths[i] else tree_glyph_w) + (if (i > 0) tree_gap else 0);
         // Never one that is cut off.
         if (used > room) break;
+        if (i == 0) {
+            if (!holdsMergeBack(c, a, chat_id)) c.frameIn(0);
+            a.view.tree_merge = .{ .chat = std.hash.Wyhash.hash(0, chat_id), .frame = c.frame };
+        }
         if (treeButton(c, a, k, x, st, words, busy)) actions.run(a, chat_id, x.action);
     }
 }

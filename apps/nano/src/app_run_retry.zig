@@ -72,6 +72,9 @@ pub fn retry(a: *App, chat_id: []const u8, row_id: []const u8, class: run_errors
     for (s.sent.items) |*x| if (x.call == in_call) {
         x.call = id orelse 0;
     };
+    if (a.selected) |open| if (std.mem.eql(u8, open, chat_id)) {
+        a.view.next_turn = true;
+    };
     a.redraw();
 }
 

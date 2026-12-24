@@ -300,6 +300,10 @@ test "release folder menu: only seven folders scroll while search and actions st
     defer arena.deinit();
     const alloc = arena.allocator();
     var rows: std.json.Array = .init(alloc);
+    // The split inherits the open chat's project, which stays in the list.
+    try rows.append(try std.json.parseFromSliceLeaky(std.json.Value, alloc,
+        \\{"id":"local-project","deviceId":"local","path":"/synthetic/fieldnotes"}
+    , .{}));
     for (0..20) |ix| {
         const text = try std.fmt.allocPrint(alloc,
             \\{{"id":"p{d}","deviceId":"local","path":"/synthetic/folder-{d}"}}

@@ -12,7 +12,8 @@ buttons, and the question about a branch that moved.
 
 All chats, commands, paths and replies are made up. The clock is the test's
 own. The tests are in `apps/nano/src/tests_ux_approval.zig`, and every name
-starts with `ux approval: `, left out below.
+starts with `ux approval: `, left out below. What a breaker added after the
+change was built is in `apps/nano/src/tests_ux_approval_edges.zig`.
 
 | Id | What the person does | What must then be true | Layer | Test |
 |---|---|---|---|---|
@@ -51,6 +52,27 @@ starts with `ux approval: `, left out below.
 | Q-2 | Reads any message about ending the turn | It doesn't use the button's old name | rule | `no message about ending the turn uses the button's old name` |
 | Q-2 | Presses Escape on a question nobody has touched, then picks an answer and presses Escape twice | Nothing happens. The pick is cleared, and the last Escape does nothing | UI | `Escape on a question nobody has touched does nothing` |
 
+## What the breaker added
+
+| Id | What the person does | What must then be true | Layer | Test |
+|---|---|---|---|---|
+| AP-5 | Comes back from Settings, or opens another chat whose request has the same id | The buttons wait half a second again | UI | `coming back from Settings starts the half second again`, `another chat's card waits half a second though its request has the same id` |
+| AP-5 | Holds a button while the next request takes the card's place, then lets go | Neither request is answered | UI pointer | `a press held while the next request takes the card's place answers neither` |
+| AP-5 | Leaves the window alone | It is drawn again when the buttons start to work | UI | `a card that comes up asks to be drawn again when its buttons work` |
+| AP-7 | Presses Return twice on a button that has the keyboard | One answer, and the draft isn't sent | UI keyboard | `Return pressed twice on a button doesn't send the draft` |
+| AP-7 | Answers with **Don't allow**, or sees a new request, with a button that has the keyboard | The message box has the keyboard, unless it isn't on screen | UI keyboard | `Don't allow gives the keyboard back too, and so does a new request`, `a card that goes while the message box is out of sight doesn't call for it` |
+| AP-7 | Uses a screen reader | A button's name is one line of a sensible length | UI | `a button's name is one short line` |
+| AP-9 | Answers the other pane's card with assistive technology | That pane comes forward, as with a click, so a refusal can be said | state | `assistive technology brings the answered pane forward as a click does` |
+| AP-10 | Deletes the open chat while its card is up | The card goes with the chat | state | `the card goes when its chat is deleted` |
+| AP-11 | Answers, and the agent takes its time, never replies, refuses, or the connection goes | One answer is sent. The card stays away while the agent takes it, comes back when it failed, and says why, on its own card only | failure | `once answered the card stays away while the agent takes the answer`, `a request being answered can't be answered again`, `no reply in thirty seconds brings the card back and says so`, `each way an answer can fail has its own words`, `a failed answer is said on its own card in a split, and only there`, `an answer pressed with no connection comes back at once and says so`, `a connection lost on the way brings the card back`, `the chat is archived or deleted while its answer is on the way`, `a long reason is cut between two characters and still said`, `a long error is cut, and forgotten once the request is answered elsewhere` |
+| AP-12 | Gets a command with characters that hide or reorder it | They are written out as `\u{202E}`. Text that runs from right to left by itself is left alone | security | `characters that hide or reorder a command are shown for what they are` |
+| AP-12 | Gets a request of a kind with a long or unusual name, or one that names nothing | The kind is named. A request that names nothing it should is shown as sent, and "*" is not shown as something to judge it by | rule | `a kind of request with a long or unusual name is still named`, `a request that names nothing it is about is shown as sent`, `a request says who asks and what for` |
+| AP-13 | Gets a command whose end is below thirty blank lines | The card says in words how many more lines there are | security | `blank lines don't hide the rest of a command` |
+| AP-13 | Gets a second long command after scrolling the first | It starts at its first line, can be selected, and fades only while there is more | UI | `a new command starts at its first line`, `the command can be selected, and its foot fades only when there is more` |
+| AP-13 | Has the narrowest pane, or a message queued | Both buttons are inside the card, and the chat stays in view | UI geometry | `both buttons stay inside the card in the narrowest pane`, `the card leaves room over the message box, and the chat in view` |
+| AP-13 | Gets 25 KB on one line | Drawing it takes about as long as the same words on many lines | cost | `a long command on one line costs about what it does on many` |
+| AP-12 | Looks at the chat | The request isn't there a second time | UI | `the chat doesn't repeat the request the card shows` |
+
 ## Guards
 
 These pass before the change and must go on passing.
@@ -68,10 +90,25 @@ Q-2 renames a button and changes what Escape does, so the tests that looked for
 Escape dismisses an untouched question, now says that Escape leaves it alone
 and that **Stop turn** ends the turn. No other assertion changed.
 
+## Mutation result
+
+A breaker who had not seen the change being built tried 61 mutants, one at a
+time, in `view_approval.zig`, `app_question.zig`, `question_outcome.zig`,
+`question_drafts.zig` and the lines that place the card. The tests above the
+breaker's killed 27 of them, and the breaker's first ones 30 more. One of the other four
+changes nothing anyone could tell. For the last three it wrote more tests,
+which are in its table.
+
+The breaker's attack found ten defects, each a row above and fixed in the same
+change: characters that disguise a command, blank lines that hide its end, a
+held press that answers the next request, a second Return that sends the
+draft, two kinds of request that didn't say what they were about, a refusal
+nobody heard of after answering with assistive technology, a card left by a
+deleted chat, buttons cut off in the narrowest pane, and a second-long pause
+for a long one-line command.
+
 ## Left open
 
-- Coming back to a chat, or closing Settings, starts the half second again.
-  The tests wait it out either way, so none of them says so.
 - Two approvals open at once in one chat show one card, the newest, as
   questions do.
 

@@ -111,6 +111,21 @@ pub const State = struct {
         s.queue_undo = null;
     }
 
+    /// `chat_id` was archived or deleted here, and may still be put back: the
+    /// engine hasn't answered, or Undo is on screen.
+    pub fn mayComeBack(s: *const State, chat_id: []const u8) bool {
+        if (s.undo) |u| if (std.mem.eql(u8, u.chat_id, chat_id)) return true;
+        for (s.pending.items) |p| {
+            const goes = switch (p.kind) {
+                .archive => |x| x.next,
+                .rename => false,
+                .delete => true,
+            };
+            if (goes and std.mem.eql(u8, p.chat_id, chat_id)) return true;
+        }
+        return false;
+    }
+
     pub fn isStopping(s: *const State, chat_id: ?[]const u8) bool {
         const cid = chat_id orelse return false;
         for (s.pending_interrupts.items) |p| {
@@ -206,7 +221,7 @@ pub fn archiveChat(a: *App, chat_id: []const u8, archived: bool, show_undo: bool
             a.chats.revision +%= 1;
         }
     }
-    if (archived) @import("app_panels.zig").dropReview(a, chat_id);
+    if (archived) @import("app_panels.zig").reviewLeaves(a, chat_id) else @import("app_panels.zig").reviewStartsOver(a, chat_id);
     if (show_undo and archived) {
         a.optimistic.setUndo(a.gpa, chat_id, "Session archived", prev, a.now + undo_ttl_s);
     } else if (!archived) {
@@ -246,6 +261,7 @@ pub fn undoArchive(a: *App) void {
     @memcpy(buf[0..n], u.chat_id[0..n]);
     const prev = u.prev_archived;
     a.optimistic.clearUndo(a.gpa);
+    @import("app_panels.zig").reviewStays(a, buf[0..n]);
     archiveChat(a, buf[0..n], prev, false);
 }
 
@@ -295,7 +311,7 @@ pub fn renameChat(a: *App, chat_id: []const u8, new_title: []const u8) void {
 
 /// Immediately remove `chat_id` from local state (snapshotted for rollback) and send `deleteChat`.
 pub fn deleteChat(a: *App, chat_id: []const u8) void {
-    @import("app_panels.zig").dropReview(a, chat_id);
+    @import("app_panels.zig").reviewLeaves(a, chat_id);
     var owned_id: ?[]u8 = a.gpa.dupe(u8, chat_id) catch null;
     if (findChatIndex(a, chat_id)) |ix| {
         var snap_arena = std.heap.ArenaAllocator.init(a.gpa);
@@ -369,6 +385,7 @@ pub fn onMutateReply(a: *App, call_id: u64, reply: rpc.Reply) void {
         .ok, .done => {
             var removed = a.optimistic.pending.orderedRemove(ix);
             removed.deinit(a.gpa);
+            @import("app_panels.zig").dropStaleReviews(a);
             return;
         },
         .item => return,
@@ -376,6 +393,8 @@ pub fn onMutateReply(a: *App, call_id: u64, reply: rpc.Reply) void {
             var removed = a.optimistic.pending.orderedRemove(ix);
             defer removed.deinit(a.gpa);
             if (nonFatalOfflineError(err_msg)) return;
+            // Refused, so the chat is as it was, and its review with it.
+            defer @import("app_panels.zig").dropStaleReviews(a);
 
             switch (removed.kind) {
                 .archive => |arch| {

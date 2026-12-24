@@ -15,6 +15,7 @@ const panels = @import("app_panels.zig");
 const diff = @import("diff.zig");
 const highlight = @import("highlight.zig");
 const host_view = @import("view_host.zig");
+const tip = @import("view_tooltip.zig");
 const menu_surface = @import("menu_surface.zig");
 const App = @import("app.zig").App;
 
@@ -33,15 +34,15 @@ pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
         };
         return centered(c, k, "No diff yet");
     };
-    summary(c, a, k, d);
+    const panel_w = if (a.view.chrome.host_width > 0) a.view.chrome.host_width else host_view.width;
+    summary(c, a, k, d, panel_w);
+    if (panels.totalDiffHunks(a) > 0 or p.diff_comments.items.len > 0) reviewBar(c, a, k);
     if (d.files.len == 0) return centered(c, k, switch (p.scope) {
         .workingTree => "No uncommitted changes",
         .branch => c.print("No changes vs {s}", .{p.base_ref}),
         .turn => "No changes this turn",
     });
-    if (panels.totalDiffHunks(a) > 0 or p.diff_comments.items.len > 0) reviewBar(c, a, k);
     {
-        const panel_w = if (a.view.chrome.host_width > 0) a.view.chrome.host_width else host_view.width;
         const viewport = ui.div(c).column().wFull().grow().h(0).clip();
         defer viewport.end();
         const scroll_at = c.nodes.items.len;
@@ -115,17 +116,20 @@ pub const KeyPress = struct {
     /// Changes is on screen with no page, menu or dialog over it.
     changes_shown: bool = true,
     message_box_shown: bool = true,
+    /// The message box already holds words, a file or a quote.
+    message_started: bool = false,
 };
 
 /// Who a key belongs to; `as_before` is whoever had it without this rule.
 pub const KeyOwner = enum { review, message_box, as_before };
 
 /// The rule written down in docs/test-plans/changes-review-notes.md
-/// ("Who gets a key"): the review's own letters are its, and anything else
-/// that types starts or goes on with a message.
+/// ("Who gets a key"): the review's own letters are its until a message has
+/// been started, and anything else that types starts or goes on with one.
 pub fn keyOwner(press: KeyPress) KeyOwner {
     if (!press.changes_shown or press.text_field or press.command) return .as_before;
-    if (!press.shift) switch (press.key) {
+    const goes_on = press.message_started and press.message_box_shown;
+    if (!press.shift and !goes_on) switch (press.key) {
         'n', 'p', 'r', '[', ']' => return .review,
         else => {},
     };
@@ -142,6 +146,11 @@ fn onScreen(c: *const ui.Context, a: *const App) bool {
     const view = @import("view.zig");
     if (a.panels.diffs_frame + 1 < c.frame or a.view.settings_open or a.view.close_choice or a.view.menus.open != null) return false;
     return !view.menuKeepsKeys(a) and !view.popupOpen(a);
+}
+
+/// The message box holds something a letter could go on with.
+fn messageStarted(a: *const App) bool {
+    return a.composer.text().len > 0 or @import("app_attachments.zig").count(a) > 0 or @import("app_quotes.zig").count(a) > 0;
 }
 
 /// A press in Changes that left the keyboard with no one: it stays so, for
@@ -185,6 +194,7 @@ pub fn keys(c: *ui.Context, a: *App) bool {
         .control = c.focus != 0 and !typing,
         .changes_shown = shown,
         .message_box_shown = box_shown,
+        .message_started = messageStarted(a),
     });
     const files: []const diff.File = if (p.diff_error != null) &.{} else if (p.diff) |d| d.files else &.{};
     // With nothing to review, its letters are only letters.
@@ -281,42 +291,62 @@ fn foldAll(a: *App) void {
     }
 }
 
-fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff) void {
+/// What changed and how much of it is reviewed. Its button and its warning
+/// stay whole: in a narrow panel the line counts go first, which each file
+/// says on its own header, then the reviewed count, then the title's end.
+fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff, panel_w: f32) void {
     const p = &a.panels;
-    const strip = ui.div(c).row().wFull().h(38).px(16).gap(8).itemsCenter();
+    const gap: f32 = 8;
+    const strip = ui.div(c).row().wFull().h(38).px(16).gap(gap).itemsCenter();
     defer strip.end();
     const n = d.files.len;
     const s = if (n == 1) "" else "s";
-    ui.text(c, switch (p.scope) {
+    const title = switch (p.scope) {
         .workingTree => c.print("{d} Uncommitted change{s}", .{ n, s }),
         .branch => c.print("{d} Changed file{s} vs {s}", .{ n, s, p.base_ref }),
         .turn => c.print("{d} Changed file{s} this turn", .{ n, s }),
-    }, .{ .size = 12, .color = k.muted });
-    ui.text(c, c.print("+{d}", .{d.additions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add }));
-    ui.text(c, c.print("−{d}", .{d.deletions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del }));
-    if (n > 0) {
-        const rev = panels.reviewedCount(p, d.files);
-        const all_rev = rev == n;
-        ui.text(c, c.print("{d}/{d} reviewed", .{ rev, n }), .{
-            .size = 11,
-            .tabular = true,
-            .color = if (all_rev) k.success else k.muted,
-        });
+    };
+    const title_st: ui.TextStyle = .{ .size = 12, .color = k.muted };
+    const added = c.print("+{d}", .{d.additions});
+    const removed = c.print("−{d}", .{d.deletions});
+    const added_st = theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add });
+    const removed_st = theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del });
+    const rev = panels.reviewedCount(p, d.files);
+    const reviewed = if (n > 0) c.print("{d}/{d} reviewed", .{ rev, n }) else "";
+    const reviewed_st: ui.TextStyle = .{ .size = 11, .tabular = true, .color = if (rev == n) k.success else k.muted };
+    const next = if (n > 0) panels.nextUnreviewedFile(p, d.files) else null;
+    const next_st: ui.TextStyle = .{ .size = 11, .weight = .medium, .color = k.text.alpha(0.9) };
+    const partial_st: ui.TextStyle = .{ .size = 10, .color = k.warning.alpha(0.75) };
+
+    // Past the padding, the gap before the spacer and what stays whole.
+    var room = panel_w - 32 - gap;
+    if (next != null) room -= gap + c.text.width("Next unreviewed", next_st) + 16;
+    if (d.truncated) room -= gap + c.text.width("Partial snapshot", partial_st) + 12;
+    const title_w = c.text.width(title, title_st);
+    const reviewed_w = if (reviewed.len > 0) gap + c.text.width(reviewed, reviewed_st) else 0;
+    const counts_w = 2 * gap + c.text.width(added, added_st) + c.text.width(removed, removed_st);
+    const show_reviewed = reviewed.len > 0 and title_w + reviewed_w <= room;
+    const show_counts = title_w + reviewed_w + counts_w <= room;
+    kit.fadeText(c, title, title_st, if (title_w <= room) title_w else @max(0, room));
+    if (show_counts) {
+        ui.text(c, added, added_st);
+        ui.text(c, removed, removed_st);
     }
+    if (show_reviewed) ui.text(c, reviewed, reviewed_st);
     ui.spacer(c);
-    if (n > 0) if (panels.nextUnreviewedFile(p, d.files)) |next_ix| {
+    if (next) |next_ix| {
         ui.key(c, "diff-next-unreviewed");
         const next_btn = ui.div(c).row().h(32).itemsCenter().rounded(6).control();
         defer next_btn.end();
         if (pressButton(c, next_btn, k, "Next unreviewed", false)) panels.goToDiffFile(a, next_ix);
         const pill = ui.div(c).row().px(8).py(3).rounded(6).bg(if (next_btn.hovered()) k.selected else k.ink(if (k.dark) 0.08 else 0.05));
         defer pill.end();
-        ui.text(c, "Next unreviewed", .{ .size = 11, .weight = .medium, .color = k.text.alpha(0.9) });
-    };
+        ui.text(c, "Next unreviewed", next_st);
+    }
     if (d.truncated) {
         const chip = ui.div(c).row().px(6).py(2).rounded(4).bg(k.warning.alpha(0.08));
         defer chip.end();
-        ui.text(c, "Partial snapshot", .{ .size = 10, .color = k.warning.alpha(0.75) });
+        ui.text(c, "Partial snapshot", partial_st);
     }
 }
 
@@ -329,7 +359,7 @@ fn reviewBar(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (total > 0) {
         ui.key(c, "diff-prev-hunk");
         const prev = ui.div(c).row().w(22).h(22).center().rounded(5).bg(k.ink(if (k.dark) 0.08 else 0.05)).hover(k.selected).control();
-        if (control_behavior.activate(c, prev, k, "Previous hunk", true, false)) panels.stepDiffHunk(a, -1);
+        if (pressButton(c, prev, k, "Previous hunk", false)) panels.stepDiffHunk(a, -1);
         ui.text(c, "‹", .{ .size = 12, .color = k.muted });
         prev.end();
 
@@ -337,7 +367,7 @@ fn reviewBar(c: *ui.Context, a: *App, k: theme.Colors) void {
 
         ui.key(c, "diff-next-hunk");
         const next = ui.div(c).row().w(22).h(22).center().rounded(5).bg(k.ink(if (k.dark) 0.08 else 0.05)).hover(k.selected).control();
-        if (control_behavior.activate(c, next, k, "Next hunk", true, false)) panels.stepDiffHunk(a, 1);
+        if (pressButton(c, next, k, "Next hunk", false)) panels.stepDiffHunk(a, 1);
         ui.text(c, "›", .{ .size = 12, .color = k.muted });
         next.end();
     }
@@ -383,10 +413,7 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
         }
         icons.icon(c, if (folded) .@"alt-arrow-right" else .@"alt-arrow-down", 13, k.muted.alpha(0.7), 0);
         file_icons.icon(c, f.path, false, k.dark, 14);
-        const beside: f32 = 304 + @as(f32, if (counts) 64 else 0) - @as(f32, if (can_revert) 0 else 53);
-        kit.fadeText(c, f.path, .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) }, @max(48, panel_w - beside));
-        if (f.binary) ui.text(c, "BIN", .{ .size = 10, .color = k.faint });
-        ui.spacer(c);
+        if (fileName(c, k, f, panel_w)) |whole| _ = tip.on(h, k, .{ .text = whole });
         var pill_clicked = false;
         if (can_revert) {
             ui.key(c, "diff-revert-file");
@@ -441,6 +468,23 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
         }
     }
     if (sticky) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+}
+
+/// A file's name in all the room its buttons leave. One too long loses its
+/// folders before its own name; the whole path is returned, for a tooltip.
+fn fileName(c: *ui.Context, k: theme.Colors, f: *const diff.File, panel_w: f32) ?[]const u8 {
+    const cell = ui.div(c).row().grow().w(0).gap(8).itemsCenter().clip();
+    defer cell.end();
+    const st: ui.TextStyle = .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) };
+    const bin: ui.TextStyle = .{ .size = 10, .color = k.faint };
+    const last = c.rects.get(cell.id());
+    if (last == null) c.animationFrame();
+    const room = (if (last) |r| r.w else @max(48, panel_w - 330)) - if (f.binary) c.text.width("BIN", bin) + 8 else 0;
+    const buf = c.alloc().alloc(u8, f.path.len + 3) catch return null;
+    const shown = @import("github_display.zig").middleTruncate(buf, f.path, room, @import("view_git_workflow.zig").Measure{ .c = c, .st = st });
+    ui.text(c, shown, st);
+    if (f.binary) ui.text(c, "BIN", bin);
+    return if (shown.ptr == f.path.ptr) null else f.path;
 }
 
 fn fileContentWidth(c: *ui.Context, f: *const diff.File, panel_w: f32) f32 {
@@ -708,7 +752,7 @@ fn renderAnchoredComments(c: *ui.Context, a: *App, k: theme.Colors, path: []cons
         }
         ui.key(c, "diff-cm-del");
         const rm = ui.div(c).row().w(22).h(22).center().rounded(5).hover(k.ink(0.08)).control();
-        if (control_behavior.activate(c, rm, k, "Delete comment", true, false)) delete_id = cm.id;
+        if (pressButton(c, rm, k, "Delete comment", false)) delete_id = cm.id;
         ui.text(c, "×", .{ .size = 12, .color = k.muted });
         rm.end();
     }

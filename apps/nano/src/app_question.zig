@@ -32,12 +32,16 @@ pub const Ask = struct { sentence: []const u8, subject: []const u8 = "" };
 
 /// Reads the text of an approval. A request that arrives as JSON becomes a
 /// sentence and its subject; text that can't be read is the sentence as it
-/// was sent, cut to at most `ask_max` bytes between two characters.
+/// was sent, cut to at most `ask_max` bytes between two characters. What
+/// would hide or reorder any of it is written out (`shownCommand`).
 pub fn approvalAsk(arena: std.mem.Allocator, text: []const u8) Ask {
-    if (std.mem.startsWith(u8, text, json_ask)) {
-        return jsonAsk(arena, text[json_ask.len..]) orelse .{ .sentence = cutText(arena, text, ask_max) };
-    }
-    return sentenceAsk(arena, text) orelse .{ .sentence = cutText(arena, text, ask_max) };
+    const read = if (std.mem.startsWith(u8, text, json_ask)) jsonAsk(arena, text[json_ask.len..]) else sentenceAsk(arena, text);
+    const ask = read orelse return .{ .sentence = cutText(arena, writtenOut(arena, cutText(arena, text, ask_max)), ask_max) };
+    return .{ .sentence = writtenOut(arena, ask.sentence), .subject = writtenOut(arena, ask.subject) };
+}
+
+fn writtenOut(arena: std.mem.Allocator, text: []const u8) []const u8 {
+    return @import("mcp_app_policy.zig").shownCommand(arena, text) catch "(not shown)";
 }
 
 /// The longest sentence shown for a request that can't be read.
@@ -47,7 +51,8 @@ pub const ask_max = 600;
 const json_ask = "Allow this OpenCode request once? ";
 
 /// A permission as OpenCode sends it: `action` and `resources`, or
-/// `permission` and `patterns` from older releases. Null when it is neither.
+/// `permission` and `patterns` from older releases. Null when it is neither,
+/// and when it names nothing though there should be something to say.
 fn jsonAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
     const Value = std.json.Value;
     const root = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch return null;
@@ -59,7 +64,8 @@ fn jsonAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
     for (about.array.items) |item| {
         if (item != .string) return null;
         const part = std.mem.trim(u8, item.string, " \t\r\n");
-        if (part.len == 0) continue;
+        // "*" is how a tool without paths of its own names nothing.
+        if (part.len == 0 or std.mem.eql(u8, part, "*")) continue;
         if (subject.items.len > 0) subject.append(arena, '\n') catch return null;
         subject.appendSlice(arena, part) catch return null;
     }
@@ -74,20 +80,27 @@ fn jsonAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
         .{ "websearch", "The agent wants to search the web for" },
         .{ "external_directory", "The agent wants to use a folder outside the project" },
     });
-    if (subject.items.len > 0) if (verbs.get(kind.string)) |sentence| return .{ .sentence = sentence, .subject = subject.items };
-    return .{ .sentence = kindSentence(arena, kind.string), .subject = subject.items };
+    const verb = verbs.get(kind.string);
+    if (subject.items.len == 0) {
+        const details = root.object.get("metadata") orelse .null;
+        if (verb != null or (details == .object and details.object.count() > 0)) return null;
+    }
+    return .{ .sentence = verb orelse kindSentence(arena, kind.string), .subject = subject.items };
 }
 
 /// A kind of permission without words of its own, by the name it was sent
-/// under when that reads as one.
+/// under: as words when it is made of plain ones, else as it is.
 fn kindSentence(arena: std.mem.Allocator, kind: []const u8) []const u8 {
     const plain = "The agent asks for permission";
-    if (kind.len == 0 or kind.len > 40) return plain;
-    const name = arena.dupe(u8, kind) catch return plain;
-    for (name) |*ch| switch (ch.*) {
-        'a'...'z', 'A'...'Z', '0'...'9' => {},
-        '_', '-', '.', ' ' => ch.* = ' ',
-        else => return plain,
+    const name = arena.dupe(u8, cutText(arena, std.mem.trim(u8, kind, " \t\r\n"), 80)) catch return plain;
+    if (name.len == 0) return plain;
+    const words = for (name) |ch| switch (ch) {
+        'a'...'z', 'A'...'Z', '0'...'9', '_', '-', '.', ' ' => {},
+        else => break false,
+    } else true;
+    if (words) for (name) |*ch| switch (ch.*) {
+        '_', '-', '.' => ch.* = ' ',
+        else => {},
     };
     return std.fmt.allocPrint(arena, plain ++ ": {s}", .{name}) catch plain;
 }

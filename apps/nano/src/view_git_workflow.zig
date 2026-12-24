@@ -133,7 +133,7 @@ fn section(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page, staged: bo
 }
 
 /// `github_display.middleTruncate`'s ruler: the row's own face.
-const Measure = struct {
+pub const Measure = struct {
     c: *ui.Context,
     st: ui.TextStyle,
     pub fn width(m: Measure, s: []const u8) f32 {

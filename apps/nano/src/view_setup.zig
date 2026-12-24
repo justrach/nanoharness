@@ -542,12 +542,12 @@ fn nudge(a: *App, by: i32) void {
             if (local.supported and s.step == 4) {
                 const cur: i32 = @intCast(s.voice_style);
                 s.voice_style = @intCast(std.math.clamp(cur + by, 0, 2));
-            } else if (!welcome.canStartDraft(a)) {
+            } else if (!welcome.canStartDraft(a) or !offersStarters(a)) {
                 return;
             } else if (by > 0) {
-                s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else firstStarter(a);
+                s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else 0;
             } else {
-                s.starter = if (s.starter) |idx| (if (idx > firstStarter(a)) idx - 1 else null) else starters.len - 1;
+                s.starter = if (s.starter) |idx| (if (idx > 0) idx - 1 else null) else starters.len - 1;
             }
         },
         else => {},
@@ -555,9 +555,10 @@ fn nudge(a: *App, by: i32) void {
     a.redraw();
 }
 
-/// The first starter on offer: "Tour this project" needs a project.
-fn firstStarter(a: *const App) usize {
-    return if (a.newChatSpace() == null) 1 else 0;
+/// The starters read and change a project's code: without one the agent
+/// would go looking through the home folder.
+fn offersStarters(a: *const App) bool {
+    return a.newChatSpace() != null;
 }
 
 /// Done (or skipped): the gate says so; finished, the new chat runs Graff
@@ -604,7 +605,7 @@ pub fn finish(a: *App, skipped: bool) void {
             global.reconcile(a);
         }
     }
-    if (!skipped) if (s.starter) |i| if (i >= firstStarter(a) and welcome.canStartDraft(a)) a.composer.set(starters[i]);
+    if (!skipped) if (s.starter) |i| if (offersStarters(a) and welcome.canStartDraft(a)) a.composer.set(starters[i]);
     a.view.setup = null;
     a.view.focus_composer = true;
     a.redraw();
@@ -1383,17 +1384,16 @@ fn readyPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
     }
     const can_fill = welcome.canStartDraft(a);
     const hint = if (!can_fill)
-        "Your current draft will be preserved. Start a new chat to use these prompts."
-    else if (a.newChatSpace() == null)
-        "Start with an editable draft or a blank message. It runs in your home folder unless you choose a project below the message box."
+        (if (offersStarters(a)) "Your current draft will be preserved. Start a new chat to use these prompts." else "Your current draft will be preserved.")
+    else if (!offersStarters(a))
+        "The chat runs in your home folder unless you choose a project below the message box."
     else
         "Choose a prompt to draft, or start with a blank message. You can edit it before sending.";
     ui.text(c, hint, set.st(c, 13, .{ .wrap = true, .color = k.muted }));
-    {
+    if (offersStarters(a)) {
         const chips = if (right_w < 300) ui.div(c).column().itemsStart().gap(8) else ui.div(c).row().gap(8);
         defer chips.end();
         for (starter_labels, 0..) |label, i| {
-            if (i < firstStarter(a)) continue;
             const on = can_fill and s.starter == i;
             ui.key(c, c.print("setup-starter-{d}", .{i}));
             var ch = ui.div(c).row().px(14).py(8).roundedFull().borderW(1);

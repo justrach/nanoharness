@@ -23,20 +23,25 @@ fn turnBounds(entries: []const transcript.Entry, i: usize) struct { start: usize
     return .{ .start = start, .end = end };
 }
 
-/// Successful file edits in `turn`, or null when it changed none: an edit
-/// tool's call, or any call that reports per-file counts. Failed calls
-/// and subagents' links count nothing (`latest_turn_changes`).
+/// A call that edited files: an edit tool's, or any that reports per-file
+/// counts. Failed calls and subagents' links are none.
+fn edits(p: transcript.Part) bool {
+    if (p.kind != .tool or p.is_error or p.agent) return false;
+    return switch (p.tool) {
+        .writeFile, .editFile, .applyPatch => true,
+        else => p.stats.len > 0,
+    };
+}
+
+/// Successful file edits in `turn`, or null when it changed none
+/// (`latest_turn_changes`).
 fn changesIn(a: Allocator, turn: []const transcript.Entry) ?TurnChanges {
     var files: std.ArrayList([]const u8) = .empty;
     var t: TurnChanges = .{ .files = &.{}, .additions = 0, .deletions = 0 };
     for (turn) |e| {
         if (e.role != .assistant) continue;
         for (e.parts.items) |p| {
-            if (p.kind != .tool or p.is_error or p.agent) continue;
-            switch (p.tool) {
-                .writeFile, .editFile, .applyPatch => {},
-                else => if (p.stats.len == 0) continue,
-            }
+            if (!edits(p)) continue;
             t.additions +|= p.additions;
             t.deletions +|= p.deletions;
             // The stats' paths (a patch's files), else the call's own.
@@ -132,6 +137,17 @@ pub fn isLatestTurn(entries: []const transcript.Entry, i: usize) bool {
     if (i >= entries.len) return false;
     for (entries[i + 1 ..]) |*e| if (e.isHumanPrompt()) return false;
     return true;
+}
+
+/// Whether a turn after `entries[i]`'s changed a file: the line under it is
+/// then no longer the one that says where the chat's work stands.
+pub fn changedSince(entries: []const transcript.Entry, i: usize) bool {
+    if (i >= entries.len) return false;
+    for (entries[turnBounds(entries, i).end..]) |e| {
+        if (e.role != .assistant) continue;
+        for (e.parts.items) |p| if (edits(p) and (p.path.len > 0 or std.mem.trim(u8, p.stat_paths, "\n").len > 0)) return true;
+    }
+    return false;
 }
 
 fn add(a: Allocator, files: *std.ArrayList([]const u8), path: []const u8) void {
@@ -381,6 +397,25 @@ test "turn changes know the latest turn" {
     try testing.expect(!isLatestTurn(&entries, 1));
     try testing.expect(isLatestTurn(&entries, 3));
     try testing.expect(isLatestTurn(entries[0..2], 1));
+}
+
+test "ux run: work stands under the newest turn that changed a file, whatever was asked since" {
+    const gpa = testing.allocator;
+    var entries = [_]transcript.Entry{
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{try part(gpa, .editFile, "src/a.rs", false)}),
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{ try part(gpa, .exec, "", false), try part(gpa, .editFile, "src/b.rs", true), try part(gpa, .editFile, "", false) }),
+        try entry(gpa, .user, &.{}),
+        try entry(gpa, .assistant, &.{try part(gpa, .writeFile, "src/c.rs", false)}),
+    };
+    defer for (&entries) |*e| e.deinit(gpa);
+    // A command, an edit that failed and one that names no file change nothing.
+    try testing.expect(!changedSince(entries[0..4], 1));
+    try testing.expect(changedSince(&entries, 1));
+    try testing.expect(changedSince(&entries, 3));
+    try testing.expect(!changedSince(&entries, 5));
+    try testing.expect(!changedSince(&entries, entries.len));
 }
 
 test "a diff's lines added and removed are the shortest edit's" {

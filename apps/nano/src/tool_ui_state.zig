@@ -85,8 +85,15 @@ pub const Settle = struct {
     words: u64 = 0,
     steps: u64 = 0,
     /// The chat has less above than the steps are tall: they stay open until
-    /// the next message, since folding them would move the words.
+    /// the page moves on to a later message, since folding them would move
+    /// the words.
     kept: bool = false,
+    /// Replies before the last whose steps stay open for the same reason:
+    /// the message after them came from elsewhere, and the page stayed.
+    earlier: [4]u64 = @splat(0),
+    /// This frame closes those, without motion.
+    closing: bool = false,
+    closed_in: u64 = 0,
     /// Until when the box is held `y` below the transcript's top.
     until: f64 = 0,
     y: f32 = 0,
@@ -99,17 +106,44 @@ pub const Settle = struct {
     /// The frame the steps start to fold in, and their own height then.
     folds_in: u64 = 0,
     steps_h: f32 = 0,
-    /// A reply whose kept steps close in `closed_in`, without motion.
-    closed: u64 = 0,
-    closed_in: u64 = 0,
 
     pub fn replyKey(entry: []const u8) u64 {
         return std.hash.Wyhash.hash(0x5345_5454, entry) | 1;
     }
 
-    /// Whether this is `entry`'s and its steps look as they did while it ran.
+    /// Goes on to `reply`. `moves`: the page goes to it, so nobody reads the
+    /// steps left open above, and they close.
+    pub fn next(s: *Settle, reply: u64, moves: bool, frame: u64) void {
+        if (s.closed_in != frame) {
+            if (s.closing) s.earlier = @splat(0);
+            s.closing = false;
+        }
+        if (s.kept and (s.reply != reply or moves)) {
+            s.kept = false;
+            std.mem.copyBackwards(u64, s.earlier[1..], s.earlier[0 .. s.earlier.len - 1]);
+            s.earlier[0] = s.reply;
+        }
+        if (moves and !std.mem.allEqual(u64, &s.earlier, 0)) {
+            s.closing = true;
+            s.closed_in = frame;
+        }
+        if (s.reply != reply) s.* = .{ .reply = reply, .earlier = s.earlier, .closing = s.closing, .closed_in = s.closed_in };
+    }
+
+    /// Whether `entry`'s steps stay open under its finished turn.
+    pub fn keeps(s: *const Settle, entry: []const u8) bool {
+        const reply = replyKey(entry);
+        return (s.kept and s.reply == reply) or (!s.closing and std.mem.indexOfScalar(u64, &s.earlier, reply) != null);
+    }
+
+    /// Whether they close in this frame.
+    pub fn closes(s: *const Settle, entry: []const u8) bool {
+        return s.closing and std.mem.indexOfScalar(u64, &s.earlier, replyKey(entry)) != null;
+    }
+
+    /// Whether `entry`'s steps look as they did while it ran.
     pub fn asLive(s: *const Settle, entry: []const u8, now: f64) bool {
-        return s.reply == replyKey(entry) and (s.kept or now < s.until);
+        return s.keeps(entry) or (s.reply == replyKey(entry) and now < s.until);
     }
 };
 
@@ -117,6 +151,31 @@ pub const Settle = struct {
 /// must be scrolled at least that far, or the words would move up.
 pub fn roomToFold(scrolled: f32, steps: f32) bool {
     return scrolled >= steps;
+}
+
+test "steps kept open stay so until the page moves on to a later message" {
+    const of = Settle.replyKey;
+    var s: Settle = .{ .reply = of("one"), .kept = true };
+    // A message from elsewhere and its answer: the page stays.
+    s.next(0, false, 1);
+    s.next(of("two"), false, 2);
+    try std.testing.expect(s.keeps("one") and !s.keeps("two") and !s.closes("one"));
+    try std.testing.expect(s.asLive("one", 0));
+    s.kept = true;
+    s.next(0, false, 3);
+    try std.testing.expect(s.keeps("one") and s.keeps("two"));
+    // One that moves it: both close, for all of one frame.
+    for (0..2) |_| {
+        s.next(0, true, 4);
+        try std.testing.expect(s.closes("one") and s.closes("two"));
+        try std.testing.expect(!s.keeps("one") and !s.keeps("two"));
+    }
+    s.next(of("three"), true, 5);
+    try std.testing.expect(!s.closes("one") and !s.keeps("one"));
+    // Sent under a reply that is still the last one.
+    s.kept = true;
+    s.next(of("three"), true, 6);
+    try std.testing.expect(s.closes("three") and !s.keeps("three"));
 }
 
 test "steps fold only when the page can scroll back by their height" {

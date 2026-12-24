@@ -1,9 +1,8 @@
 //! The panels beside a chat (crates/ui/src/shell.rs, changes.rs,
 //! files/*): the surface pane's tabs (a checkout's diff, an open file) and
-//! the file explorer, with the engine calls that fill them. The diff of
-//! the working tree comes from `WatchCheckoutDiffs` and is fetched again
-//! with `GetCheckoutDiff` when its checksum moves; branch and turn scopes
-//! are fetched on demand.
+//! the file explorer, with the engine calls that fill them. A diff comes
+//! from `GetCheckoutDiff`, and again each time `WatchCheckoutDiffs` says the
+//! folder changed; the latest turn's also when a turn ends (`turnSeen`).
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -25,6 +24,11 @@ pub const Mark = struct {
     /// The lines either side of it, which tell it from others that read the same.
     before: u64,
     after: u64,
+    /// No other line of the file's diff read the same.
+    alone: bool,
+    /// The scope `no` was last right in. Another one may not have the line,
+    /// but where it does, the line has the same number.
+    scope: Scope = .workingTree,
 };
 
 /// A review comment anchored to a diff hunk or line until batched to composer.
@@ -57,6 +61,9 @@ pub const Review = struct {
     reviewed: std.StringHashMapUnmanaged(u64) = .empty,
     comments: std.ArrayListUnmanaged(DiffComment) = .empty,
     draft: ?CommentDraft = null,
+    /// Its chat was just archived or deleted: here only while that can be
+    /// undone, or refused by the engine.
+    leaving: bool = false,
 
     fn deinit(r: *Review, gpa: Allocator) void {
         var paths = r.reviewed.keyIterator();
@@ -110,6 +117,7 @@ pub const Tab = struct {
 /// A diff as last fetched: its files (into `arena`) and totals.
 pub const Diff = struct {
     arena: std.heap.ArenaAllocator,
+    scope: Scope = .workingTree,
     files: []diff.File = &.{},
     additions: u32 = 0,
     deletions: u32 = 0,
@@ -177,11 +185,16 @@ pub const Panels = struct {
     revert_target: ?RevertTarget = null,
     diff: ?Diff = null,
     diff_loading: bool = false,
-    /// The open chat's first request for a diff: an answer to an earlier one
-    /// is another chat's.
+    /// The first request whose answer is still wanted: one before it was for
+    /// another chat or scope, or is older than what is on screen.
     diff_first: ?u64 = null,
     diff_error: ?[]u8 = null,
     w_diffs: ?u64 = null,
+    /// The folder's own checksum, hashed, when a diff that isn't the
+    /// folder's (`Scope.branch`, `.turn`) was last asked for.
+    folder_sum: u64 = 0,
+    /// The open chat's turn ran when the sessions were last heard of.
+    turn_ran: bool = false,
     /// The explorer: listings by folder ("" the root), the folders open,
     /// the row selected, whether ignored files show, and git colours.
     arena: std.heap.ArenaAllocator,
@@ -335,7 +348,10 @@ fn host(a: *const App) ?[]const u8 {
 /// How many chats, besides the one on screen, have a review kept for them:
 /// ticks, saved comments or a comment being written.
 pub fn keptReviews(p: *const Panels) usize {
-    return p.kept.count();
+    var n: usize = 0;
+    var all = p.kept.valueIterator();
+    while (all.next()) |review| n += @intFromBool(!review.leaving);
+    return n;
 }
 
 /// Whether a review of `id` is worth keeping: an archived or deleted chat's isn't.
@@ -349,7 +365,8 @@ fn keepsReview(a: *const App, id: []const u8) bool {
 fn putReviewAway(a: *App) void {
     const p = &a.panels;
     const id = p.chat orelse return;
-    if (!keepsReview(a, id)) return;
+    const stays = keepsReview(a, id);
+    if (!stays and !a.optimistic.mayComeBack(id)) return;
     if (p.comment_draft) |*draft| if (blankDraft(draft)) {
         freeCommentDraft(p.gpa, draft);
         p.comment_draft = null;
@@ -360,7 +377,7 @@ fn putReviewAway(a: *App) void {
     const key = p.gpa.dupe(u8, id) catch return;
     // Back again, the message box has the keyboard, as in any chat.
     if (p.comment_draft) |*draft| draft.needs_focus = false;
-    p.kept.putAssumeCapacityNoClobber(key, .{ .reviewed = p.reviewed, .comments = p.diff_comments, .draft = p.comment_draft });
+    p.kept.putAssumeCapacityNoClobber(key, .{ .reviewed = p.reviewed, .comments = p.diff_comments, .draft = p.comment_draft, .leaving = !stays });
     p.reviewed = .empty;
     p.diff_comments = .empty;
     p.comment_draft = null;
@@ -369,7 +386,9 @@ fn putReviewAway(a: *App) void {
 /// Brings back the review the open chat was left with, over a cleared one.
 fn bringReviewBack(a: *App) void {
     const p = &a.panels;
-    const back = p.kept.fetchRemove(a.selected orelse return) orelse return;
+    const id = a.selected orelse return;
+    if ((p.kept.getPtr(id) orelse return).leaving) return;
+    const back = p.kept.fetchRemove(id).?;
     p.gpa.free(back.key);
     p.reviewed.deinit(p.gpa);
     p.diff_comments.deinit(p.gpa);
@@ -378,8 +397,23 @@ fn bringReviewBack(a: *App) void {
     p.comment_draft = back.value.draft;
 }
 
-/// Forgets the review kept for a chat that was archived or deleted.
-pub fn dropReview(a: *App, chat_id: []const u8) void {
+/// A chat is archived or deleted here: its review goes with it once that
+/// can't be undone or refused any more (`dropStaleReviews`).
+pub fn reviewLeaves(a: *App, chat_id: []const u8) void {
+    if (a.panels.kept.getPtr(chat_id)) |review| review.leaving = true;
+}
+
+/// That was undone, or refused: the review stays with its chat.
+pub fn reviewStays(a: *App, chat_id: []const u8) void {
+    if (a.panels.kept.getPtr(chat_id)) |review| review.leaving = false;
+}
+
+/// A chat is taken out of the archive: it starts without one.
+pub fn reviewStartsOver(a: *App, chat_id: []const u8) void {
+    if (a.panels.kept.getPtr(chat_id)) |review| if (review.leaving) dropReview(a, chat_id);
+}
+
+fn dropReview(a: *App, chat_id: []const u8) void {
     const p = &a.panels;
     const gone = p.kept.fetchRemove(chat_id) orelse return;
     p.gpa.free(gone.key);
@@ -387,15 +421,21 @@ pub fn dropReview(a: *App, chat_id: []const u8) void {
     review.deinit(p.gpa);
 }
 
-/// The chat list came: chats may be archived or gone on another device.
-fn dropStaleReviews(a: *App) void {
+/// The chat list came, or the engine agreed to archive or delete one here:
+/// forgets the review of each chat that is archived or gone for good.
+pub fn dropStaleReviews(a: *App) void {
     const p = &a.panels;
     again: while (true) {
-        var ids = p.kept.keyIterator();
-        while (ids.next()) |id| if (!keepsReview(a, id.*)) {
-            dropReview(a, id.*);
-            continue :again;
-        };
+        var all = p.kept.iterator();
+        while (all.next()) |entry| {
+            const id = entry.key_ptr.*;
+            if (keepsReview(a, id)) {
+                entry.value_ptr.leaving = false;
+            } else if (!a.optimistic.mayComeBack(id)) {
+                dropReview(a, id);
+                continue :again;
+            }
+        }
         return;
     }
 }
@@ -614,15 +654,26 @@ pub fn closeDesignCanvas(a: *App) void {
 
 fn openDiffs(a: *App) void {
     const p = &a.panels;
-    if (p.scope == .workingTree and p.w_diffs == null) {
-        p.w_diffs = a.send_(requests.watchDiffs(host(a)), .of(App, a, onDiffs));
-    }
+    if (p.w_diffs == null) p.w_diffs = a.send_(requests.watchDiffs(host(a)), .of(App, a, onDiffs));
     fetchDiff(a);
+}
+
+/// The sessions were heard of again. When the open chat's turn ends,
+/// "Latest turn" is that one, and one that changed no file changes nothing
+/// the watch would tell of.
+pub fn turnSeen(a: *App) void {
+    const p = &a.panels;
+    const session = @import("workspace.zig").sessionOf(a.sessions.items, a.selected orelse return);
+    const runs = if (session) |s| s.status == .working or s.status == .awaiting_input else false;
+    defer p.turn_ran = runs;
+    if (!p.turn_ran or runs or p.scope != .turn or !p.host_open) return;
+    if (p.activeTab()) |t| if (t.kind == .diffs) fetchDiff(a);
 }
 
 pub fn setScope(a: *App, s: Scope) void {
     a.panels.scope = s;
     a.panels.scope_menu = false;
+    a.panels.diff_first = null;
     fetchDiff(a);
 }
 
@@ -636,7 +687,7 @@ fn onDiffs(a: *App, id: u64, r: rpc.Reply) void {
     }
 }
 
-fn changedFor(a: *const App, v: std.json.Value) bool {
+fn changedFor(a: *App, v: std.json.Value) bool {
     const dir = cwd(a) orelse return false;
     const list = if (v == .array) v.array.items else &.{v};
     // By the checkout's id once one is known: a folder can be named two
@@ -647,9 +698,11 @@ fn changedFor(a: *const App, v: std.json.Value) bool {
         const c = strOf(d.object, "cwd") orelse "";
         const same = if (known.len > 0) std.mem.eql(u8, id, known) else std.mem.eql(u8, c, dir);
         if (!same) continue;
-        const sum = d.object.get("checksum") orelse return true;
-        const have = if (a.panels.diff) |x| x.checksum else "";
-        return sum != .string or !std.mem.eql(u8, sum.string, have);
+        const sum = strOf(d.object, "checksum") orelse return true;
+        if (a.panels.scope == .workingTree) return !std.mem.eql(u8, sum, if (a.panels.diff) |x| x.checksum else "");
+        const now = std.hash.Wyhash.hash(0, sum);
+        defer a.panels.folder_sum = now;
+        return a.panels.folder_sum != now;
     };
     return false;
 }
@@ -684,15 +737,18 @@ pub fn fetchDiff(a: *App) void {
 
 fn onDiff(a: *App, id: u64, r: rpc.Reply) void {
     const p = &a.panels;
-    // Asked before this chat was opened. 0 is a call that never went out.
-    if (id != 0 and (p.diff_first == null or id < p.diff_first.?)) return;
+    // 0 is a call that never went out.
+    if (id != 0) {
+        if (p.diff_first == null or id < p.diff_first.?) return;
+        p.diff_first = id;
+    }
     p.diff_loading = false;
     if (p.diff_error) |e| a.retireSlice(e);
     p.diff_error = null;
     switch (r) {
         .ok => |v| {
             if (v != .object) return;
-            var next: Diff = .{ .arena = .init(p.gpa) };
+            var next: Diff = .{ .arena = .init(p.gpa), .scope = p.scope };
             const ar = next.arena.allocator();
             const o = v.object;
             const patch = ar.dupe(u8, strOf(o, "patch") orelse "") catch return next.arena.deinit();
@@ -976,6 +1032,7 @@ pub fn openCommentDraft(a: *App, path: []const u8, hunk_ix: usize, line_ix: ?usi
         .text = .{},
         .needs_focus = true,
     };
+    if (p.comment_draft.?.mark) |*mark| mark.scope = p.diff.?.scope;
     p.next_diff_comment_id +%= 1;
     if (p.diff) |d| {
         for (d.files, 0..) |f, fi| {
@@ -1045,6 +1102,12 @@ fn markOf(gpa: Allocator, list: []const diff.File, path: []const u8, hunk_ix: us
             .old = l.kind == .del,
             .before = if (ix > 0) lineHash(lines, ix - 1) else 0,
             .after = lineHash(lines, ix + 1),
+            .alone = for (f.hunks, 0..) |other, h| {
+                const twin = for (other.lines, 0..) |x, i| {
+                    if ((h != hunk_ix or i != ix) and (x.kind == .del) == (l.kind == .del) and std.mem.eql(u8, x.text, l.text)) break true;
+                } else false;
+                if (twin) break false;
+            } else true,
         };
     };
     return null;
@@ -1060,7 +1123,8 @@ const Spot = struct {
 
 /// Where a marked line is in the file's diff now: the line that reads the
 /// same, preferring the one with the same neighbours, then the nearest;
-/// else the line with its number; else the nearest hunk.
+/// else the line with its number; else the nearest hunk. A line changed where
+/// it stands comes before one that only reads as it did, if others did too.
 fn spotOf(mark: Mark, f: diff.File) ?Spot {
     if (f.hunks.len == 0) return null;
     var found: ?Spot = null;
@@ -1076,18 +1140,40 @@ fn spotOf(mark: Mark, f: diff.File) ?Spot {
             nearest.hunk = hunk;
         }
         if ((l.kind == .del) != mark.old) continue;
-        if (std.mem.eql(u8, l.text, mark.text)) {
-            const before = if (line > 0) lineHash(h.lines, line - 1) else 0;
-            var score: u64 = gap;
-            if (before != mark.before) score += 1 << 32;
-            if (lineHash(h.lines, line + 1) != mark.after) score += 1 << 32;
+        const same_text = std.mem.eql(u8, l.text, mark.text);
+        const others: u64 = @as(u64, @intFromBool((if (line > 0) lineHash(h.lines, line - 1) else 0) != mark.before)) +
+            @intFromBool(lineHash(h.lines, line + 1) != mark.after);
+        const in_place = !mark.alone and others == 0 and mark.before != 0 and mark.after != 0;
+        if (same_text or in_place) {
+            // After one that reads the same beside one of its neighbours,
+            // before one that does beside neither.
+            const score = gap + if (same_text) others << 32 else 3 << 31;
             if (score < found_score) {
                 found_score = score;
-                found = .{ .hunk = hunk, .line = line, .no = no, .same_text = true };
+                found = .{ .hunk = hunk, .line = line, .no = no, .same_text = same_text };
             }
         } else if (gap == 0) numbered = .{ .hunk = hunk, .line = line, .no = no };
     };
     return found orelse numbered orelse nearest;
+}
+
+/// The same in a scope that `mark` wasn't made in, whose diff may lack the
+/// line: the very line, or else no line and its nearest hunk.
+fn spotInScope(mark: Mark, f: diff.File) ?Spot {
+    if (f.hunks.len == 0) return null;
+    var nearest: Spot = .{ .hunk = 0, .line = null, .no = mark.no };
+    var nearest_gap: u32 = std.math.maxInt(u32);
+    for (f.hunks, 0..) |h, hunk| for (h.lines, 0..) |l, line| {
+        const no = l.new orelse l.old orelse continue;
+        const gap = if (no > mark.no) no - mark.no else mark.no - no;
+        if (gap == 0 and (l.kind == .del) == mark.old and std.mem.eql(u8, l.text, mark.text))
+            return .{ .hunk = hunk, .line = line, .no = no, .same_text = true };
+        if (gap < nearest_gap) {
+            nearest_gap = gap;
+            nearest.hunk = hunk;
+        }
+    };
+    return nearest;
 }
 
 test "ux review: a comment stays on its own line among identical, removed, changed and missing ones" {
@@ -1201,17 +1287,20 @@ test "ux review: a comment stays on its own line among identical, removed, chang
 /// where its line is in it. One whose file isn't in it waits.
 fn placeComments(p: *Panels) void {
     const d = p.diff orelse return;
-    for (p.diff_comments.items) |*cm| placeComment(d.files, cm);
-    if (p.comment_draft) |*draft| placeComment(d.files, draft);
+    for (p.diff_comments.items) |*cm| placeComment(d, cm);
+    if (p.comment_draft) |*draft| placeComment(d, draft);
 }
 
 /// `comment` is a `*DiffComment` or a `*CommentDraft`.
-fn placeComment(list: []const diff.File, comment: anytype) void {
+fn placeComment(d: Diff, comment: anytype) void {
     const mark = if (comment.mark) |*m| m else return;
-    for (list) |f| if (std.mem.eql(u8, f.path, comment.path)) {
-        const spot = spotOf(mark.*, f) orelse return;
+    for (d.files) |f| if (std.mem.eql(u8, f.path, comment.path)) {
+        const spot = (if (mark.scope == d.scope) spotOf(mark.*, f) else spotInScope(mark.*, f)) orelse return;
         comment.hunk_ix = spot.hunk;
-        if (spot.same_text) mark.no = spot.no;
+        if (spot.same_text) {
+            mark.no = spot.no;
+            mark.scope = d.scope;
+        }
         // One on a whole hunk has no line of its own.
         if (comment.line_no == null) return;
         comment.line_ix = spot.line;
@@ -1284,8 +1373,8 @@ fn showMessageBox(a: *App) void {
 }
 
 pub fn commentOnDiffFile(a: *App, f: diff.File) void {
-    var buf: [512]u8 = undefined;
-    const prefix = std.fmt.bufPrint(&buf, "Regarding `{s}`: ", .{f.path}) catch return;
+    const prefix = std.fmt.allocPrint(a.gpa, "Regarding `{s}`: ", .{f.path}) catch return;
+    defer a.gpa.free(prefix);
     const cur = a.composer.text();
     if (cur.len == 0) {
         a.composer.set(prefix);

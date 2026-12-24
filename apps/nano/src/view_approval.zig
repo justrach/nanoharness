@@ -59,15 +59,16 @@ test "ux approval: the command keeps three lines, or what the pane has" {
     try eq(@as(f32, 18), commandMax(-50));
 }
 
-pub fn card(c: *ui.Context, a: *App, k: theme.Colors, spot: Spot) void {
-    if (spot.pane >= a.view.approvals.len) return;
+/// True in the frame it is answered.
+pub fn card(c: *ui.Context, a: *App, k: theme.Colors, spot: Spot) bool {
+    if (spot.pane >= a.view.approvals.len) return false;
     const seen = &a.view.approvals[spot.pane];
     // Off screen for a frame or more, it is new to whoever comes back to it.
     const recent = seen.frame + 1 >= c.frame;
     const p = question.approvalIn(a, spot.chat, spot.transcript) orelse {
         if (recent) returnKeys(c, a, seen);
         seen.* = .{};
-        return;
+        return false;
     };
     var hash: std.hash.Wyhash = .init(0);
     hash.update(spot.chat);
@@ -95,6 +96,7 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors, spot: Spot) void {
     c.addA11y(box.index, .group, name, "", false, true);
     const words: ui.TextStyle = .{ .size = kit.type_body, .line_height = line_h, .weight = .medium, .wrap = true, .color = k.text };
     if (ask.subject.len > 0) ui.text(c, ask.sentence, words);
+    var below: u32 = 0;
     {
         const frame = ui.div(c).column().wFull();
         defer frame.end();
@@ -112,6 +114,7 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors, spot: Spot) void {
         defer col.end();
         c.node(col.index).style.selectable = true;
         text_h = panel.laidHeight(c, col.index, text_h);
+        below = linesBelow(c, view.index, text_h);
         // The whole command, as it will run; or a request in its own words.
         if (ask.subject.len > 0) {
             ui.text(c, ask.subject, .{ .size = 12, .line_height = line_h, .mono = true, .wrap = true, .color = k.text });
@@ -124,25 +127,49 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors, spot: Spot) void {
         ui.text(c, question.cutText(c.alloc(), note, 300), .{ .size = 12, .line_height = line_h, .wrap = true, .color = k.danger });
     }
     ui.key(c, "approval-foot");
-    const foot = ui.div(c).row().wFull().gap(8).itemsCenter().control();
+    const label: ui.TextStyle = .{ .size = kit.type_body, .line_height = 16, .weight = .medium };
+    const inner = @max(0, spot.width - 32);
+    const pair = c.text.width("Don't allow", label) + c.text.width("Allow", label) + 4 * 12 + 8;
+    // Beside the buttons, or over them in a pane too narrow for both.
+    const stacked = inner < pair + 8 + 96;
+    const foot = if (stacked) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().gap(8).itemsCenter().control();
     defer foot.end();
-    ui.spacer(c);
-    const deny_id = c.peekId("approval-deny");
-    if (kit.actionButton(c, k, "Don't allow", .{ .key = "approval-deny", .enabled = armed, .name = c.print("Don't allow: {s}", .{name}) })) answer = false;
-    const allow_id = c.peekId("approval-allow");
-    if (kit.actionButton(c, k, "Allow", .{ .kind = .primary, .key = "approval-allow", .enabled = armed, .name = c.print("Allow: {s}", .{name}) })) answer = true;
+    // In words: blank lines hide the rest of a command as well as text does.
+    if (below > 0) ui.text(c, c.print("{d} more line{s}", .{ below, if (below == 1) "" else "s" }), .{ .size = 12, .line_height = 16, .tabular = true, .color = k.muted });
+    if (!stacked) ui.spacer(c);
+    // Named by their request: a press held while the next one takes its
+    // place can't answer that one.
+    const min_w: f32 = if (stacked) inner else 0;
+    const deny = c.print("approval-deny-{x}", .{id});
+    const deny_id = c.peekId(deny);
+    if (kit.actionButton(c, k, "Don't allow", .{ .key = deny, .enabled = armed, .min_w = min_w, .name = c.print("Don't allow: {s}", .{name}) })) answer = false;
+    const allow = c.print("approval-allow-{x}", .{id});
+    const allow_id = c.peekId(allow);
+    if (kit.actionButton(c, k, "Allow", .{ .kind = .primary, .key = allow, .enabled = armed, .min_w = min_w, .name = c.print("Allow: {s}", .{name}) })) answer = true;
     seen.focused = c.focus != 0 and (c.focus == deny_id or c.focus == allow_id);
+    return answer != null;
+}
+
+/// How many of the command's lines are out of sight under its box, as last
+/// laid out.
+fn linesBelow(c: *ui.Context, view: u32, text_h: f32) u32 {
+    const id = c.node(view).id;
+    const r = c.rects.get(id) orelse return 0;
+    const left = text_h - r.h - (c.scroll.get(id) orelse 0);
+    return if (std.math.isFinite(left) and left > 0.5) @intFromFloat(@ceil(left / line_h)) else 0;
 }
 
 /// The card is going, or its buttons are waiting again, while one of them
 /// has the keyboard: the message box takes it back, so the next key is
-/// never lost.
+/// never lost. Return is the exception: pressed again, it was the button's,
+/// so for half a second it doesn't send the draft (`View.return_waits`).
 fn returnKeys(c: *ui.Context, a: *App, seen: *Seen) void {
     if (!seen.focused) return;
     seen.focused = false;
     if (a.view.composer_id == 0 or a.view.composer_frame + 1 < c.frame) return;
     c.focus = a.view.composer_id;
     a.view.focus_composer = true;
+    if (c.keyboard_modality) a.view.return_waits = c.time + policy.prompt_arm_s;
     c.frameIn(0);
 }
 

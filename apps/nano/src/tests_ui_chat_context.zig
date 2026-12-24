@@ -273,7 +273,7 @@ test "browse-style Cmd+K switcher previews selected items, splits with Cmd+D, an
     _ = h.t.shortcut(.{ .key = 'k', .cmd = true });
     h.t.settle(1);
     try testing.expect(h.a.view.palette.open);
-    try testing.expect(h.t.hasText("Open Tabs"));
+    try testing.expect(h.t.hasText("Open tabs"));
     try testing.expect(h.t.hasText("3 open"));
     try testing.expect(h.t.hasText("Switch to Tab ↩"));
     try testing.expect(h.t.hasText("Split ⌘D"));

@@ -418,3 +418,29 @@ test "ux tabs: the closed sidebar's button costs the same few looks however many
     try testing.expectEqualStrings(slow.chat.?, fast.chat.?);
     try testing.expect(between - start > 5 * (end - between));
 }
+
+test "ux tabs: a chat opened in a split has the keyboard at once, and its question shows" {
+    for ([_]bool{ true, false }) |from_palette| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        if (from_palette) {
+            h.press(.{ .key = 'k', .cmd = true });
+            h.t.typeText("Beta");
+            h.t.settle(0.3);
+            h.press(.{ .key = 'd', .cmd = true });
+        } else h.a.splitOpening(.horizontal, "b");
+        h.t.settle(1);
+        try testing.expectEqualStrings("b", h.a.selected.?);
+        try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.focus);
+        const asked = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\{"reset":[{"id":"ask","role":"assistant","parts":[{"kind":"input","requestId":"tides","resolved":false,"questions":[
+            \\{"id":"table","header":"Tides","question":"Which synthetic tide table should it read?","options":["Winter","Summer"]}]}]}]}
+        , .{});
+        defer asked.deinit();
+        try h.a.transcript.apply(asked.value);
+        h.t.settle(1);
+        try testing.expect(h.t.containsText("Which synthetic tide table should it read?"));
+        try testing.expect(h.t.hasText("Winter"));
+    }
+}

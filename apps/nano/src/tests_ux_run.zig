@@ -69,7 +69,7 @@ const Harness = struct {
         }
     }
 
-    const Turn = struct { status: []const u8 = "streaming", history: usize = 0, paragraphs: usize = 0, next: []const u8 = "", tail: []const u8 = "" };
+    const Turn = struct { status: []const u8 = "streaming", history: usize = 0, paragraphs: usize = 0, tail: []const u8 = "" };
 
     /// A turn of narration and six reads, then an answer of `paragraphs`
     /// more paragraphs, after `history` earlier replies.
@@ -82,7 +82,7 @@ const Harness = struct {
         for (0..6) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"readFile\",\"path\":\"notes/synthetic-{d}.md\"}}}}", .{ i, i });
         try out.print(ar, ",{{\"id\":\"t\",\"kind\":\"text\",\"text\":\"{s}", .{first_words});
         for (1..o.paragraphs + 1) |i| try out.print(ar, "\\n\\nParagraph {d} of the synthetic answer.", .{i});
-        try out.print(ar, "\"}}{s}]}}{s}]}}", .{ o.tail, o.next });
+        try out.print(ar, "\"}}{s}]}}]}}", .{o.tail});
         try h.apply(out.items);
     }
 
@@ -109,6 +109,13 @@ const Harness = struct {
             if (item.role == .button and item.enabled and std.mem.eql(u8, item.label, label)) return h.t.ctx.node(item.node_index).rect;
         }
         return null;
+    }
+
+    /// The arrow that folds a turn's steps, in the line just over `text`.
+    fn arrowOver(h: *Harness, text: []const u8) !bool {
+        const under = try h.y(text);
+        for (h.t.ctx.nodes.items) |n| if (n.content == .image and n.rect.w == 14 and n.rect.y < under and n.rect.y > under - 60) return true;
+        return false;
     }
 
     fn offset(h: *Harness) f32 {
@@ -138,10 +145,11 @@ test "ux run: a turn that ends folds its steps and leaves the paragraph being re
     try testing.expect(!h.t.containsText(first_step));
 }
 
-test "ux run: a chat's first turn keeps its steps open until the next message" {
+test "ux run: a chat's first turn keeps its steps open until its reader sends a message" {
     var h: Harness = undefined;
     try h.init(.{});
     defer h.deinit();
+    try connect(&h);
     try h.turn(.{ .paragraphs = 2 });
     h.t.settle(1);
     const at = try h.y(first_words);
@@ -150,12 +158,192 @@ test "ux run: a chat's first turn keeps its steps open until the next message" {
     try h.expectStill(first_words, at);
     try testing.expect(h.t.hasText("Worked for 1m 5s"));
     try testing.expect(h.t.containsText(first_step));
-    try h.turn(.{ .status = "complete", .paragraphs = 2, .next =
-        \\,{"id":"u2","role":"user","parts":[{"id":"p","kind":"text","text":"And the synthetic index"}]}
-    });
+    h.a.composer.set("And the synthetic index");
+    h.a.send();
     h.t.settle(1);
     try testing.expect(!h.t.containsText(first_step));
     try testing.expect(h.t.containsText(first_words));
+}
+
+test "ux run: a reply that is only words so far has no arrow over it, and its first step moves nothing" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.status("chat", "working");
+    const start =
+        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Tidy the synthetic notes"}]},{"id":"a","role":"assistant","status":"streaming","parts":[{"id":"n","kind":"text","text":"
+    ++ first_step ++ "\"}";
+    try h.apply(start ++ "]}]}");
+    h.t.settle(1);
+    const at = try h.y(first_step);
+    // Nothing to fold: an arrow there would only blank the words.
+    try testing.expect(!try h.arrowOver(first_step));
+    try h.apply(start ++
+        \\,{"id":"r","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"notes/synthetic.md"}}]}]}
+    );
+    h.t.settle(1);
+    try testing.expect(try h.arrowOver(first_step));
+    try testing.expect(h.t.containsText("Read 1 file"));
+    try testing.expectApproxEqAbs(at, try h.y(first_step), 1);
+}
+
+/// The open chat takes messages, on this computer, from an engine that says
+/// yes to them.
+fn connect(h: *Harness) !void {
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{},"SendQueuedNow":{"sent":true},"SteerQueuedNow":{"sent":true}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.device_id = try testing.allocator.dupe(u8, "d");
+    h.a.caps.queue = true;
+    h.a.caps.actions = true;
+}
+
+/// The message `text` with id `id` after the reply `after`, and the first
+/// words of what answers it.
+fn follow(h: *Harness, after: []const u8, id: []const u8, text: []const u8) !void {
+    try h.apply(try std.fmt.allocPrint(h.arena.allocator(),
+        \\{{"upsert":[{{"after":"{s}","entry":{{"id":"{s}","role":"user","parts":[{{"id":"p","kind":"text","text":"{s}"}}]}}}},
+        \\ {{"after":"{s}","entry":{{"id":"next","role":"assistant","status":"streaming","parts":[{{"id":"p","kind":"text","text":"The first words of the next answer."}}]}}}}]}}
+    , .{ after, id, text, id }));
+}
+
+test "ux run: a follow-up goes to the top of the page at once, and its answer is written in view" {
+    const text = "And the second synthetic note";
+    // After a short answer, and after one longer than the page: read from
+    // its start, and read to its end.
+    for ([_]struct { usize, f32 }{ .{ 1, 0 }, .{ 60, 0 }, .{ 60, -9000 } }) |case| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try connect(&h);
+        try h.status("chat", "working");
+        try h.turn(.{ .history = 4, .paragraphs = case[0] });
+        h.t.settle(1);
+        try h.status("chat", "idle");
+        try h.turn(.{ .status = "complete", .history = 4, .paragraphs = case[0] });
+        h.t.settle(1);
+        if (case[1] != 0) h.t.scroll(550, 400, case[1]);
+        h.t.settle(1);
+        h.a.composer.set(text);
+        h.a.send();
+        h.t.frame();
+        const at = try h.y(text);
+        try testing.expect(at > 40 and at < 160);
+        try h.expectStill(text, at);
+        // Its row arrives from the engine, and the answer under it.
+        const id = try h.arena.allocator().dupe(u8, h.a.pending_sends.items[0].message);
+        try h.status("chat", "working");
+        try follow(&h, "a", id, text);
+        try h.expectStill(text, at);
+        const words = try h.y("The first words of the next answer.");
+        try testing.expect(words > at and words < 400);
+        try testing.expect(!h.t.hasText("Scroll to bottom"));
+        // Scrolling is the reader's: nothing pulls the page back.
+        h.t.scroll(550, 400, 200);
+        h.t.settle(1);
+        const back = try h.y(text);
+        try testing.expect(back > at + 100);
+        try h.expectStill(text, back);
+    }
+}
+
+test "ux run: the page can be scrolled while a sent message waits for the engine" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try connect(&h);
+    try h.turn(.{ .status = "complete", .history = 12, .paragraphs = 20 });
+    h.t.settle(1);
+    h.a.composer.set("And the second synthetic note");
+    h.a.send();
+    h.t.settle(0.2);
+    const at = try h.y("And the second synthetic note");
+    h.t.scroll(550, 400, 200);
+    h.t.settle(1);
+    const back = try h.y("And the second synthetic note");
+    try testing.expect(back > at + 100);
+    try h.expectStill("And the second synthetic note", back);
+}
+
+test "ux run: a chat's first message is at the top from the start" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try connect(&h);
+    h.a.composer.set("The first synthetic note");
+    h.a.send();
+    h.t.frame();
+    const at = try h.y("The first synthetic note");
+    try testing.expect(at > 40 and at < 160);
+    const id = try h.arena.allocator().dupe(u8, h.a.pending_sends.items[0].message);
+    try h.status("chat", "working");
+    try h.apply(try std.fmt.allocPrint(h.arena.allocator(),
+        \\{{"reset":[{{"id":"{s}","role":"user","parts":[{{"id":"p","kind":"text","text":"The first synthetic note"}}]}}]}}
+    , .{id}));
+    try h.expectStill("The first synthetic note", at);
+}
+
+test "ux run: a waiting message that is sent on goes to the top when it lands, and the page stays until then" {
+    // Send on one that was held, Steer on one that waits, and a steer.
+    for ([_]enum { send, steer_row, steer }{ .send, .steer_row, .steer }) |how| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try connect(&h);
+        try h.status("chat", if (how == .send) "idle" else "working");
+        try h.turn(.{ .history = 4, .paragraphs = 60 });
+        h.t.settle(1);
+        if (how == .send) try h.turn(.{ .status = "complete", .history = 4, .paragraphs = 60 });
+        h.t.settle(1);
+        h.t.scroll(550, 400, -520);
+        h.t.settle(1);
+        try h.list(&h.a.queue,
+            \\[{"id":"q","text":"A waiting synthetic note"}]
+        );
+        h.t.settle(0.5);
+        const queue = @import("app_queue.zig");
+        switch (how) {
+            .send => queue.sendNow(&h.a, "q"),
+            .steer_row => queue.steerRowNow(&h.a, "q"),
+            .steer => queue.steer(&h.a, "A waiting synthetic note", &.{}),
+        }
+        try h.expectStill(reading, try h.y(reading));
+        try h.list(&h.a.queue, "[]");
+        try follow(&h, "a", "landed", "A waiting synthetic note");
+        h.t.settle(1);
+        const landed = try h.y("A waiting synthetic note");
+        try testing.expect(landed > 40 and landed < 160);
+        try testing.expect(try h.y("The first words of the next answer.") < 400);
+    }
+}
+
+test "ux run: a turn nobody here sent leaves the reader's place alone" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try connect(&h);
+    try h.status("chat", "working");
+    try h.turn(.{ .history = 4, .paragraphs = 60 });
+    h.t.settle(1);
+    try h.turn(.{ .status = "complete", .history = 4, .paragraphs = 60 });
+    h.t.settle(1);
+    h.t.scroll(550, 400, -520);
+    h.t.settle(1);
+    // Its steps are still open: there was no room to fold them.
+    try testing.expect(h.t.containsText(first_step));
+    const at = try h.y(reading);
+    try follow(&h, "a", "landed", "A synthetic note from another computer");
+    try h.expectStill(reading, at);
+    try testing.expect(h.t.containsText(first_step));
+    // The reader's own message moves the page, so nobody sees them close.
+    try h.status("chat", "idle");
+    h.a.composer.set("And the synthetic index");
+    h.a.send();
+    h.t.settle(1);
+    const own = try h.y("And the synthetic index");
+    try testing.expect(own > 40 and own < 160);
+    try testing.expect(!h.t.containsText(first_step));
 }
 
 test "ux run: the heading that comes over a detailed answer does not push it down" {
@@ -217,7 +405,8 @@ test "ux run: a window made shorter and taller again leaves no more blank space 
     h.t.settle(1);
     const at = try h.y(first_words);
     const most = h.t.ctx.scroll_max.get(h.a.view.jump_box).?;
-    h.t.resize(1100, 600);
+    // The answer still fits: there is nothing below to scroll to.
+    h.t.resize(1100, 700);
     h.t.settle(1);
     try testing.expectApproxEqAbs(at, try h.y(first_words), 1);
     try testing.expect(h.button("Scroll to bottom") == null);
@@ -239,11 +428,12 @@ test "ux run: a turn that changed a separate copy says so under it, and Merge ba
     var h: Harness = undefined;
     try h.init(.{});
     defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
     // The project's own folder: nothing to say.
     try h.apply(edited);
     h.t.settle(1);
     try testing.expect(!h.t.hasText("In a separate copy"));
-    // A copy graff made. Without the footer's own card there is one button.
+    // A copy graff made. Zen has no git card: the button is on the line.
     h.a.openChat("copy", null);
     try h.apply(edited);
     h.t.settle(1);
@@ -289,9 +479,10 @@ fn mergeBack(h: *Harness) ?ui.Rect {
     return null;
 }
 
-/// Opens the chat that works in graff's copy and presses its Merge back. The
-/// engine's answers wait until `release`.
+/// Opens the chat that works in graff's copy in Zen and presses its Merge
+/// back. The engine's answers wait until `release`.
 fn pressMergeBack(h: *Harness) !void {
+    h.a.settings.applyUiMode(.zen);
     h.a.openChat("copy", null);
     try h.apply(edited);
     h.t.settle(1);
@@ -377,6 +568,89 @@ test "ux run: a turn that ran behind another chat has its own work to merge back
     h.t.settle(1);
     try testing.expect(!h.t.hasText("Merged back"));
     try testing.expect(mergeBack(&h) != null);
+}
+
+/// `edited`, then a question whose answer changes no file and is `now`.
+fn askedSince(comptime now: []const u8) []const u8 {
+    return edited[0 .. edited.len - 2] ++
+        ",{\"id\":\"u2\",\"role\":\"user\",\"parts\":[{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Why two headings?\"}]}," ++
+        "{\"id\":\"a2\",\"role\":\"assistant\",\"status\":\"" ++ now ++ "\",\"parts\":[{\"id\":\"t\",\"kind\":\"text\",\"text\":\"The synthetic notes cover two walks.\"}]}]}";
+}
+
+/// How many controls are called Merge back, wherever they are.
+fn mergeBacks(h: *Harness) usize {
+    var n: usize = 0;
+    for (h.t.ctx.a11y_items.items) |item| n += @intFromBool(item.role == .button and std.mem.eql(u8, item.label, "Merge back"));
+    return n;
+}
+
+test "ux run: a question asked after the work leaves Merge back under the turn that did it" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.a.openChat("copy", null);
+    // The copy isn't merged from under an agent that works in it.
+    try h.status("copy", "working");
+    try h.apply(askedSince("streaming"));
+    h.t.settle(0.5);
+    try testing.expect(!h.t.hasText("In a separate copy") and mergeBacks(&h) == 0);
+    try h.status("copy", "idle");
+    try h.apply(askedSince("complete"));
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 1), mergeBacks(&h));
+    const merge = mergeBack(&h) orelse return error.MergeBackMissing;
+    try testing.expect(merge.y < try h.y("Why two headings?"));
+    h.t.click(merge.x + merge.w / 2, merge.y + merge.h / 2);
+    h.t.settle(0.3);
+    try testing.expect(h.a.graff_worktree.statusFor("copy") != null);
+}
+
+test "ux run: Merge back is one control, on git's card where that is shown and has room" {
+    for ([_]struct { @import("motion_rules.zig").UiMode, f32, bool }{
+        .{ .zen, 1100, true },
+        .{ .design, 1100, true },
+        .{ .developer, 1100, false },
+        .{ .developer, 640, false },
+        .{ .developer, 420, false },
+    }) |x| {
+        var h: Harness = undefined;
+        try h.init(.{ .width = x[1] });
+        defer h.deinit();
+        h.a.settings.applyUiMode(x[0]);
+        h.a.openChat("copy", null);
+        try h.apply(edited);
+        h.t.settle(1);
+        h.t.advance(0.1);
+        errdefer std.debug.print("{t} at {d}\n", .{ x[0], x[1] });
+        try testing.expectEqual(@as(usize, 1), mergeBacks(&h));
+        if (x[1] == 1100) try testing.expect(h.t.hasText("In a separate copy"));
+        if (x[1] == 1100) try testing.expectEqual(x[2], mergeBack(&h) != null);
+    }
+}
+
+test "ux run: Merged back stays when the engine moves the chat to the project's folder, until the next turn" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try pressMergeBack(&h);
+    try release(&h);
+    try testing.expect(h.t.hasText("Merged back"));
+    try h.list(&h.a.chats,
+        \\[{"id":"copy","deviceId":"d","title":"Tidy a copy","archived":false,"spaceId":"g","cwd":"/work/fieldnotes"}]
+    );
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Merged back"));
+    try testing.expectEqual(@as(usize, 0), mergeBacks(&h));
+    // What the next turn changes is in the project's own folder.
+    try h.status("copy", "working");
+    try h.apply(editedAgain("streaming"));
+    h.t.settle(0.5);
+    try h.status("copy", "idle");
+    try h.apply(editedAgain("complete"));
+    h.t.settle(1);
+    try testing.expect(!h.t.hasText("Merged back") and !h.t.hasText("In a separate copy"));
+    try testing.expectEqual(@as(usize, 0), mergeBacks(&h));
 }
 
 /// How many times `text` is drawn on its own.

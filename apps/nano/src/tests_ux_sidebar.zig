@@ -21,6 +21,8 @@ fn zen(h: *Harness) void {
     h.a.settings.setText("sidebarLastActivity", "all");
     h.a.view.sidebar_open = true;
     h.t.settle(1);
+    // Where Search is comes from the layout before.
+    h.t.frame();
 }
 
 /// The sidebar's button called `label`.

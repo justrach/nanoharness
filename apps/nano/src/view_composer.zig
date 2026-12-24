@@ -54,7 +54,7 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (a.selected) |chat| {
         const actions = @import("view_actions.zig");
         ui.key(c, "approval");
-        @import("view_approval.zig").card(c, a, k, .{
+        _ = @import("view_approval.zig").card(c, a, k, .{
             .chat = chat,
             .transcript = &a.transcript,
             .pane = if (a.tabs.layout()) |s| s.focus else 0,
@@ -660,12 +660,14 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     // new line and ⌘↩ sends (`composerSendBehavior`).
     a.view.composer_caret = r.caret;
     const on_enter = @import("view_settings_shortcuts.zig").sendsOnEnter(a);
+    if (r.changed) a.view.return_waits = 0;
     if (r.submitted) {
         // Shift-Return is always a newline. The field owns this translation,
         // but keep the app boundary safe if a native submit arrives with the
         // modifier still set: it must never send the draft.
         if (on_enter and !c.input.shift) {
-            a.send();
+            // One held down since it pressed something else is not a send.
+            if (!c.input.repeat and c.time >= a.view.return_waits) a.send();
         } else {
             _ = a.composer.insert(r.caret, "\n");
             a.composer.want_caret = r.caret + 1;
@@ -879,7 +881,7 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
 }
 
 /// Whether the footer says what a message sent now does: only while a turn
-/// runs or messages wait, when it does something.
+/// runs, when it does something other than start one.
 pub fn followUpShown(a: *const App) bool {
     return @import("app_queue.zig").followUpMatters(a);
 }

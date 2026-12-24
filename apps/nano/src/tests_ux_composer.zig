@@ -280,7 +280,7 @@ test "ux composer: pressing Send on a held message sends it" {
     }
 }
 
-test "ux composer: Queue and Steer show only while a turn runs or messages wait, and nothing else moves" {
+test "ux composer: Queue and Steer show only while a turn runs, and nothing else moves" {
     var h: Harness = undefined;
     try h.init("near");
     defer h.deinit();
@@ -295,14 +295,16 @@ test "ux composer: Queue and Steer show only while a turn runs or messages wait,
     const now = h.t.findText("feat/footer") orelse return error.MissingBranch;
     try testing.expectApproxEqAbs(branch.x, now.x, 0.1);
     try testing.expectApproxEqAbs(branch.w, now.w, 0.1);
-    // It stays while something waits, and goes with the last of it.
+    // A turn has just ended and the next may follow: it stays that long.
     try h.status("idle");
     try h.queue(one_waits);
-    h.wait(2);
-    try testing.expect(h.t.hasText("Queue"));
-    try h.queue("[]");
-    h.wait(1);
-    try testing.expect(!h.t.hasText("Queue"));
+    h.wait(0.5);
+    try testing.expect(h.t.hasText("Queue") and !h.t.hasText("On hold"));
+    // On hold Return sends the new message at once, so neither is true.
+    h.wait(1.5);
+    try testing.expect(h.t.hasText("On hold"));
+    try testing.expect(!h.t.hasText("Queue") and !h.t.hasText("Steer"));
+    try testing.expectApproxEqAbs(model.x, h.a.view.chip_anchor.?.x, 0.1);
 }
 
 test "ux composer: Merge back, Archive and Remove can all be seen beside a copy with a long name" {

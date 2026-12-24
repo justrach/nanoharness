@@ -31,8 +31,12 @@ pub fn line(c: *ui.Context, a: *App, k: theme.Colors, entries: []const tr.Entry,
     const l = turn_work.turnChangesLine(turn_work.turnChanges(c.alloc(), entries, index)) orelse return;
     const latest = turn_work.isLatestTurn(entries, index);
     // The latest turn may have finished its reply but not its work.
-    if (latest) if (chat_id) |id| if (working(a, id)) return;
-    const this_turn = latest and chatTranscript(a, entries);
+    const works = if (chat_id) |id| working(a, id) else false;
+    if (latest and works) return;
+    const own = chatTranscript(a, entries);
+    const this_turn = latest and own;
+    // A question asked since the work changes nothing about where it stands.
+    const stands = own and !works and !turn_work.changedSince(entries, index);
 
     ui.key(c, c.print("turn-changes-{s}", .{entries[index].id}));
     const slot = ui.div(c).row().wFull().h(gap + text_h).pt(gap);
@@ -41,7 +45,7 @@ pub fn line(c: *ui.Context, a: *App, k: theme.Colors, entries: []const tr.Entry,
     changes(c, a, k, &l, words, chat_id, this_turn);
     // Which of its words fit is known from its own width.
     c.node(slot.index).layout_dependent = true;
-    if (this_turn) if (chat_id) |id| place(c, a, k, words, id, if (c.rects.get(c.node(slot.index).id)) |r| r.w else 0);
+    if (stands) if (chat_id) |id| place(c, a, k, words, id, if (c.rects.get(c.node(slot.index).id)) |r| r.w else 0);
 }
 
 fn changes(c: *ui.Context, a: *App, k: theme.Colors, l: *const turn_work.Line, base: ui.TextStyle, chat_id: ?[]const u8, this_turn: bool) void {
@@ -72,24 +76,25 @@ fn changes(c: *ui.Context, a: *App, k: theme.Colors, l: *const turn_work.Line, b
     ui.text(c, turn_work.Line.action, action);
 }
 
-/// Where the latest turn's work is, when that isn't the project's own
-/// folder, and the one thing to do about it. Every mode says it: a person
-/// who opens the project and finds nothing changed has no other way to know.
-/// Graff's whole answer is the notice over the message box; this line only
-/// says where the work stands. `width` is the line's, 0 until it is known.
+/// Where the chat's work is, when that isn't the project's own folder, and
+/// the one thing to do about it. Every mode says it: a person who opens the
+/// project and finds nothing changed has no other way to know. Graff's whole
+/// answer is the notice over the message box; this line only says where the
+/// work stands. `width` is the line's, 0 until it is known.
 fn place(c: *ui.Context, a: *App, k: theme.Colors, words: ui.TextStyle, chat_id: []const u8, width: f32) void {
     const chat = a.findChat(chat_id) orelse return;
     const space = a.findSpace(chat.space_id) orelse return;
     if (!space.git) return;
-    const kind = @import("view_session_footer.zig").checkoutOf(chat, space);
-    if (kind == .local) return;
+    const footer = @import("view_session_footer.zig");
     const work = &a.graff_worktree;
     const busy = if (work.busy) |b| std.mem.eql(u8, b, chat_id) else false;
-    const at = placeOf(busy, work.merging, work.statusFor(chat_id));
+    const at = placeOf(footer.checkoutOf(chat, space), busy, work.merging, work.statusFor(chat_id));
+    // The card under the message box has its own: one action, one control.
+    const merge = at.can_merge and !footer.holdsMergeBack(c, a, chat_id);
+    if (at.text.len == 0 and !merge) return;
     ui.spacer(c);
     const row = ui.div(c).row().h(text_h).gap(12).itemsCenter();
     defer row.end();
-    const merge = kind == .graff and at.can_merge;
     // Beside the counts a narrow line has room for the control alone.
     if (at.text.len > 0 and (!merge or width == 0 or width >= place_w)) ui.text(c, at.text, words);
     if (!merge) return;
@@ -107,13 +112,16 @@ fn place(c: *ui.Context, a: *App, k: theme.Colors, words: ui.TextStyle, chat_id:
 const place_w: f32 = 440;
 
 const Place = struct { text: []const u8, can_merge: bool };
+const Checkout = @import("view_session_footer.zig").Checkout;
 
-fn placeOf(busy: bool, merging: bool, status: ?@import("app_graff_worktree.zig").Status) Place {
+fn placeOf(kind: Checkout, busy: bool, merging: bool, status: ?@import("app_graff_worktree.zig").Status) Place {
     if (busy) return .{ .text = if (merging) "Merging back…" else "", .can_merge = false };
     if (status) |s| if (s.outcome == .done)
-        // An archived or removed copy is nowhere any more.
+        // The engine moves the chat to the project's folder by then. An
+        // archived or removed copy is nowhere any more.
         return .{ .text = if (std.mem.startsWith(u8, s.message, "Merged")) "Merged back" else "", .can_merge = false };
-    return .{ .text = "In a separate copy", .can_merge = true };
+    if (kind == .local) return .{ .text = "", .can_merge = false };
+    return .{ .text = "In a separate copy", .can_merge = kind == .graff };
 }
 
 test "ux run: the line under a turn says where its work stands, and offers Merge back until it is merged" {
@@ -124,13 +132,19 @@ test "ux run: the line under a turn says where its work stands, and offers Merge
         }
     }.of;
     for ([_]struct { Place, []const u8, bool }{
-        .{ placeOf(false, false, null), "In a separate copy", true },
-        .{ placeOf(true, true, null), "Merging back…", false },
-        .{ placeOf(true, false, null), "", false },
-        .{ placeOf(false, true, status(.done, "Merged into your project's current branch.")), "Merged back", false },
-        .{ placeOf(false, false, status(.done, "Removed this copy and its branch.")), "", false },
-        .{ placeOf(false, true, status(.kept, "Your project has uncommitted changes.")), "In a separate copy", true },
-        .{ placeOf(false, true, status(.failed, "not connected")), "In a separate copy", true },
+        .{ placeOf(.graff, false, false, null), "In a separate copy", true },
+        .{ placeOf(.graff, true, true, null), "Merging back…", false },
+        .{ placeOf(.graff, true, false, null), "", false },
+        .{ placeOf(.graff, false, true, status(.done, "Merged into your project's current branch.")), "Merged back", false },
+        .{ placeOf(.graff, false, false, status(.done, "Removed this copy and its branch.")), "", false },
+        .{ placeOf(.graff, false, true, status(.kept, "Your project has uncommitted changes.")), "In a separate copy", true },
+        .{ placeOf(.graff, false, true, status(.failed, "not connected")), "In a separate copy", true },
+        // The engine moves a merged or removed copy's chat to the project.
+        .{ placeOf(.local, false, true, status(.done, "Merged into your project's current branch.")), "Merged back", false },
+        .{ placeOf(.local, false, false, status(.done, "Removed this copy and its branch.")), "", false },
+        .{ placeOf(.local, false, false, null), "", false },
+        // Another agent's copy has nothing to press.
+        .{ placeOf(.worktree, false, false, null), "In a separate copy", false },
     }) |x| {
         try std.testing.expectEqualStrings(x[1], x[0].text);
         try std.testing.expectEqual(x[2], x[0].can_merge);

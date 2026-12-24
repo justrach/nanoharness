@@ -313,11 +313,25 @@ test "picker detail: crossing another row toward the card keeps the card's row t
     try travelToCard(&h, fast, max, 20);
 }
 
-test "picker detail: a card that opens left near the window's right edge holds the same way" {
+/// Which side "Synthetic Fast"'s card opens on beside the sidebar.
+fn cardSide(width: f32) !mg.Side {
     var h: Harness = undefined;
-    // The sidebar pushes the composer's chip right; at this width the
-    // picker meets the window's right edge and its card hangs to the left.
-    try h.initWith(true, .{ .width = 860, .sidebar = true });
+    try h.initWith(true, .{ .width = width, .sidebar = true });
+    defer h.deinit();
+    const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
+    h.t.moveTo(fast.x + 4, fast.y + fast.h / 2);
+    h.t.advance(0.25);
+    return h.a.view.model_picker.detail_side;
+}
+
+test "picker detail: a card that opens left near the window's right edge holds the same way" {
+    // The sidebar pushes the composer's chip right, so the picker meets the
+    // window's right edge and its card hangs to the left. How wide a window
+    // that takes hangs on the footer's words, "This Mac" or "This device".
+    var width: f32 = 820;
+    while (try cardSide(width) != .left) : (width += 10) if (width >= 960) return error.CardNeverOpensLeft;
+    var h: Harness = undefined;
+    try h.initWith(true, .{ .width = width, .sidebar = true });
     defer h.deinit();
     const fast = inPicker(&h, "Synthetic Fast") orelse return error.MissingModel;
     const max = inPicker(&h, "Synthetic Max") orelse return error.MissingMax;

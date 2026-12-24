@@ -103,20 +103,20 @@ test "ux start: a chat without a project says Home folder under the message box 
     try testing.expect(!h.t.hasText("Don't work in a project"));
 }
 
-test "ux start: setup offers a project tour only with a project" {
+test "ux start: setup offers its prompts only with a project to run them in" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
     setup.open(&h.a, setup.questions);
     h.t.settle(1);
-    try testing.expect(!h.t.hasText("Tour this project"));
+    try testing.expect(!h.t.hasText("Tour this project") and !h.t.hasText("Fix a small bug"));
     try testing.expect(h.t.containsText("home folder"));
     try testing.expect(!h.t.containsText("No project"));
-    // The arrows skip it too, both ways.
-    h.press(.{ .key = S.right });
-    try testing.expectEqual(@as(?usize, 1), h.a.view.setup.?.starter);
-    h.press(.{ .key = S.left });
-    try testing.expectEqual(@as(?usize, null), h.a.view.setup.?.starter);
+    // The arrows pick neither.
+    for ([_]u21{ S.right, S.left, S.left }) |key| {
+        h.press(.{ .key = key });
+        try testing.expectEqual(@as(?usize, null), h.a.view.setup.?.starter);
+    }
 
     const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\[{"id":"sample","deviceId":"local","path":"/work/Sketchbook"}]
@@ -124,7 +124,7 @@ test "ux start: setup offers a project tour only with a project" {
     defer spaces.deinit();
     try h.a.spaces.replace(spaces.value);
     h.t.settle(1);
-    try testing.expect(h.t.hasText("Tour this project"));
+    try testing.expect(h.t.hasText("Tour this project") and h.t.hasText("Fix a small bug"));
 }
 
 test "ux start: setup asks to sign in when there are no models to choose" {

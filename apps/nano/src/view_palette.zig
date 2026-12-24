@@ -499,10 +499,10 @@ fn openViewCount(a: *const App) usize {
 
 fn sectionTitle(e: Entry) []const u8 {
     return switch (e) {
-        .pane => "Open Panes",
-        .open_tab => "Open Tabs",
-        .chat => "Recent Sessions",
-        .external, .import_all => "Other Tools",
+        .pane => "Open panes",
+        .open_tab => "Open tabs",
+        .chat => "Recent chats",
+        .external, .import_all => "Other tools",
         else => "Commands",
     };
 }
