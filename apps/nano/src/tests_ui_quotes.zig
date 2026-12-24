@@ -587,8 +587,17 @@ test "quote selection chip finds a passage deep inside one long paragraph" {
 test "quote selection chip opens a folded turn and follows its reply under a new turn" {
     var h: Harness = undefined;
     const passage = "Synthetic narration between two steps.";
-    const streaming =
-        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic work"}]},
+    // Replies enough over the turn for its work to fold without moving what
+    // is under it.
+    const earlier = comptime rows: {
+        var s: []const u8 = "";
+        for (0..20) |i| s = s ++ std.fmt.comptimePrint(
+            \\{{"id":"e{d}","role":"assistant","status":"complete","parts":[{{"id":"p","kind":"text","text":"An earlier synthetic reply."}}]}},
+        , .{i});
+        break :rows s;
+    };
+    const streaming = "{\"reset\":[" ++ earlier ++
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic work"}]},
         \\ {"id":"a","role":"assistant","status":"streaming","parts":[
         \\  {"id":"n","kind":"text","text":"Synthetic narration between two steps."},
         \\  {"id":"t","kind":"tool","resolved":true,"call":{"kind":"exec","command":"zig build test"}},
@@ -600,8 +609,8 @@ test "quote selection chip opens a folded turn and follows its reply under a new
     h.t.settle(1);
     try h.quote(passage);
     // The turn finishes and folds its work; then another turn starts.
-    try h.apply(
-        \\{"reset":[{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic work"}]},
+    try h.apply("{\"reset\":[" ++ earlier ++
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Synthetic work"}]},
         \\ {"id":"a","role":"assistant","status":"complete","parts":[
         \\  {"id":"n","kind":"text","text":"Synthetic narration between two steps."},
         \\  {"id":"t","kind":"tool","resolved":true,"call":{"kind":"exec","command":"zig build test"}},

@@ -80,9 +80,11 @@ pub const Settle = struct {
     part: u64 = 0,
     block: usize = 0,
     box: u64 = 0,
-    /// The reply's first part, and the boxes it and the steps start at.
+    /// The reply's first part, and the boxes it and the steps start at:
+    /// the first steps, and those it is written under.
     first: u64 = 0,
     words: u64 = 0,
+    top: u64 = 0,
     steps: u64 = 0,
     /// The chat has less above than the steps are tall: they stay open until
     /// the page moves on to a later message, since folding them would move
@@ -90,7 +92,7 @@ pub const Settle = struct {
     kept: bool = false,
     /// Replies before the last whose steps stay open for the same reason:
     /// the message after them came from elsewhere, and the page stayed.
-    earlier: [4]u64 = @splat(0),
+    earlier: [16]u64 = @splat(0),
     /// This frame closes those, without motion.
     closing: bool = false,
     closed_in: u64 = 0,

@@ -31,21 +31,18 @@ pub fn isApproval(questions: []const tr.Question) bool {
 pub const Ask = struct { sentence: []const u8, subject: []const u8 = "" };
 
 /// Reads the text of an approval. A request that arrives as JSON becomes a
-/// sentence and its subject; text that can't be read is the sentence as it
-/// was sent, cut to at most `ask_max` bytes between two characters. What
-/// would hide or reorder any of it is written out (`shownCommand`).
+/// sentence and its subject; text that can't be read is the sentence, whole
+/// and as it was sent. What would hide or reorder any of it is written out
+/// (`shownCommand`).
 pub fn approvalAsk(arena: std.mem.Allocator, text: []const u8) Ask {
     const read = if (std.mem.startsWith(u8, text, json_ask)) jsonAsk(arena, text[json_ask.len..]) else sentenceAsk(arena, text);
-    const ask = read orelse return .{ .sentence = cutText(arena, writtenOut(arena, cutText(arena, text, ask_max)), ask_max) };
+    const ask: Ask = read orelse .{ .sentence = text };
     return .{ .sentence = writtenOut(arena, ask.sentence), .subject = writtenOut(arena, ask.subject) };
 }
 
 fn writtenOut(arena: std.mem.Allocator, text: []const u8) []const u8 {
     return @import("mcp_app_policy.zig").shownCommand(arena, text) catch "(not shown)";
 }
-
-/// The longest sentence shown for a request that can't be read.
-pub const ask_max = 600;
 
 /// The words crates/harness/src/opencode puts before a permission's JSON.
 const json_ask = "Allow this OpenCode request once? ";

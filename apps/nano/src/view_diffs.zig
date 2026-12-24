@@ -402,8 +402,6 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
     ui.key(c, c.print("file-header-{s}", .{f.path}));
     const wrap = ui.div(c).column().wFull();
     defer wrap.end();
-    // A narrow panel has no room for the counts beside the buttons.
-    const counts = panel_w >= 440;
     {
         var h = ui.div(c).row().wFull().h(38).px(12).gap(8).itemsCenter().bg(surface).hover(k.ink(0.05)).control();
         if (sticky) h = h.rounded(6);
@@ -413,6 +411,9 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
         }
         icons.icon(c, if (folded) .@"alt-arrow-right" else .@"alt-arrow-down", 13, k.muted.alpha(0.7), 0);
         file_icons.icon(c, f.path, false, k.dark, 14);
+        const added = c.print("+{d}", .{f.additions});
+        const removed = c.print("−{d}", .{f.deletions});
+        const counts = countsFit(c, f, panel_w, c.text.width(added, countStyle(k.diff_add)) + 8 + c.text.width(removed, countStyle(k.diff_del)));
         if (fileName(c, k, f, panel_w)) |whole| _ = tip.on(h, k, .{ .text = whole });
         var pill_clicked = false;
         if (can_revert) {
@@ -459,8 +460,11 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
             }
         }
         if (counts) {
-            ui.text(c, c.print("+{d}", .{f.additions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add }));
-            ui.text(c, c.print("−{d}", .{f.deletions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del }));
+            ui.key(c, counts_key);
+            const pair = ui.div(c).row().gap(8).itemsCenter();
+            defer pair.end();
+            ui.text(c, added, countStyle(k.diff_add));
+            ui.text(c, removed, countStyle(k.diff_del));
         }
         if (!pill_clicked and h.clicked()) {
             p.selected_diff_file = file_ix;
@@ -470,9 +474,28 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
     if (sticky) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
 }
 
+const name_key = "diff-file-name";
+const counts_key = "diff-file-counts";
+
+fn countStyle(color: ui.Color) ui.TextStyle {
+    return theme.roleStyle(.numeric, .{ .size = 11, .color = color });
+}
+
+/// Whether a file's counts, `w` wide, leave its own name whole: they give
+/// way to it. By the room the two had between them in the last layout.
+fn countsFit(c: *ui.Context, f: *const diff.File, panel_w: f32, w: f32) bool {
+    const name = c.rects.get(c.peekId(name_key));
+    const counts = c.rects.get(c.peekId(counts_key));
+    const room = if (name) |r| r.w + (if (counts) |x| x.w + 8 else 0) - w - 8 else panel_w - 330;
+    const own = if (std.mem.lastIndexOfScalar(u8, f.path, '/')) |i| c.print("…{s}", .{f.path[i..]}) else f.path;
+    const bin = if (f.binary) c.text.width("BIN", .{ .size = 10 }) + 8 else 0;
+    return c.text.width(own, .{ .size = 12, .mono = true }) + bin <= room;
+}
+
 /// A file's name in all the room its buttons leave. One too long loses its
 /// folders before its own name; the whole path is returned, for a tooltip.
 fn fileName(c: *ui.Context, k: theme.Colors, f: *const diff.File, panel_w: f32) ?[]const u8 {
+    ui.key(c, name_key);
     const cell = ui.div(c).row().grow().w(0).gap(8).itemsCenter().clip();
     defer cell.end();
     const st: ui.TextStyle = .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) };

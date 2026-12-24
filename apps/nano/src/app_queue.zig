@@ -394,8 +394,16 @@ pub fn rowCanSteer(a: *const App, r: @import("queue.zig").Row) bool {
 /// Steers an already-queued row into the active turn without interrupting.
 pub fn steerRowNow(a: *App, row: []const u8) void {
     const chat = a.selected orelse return;
-    a.request(requests.steerQueuedNow(chat, row, host(a)), .of(App, a, onSteered));
     a.view.next_turn = true;
+    a.request(requests.steerQueuedNow(chat, row, host(a)), .of(App, a, onSteered));
+}
+
+/// A message sent on was refused: the page waits for no turn of its own, so
+/// the next one from elsewhere leaves it alone.
+pub fn stays(a: *App) void {
+    a.view.next_turn = false;
+    var anchors = a.view.reply_anchors.valueIterator();
+    while (anchors.next()) |x| x.next = false;
 }
 
 /// Whether the open chat's run would take a steer now, and if not, why.
@@ -444,10 +452,14 @@ fn onQueuedSteer(a: *App, id: u64, r: rpc.Reply) void {
     switch (r) {
         .ok => |v| {
             const row = if (v == .object) (if (v.object.get("id")) |x| (if (x == .string and x.string.len > 0) x.string else null) else null) else null;
-            const rid = row orelse return a.setNotice("Send failed: queue did not return an id");
+            const rid = row orelse {
+                stays(a);
+                return a.setNotice("Send failed: queue did not return an id");
+            };
             a.request(requests.steerQueuedNow(s.chat, rid, s.host), .of(App, a, onSteered));
         },
         .err => |e| {
+            stays(a);
             var buf: [160]u8 = undefined;
             a.setNotice(std.fmt.bufPrint(&buf, "Send failed: {s}", .{e}) catch "Send failed");
         },
@@ -458,8 +470,14 @@ fn onQueuedSteer(a: *App, id: u64, r: rpc.Reply) void {
 
 fn onSteered(a: *App, _: u64, r: rpc.Reply) void {
     switch (r) {
-        .ok => |v| if (!acked(v, "sent")) a.setNotice("Message queued, but the follow-up action was not accepted. Check the queue or transcript."),
-        .err => a.setNotice("Message queued, but the follow-up action failed. Check the queue or transcript."),
+        .ok => |v| if (!acked(v, "sent")) {
+            stays(a);
+            a.setNotice("Message queued, but the follow-up action was not accepted. Check the queue or transcript.");
+        },
+        .err => {
+            stays(a);
+            a.setNotice("Message queued, but the follow-up action failed. Check the queue or transcript.");
+        },
         else => {},
     }
     a.redraw();
@@ -479,15 +497,19 @@ pub fn sendNow(a: *App, row: []const u8) void {
         if (std.mem.eql(u8, item.id, row)) break item;
     } else return;
     if (queued.gate != .none) return;
-    a.request(requests.sendQueuedNow(chat, row, host(a)), .of(App, a, onSent));
     a.view.next_turn = true;
+    a.request(requests.sendQueuedNow(chat, row, host(a)), .of(App, a, onSent));
 }
 
 fn onSent(a: *App, _: u64, r: rpc.Reply) void {
-    switch (r) {
-        .ok => |v| if (!acked(v, "sent")) a.setNotice("Couldn't send that message"),
-        .err => a.setNotice("Couldn't send that message"),
-        else => {},
+    const refused = switch (r) {
+        .ok => |v| !acked(v, "sent"),
+        .err => true,
+        else => false,
+    };
+    if (refused) {
+        stays(a);
+        a.setNotice("Couldn't send that message");
     }
     a.redraw();
 }

@@ -68,12 +68,12 @@ pub fn retry(a: *App, chat_id: []const u8, row_id: []const u8, class: run_errors
     // own sandbox above all, so a Retry never runs with more access than
     // the chat was given.
     const run = @import("app_agent.zig").chatRun(a, chat, class.retryPrompt());
+    if (a.selected) |open| if (std.mem.eql(u8, open, chat_id)) {
+        a.view.next_turn = true;
+    };
     const id = a.engine.call("QueueCommand", requests.run(chat.id, message_id, run).params, .of(App, a, onReply));
     for (s.sent.items) |*x| if (x.call == in_call) {
         x.call = id orelse 0;
-    };
-    if (a.selected) |open| if (std.mem.eql(u8, open, chat_id)) {
-        a.view.next_turn = true;
     };
     a.redraw();
 }
@@ -86,6 +86,7 @@ fn onReply(a: *App, id: u64, r: rpc.Reply) void {
                 if (x.call == id or x.call == in_call) break i;
             } else return;
             s.gpa.free(s.sent.orderedRemove(i).key);
+            @import("app_queue.zig").stays(a);
             var buf: [256]u8 = undefined;
             a.setNotice(std.fmt.bufPrint(&buf, "Couldn't retry the turn: {s}", .{e}) catch "Couldn't retry the turn");
             a.redraw();

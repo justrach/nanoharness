@@ -370,7 +370,7 @@ test "ux approval: a request sent as JSON reads as a sentence and what it is abo
     }
 }
 
-test "ux approval: a request it can't read is shown as sent, cut to a sensible length" {
+test "ux approval: a request it can't read is shown whole, as it was sent" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const unreadable = [_][]const u8{
@@ -385,15 +385,17 @@ test "ux approval: a request it can't read is shown as sent, cut to a sensible l
         try testing.expectEqualStrings(sent, ask.sentence);
         try testing.expectEqualStrings("", ask.subject);
     }
-    // Two-byte letters, starting at an odd and at an even byte.
-    for ([_][]const u8{ "", "x" }) |lead| {
-        const long = try std.mem.concat(arena.allocator(), u8, &.{ json_prefix, "{\"", lead, try times(arena.allocator(), "é", 4000) });
-        const ask = question.approvalAsk(arena.allocator(), long);
-        try testing.expect(ask.sentence.len >= 80 and ask.sentence.len <= question.ask_max);
-        try testing.expect(std.unicode.utf8ValidateSlice(ask.sentence));
-        const kept = if (std.mem.endsWith(u8, ask.sentence, "…")) ask.sentence[0 .. ask.sentence.len - "…".len] else ask.sentence;
-        try testing.expect(std.mem.startsWith(u8, long, kept));
-    }
+    // However long: what stands at its end is allowed too.
+    const long = try std.mem.concat(arena.allocator(), u8, &.{ json_prefix, "{\"", try times(arena.allocator(), "é", 4000), " rm -rf build" });
+    try testing.expectEqualStrings(long, question.approvalAsk(arena.allocator(), long).sentence);
+    // It scrolls, and the card says how much of it is out of sight.
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.arrive("req-1", .{ .header = "Permission", .text = long, .about = "" });
+    h.wait(armed);
+    const written = try h.cardText("");
+    try testing.expect(has(written, "rm -rf build") and has(written, " more lines"));
 }
 
 test "ux approval: every adapter's sentence splits into who wants what and the whole command" {

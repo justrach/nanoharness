@@ -39,6 +39,7 @@ the change doesn't break what works. Every other test must fail first.
 | RV-10 | Presses "Next unreviewed" three times over three tall files | Each time the next file's first line is on screen, the hunk count is its first hunk's, and after the last file it goes round to the first | UI geometry | `Next unreviewed brings the next file into view, at its first hunk` |
 | RV-10 | Makes the window narrow | "Next unreviewed" is whole; the line counts give way first, and "0/2 reviewed" after them | UI geometry | `Next unreviewed is whole in a narrow window` |
 | RV-10 | Has a file deep in folders, in a narrow panel | The folders are cut, and the file's own name is whole | UI geometry | `a narrow file header cuts the folders and keeps the file's own name` |
+| RV-10 | Has a file whose own name takes the row's whole width | Its line counts are left out, and come back when there is room for both | UI geometry | `a file's counts give way to its own name` |
 | RV-16 | Has "Latest turn" open while the agent changes a file, and when its turn ends | The diff is asked for again both times | UI | `Latest turn is asked for again when a file changes and when a turn ends` |
 | RV-11 | Presses n, ] and r after "Review" under a turn | Next hunk, next file, tick; the message box stays empty | UI keyboard | `n, ] and r work after pressing Review` |
 | RV-11 | The same after a file's chevron | The same | UI keyboard | `n, ] and r work after pressing a file's chevron` |

@@ -93,6 +93,24 @@ const long_path =
     \\
 ;
 
+const long_name =
+    \\diff --git a/tests_upload_resume_after_restart.zig b/tests_upload_resume_after_restart.zig
+    \\--- a/tests_upload_resume_after_restart.zig
+    \\+++ b/tests_upload_resume_after_restart.zig
+    \\@@ -5,2 +5,2 @@ fn resumed() void {
+    \\-old_resume();
+    \\+new_resume();
+    \\ end_resume();
+    \\
+;
+
+const long_picture =
+    \\diff --git a/packages/uploader/pictures/upload_resume_steps.dat b/packages/uploader/pictures/upload_resume_steps.dat
+    \\index 1111111..2222222 100644
+    \\Binary files a/packages/uploader/pictures/upload_resume_steps.dat and b/packages/uploader/pictures/upload_resume_steps.dat differ
+    \\
+;
+
 /// Two added lines that read the same: L11 and L13.
 const twin_lines =
     \\diff --git a/src/twin.zig b/src/twin.zig
@@ -1195,7 +1213,7 @@ test "ux review: a narrow file header cuts the folders and keeps the file's own 
     try h.init(960, long_path);
     defer h.deinit();
     try h.openChanges();
-    const name = h.inPanel("tests_upload_resume.zig") orelse return error.NameCut;
+    const name = h.inPanel("/tests_upload_resume.zig") orelse return error.NameCut;
     try testing.expect(h.inPanel("packages/uploader/src/tests_upload_resume.zig") == null);
     // It has all the room there is: no more than a letter is left over.
     const revert = h.inHeader("tests_upload_resume.zig", "Revert") orelse return error.RevertMissing;
@@ -1204,6 +1222,45 @@ test "ux review: a narrow file header cuts the folders and keeps the file's own 
     h.t.moveTo(name.x + 20, name.y + name.h / 2);
     h.t.advance(1.5);
     try testing.expectEqualStrings("packages/uploader/src/tests_upload_resume.zig", h.t.tooltipText() orelse return error.PathMissing);
+}
+
+test "ux review: a file's counts give way to its own name" {
+    // The two never share a header the name doesn't fit in, however wide the
+    // system's letters are, and a wide one has both.
+    for ([_]struct { diff: []const u8, own: []const u8, end: []const u8, count: []const u8 }{
+        .{ .diff = long_path, .own = "/tests_upload_resume.zig", .end = "_resume.zig", .count = "+1" },
+        .{ .diff = long_name, .own = "tests_upload_resume_after_restart.zig", .end = "_restart.zig", .count = "+1" },
+        .{ .diff = long_picture, .own = "/upload_resume_steps.dat", .end = "_steps.dat", .count = "+0" },
+    }) |file| {
+        var h: Harness = undefined;
+        try h.init(1600, file.diff);
+        defer h.deinit();
+        try h.openChanges();
+        var alone: usize = 0;
+        var width: f32 = 1600;
+        while (width >= 860) : (width -= 20) {
+            h.t.resize(width, 900);
+            h.rest();
+            const whole = h.inHeader(file.own, "Mark reviewed") != null;
+            const counts = h.inHeader(file.end, file.count) != null;
+            if (counts and !whole) {
+                std.debug.print("{s} at {d}: counts beside a cut name\n", .{ file.own, width });
+                return error.NameCut;
+            }
+            if (width == 1600) try testing.expect(counts and whole);
+            if (whole and !counts) alone += 1;
+            // What it shows doesn't change by itself.
+            for (0..3) |_| {
+                h.t.frame();
+                try testing.expectEqual(counts, h.inHeader(file.end, file.count) != null);
+            }
+            if (h.inPanel("BIN")) |r| {
+                const cell = h.inHeader(file.end, "Mark reviewed").?;
+                try testing.expect(r.x + r.w < cell.x);
+            } else try testing.expect(file.diff.ptr != long_picture.ptr);
+        }
+        try testing.expect(alone > 0);
+    }
 }
 
 // ---- Words ----
