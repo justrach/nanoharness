@@ -413,7 +413,7 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
         file_icons.icon(c, f.path, false, k.dark, 14);
         const added = c.print("+{d}", .{f.additions});
         const removed = c.print("−{d}", .{f.deletions});
-        const counts = countsFit(c, f, panel_w, c.text.width(added, countStyle(k.diff_add)) + 8 + c.text.width(removed, countStyle(k.diff_del)));
+        const counts = countsFit(c, f, panel_w, laidOut(c, added, countStyle(k.diff_add)) + 8 + laidOut(c, removed, countStyle(k.diff_del)));
         if (fileName(c, k, f, panel_w)) |whole| _ = tip.on(h, k, .{ .text = whole });
         var pill_clicked = false;
         if (can_revert) {
@@ -481,6 +481,11 @@ fn countStyle(color: ui.Color) ui.TextStyle {
     return theme.roleStyle(.numeric, .{ .size = 11, .color = color });
 }
 
+/// How wide a layout makes `text` at the most: it rounds up.
+fn laidOut(c: *ui.Context, text: []const u8, st: ui.TextStyle) f32 {
+    return @ceil(c.text.width(text, st));
+}
+
 /// Whether a file's counts, `w` wide, leave its own name whole: they give
 /// way to it. By the room the two had between them in the last layout.
 fn countsFit(c: *ui.Context, f: *const diff.File, panel_w: f32, w: f32) bool {
@@ -488,7 +493,7 @@ fn countsFit(c: *ui.Context, f: *const diff.File, panel_w: f32, w: f32) bool {
     const counts = c.rects.get(c.peekId(counts_key));
     const room = if (name) |r| r.w + (if (counts) |x| x.w + 8 else 0) - w - 8 else panel_w - 330;
     const own = if (std.mem.lastIndexOfScalar(u8, f.path, '/')) |i| c.print("…{s}", .{f.path[i..]}) else f.path;
-    const bin = if (f.binary) c.text.width("BIN", .{ .size = 10 }) + 8 else 0;
+    const bin = if (f.binary) laidOut(c, "BIN", .{ .size = 10 }) + 8 else 0;
     return c.text.width(own, .{ .size = 12, .mono = true }) + bin <= room;
 }
 
@@ -502,7 +507,7 @@ fn fileName(c: *ui.Context, k: theme.Colors, f: *const diff.File, panel_w: f32) 
     const bin: ui.TextStyle = .{ .size = 10, .color = k.faint };
     const last = c.rects.get(cell.id());
     if (last == null) c.animationFrame();
-    const room = (if (last) |r| r.w else @max(48, panel_w - 330)) - if (f.binary) c.text.width("BIN", bin) + 8 else 0;
+    const room = (if (last) |r| r.w else @max(48, panel_w - 330)) - if (f.binary) laidOut(c, "BIN", bin) + 8 else 0;
     const buf = c.alloc().alloc(u8, f.path.len + 3) catch return null;
     const shown = @import("github_display.zig").middleTruncate(buf, f.path, room, @import("view_git_workflow.zig").Measure{ .c = c, .st = st });
     ui.text(c, shown, st);

@@ -1238,17 +1238,25 @@ test "ux review: a file's counts give way to its own name" {
         try h.openChanges();
         var alone: usize = 0;
         var width: f32 = 1600;
-        while (width >= 860) : (width -= 20) {
+        var step: f32 = 20;
+        while (width >= 860) : (width -= step) {
             h.t.resize(width, 900);
             h.rest();
             const whole = h.inHeader(file.own, "Mark reviewed") != null;
             const counts = h.inHeader(file.end, file.count) != null;
+            if (!counts and step == 20 and alone == 0) {
+                // They went somewhere on the way here: a point at a time.
+                width += 20;
+                step = 1;
+                continue;
+            }
             if (counts and !whole) {
                 std.debug.print("{s} at {d}: counts beside a cut name\n", .{ file.own, width });
                 return error.NameCut;
             }
             if (width == 1600) try testing.expect(counts and whole);
             if (whole and !counts) alone += 1;
+            if (!counts) step = 20;
             // What it shows doesn't change by itself.
             for (0..3) |_| {
                 h.t.frame();
