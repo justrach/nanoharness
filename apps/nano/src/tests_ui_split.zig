@@ -396,7 +396,7 @@ test "an agent's long question keeps its options and buttons inside a split pane
         if (window_h == 780) h.snap("question-split-pane");
         // The answer's controls are all in the window, under the title bar.
         const submit = try textParent(&h, "Submit");
-        const cancel = try textParent(&h, "Cancel question");
+        const cancel = try textParent(&h, "Stop turn");
         try testing.expect(submit.y + submit.h <= window_h - 16);
         try testing.expect(cancel.y + cancel.h <= window_h - 16);
         var above = submit.y;

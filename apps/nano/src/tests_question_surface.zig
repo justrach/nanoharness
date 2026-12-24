@@ -75,7 +75,7 @@ test "question focus inactive host never mounts an answer or consumes its keyboa
     h.a.wizard.?.advance_at = h.a.now + 0.01;
     h.draw();
     try h.snap("inactive-host");
-    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Cancel question"));
+    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Stop turn"));
     try testing.expect(!@import("view_question.zig").expanded(&h.t.ctx, &h.a));
     try testing.expectEqualStrings("Answer stays with its owner", h.a.composer.text());
     try testing.expect(h.a.wizard.?.advance_at == null);
@@ -86,7 +86,7 @@ test "question focus inactive host never mounts an answer or consumes its keyboa
     try testing.expectEqual(@as(usize, 1), @import("app_attachments.zig").count(&h.a));
     h.a.view.strip.focused = .{ .chat = 0 };
     h.draw();
-    try testing.expectEqual(@as(usize, 1), textCount(&h.t, "Cancel question"));
+    try testing.expectEqual(@as(usize, 1), textCount(&h.t, "Stop turn"));
     try testing.expectEqualStrings("Answer stays with its owner", h.a.composer.text());
     try testing.expectEqual(@as(usize, 1), @import("app_attachments.zig").count(&h.a));
 }
@@ -117,7 +117,7 @@ test "question focus expanded surface leaves neighboring pane clickable" {
     h.draw();
     try testing.expectEqual(@as(usize, 7), h.a.tabs.layout().?.focus);
     try testing.expect(h.a.wizard == null);
-    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Cancel question"));
+    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Stop turn"));
 }
 
 test "question focus sidebar search owns digits and pending chat stays highlighted" {
@@ -144,7 +144,7 @@ test "question focus sidebar search owns digits and pending chat stays highlight
     h.a.focusPane(1);
     h.draw();
     try testing.expect(question.needsInput(&h.a, "synthetic-owner"));
-    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Cancel question"));
+    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Stop turn"));
     // Keep this locator short enough for native Windows font metrics too:
     // fadeText deliberately truncates overflowing titles before creating a node.
     // The inactive owner's row has an accent outline, not merely a status dot.
@@ -179,7 +179,7 @@ test "question focus Needs you reopens the answer in its split pane" {
         h.a.view.strip.focused = .{ .chat = 6 };
         if (other_workspace) h.a.newWorkspaceSession();
         h.draw();
-        try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Cancel question"));
+        try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Stop turn"));
         const section = textRect(&h.t, "Needs you") orelse return error.MissingNeedsYou;
         const row = for (h.t.ctx.nodes.items) |n| {
             if (n.rect.x >= h.a.view.sidebar_width or n.rect.y <= section.y) continue;
@@ -197,7 +197,7 @@ test "question focus Needs you reopens the answer in its split pane" {
         try testing.expectEqual(@as(usize, 0), h.a.tabs.layout().?.focus);
         if (other_workspace) try h.snap("needs-you-after-click");
         try testing.expect(question.ownsActivePane(&h.a));
-        try testing.expectEqual(@as(usize, 1), textCount(&h.t, "Cancel question"));
+        try testing.expectEqual(@as(usize, 1), textCount(&h.t, "Stop turn"));
     }
 }
 
@@ -206,7 +206,7 @@ test "question surface narrow split keeps options readable and controls window b
     try h.init(1000, 700, 7);
     defer h.deinit();
     try h.snap("narrow-split");
-    try testing.expectEqual(@as(usize, 1), textCount(&h.t, "Cancel question"));
+    try testing.expectEqual(@as(usize, 1), textCount(&h.t, "Stop turn"));
     const option = textRect(&h.t, "Keep the existing behavior and add focused regression coverage") orelse return error.MissingOption;
     try testing.expect(option.w >= 300);
     const second = textRect(&h.t, "Use the simplified implementation with readable native controls").?;
@@ -335,7 +335,7 @@ test "question surface escape back and cancel keep original prompt and owner fen
     h.a.focusPane(1);
     h.draw();
     try testing.expect(h.a.wizard == null);
-    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Cancel question"));
+    try testing.expectEqual(@as(usize, 0), textCount(&h.t, "Stop turn"));
     h.t.typeText("Neighbor draft");
     h.draw();
     h.a.focusPane(0);
@@ -344,7 +344,7 @@ test "question surface escape back and cancel keep original prompt and owner fen
     try testing.expectEqualStrings("Parked answer from owning session", h.a.composer.text());
     try testing.expectEqual(@as(usize, 1), @import("app_attachments.zig").count(&h.a));
     try testing.expect(h.a.wizard.?.picked(0));
-    try h.t.clickText("Cancel question");
+    try h.t.clickText("Stop turn");
     h.draw();
     try testing.expect(h.a.wizard == null);
     try testing.expectEqualStrings("Unsent synthetic prompt", h.a.composer.text());
@@ -386,12 +386,12 @@ test "question surface short and small windows bound pinned controls" {
         var h: Harness = undefined;
         try h.init(size[0], size[1], 7);
         defer h.deinit();
-        try bounded(&h.t, "Cancel question", size[0], size[1]);
+        try bounded(&h.t, "Stop turn", size[0], size[1]);
         try bounded(&h.t, "Next", size[0], size[1]);
         try h.snap(if (size[0] == 1000) "short-split" else if (size[0] == 420) "small-window" else "smallest-window");
         for (0..12) |_| h.t.typeText("First synthetic line\n");
         h.draw();
-        try bounded(&h.t, "Cancel question", size[0], size[1]);
+        try bounded(&h.t, "Stop turn", size[0], size[1]);
         try bounded(&h.t, "Next", size[0], size[1]);
     }
 }
@@ -446,7 +446,7 @@ test "question surface long content scrolls while controls stay pinned and next 
     h.draw();
     try testing.expect((h.t.ctx.scroll.get(id) orelse 0) > 0);
     try testing.expectApproxEqAbs(before.y, textRect(&h.t, "Next").?.y, 0.5);
-    try bounded(&h.t, "Cancel question", 1000, 360);
+    try bounded(&h.t, "Stop turn", 1000, 360);
     try h.t.clickText(opts[19]);
     h.draw();
     try testing.expect(h.a.wizard.?.picked(19));
@@ -457,7 +457,7 @@ test "question surface long content scrolls while controls stay pinned and next 
     try h.snap("long-content-next-page");
 }
 
-test "question surface Escape cancels auto-advance, clears page-0 picks, and dismisses untouched questions" {
+test "question surface Escape cancels auto-advance, clears page-0 picks, and leaves an untouched question alone" {
     const single_payload =
         \\{"reset":[{"id":"ask","role":"assistant","parts":[{"kind":"input","requestId":"synthetic-single","resolved":false,"questions":[
         \\{"id":"q0","header":"Mode","question":"Pick one option.","options":["Alpha","Beta"]}]}]}]}
@@ -477,7 +477,7 @@ test "question surface Escape cancels auto-advance, clears page-0 picks, and dis
     try testing.expect(h.a.wizard.?.advance_at == null);
     try testing.expect(!h.a.wizard.?.picked(0));
 
-    // Clicking option manually without active timer -> Escape clears page-0 pick; next Escape dismisses.
+    // Clicking option manually without active timer -> Escape clears page-0 pick; the next Escape does nothing.
     try h.t.clickText("Beta");
     h.draw();
     h.a.wizard.?.advance_at = null;
@@ -486,6 +486,11 @@ test "question surface Escape cancels auto-advance, clears page-0 picks, and dis
     try testing.expect(h.a.wizard != null);
     try testing.expect(!h.a.wizard.?.picked(1));
     _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+    h.draw();
+    try testing.expect(h.a.wizard != null);
+    try testing.expectError(error.NoQuestionCommand, command(&h, "dismissInput"));
+    // Ending the turn takes its own button.
+    try h.t.clickText("Stop turn");
     h.draw();
     try testing.expect(h.a.wizard == null);
     var sent = try command(&h, "dismissInput");

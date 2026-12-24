@@ -1,0 +1,82 @@
+# Approvals that don't take the keyboard
+
+An agent asking for permission must not take the keyboard from the person who
+is typing. The request is a card above the message box with two buttons,
+**Allow** and **Don't allow**. The message box stays as it was.
+
+An approval is a request with exactly one question, headed "Approve tool",
+"Approve command", "Approve file change" or "Permission", whose options are
+exactly Yes and No, in either order. Every other question keeps its panel:
+digits, arrows, free text, several pages, an MCP server proposal with its own
+buttons, and the question about a branch that moved.
+
+All chats, commands, paths and replies are made up. The clock is the test's
+own. The tests are in `apps/nano/src/tests_ux_approval.zig`, and every name
+starts with `ux approval: `, left out below.
+
+| Id | What the person does | What must then be true | Layer | Test |
+|---|---|---|---|---|
+| AP-0 | An agent sends a request | Only a lone Yes or No under one of the four headers is an approval, whichever comes first. Two questions, another header, other options or an MCP server proposal are not | rule | `only a lone Yes or No under one of four headers is an approval` |
+| AP-1 | Is typing when an approval arrives, from each kind of agent | The text, the caret and the keyboard stay in the message box, and the next letters land there | UI | `typing goes on when an approval arrives` |
+| AP-1 | Is typing in the middle of the text | The caret stays where it was | UI | `the caret stays in the middle of the text` |
+| AP-2 | Presses 1, 2, y, n, Space, an arrow, Escape or Return in the message box, empty or not, for both orders of the options | No answer is sent and the card stays. Digits and letters are typed | UI | `no key in the message box answers it` |
+| AP-3 | Finishes the message and presses Return | It goes to the queue once, the box empties, nothing is answered and the card stays | UI | `Return queues the message once and leaves the card` |
+| AP-4 | Presses **Allow** or **Don't allow**, for each kind of request | One answer, "Yes" or "No", for that request in that chat. The draft stays | UI | `Allow answers Yes once and Don't allow answers No once` |
+| AP-4 | Looks at the card with a message queued | The card, the queue and the message box are in that order. The card says what is asked and has no answer box, page buttons or old panel buttons | UI | `the card sits above the queue and the message box and has no answer box` |
+| AP-5 | Clicks a button, or presses it with assistive technology, a tenth and three tenths of a second after the card appears, then after 0.7 seconds | The early presses do nothing. The late one answers | UI | `the buttons wait half a second before they work` |
+| AP-5 | Clicks as a second approval takes the first one's place | The second one waits half a second of its own | UI | `a second approval waits half a second of its own` |
+| AP-6 | Clicks **Allow** twice, or **Allow** and then **Don't allow**, before the engine replies | One answer, "Yes" | UI | `two quick clicks send one answer` |
+| AP-7 | Presses Tab from the message box, then Return or Space on a button | The button is pressed once and the draft isn't sent. Each button is at least 32 by 32 pt, and its name begins with its words and includes the command or path | UI | `Tab reaches both buttons, and Return or Space presses one` |
+| AP-8 | Has the keyboard in the side panel when the approval arrives | The card shows and works, the panel keeps the keyboard until then, and the draft stays | state | `the card works while a side panel has the keyboard` |
+| AP-8 | Opens and closes Settings | The card is back and works, and the draft stays | state | `the card is back after Settings closes` |
+| AP-9 | Opens another chat, then comes back | The other chat has no card. The first chat's card is back and answers for it | state | `another chat doesn't show the card and coming back does` |
+| AP-9 | Has two chats in a split, each asking | Each pane holds its own card, and an answer always goes to the chat whose card was pressed | state | `in a split each pane shows its own card and answers its own chat` |
+| AP-10 | Presses Stop with the card up, whether the chat is marked as working or as waiting | The turn is stopped once and nothing is answered | UI | `Stop still ends the turn while the card is up` |
+| AP-10 | Watches the request be withdrawn, or the turn finish or be cut short | The card goes, the draft and the keyboard stay | state | `the card goes away when the request or the turn ends` |
+| AP-11 | Presses **Allow** while the device is offline | The card stays, says the answer didn't go, and can be pressed again. The draft stays | failure | `an answer that can't be sent leaves the card and says so` |
+| AP-11 | Presses **Allow** and the agent's device refuses the answer | The same | failure | `an answer the agent refuses leaves the card and says so` |
+| AP-12 | Gets a request sent as JSON, with the old or the new field names, one path or several, or a kind not seen before | A plain sentence with no JSON in it, and every command or path it is about. The patterns offered for always allowing are not shown as the request | rule | `a request sent as JSON reads as a sentence and what it is about` |
+| AP-12 | Gets a request that can't be read | The text as sent, cut to at most 600 bytes and never in the middle of a character | rule | `a request it can't read is shown as sent, cut to a sensible length` |
+| AP-12 | Looks at the card for such a request | The path or command is there. No braces or request numbers anywhere, the buttons' names included | UI | `the card shows a sentence and the path, never JSON` |
+| AP-13 | Gets one very long line, or a hundred short ones, in a 960 by 680 window, with and without eight queued messages | At least three lines of the command are in view. The card, both buttons and the message box are inside the window, in that order, and the buttons work | UI | `a long command stays readable and the message box stays on screen` |
+| Q-1 | With a question hidden by the side panel, presses an empty part of the chat, its text, or the row that says it is waiting | The question is back | UI | `pressing the chat brings back a question a side panel hid` |
+| Q-1 | The same in a split | The question is back | UI | `pressing the chat in a split brings back a question a side panel hid` |
+| Q-1 | Closes the panel with its shortcut, with **Keep changes**, or closes Files | The question is back | UI | `closing the side panel brings back the question it hid` |
+| Q-2 | Presses **Stop turn** on a question | The turn is ended once. Nothing is called "Cancel question" | UI | `the button that ends the turn says Stop turn` |
+| Q-2 | Reads any message about ending the turn | It doesn't use the button's old name | rule | `no message about ending the turn uses the button's old name` |
+| Q-2 | Presses Escape on a question nobody has touched, then picks an answer and presses Escape twice | Nothing happens. The pick is cleared, and the last Escape does nothing | UI | `Escape on a question nobody has touched does nothing` |
+
+## Guards
+
+These pass before the change and must go on passing.
+
+| Id | What the person does | What must then be true | Layer | Test |
+|---|---|---|---|---|
+| G-1 | Answers a Yes or No question under another header with a digit, or in their own words | The panel is today's, with no card, and the answer goes once | UI | `an ordinary Yes or No question still answers from the keyboard` |
+| G-2 | Uses questions with several pages, choices, attachments and splits | As now | UI | the tests that start `question surface` and `question focus` |
+| G-3 | Answers an MCP server proposal | As now | UI | the tests that start `mcp propose card` |
+
+## Tests whose words changed
+
+Q-2 renames a button and changes what Escape does, so the tests that looked for
+"Cancel question" now look for "Stop turn". One test, whose last step was that
+Escape dismisses an untouched question, now says that Escape leaves it alone
+and that **Stop turn** ends the turn. No other assertion changed.
+
+## Left open
+
+- No scene for `zig build snap` is included. Add one with the pictures of the
+  card in a window and in fullscreen, in Codegraff Light and Dark.
+- A press that starts before the half second is up and ends after it is not
+  covered.
+- Whether coming back to a chat, or closing Settings, starts the half second
+  again is not covered. The tests wait it out either way.
+
+## Running them
+
+From `apps/nano`, one build at a time:
+
+```sh
+../../scripts/heavy-build.sh zig build test -Dtest-filter="ux approval"
+../../scripts/heavy-build.sh zig build test -Dtest-filter="question"
+```

@@ -55,7 +55,7 @@ fn ask(a: *App, chat: []const u8) !void {
     a.composer.set("Synthetic answer");
 }
 
-/// Submit the answer (or Cancel question) at time 0 and deliver what the
+/// Submit the answer (or Stop turn) at time 0 and deliver what the
 /// scene queued: the first queue frame, then the acknowledgement.
 fn submit(a: *App, dismiss: bool) void {
     a.now = 0;
@@ -232,7 +232,7 @@ test "question outcome a late outcome belongs to its own chat and composer" {
     try testing.expect(contains(notice(&a), "synthetic late rejection"));
 }
 
-test "question outcome Cancel question follows the host's outcome too" {
+test "question outcome Stop turn follows the host's outcome too" {
     {
         var a: App = .init(testing.allocator, testing.io, 1);
         defer a.deinit();

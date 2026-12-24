@@ -1201,7 +1201,7 @@ test "retention question narrow short pane keeps live footer reachable" {
         h.t.resize(size[0], size[1]);
         h.t.settle(1);
         const submit = h.t.findText("Submit") orelse return error.FooterMissing;
-        const cancel = h.t.findText("Cancel question") orelse return error.FooterMissing;
+        const cancel = h.t.findText("Stop turn") orelse return error.FooterMissing;
         try testing.expect(submit.x >= 0 and submit.x + submit.w <= size[0]);
         try testing.expect(cancel.x >= 0 and cancel.x + cancel.w <= size[0]);
         try testing.expect(submit.y >= 40 and submit.y + submit.h < size[1]);
@@ -1210,7 +1210,7 @@ test "retention question narrow short pane keeps live footer reachable" {
     h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
     h.a.engine.state = .connected;
     try h.snap("question-short-current-green");
-    try h.t.clickText("Cancel question");
+    try h.t.clickText("Stop turn");
     h.t.settle(0.1);
     var dismissals: usize = 0;
     for (h.a.engine.sent.items) |request| {

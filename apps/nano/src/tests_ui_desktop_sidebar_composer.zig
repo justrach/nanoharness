@@ -1814,7 +1814,7 @@ test "desktop 3-pane horizontal split contains tool rows, question chips, and se
     const center_right = sidebar.widthOf(&h.a) + h.a.view.chrome.leading + pane_each * 2;
     try testing.expect(q_label.x + q_label.w < center_right);
     try testing.expect(@import("view_question.zig").expanded(&h.t.ctx, &h.a));
-    try testing.expect(h.t.hasText("Cancel question"));
+    try testing.expect(h.t.hasText("Stop turn"));
     var question_text_found = false;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| if (std.mem.startsWith(u8, tx.str, "This worktree is now")) {

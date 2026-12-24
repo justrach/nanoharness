@@ -9,6 +9,31 @@ const Entry = @import("question_drafts.zig").Entry;
 const App = @import("app.zig").App;
 const outcome = @import("question_outcome.zig");
 
+/// An agent asking for permission: one question, headed "Approve tool",
+/// "Approve command", "Approve file change" or "Permission", whose options
+/// are exactly Yes and No, in either order. It is answered on its card and
+/// never borrows the message box.
+pub fn isApproval(questions: []const tr.Question) bool {
+    _ = questions; // Not built yet: docs/test-plans/approval-card.md.
+    return false;
+}
+
+/// What an approval's card says: a plain sentence, and the command or path
+/// it is about, empty when the sentence is all there is.
+pub const Ask = struct { sentence: []const u8, subject: []const u8 = "" };
+
+/// Reads the text of an approval. A request that arrives as JSON becomes a
+/// sentence and its subject; text that can't be read is the sentence as it
+/// was sent, cut to at most `ask_max` bytes between two characters.
+pub fn approvalAsk(arena: std.mem.Allocator, text: []const u8) Ask {
+    _ = arena;
+    _ = text; // Not built yet: docs/test-plans/approval-card.md.
+    return .{ .sentence = "" };
+}
+
+/// The longest sentence shown for a request that can't be read.
+pub const ask_max = 600;
+
 /// Later assistant status messages do not resolve an earlier input. Only a
 /// resolved transcript part does that; a submitted answer waits on the host.
 pub fn latestInput(a: *const App) ?*const tr.Part {

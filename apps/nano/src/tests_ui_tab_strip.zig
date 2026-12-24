@@ -462,7 +462,7 @@ test "question tab attention remains visible with hidden sidebar without selecti
         try testing.expect(markers > 0);
         try testing.expectEqual(@as(f32, 0), h.a.view.sidebar_width);
         if (selected) |id| try testing.expectEqualStrings(id, h.a.selected.?) else try testing.expect(h.a.selected == null);
-        if (mode != 0) try testing.expect(!h.t.hasText("Cancel question"));
+        if (mode != 0) try testing.expect(!h.t.hasText("Stop turn"));
     }
 }
 

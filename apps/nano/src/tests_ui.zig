@@ -3145,7 +3145,7 @@ test "the context ring sits at the footer's right; resting on it opens the card 
 test "answering a question keeps its text alive through the frame that drew it" {
     // Submit and Cancel run mid-build, after the question and its options
     // were handed to the frame; layout and paint read them next.
-    for ([_][]const u8{ "Cancel question", "Submit" }) |button| {
+    for ([_][]const u8{ "Stop turn", "Submit" }) |button| {
         var h: Harness = undefined;
         try h.init();
         defer h.deinit();
@@ -3177,7 +3177,7 @@ test "answering a question keeps its text alive through the frame that drew it" 
             else => {},
         };
         h.t.settle(1);
-        try testing.expect(!h.t.hasText("Cancel question"));
+        try testing.expect(!h.t.hasText("Stop turn"));
     }
 }
 
