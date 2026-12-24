@@ -660,14 +660,17 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     // new line and ⌘↩ sends (`composerSendBehavior`).
     a.view.composer_caret = r.caret;
     const on_enter = @import("view_settings_shortcuts.zig").sendsOnEnter(a);
-    if (r.changed) a.view.return_waits = 0;
-    if (r.submitted) {
+    if (a.view.return_waits) |until| {
+        const afresh = r.submitted and !c.input.repeat and c.time >= until;
+        if (r.changed or afresh) a.view.return_waits = null;
+    }
+    if (r.submitted and a.view.return_waits == null) {
         // Shift-Return is always a newline. The field owns this translation,
         // but keep the app boundary safe if a native submit arrives with the
         // modifier still set: it must never send the draft.
         if (on_enter and !c.input.shift) {
             // One held down since it pressed something else is not a send.
-            if (!c.input.repeat and c.time >= a.view.return_waits) a.send();
+            if (!c.input.repeat) a.send();
         } else {
             _ = a.composer.insert(r.caret, "\n");
             a.composer.want_caret = r.caret + 1;

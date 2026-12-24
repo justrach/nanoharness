@@ -321,9 +321,9 @@ pub const View = struct {
     tree_merge: @import("view_session_footer.zig").MergeBack = .{},
     /// Each pane's approval as last drawn (view_approval.zig).
     approvals: [tabs_mod.max_panes]@import("view_approval.zig").Seen = @splat(.{}),
-    /// Until when Return in the message box is taken for one meant for the
-    /// approval that just gave it the keyboard.
-    return_waits: f64 = 0,
+    /// Return in the message box is still the approval button's that gave it
+    /// the keyboard, until it is pressed afresh after this time.
+    return_waits: ?f64 = null,
     /// The composer's caret as of its last frame: where dictated words go.
     composer_caret: usize = 0,
     /// The prompt rail's hover and glide (view_rail.zig).
@@ -1704,6 +1704,21 @@ pub const App = struct {
         const was_chat = a.selected != null;
         @import("app_navigation.zig").parkActive(a);
         a.tabs.close(i);
+        a.showWhatIsLeft(was_chat);
+    }
+
+    /// A deleted chat leaves every tab. If it was open, what is left shows as
+    /// it does after closing one.
+    pub fn forgetChat(a: *App, id: []const u8) void {
+        const open = if (a.selected) |now| std.mem.eql(u8, now, id) else false;
+        a.tabs.forget(id);
+        a.question_drafts.forgetFrame(a.gpa, id);
+        if (open) a.showWhatIsLeft(false) else a.rememberTabs();
+    }
+
+    /// The tab or pane that takes a closed one's place, with the draft parked
+    /// there. `clear` empties the message box of a new chat without one.
+    fn showWhatIsLeft(a: *App, clear: bool) void {
         @import("app_navigation.zig").validateCurrent(a);
         a.view.split_reveal = null;
         a.view.strip.expanded = null;
@@ -1722,7 +1737,7 @@ pub const App = struct {
                 var unused = d;
                 unused.deinit(a.gpa);
             }
-        } else if (was_chat and a.selected == null) {
+        } else if (clear and a.selected == null) {
             @import("app_attachments.zig").clear(a);
             a.composer.clear();
         }

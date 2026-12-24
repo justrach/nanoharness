@@ -28,7 +28,8 @@ pub const Entry = struct {
     said: ?outcome.Notice = null,
     attachment_paths: std.ArrayList([]u8) = .empty,
     /// Answered from an approval's card, which also shows `note`: why the
-    /// last answer didn't get through.
+    /// last answer didn't get through. Another question's is said when its
+    /// chat is in front again.
     approval: bool = false,
     note: ?[]u8 = null,
 
@@ -71,39 +72,50 @@ pub const Entry = struct {
     }
 };
 
+const Frame = struct {
+    chat: []u8,
+    value: std.json.Parsed(std.json.Value),
+
+    fn deinit(f: Frame, gpa: std.mem.Allocator) void {
+        gpa.free(f.chat);
+        f.value.deinit();
+    }
+};
+
 pub const State = struct {
     entries: std.ArrayList(*Entry) = .empty,
-    /// The selected chat's latest queue frame, kept because it can arrive
-    /// before the reply that names the command it reports on.
-    frame: ?std.json.Parsed(std.json.Value) = null,
-    frame_chat: ?[]u8 = null,
+    /// Each chat's latest queue frame, kept because it can arrive before the
+    /// reply that names the command it reports on. As many as can be on
+    /// screen; the oldest goes first.
+    frames: std.ArrayList(Frame) = .empty,
 
     /// A new `WatchQueue` frame for `chat`: keep it and hand it to that
     /// chat's entries. Another chat's entries never see it.
     pub fn observe(s: *State, a: *App, chat: []const u8, value: std.json.Value) void {
-        s.forgetFrame(a.gpa);
-        const text = std.json.Stringify.valueAlloc(a.gpa, value, .{}) catch return;
-        defer a.gpa.free(text);
-        s.frame = std.json.parseFromSlice(std.json.Value, a.gpa, text, .{}) catch return;
-        s.frame_chat = a.gpa.dupe(u8, chat) catch {
-            s.forgetFrame(a.gpa);
-            return;
-        };
-        for (s.entries.items) |e| if (std.mem.eql(u8, e.chat, chat)) e.observe(s.frame.?.value);
+        s.forgetFrame(a.gpa, chat);
+        s.keepFrame(a.gpa, chat, value) catch {};
+        for (s.entries.items) |e| if (std.mem.eql(u8, e.chat, chat)) e.observe(value);
     }
 
-    /// The kept frame, if it is `chat`'s.
+    fn keepFrame(s: *State, gpa: std.mem.Allocator, chat: []const u8, value: std.json.Value) !void {
+        if (s.frames.items.len >= @import("tabs.zig").max_panes) s.frames.orderedRemove(0).deinit(gpa);
+        const text = try std.json.Stringify.valueAlloc(gpa, value, .{});
+        defer gpa.free(text);
+        const own = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+        errdefer own.deinit();
+        const id = try gpa.dupe(u8, chat);
+        errdefer gpa.free(id);
+        try s.frames.append(gpa, .{ .chat = id, .value = own });
+    }
+
+    /// The frame kept for `chat`.
     pub fn frameFor(s: *const State, chat: []const u8) ?std.json.Value {
-        const owner = s.frame_chat orelse return null;
-        if (!std.mem.eql(u8, owner, chat)) return null;
-        return s.frame.?.value;
+        for (s.frames.items) |f| if (std.mem.eql(u8, f.chat, chat)) return f.value.value;
+        return null;
     }
 
-    pub fn forgetFrame(s: *State, gpa: std.mem.Allocator) void {
-        if (s.frame) |*f| f.deinit();
-        if (s.frame_chat) |c| gpa.free(c);
-        s.frame = null;
-        s.frame_chat = null;
+    pub fn forgetFrame(s: *State, gpa: std.mem.Allocator, chat: []const u8) void {
+        for (s.frames.items, 0..) |f, i| if (std.mem.eql(u8, f.chat, chat)) return s.frames.orderedRemove(i).deinit(gpa);
     }
 
     pub fn find(s: *const State, chat: []const u8, request: []const u8) ?*Entry {
@@ -166,7 +178,8 @@ pub const State = struct {
             gpa.destroy(e);
         }
         s.entries.deinit(gpa);
-        s.forgetFrame(gpa);
+        for (s.frames.items) |f| f.deinit(gpa);
+        s.frames.deinit(gpa);
         s.* = .{};
     }
 };

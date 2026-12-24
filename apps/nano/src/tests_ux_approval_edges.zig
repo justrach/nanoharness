@@ -260,6 +260,34 @@ const Fixture = struct {
         try h.status("awaitingInput");
         h.wait(armed);
     }
+
+    /// The ids of the open `method` streams about `chat`, as the engine has them.
+    fn streams(h: *Fixture, method: []const u8, chat: ?[]const u8) ![]const u64 {
+        const ar = h.arena.allocator();
+        var out: std.ArrayList(u64) = .empty;
+        for (h.a.engine.sent.items) |text| {
+            const v = try json.parseFromSliceLeaky(json.Value, ar, text, .{ .allocate = .alloc_always });
+            const sent = v.object.get("method") orelse continue;
+            if (!std.mem.eql(u8, sent.string, method)) continue;
+            if (chat) |id| if (!std.mem.eql(u8, v.object.get("params").?.object.get("chatId").?.string, id)) continue;
+            const id: u64 = @intCast(v.object.get("id").?.integer);
+            if (h.a.engine.mux.pending.contains(id)) try out.append(ar, id);
+        }
+        return out.items;
+    }
+
+    fn deliver(h: *Fixture, frame: anytype) !void {
+        const text = try json.Stringify.valueAlloc(h.arena.allocator(), frame, .{ .emit_null_optional_fields = false });
+        try h.a.engine.mux.dispatch(text);
+    }
+
+    fn deleteOpen(h: *Fixture) !void {
+        h.a.chats_synced = true;
+        @import("view_chat_menu.zig").deleteChat(&h.a, h.a.selected.?);
+        h.draw();
+        try h.t.clickText("Delete");
+        h.draw();
+    }
 };
 
 fn has(text: []const u8, part: []const u8) bool {
@@ -850,4 +878,953 @@ test "ux approval: a long command on one line costs about what it does on many" 
     const many = try arrivalNs(try times(ar, "echo a synthetic step of the build and its log file\n", 500));
     const one = try arrivalNs(try times(ar, "echo a synthetic step of the build and its log file;", 500));
     try testing.expect(one < many * 8);
+}
+
+/// What the card makes of a request to run `command`.
+fn subjectOf(ar: std.mem.Allocator, command: []const u8) ![]const u8 {
+    const ask = question.approvalAsk(ar, try std.fmt.allocPrint(ar, "The agent wants to run `{s}`. Allow it?", .{command}));
+    try testing.expectEqualStrings("The agent wants to run", ask.sentence);
+    return ask.subject;
+}
+
+fn isNamed(h: *Fixture, chat: []const u8) !void {
+    try testing.expectEqualStrings(chat, h.a.selected orelse return error.NoChatOpen);
+}
+
+test "ux approval: every character that hides text or breaks a line is written out, and only those" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const hidden = [_]u21{ 0x1, 0xd, 0x1b, 0x1f, 0x7f, 0x85, 0x9f, 0xad, 0x61c, 0x180e, 0x200b, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2069, 0x206a, 0x206f, 0xfeff, 0xfff9, 0xfffb, 0xe0000, 0xe0041, 0xe007f, 0x115f, 0x1160, 0x3164, 0xffa0 };
+    for (hidden) |c| {
+        errdefer std.debug.print("U+{X:0>4}\n", .{c});
+        try testing.expectEqualStrings(try std.fmt.allocPrint(ar, "a\\u{{{X:0>4}}}b", .{c}), try subjectOf(ar, try std.fmt.allocPrint(ar, "a{u}b", .{c})));
+    }
+    for ([_][]const u8{ "a\nb", "a\tb", "a\r\nb", "a b", "a\u{a0}b", "e\u{301}", "\u{65e5}\u{672c}", "\u{1f389}", "\u{5e9}\u{5dc}", "a\u{200a}b", "a\u{2027}b", "a\u{fff8}b" }) |same| {
+        try testing.expectEqualStrings(same, try subjectOf(ar, same));
+    }
+    // A byte that is no character is shown as one that can't be.
+    try testing.expectEqualStrings("a\u{fffd}b", try subjectOf(ar, "a\xffb"));
+    try testing.expectEqualStrings("a\u{fffd}", try subjectOf(ar, "a\xe2"));
+}
+
+test "ux approval: who asks, and a request that can't be read, hide nothing either" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try testing.expectEqualStrings("Co\\u{202E}dex wants to run", question.approvalAsk(ar, "Co\u{202e}dex wants to run `make`. Allow it?").sentence);
+    try testing.expectEqualStrings("Please \\u{202E}allow", question.approvalAsk(ar, "Please \u{202e}allow").sentence);
+    // Written out it is longer, and none of it is cut.
+    const long = question.approvalAsk(ar, try times(ar, "\u{202e}", 300)).sentence;
+    try testing.expectEqualStrings(try times(ar, "\\u{202E}", 300), long);
+}
+
+test "ux approval: a JSON request that leaves something out is shown as sent" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    for ([_][]const u8{
+        "{\"permission\":\"bash\",\"patterns\":[\"*\"]}",
+        "{\"permission\":\"notes_find\",\"patterns\":[\"*\"],\"metadata\":{\"folder\":\"/made-up/notes\"}}",
+    }) |sent| {
+        const whole = try std.mem.concat(ar, u8, &.{ json_prefix, sent });
+        const ask = question.approvalAsk(ar, whole);
+        try testing.expectEqualStrings(whole, ask.sentence);
+        try testing.expectEqualStrings("", ask.subject);
+    }
+    // A name that isn't made of plain words is given as it is.
+    try testing.expectEqualStrings("The agent asks for permission: notes/remove_all", question.approvalAsk(ar, json_prefix ++ "{\"permission\":\"notes/remove_all\",\"patterns\":[]}").sentence);
+}
+
+test "ux approval: the card counts the lines that are out of sight, as it scrolls too" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    const ar = h.arena.allocator();
+    // Ten lines fit.
+    for ([_]usize{ 9, 10, 12, 60 }, 1..) |more, n| {
+        errdefer std.debug.print("{d} lines after the first\n", .{more});
+        try h.arrive(try std.fmt.allocPrint(ar, "req-{d}", .{n}), try std.mem.concat(ar, u8, &.{ "made-up-tool", try times(ar, "\nstep --one", more) }));
+        const text = try h.cardText("made-up-tool");
+        if (more == 9) {
+            try testing.expect(!has(text, "more line"));
+        } else {
+            const want = try std.fmt.allocPrint(ar, "\n{d} more line{s}\n", .{ more - 9, if (more == 10) "" else "s" });
+            try testing.expect(has(text, want));
+        }
+    }
+    const at = try h.commandOn("made-up-tool", "made-up-tool");
+    const r = h.t.ctx.node(at.scroll).rect;
+    // Two and a half lines on: the half under the edge isn't read yet.
+    h.t.scroll(r.x + r.w / 2, r.y + r.h / 2, -45);
+    h.draw();
+    try testing.expect(has(try h.cardText("made-up-tool"), "\n49 more lines\n"));
+    h.t.scroll(r.x + r.w / 2, r.y + r.h / 2, -5000);
+    h.draw();
+    try testing.expect(!has(try h.cardText("made-up-tool"), "more line"));
+}
+
+test "ux approval: at every width the count and both buttons have room of their own" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 900 });
+    defer h.deinit();
+    const ar = h.arena.allocator();
+    try h.arrive("req-1", try std.mem.concat(ar, u8, &.{ "made-up-tool", try times(ar, "\nstep --one", 400) }));
+    h.wait(armed);
+    var w: f32 = 900;
+    var over = false;
+    while (w > 240) : (w -= 13) {
+        errdefer std.debug.print("a window {d} wide\n", .{w});
+        h.t.resize(w, 780);
+        h.draw();
+        const on = h.t.ctx.node(try h.card("made-up-tool")).rect;
+        const allow = (try h.button("Allow", "made-up-tool")).rect;
+        const deny = (try h.button("Don't allow", "made-up-tool")).rect;
+        const count = for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .text => |tx| if (has(tx.str, "more lines")) break n.rect,
+            else => {},
+        } else return error.NoCount;
+        for ([_]ui.Rect{ allow, deny, count }) |b| {
+            try testing.expect(b.x >= on.x + 15 and b.x + b.w <= on.x + on.w - 15);
+            try testing.expect(b.y >= on.y and b.y + b.h <= on.y + on.h);
+        }
+        if (allow.y > deny.y + 1) {
+            over = true;
+            // One over the other, both as wide as the card lets them be.
+            try testing.expectApproxEqAbs(on.w - 32, allow.w, 3);
+            try testing.expectApproxEqAbs(on.w - 32, deny.w, 3);
+            try testing.expect(allow.y >= deny.y + deny.h and deny.y >= count.y + count.h);
+        } else {
+            // Side by side for as long as they fit.
+            try testing.expect(!over);
+            try testing.expect(count.x + count.w + 7 <= deny.x);
+        }
+    }
+    try testing.expect(over);
+}
+
+test "ux approval: Return sends the draft at once after a click, a letter, or half a second" {
+    const After = enum { click, letter, pause };
+    for ([_]After{ .click, .letter, .pause }) |after| {
+        errdefer std.debug.print("after a {t}\n", .{after});
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try h.box();
+        h.t.typeText("Also rename the file");
+        try h.arrive("req-1", "make deploy");
+        h.wait(armed);
+        const allow = try h.button("Allow", "make deploy");
+        if (after == .click) {
+            h.t.click(allow.rect.x + 8, allow.rect.y + 8);
+            h.t.frame();
+        } else {
+            try h.tabTo(allow.id);
+            h.enter();
+        }
+        try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+        if (after == .letter) h.t.typeText("s");
+        if (after == .pause) h.wait(0.6);
+        h.enter();
+        h.draw();
+        try testing.expectEqual(@as(usize, 1), (try h.calls("QueueMessage")).len);
+        try testing.expectEqualStrings("", h.a.composer.text());
+    }
+}
+
+test "ux approval: a second Return anywhere in the half second, or one held down, doesn't send the draft" {
+    for ([_]bool{ true, false }) |held| {
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try h.box();
+        h.t.typeText("Also rename the file");
+        try h.arrive("req-1", "make deploy");
+        h.wait(armed);
+        try h.tabTo((try h.button("Allow", "make deploy")).id);
+        h.enter();
+        if (held) {
+            for (0..60) |_| {
+                // As a window says a key held down: thirty times a second.
+                h.t.ctx.input.repeat = true;
+                h.t.key(.enter);
+                h.t.frame();
+            }
+        } else for (0..4) |_| {
+            h.wait(0.08);
+            h.t.key(.enter);
+        }
+        h.draw();
+        try testing.expectEqual(@as(usize, 0), (try h.calls("QueueMessage")).len);
+        try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+        try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+    }
+}
+
+test "ux approval: only the pane that was answered comes forward, whichever it is" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    try h.split();
+    h.wait(1);
+    // Nobody pressed anything.
+    try isNamed(&h, neighbor);
+    h.a.focusPane(0);
+    h.wait(armed);
+    try isNamed(&h, owner);
+    h.t.ctx.a11yPress((try h.button("Don't allow", "make neighbor")).id);
+    h.draw();
+    try h.expectAnswers(&.{"chat-neighbor req-2 No"});
+    try isNamed(&h, neighbor);
+}
+
+test "ux approval: deleting the open chat shows the tab beside it with its own card" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    h.a.newTab();
+    h.draw();
+    h.a.openChat(neighbor, null);
+    try h.arrive("req-2", "make neighbor");
+    try h.deleteOpen();
+    try isNamed(&h, owner);
+    try testing.expect(h.find("Allow", "") == null);
+    try h.arrive("req-1", "make owner");
+    h.wait(armed);
+    h.click((try h.button("Allow", "make owner")).rect);
+    try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+}
+
+test "ux approval: deleting another chat leaves the open one as it is" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    h.a.chats_synced = true;
+    try h.box();
+    h.t.typeText("Also rename the file");
+    try h.arrive("req-1", "make deploy");
+    h.wait(armed);
+    h.a.setNotice("Made-up notice");
+    @import("view_chat_menu.zig").deleteChat(&h.a, neighbor);
+    h.draw();
+    try h.t.clickText("Delete");
+    h.draw();
+    try testing.expectEqual(@as(usize, 1), (try h.calls("Mutate")).len);
+    try isNamed(&h, owner);
+    try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+    try testing.expect(has(h.a.notice[0..h.a.notice_len], "Made-up notice"));
+    _ = try h.button("Allow", "make deploy");
+}
+
+const mono: ui.TextStyle = .{ .size = 12, .line_height = 18, .mono = true, .wrap = true };
+
+test "ux approval: each line of a wrapped command is as wide as its words" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    const ar = h.arena.allocator();
+    const parts = [_][]const u8{
+        "echo a synthetic step; ",
+        "\u{1f389} party \u{1f44d}\u{1f3fd} ok; ",
+        "cafe\u{301} e\u{301}\u{327} combining; ",
+        "\u{65e5}\u{672c}\u{8a9e} \u{304b}\u{3099} kana; ",
+    };
+    for (parts) |part| for ([_]ui.TextStyle{ mono, .{ .size = 13, .line_height = 18, .wrap = true } }) |style| {
+        const text = try times(ar, part, 12);
+        for ([_]f32{ 90, 200, 333 }) |w| {
+            errdefer std.debug.print("\"{s}\" at {d}\n", .{ part, w });
+            const lines = h.t.text.wrap(text, style, w);
+            try testing.expect(lines.len > 2);
+            var end: usize = 0;
+            for (lines) |line| {
+                const words = text[line.start..line.end];
+                try testing.expect(std.unicode.utf8ValidateSlice(words));
+                try testing.expectEqualStrings("", std.mem.trim(u8, text[end..line.start], " "));
+                try testing.expectApproxEqAbs(h.t.text.width(words, style), line.width, 1.5);
+                try testing.expect(line.width <= w + 0.5);
+                end = line.end;
+            }
+        }
+    };
+}
+
+test "ux approval: a press held on either button answers no request but its own" {
+    for ([_][]const u8{ "Allow", "Don't allow" }) |verb| {
+        errdefer std.debug.print("held on {s}\n", .{verb});
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try h.arrive("req-1", "make deploy");
+        h.wait(armed);
+        const r = (try h.button(verb, "make deploy")).rect;
+        h.t.down(r.x + r.w / 2, r.y + r.h / 2);
+        try h.arrive("req-2", "make deploy");
+        h.wait(armed);
+        h.t.up();
+        h.draw();
+        try h.expectAnswers(&.{});
+    }
+}
+
+test "ux approval: Return sends the draft at once after a button is clicked or pressed for the person" {
+    const How = enum { click, tab_then_click, tab_then_voice };
+    for ([_][]const u8{ "Allow", "Don't allow" }) |verb| for ([_]How{ .click, .tab_then_click, .tab_then_voice }) |how| {
+        errdefer std.debug.print("{s}, {t}\n", .{ verb, how });
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try h.box();
+        h.t.typeText("Also rename the file");
+        try h.arrive("req-1", "make deploy");
+        h.wait(armed);
+        const b = try h.button(verb, "make deploy");
+        if (how != .click) try h.tabTo(b.id);
+        if (how == .tab_then_voice) {
+            // Assistive technology presses it; the pointer moved since.
+            h.t.moveTo(4, 4);
+            h.t.ctx.a11yPress(b.id);
+            h.t.frame();
+        } else h.t.click(b.rect.x + 8, b.rect.y + 8);
+        h.t.frame();
+        h.t.frame();
+        h.enter();
+        h.draw();
+        try testing.expectEqual(@as(usize, 1), (try h.answers()).len);
+        try testing.expectEqual(@as(usize, 1), (try h.calls("QueueMessage")).len);
+    };
+}
+
+test "ux approval: a tall command leaves the chat its room under the bars of its pane" {
+    var between: usize = 0;
+    // Zen names the chat over it where the title bar has no room, and a
+    // project's actions have a row of their own.
+    for ([_][]const u8{ "zen", "developer" }) |mode| {
+        const zen = std.mem.eql(u8, mode, "zen");
+        var height: f32 = 420;
+        while (height < 800) : (height += 30) {
+            errdefer std.debug.print("{s}, {d} tall\n", .{ mode, height });
+            var h: Fixture = undefined;
+            try h.init(.{ .width = if (zen) 340 else 960, .height = height });
+            defer h.deinit();
+            h.a.settings.setText("uiMode", mode);
+            if (!zen) h.a.actions.status = .ready;
+            h.draw();
+            try h.arrive("req-1", try std.mem.concat(h.arena.allocator(), u8, &.{ "made-up-tool", try times(h.arena.allocator(), "\nstep --one", 100) }));
+            h.draw();
+            const bars = @import("view_chat_header.zig").height(&h.a) + @import("view_actions.zig").toolbarHeight(&h.a) + @import("view_actions.zig").dockHeight(&h.a);
+            const box = h.t.ctx.node((try h.commandOn("made-up-tool", "made-up-tool")).scroll).rect;
+            // Neither as tall as it may be nor as short.
+            if (bars == 0 or box.h < 55 or box.h > 179) continue;
+            between += 1;
+            const on = h.t.ctx.node(try h.card("made-up-tool")).rect;
+            errdefer std.debug.print("bars {d}, box {d}, the card at {d}, the pane at {d}\n", .{ bars, box.h, on.y, h.a.view.chrome.y });
+            try testing.expect(on.y - (h.a.view.chrome.y + bars) >= 90);
+        }
+    }
+    try testing.expect(between > 0);
+}
+
+test "ux approval: a few words from right to left don't break a command into scraps" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    const a = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    const b = "\u{5e2}\u{5d5}\u{5dc}\u{5dd}";
+    const text = "echo one " ++ a ++ " two " ++ b ++ " three " ++ a ++ " four " ++ b ++ " five " ++ a ++ " six " ++ b ++ " seven";
+    const one = h.t.text.width("0000000000", mono) / 10;
+    for ([_]f32{ 15, 16, 17, 18 }) |chars| {
+        const w = one * chars + 1;
+        const lines = h.t.text.wrap(text, mono, w);
+        errdefer std.debug.print("{d} lines of {d} characters\n", .{ lines.len, chars });
+        for (lines) |line| try testing.expect(h.t.text.width(text[line.start..line.end], mono) <= w + 1);
+        const least: usize = @intFromFloat(@ceil(h.t.text.width(text, mono) / w));
+        try testing.expect(lines.len <= least + 1);
+    }
+}
+
+test "ux approval: breaking a command into lines keeps no memory" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    const text = "echo a synthetic step of the build; echo another one";
+    _ = h.t.text.wrap(text, mono, 90);
+    const own = h.t.text.gpa;
+    h.t.text.gpa = testing.allocator;
+    defer h.t.text.gpa = own;
+    const lines = try h.t.text.breakAtGlyphs(text, mono, &.{}, 90);
+    testing.allocator.free(lines);
+}
+
+test "ux approval: a command with text from right to left is all inside its card" {
+    const he = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} ";
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 960 });
+    defer h.deinit();
+    const ar = h.arena.allocator();
+    // The first one's `rm` is drawn past the card's right edge, where nothing
+    // shows and no words say so.
+    const commands = [_][]const u8{
+        try std.mem.concat(ar, u8, &.{ "\u{5d0}=1; rm -rf /made-up/notes; echo ", try times(ar, he, 14) }),
+        try std.mem.concat(ar, u8, &.{ "echo ", try times(ar, he, 20), "; rm -rf /made-up/notes" }),
+    };
+    for (commands, 1..) |command, n| {
+        try h.arrive(try std.fmt.allocPrint(ar, "req-{d}", .{n}), command);
+        const at = try h.commandOn("", "rm -rf");
+        const node = h.t.ctx.node(at.text);
+        const tx = node.content.text;
+        for (h.t.text.wrap(tx.str, tx.style, node.rect.w)) |line| {
+            errdefer std.debug.print("bytes {d} to {d} in {d} pt\n", .{ line.start, line.end, node.rect.w });
+            try testing.expect(h.t.text.width(tx.str[line.start..line.end], tx.style) <= node.rect.w + 1);
+        }
+    }
+}
+
+test "ux approval: a refused answer brings its card back though the other pane's was answered next" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.split();
+    h.click((try h.button("Allow", "make owner")).rect);
+    for (try h.streams("QueueCommand", owner)) |id| try h.deliver(.{ .id = id, .ok = .{ .commandId = "command-1" } });
+    h.draw();
+    h.click((try h.button("Allow", "make neighbor")).rect);
+    for (try h.streams("QueueCommand", neighbor)) |id| try h.deliver(.{ .id = id, .ok = .{ .commandId = "command-2" } });
+    h.draw();
+    try h.expectAnswers(&.{ "chat-owner req-1 Yes", "chat-neighbor req-2 Yes" });
+    h.wait(3);
+    // Both panes are on screen and the app is listening to both queues. The
+    // first agent's device says no.
+    const listening = try h.streams("WatchQueue", owner);
+    try testing.expect(listening.len > 0);
+    const no = .{ .id = "command-1", .kind = "respondInput", .requestId = "req-1", .status = "rejected", .resolution = "the made-up folder is busy" };
+    for (listening) |id| try h.deliver(.{ .id = id, .item = .{ .items = .{}, .pendingPrompts = .{}, .commands = .{no} } });
+    h.wait(1);
+    try testing.expect(has(try h.cardText("make owner"), "folder is busy"));
+}
+
+test "ux approval: a refusal that comes before its answer is acknowledged still opens the card, in either pane" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.split();
+    h.click((try h.button("Allow", "make owner")).rect);
+    h.click((try h.button("Allow", "make neighbor")).rect);
+    h.wait(3);
+    const Sent = struct { chat: []const u8, command: []const u8, about: []const u8 };
+    const sent = [_]Sent{
+        .{ .chat = owner, .command = "command-1", .about = "make owner" },
+        .{ .chat = neighbor, .command = "command-2", .about = "make neighbor" },
+    };
+    // Both queues say no, and only then do the replies say to which answer.
+    for (sent) |x| {
+        const no = .{ .id = x.command, .kind = "respondInput", .requestId = "req", .status = "rejected", .resolution = "the made-up folder is busy" };
+        const listening = try h.streams("WatchQueue", x.chat);
+        try testing.expect(listening.len > 0);
+        for (listening) |id| try h.deliver(.{ .id = id, .item = .{ .items = .{}, .pendingPrompts = .{}, .commands = .{no} } });
+    }
+    for (sent) |x| for (try h.streams("QueueCommand", x.chat)) |id| try h.deliver(.{ .id = id, .ok = .{ .commandId = x.command } });
+    h.wait(1);
+    for (sent) |x| {
+        errdefer std.debug.print("{s}\n", .{x.about});
+        try testing.expect(has(try h.cardText(x.about), "folder is busy"));
+    }
+}
+
+test "ux approval: a question whose answer was refused behind another pane says why once it is in front" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    h.a.engine.hold = true;
+    h.header = "Layout";
+    try h.split();
+    h.a.focusPane(0);
+    h.wait(armed);
+    question.pick(&h.a, 0);
+    h.wait(1);
+    try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+    h.a.focusPane(1);
+    h.wait(3);
+    for (try h.streams("QueueCommand", owner)) |id| try h.deliver(.{ .id = id, .ok = .{ .commandId = "command-1" } });
+    const no = .{ .id = "command-1", .kind = "respondInput", .requestId = "req-1", .status = "rejected", .resolution = "the made-up folder is busy" };
+    for (try h.streams("WatchQueue", owner)) |id| try h.deliver(.{ .id = id, .item = .{ .items = .{}, .pendingPrompts = .{}, .commands = .{no} } });
+    h.wait(1);
+    // Not in the chat that is in front, whose question is another one.
+    try testing.expect(!has(h.a.notice[0..h.a.notice_len], "folder is busy"));
+    h.a.focusPane(0);
+    h.wait(1);
+    try testing.expect(has(h.a.notice[0..h.a.notice_len], "folder is busy"));
+    try testing.expect(h.t.containsText("Stop turn"));
+    // Once: not again after another look at the other pane.
+    h.a.focusPane(1);
+    h.wait(1);
+    h.a.focusPane(0);
+    h.wait(1);
+    try testing.expect(!has(h.a.notice[0..h.a.notice_len], "folder is busy"));
+}
+
+test "ux approval: what a queue last said is kept for a few chats, and not for a deleted one" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    for (0..20) |n| try h.report(try std.fmt.allocPrint(h.arena.allocator(), "chat-{d}", .{n}), "applied", "");
+    try h.report(owner, "pending", "");
+    try h.report(owner, "applied", "");
+    const kept = &h.a.question_drafts;
+    try testing.expectEqual(@as(usize, 8), kept.frames.items.len);
+    try testing.expect(kept.frameFor("chat-12") == null);
+    try testing.expect(kept.frameFor("chat-13") != null and kept.frameFor("chat-19") != null);
+    const last = @import("question_outcome.zig").find(kept.frameFor(owner).?, "command-1").?;
+    try testing.expectEqual(.applied, last.status);
+    try h.deleteOpen();
+    try testing.expect(kept.frameFor(owner) == null);
+    try testing.expect(kept.frameFor("chat-19") != null);
+}
+
+test "ux approval: Return pressed twice, or held, doesn't add lines to the draft" {
+    // Settings › Shortcuts can make Return a new line, and Command-Return send.
+    for ([_]bool{ false, true }) |held| {
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        h.a.settings.setText("composerSendBehavior", "mod-enter");
+        try h.box();
+        h.t.typeText("Also rename the file");
+        try h.arrive("req-1", "make deploy");
+        h.wait(armed);
+        try h.tabTo((try h.button("Allow", "make deploy")).id);
+        h.enter();
+        for (0..if (held) 10 else 1) |_| {
+            h.t.ctx.input.repeat = held;
+            h.t.key(.enter);
+        }
+        h.draw();
+        try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+        try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+    }
+}
+
+test "ux approval: Return still down from a button adds no lines, and pressed on purpose it does" {
+    // Down since the button, or pressed again at once and then held.
+    for ([_]bool{ false, true }) |again| {
+        errdefer std.debug.print("again: {}\n", .{again});
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        h.a.settings.setText("composerSendBehavior", "mod-enter");
+        try h.box();
+        h.t.typeText("Also rename the file");
+        try h.arrive("req-1", "make deploy");
+        h.wait(armed);
+        try h.tabTo((try h.button("Allow", "make deploy")).id);
+        h.enter();
+        if (again) {
+            h.wait(0.2);
+            h.t.key(.enter);
+        }
+        for (0..60) |_| {
+            h.t.ctx.input.repeat = true;
+            h.t.key(.enter);
+            h.t.frame();
+        }
+        try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+        h.t.key(.enter);
+        for (0..3) |_| {
+            h.t.ctx.input.repeat = true;
+            h.t.key(.enter);
+        }
+        h.draw();
+        try testing.expectEqualStrings("Also rename the file\n\n\n\n", h.a.composer.text());
+        try testing.expectEqual(@as(usize, 0), (try h.calls("QueueMessage")).len);
+    }
+}
+
+test "ux approval: a request for everything and one more thing says everything" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ask = question.approvalAsk(arena.allocator(), json_prefix ++ "{\"permission\":\"edit\",\"patterns\":[\"src/one.md\",\"*\"],\"metadata\":{}}");
+    try testing.expect(has(ask.subject, "*") or has(ask.sentence, "*"));
+}
+
+test "ux approval: a star is said where it was sent, and names nothing when it is alone" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const Case = struct { []const u8, []const u8 };
+    for ([_]Case{
+        .{ "[\"src/one.md\",\"*\"]", "src/one.md\n*" },
+        .{ "[\"*\",\"\",\"src/one.md\"]", "*\nsrc/one.md" },
+        .{ "[\"*\"]", "" },
+        .{ "[\"\",\" * \"]", "" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const ask = question.approvalAsk(ar, try std.mem.concat(ar, u8, &.{ json_prefix, "{\"permission\":\"notes_find\",\"patterns\":", case[0], "}" }));
+        try testing.expectEqualStrings("The agent asks for permission: notes find", ask.sentence);
+        try testing.expectEqualStrings(case[1], ask.subject);
+    }
+}
+
+test "ux approval: deleting a chat in a split leaves the chat beside it on screen" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    try h.split();
+    try h.deleteOpen();
+    try testing.expect(h.a.findChat(owner) != null);
+    // Its request is still waiting.
+    _ = try h.button("Allow", "make owner");
+}
+
+test "ux approval: after deleting a chat in a split the next chat's question shows" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    try h.split();
+    try h.deleteOpen();
+    // As the sidebar opens it, from the blank tab that is left.
+    h.a.openChatInTab(owner);
+    h.draw();
+    h.header = "Layout";
+    try h.put(&h.a.transcript, "req-3", "Keep the old notes?", false);
+    h.wait(armed);
+    errdefer std.debug.print("in the split: {}, the active pane as kept: {}, the message box on screen: {}\n", .{ h.a.tabs.layout() != null, h.a.view.strip.focused, h.a.view.composer_frame + 1 >= h.t.ctx.frame });
+    try testing.expect(h.t.containsText("Stop turn"));
+}
+
+test "ux approval: deleting the chat in the middle of three panes keeps the other two and their words" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1800 });
+    defer h.deinit();
+    try h.box();
+    h.t.typeText("Also rename the file");
+    h.draw();
+    h.a.splitOpening(.horizontal, neighbor);
+    h.draw();
+    h.a.splitPane(.horizontal);
+    try h.box();
+    h.t.typeText("Plan the made-up garden");
+    h.draw();
+    h.a.focusPane(1);
+    h.draw();
+    try isNamed(&h, neighbor);
+    try h.put(&(h.a.peer(owner) orelse return error.NoOwnerPane).transcript, "req-1", try h.asking("make owner"), false);
+    try h.status("awaitingInput");
+    h.wait(armed);
+    try h.deleteOpen();
+    // The pane before it comes forward, as when a pane is closed.
+    try testing.expectEqual(@as(usize, 2), (h.a.tabs.layout() orelse return error.NoSplit).panes.items.len);
+    try isNamed(&h, owner);
+    try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+    h.t.typeText("s");
+    try testing.expectEqual("Also rename the files".len, h.a.composer.text().len);
+    h.wait(armed);
+    h.click((try h.button("Allow", "make owner")).rect);
+    try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+    h.a.focusPane(1);
+    h.draw();
+    try testing.expect(h.a.selected == null);
+    try testing.expectEqualStrings("Plan the made-up garden", h.a.composer.text());
+}
+
+test "ux approval: deleting a chat in a tab behind this one leaves the chat beside it there" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    try h.split();
+    for ([_][]const u8{ "Plan the made-up garden", "Sort the drawings" }) |words| {
+        h.a.newTab();
+        try h.box();
+        h.t.typeText(words);
+        h.draw();
+    }
+    h.a.chats_synced = true;
+    @import("view_chat_menu.zig").deleteChat(&h.a, neighbor);
+    h.draw();
+    try h.t.clickText("Delete");
+    h.draw();
+    // Nothing moves in the tab on screen, and closing it still goes back to
+    // the one seen before it.
+    try testing.expect(h.a.selected == null);
+    try testing.expectEqualStrings("Sort the drawings", h.a.composer.text());
+    try testing.expectEqual(@as(usize, 3), h.a.tabs.items.items.len);
+    h.a.closeTab(2);
+    h.draw();
+    try testing.expect(h.a.selected == null);
+    try testing.expectEqualStrings("Plan the made-up garden", h.a.composer.text());
+    h.a.showTab(0);
+    h.draw();
+    try isNamed(&h, owner);
+    try testing.expect(h.a.tabs.layout() == null);
+    h.wait(armed);
+    h.click((try h.button("Allow", "make owner")).rect);
+    try h.expectAnswers(&.{"chat-owner req-1 Yes"});
+}
+
+test "ux approval: a chat open in two places leaves both when it is deleted" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    try h.split();
+    h.a.newTab();
+    h.a.replaceCurrent(neighbor);
+    h.draw();
+    try h.deleteOpen();
+    try testing.expect(h.a.tabs.find(neighbor) == null);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.items.items.len);
+    try isNamed(&h, owner);
+    h.wait(armed);
+    _ = try h.button("Allow", "make owner");
+    // And it can't be opened again as the tab closed last.
+    h.a.reopenClosedTab();
+    h.draw();
+    try isNamed(&h, owner);
+}
+
+test "ux approval: deleting the chat in front of a pane's own tabs shows the tab beside it" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    const chats = try json.parseFromSlice(json.Value, testing.allocator,
+        \\[{"id":"chat-owner","deviceId":"d","title":"Tidy the project","archived":false,"config":{"harness":"graff"}},
+        \\ {"id":"chat-neighbor","deviceId":"d","title":"Write the notes","archived":false,"config":{"harness":"graff"}},
+        \\ {"id":"chat-third","deviceId":"d","title":"Sort the drawings","archived":false,"config":{"harness":"graff"}}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.a.splitOpening(.horizontal, neighbor);
+    h.a.addChatTab(true);
+    h.a.openChat("chat-third", null);
+    h.draw();
+    try isNamed(&h, "chat-third");
+    try h.deleteOpen();
+    try isNamed(&h, neighbor);
+    const s = h.a.tabs.layout() orelse return error.NoSplit;
+    try testing.expectEqual(@as(usize, 2), s.panes.items.len);
+    try testing.expectEqualStrings(owner, s.panes.items[0] orelse return error.NoOwnerPane);
+}
+
+test "ux approval: deleting the chat in front of a lone pane's own tabs shows the tab beside it" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    h.a.splitOpening(.horizontal, neighbor);
+    h.a.addChatTab(true);
+    try h.box();
+    h.t.typeText("Plan the made-up garden");
+    h.draw();
+    // The other pane goes: one pane is left, with two tabs of its own.
+    h.a.focusPane(0);
+    h.a.closePanel();
+    h.draw();
+    const s = h.a.tabs.layout() orelse return error.NoPanelTabs;
+    try testing.expectEqual(@as(usize, 1), s.panes.items.len);
+    try testing.expectEqual(@as(usize, 2), s.groups[0].count());
+    h.a.openChat(neighbor, null);
+    h.draw();
+    try isNamed(&h, neighbor);
+    try h.deleteOpen();
+    try testing.expect(h.a.selected == null);
+    try testing.expectEqualStrings("Plan the made-up garden", h.a.composer.text());
+}
+
+test "ux approval: deleting a chat keeps the pane beside it, whether a chat is there or only words" {
+    for ([_]bool{ false, true }) |chat| {
+        errdefer std.debug.print("a chat beside it: {}\n", .{chat});
+        var h: Fixture = undefined;
+        try h.init(.{ .width = 1400 });
+        defer h.deinit();
+        if (!chat) {
+            h.a.closeTab(0);
+            try h.box();
+            h.t.typeText("Plan the made-up garden");
+            h.draw();
+        }
+        h.a.splitOpening(.horizontal, neighbor);
+        h.draw();
+        // As a restart leaves it: the chat has no words parked beside it.
+        if (chat) if (h.a.tabs.unpark(0, 0)) |parked| {
+            var words = parked;
+            words.deinit(h.a.gpa);
+        };
+        // Another tab is there to go to.
+        h.a.newTab();
+        try h.box();
+        h.t.typeText("Sort the drawings");
+        h.draw();
+        h.a.showTab(0);
+        h.draw();
+        try isNamed(&h, neighbor);
+        try h.deleteOpen();
+        try testing.expectEqual(@as(usize, 2), h.a.tabs.items.items.len);
+        try testing.expectEqual(@as(usize, 0), h.a.tabs.active);
+        if (chat) try isNamed(&h, owner) else {
+            try testing.expect(h.a.selected == null);
+            try testing.expectEqualStrings("Plan the made-up garden", h.a.composer.text());
+        }
+    }
+}
+
+test "ux approval: Return still down from opening a chat doesn't send the words waiting in it" {
+    var h: Fixture = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    try h.box();
+    h.t.typeText("Also rename the file");
+    h.draw();
+    h.a.newTab();
+    h.draw();
+    _ = h.t.shortcut(.{ .key = 'k', .cmd = true });
+    h.draw();
+    h.t.typeText("Tidy");
+    h.wait(0.3);
+    h.enter();
+    h.draw();
+    try isNamed(&h, owner);
+    try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+    h.a.view.focus_composer = true;
+    h.draw();
+    for (0..20) |_| {
+        h.t.ctx.input.repeat = true;
+        h.t.key(.enter);
+        h.t.frame();
+    }
+    h.draw();
+    try testing.expectEqual(@as(usize, 0), (try h.calls("QueueMessage")).len);
+    try testing.expectEqualStrings("Also rename the file", h.a.composer.text());
+    // Let go and pressed again, it sends them.
+    h.enter();
+    h.draw();
+    try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+test "ux approval: after deleting the chat beside a blank pane the next chat's question shows" {
+    var h: Fixture = undefined;
+    try h.init(.{ .width = 1400 });
+    defer h.deinit();
+    h.a.closeTab(0);
+    h.a.splitOpening(.horizontal, neighbor);
+    h.draw();
+    try isNamed(&h, neighbor);
+    try h.deleteOpen();
+    try testing.expect(h.a.selected == null and h.a.tabs.layout() == null);
+    h.a.openChatInTab(owner);
+    h.draw();
+    h.header = "Layout";
+    try h.put(&h.a.transcript, "req-3", "Keep the old notes?", false);
+    h.wait(armed);
+    try testing.expect(h.t.containsText("Stop turn"));
+}
+
+test "ux approval: words typed in a new chat come back when the chat beside or over them is deleted" {
+    for ([_]bool{ false, true }) |beside| {
+        errdefer std.debug.print("beside: {}\n", .{beside});
+        var h: Fixture = undefined;
+        try h.init(.{ .width = 1400 });
+        defer h.deinit();
+        h.a.closeTab(0);
+        try h.box();
+        h.t.typeText("Plan the made-up garden");
+        h.draw();
+        if (beside) h.a.splitOpening(.horizontal, neighbor) else h.a.replaceCurrent(neighbor);
+        h.draw();
+        try isNamed(&h, neighbor);
+        try testing.expectEqualStrings("", h.a.composer.text());
+        try h.deleteOpen();
+        try testing.expect(h.a.selected == null);
+        try testing.expectEqualStrings("Plan the made-up garden", h.a.composer.text());
+    }
+}
+
+test "ux approval: a new chat's prompt is still there after the chat beside it is deleted" {
+    for ([_]bool{ false, true }) |delete| {
+        errdefer std.debug.print("deleted: {}\n", .{delete});
+        var h: Fixture = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        h.a.newTab();
+        try h.box();
+        h.t.typeText("Plan the made-up garden");
+        h.draw();
+        h.a.newTab();
+        try h.box();
+        h.t.typeText("Paint the made-up shed");
+        h.draw();
+        h.a.showTab(0);
+        h.draw();
+        if (delete) try h.deleteOpen() else h.a.closeTab(0);
+        h.draw();
+        try testing.expect(h.a.selected == null);
+        const ar = h.arena.allocator();
+        const now = try ar.dupe(u8, h.a.composer.text());
+        h.a.showTab(0);
+        h.draw();
+        const first = try ar.dupe(u8, h.a.composer.text());
+        h.a.showTab(1);
+        h.draw();
+        errdefer std.debug.print("at once \"{s}\", the first tab \"{s}\", back again \"{s}\"\n", .{ now, first, h.a.composer.text() });
+        try testing.expectEqualStrings("Paint the made-up shed", h.a.composer.text());
+        try testing.expectEqualStrings("Paint the made-up shed", now);
+        try testing.expectEqualStrings("Plan the made-up garden", first);
+    }
+}
+
+test "ux approval: no order of presses, chats and replies answers what nobody pressed" {
+    for (0..12) |seed| {
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        var h: Fixture = undefined;
+        try h.init(.{ .width = 1300 });
+        defer h.deinit();
+        h.a.chats_synced = true;
+        var prng: std.Random.DefaultPrng = .init(seed);
+        const rng = prng.random();
+        const ar = h.arena.allocator();
+        var pressed: usize = 0;
+        var n: usize = 0;
+        for (0..50) |_| {
+            const verb: []const u8 = if (rng.boolean()) "Allow" else "Don't allow";
+            switch (rng.uintLessThan(u8, 18)) {
+                0, 1 => if (h.find(verb, "")) |b| {
+                    pressed += 1;
+                    h.click(b.rect);
+                },
+                2 => if (h.find(verb, "")) |b| if (b.enabled) {
+                    pressed += 1;
+                    h.t.ctx.a11yPress(b.id);
+                    h.t.frame();
+                },
+                3 => h.t.key(.tab),
+                4 => {
+                    pressed += 1;
+                    h.enter();
+                },
+                5, 6 => {
+                    n += 1;
+                    const shape = rng.uintLessThan(u8, 3);
+                    const command = if (shape == 0) try times(ar, "step --one\n", 40) else if (shape == 1) "" else "make deploy";
+                    if (h.a.selected != null) try h.ask(try std.fmt.allocPrint(ar, "req-{d}", .{n}), command);
+                },
+                7 => if (h.a.selected != null) try h.put(&h.a.transcript, try std.fmt.allocPrint(ar, "req-{d}", .{n}), try h.asking("make"), true),
+                8 => h.a.openChat(if (rng.boolean()) owner else neighbor, null),
+                9 => h.a.splitOpening(.horizontal, if (rng.boolean()) owner else neighbor),
+                10 => h.a.focusPane(rng.uintLessThan(usize, 2)),
+                11 => h.a.engine.hold = !h.a.engine.hold,
+                12 => try h.release(),
+                13 => h.t.resize(@floatFromInt(rng.intRangeAtMost(u16, 200, 1500)), @floatFromInt(rng.intRangeAtMost(u16, 160, 900))),
+                14 => h.a.view.settings_open = !h.a.view.settings_open,
+                15 => h.wait(rng.float(f32) * 0.8),
+                16 => if (h.a.selected != null and !h.a.view.settings_open and rng.uintLessThan(u8, 3) == 0) {
+                    h.t.resize(1300, 780);
+                    try h.deleteOpen();
+                },
+                else => if (h.a.selected != null and rng.uintLessThan(u8, 3) == 0) {
+                    if (rng.boolean()) h.a.setArchived(h.a.selected.?, true) else @import("app_optimistic.zig").undoArchive(&h.a);
+                },
+            }
+            h.t.ctx.changed = true;
+            h.t.frame();
+        }
+        h.wait(1);
+        try testing.expect((try h.answers()).len <= pressed);
+    }
 }

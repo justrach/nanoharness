@@ -61,11 +61,13 @@ fn jsonAsk(arena: std.mem.Allocator, text: []const u8) ?Ask {
     for (about.array.items) |item| {
         if (item != .string) return null;
         const part = std.mem.trim(u8, item.string, " \t\r\n");
-        // "*" is how a tool without paths of its own names nothing.
-        if (part.len == 0 or std.mem.eql(u8, part, "*")) continue;
+        if (part.len == 0) continue;
         if (subject.items.len > 0) subject.append(arena, '\n') catch return null;
         subject.appendSlice(arena, part) catch return null;
     }
+    // "*" alone is how a tool without paths of its own names nothing. Beside
+    // a path it is everything, and is said.
+    if (std.mem.eql(u8, subject.items, "*")) subject.clearRetainingCapacity();
     const verbs = std.StaticStringMap([]const u8).initComptime(.{
         .{ "bash", "The agent wants to run" },
         .{ "shell", "The agent wants to run" },
@@ -297,6 +299,11 @@ pub fn syncWizard(a: *App) void {
     a.prompt_nav.retire(a);
     a.composer.set(w.typed[w.page].items);
     a.wizard = w;
+    // Why it is open again, if that came while another chat was in front.
+    if (saved) |entry| if (entry.note) |why| {
+        a.setNotice(why);
+        entry.setNote(null);
+    };
     if (saved) |entry| if (entry.attachment_paths.items.len > 0) {
         @import("app_attachments.zig").restore(a, a.composer.text(), entry.attachment_paths.items) catch {
             a.setNotice("Couldn't restore the answer attachments; your answer is still available");
@@ -387,7 +394,7 @@ pub fn tick(a: *App, now: f64) ?f64 {
         // Words belong to the chat on screen. Another chat's waiting notice
         // is said once it is selected again; never in this composer.
         // Why an approval is open again is said on its card, whose chat may
-        // be in another pane.
+        // be in another pane. Another chat's question keeps it (`syncWizard`).
         if (step.say) |notice| if (saved.approval and step.reopen) {
             var buf: [200]u8 = undefined;
             saved.setNote(outcome.approvalText(&buf, notice, saved.resolution));
@@ -397,6 +404,9 @@ pub fn tick(a: *App, now: f64) ?f64 {
             const words = outcome.text(&buf, notice, saved.kind, saved.resolution);
             if (outcome.calm(notice)) a.setCalmNotice(words) else a.setNotice(words);
             a.redraw();
+        } else if (step.reopen) {
+            var buf: [200]u8 = undefined;
+            saved.setNote(outcome.text(&buf, notice, saved.kind, saved.resolution));
         };
         if (step.reopen) {
             // Cancel the old handler before reusing its entry.
@@ -417,7 +427,7 @@ pub fn tick(a: *App, now: f64) ?f64 {
     return next;
 }
 
-/// The selected chat's `WatchQueue` frame: the host's outcomes for its
+/// The `WatchQueue` frame of a chat on screen: the host's outcomes for its
 /// answers and dismissals (protocol/desktop/question-outcomes.json).
 pub fn onQueueFrame(a: *App, chat: []const u8, frame: std.json.Value) void {
     a.question_drafts.observe(a, chat, frame);

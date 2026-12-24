@@ -492,9 +492,7 @@ fn deleteDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (pressed == .cancel) return endDelete(a);
     if (pressed == .confirm) {
         @import("app_optimistic.zig").deleteChat(a, id);
-        a.tabs.forget(id);
-        // It was open: what its tab or pane shows now takes its place.
-        if (a.selected) |now| if (std.mem.eql(u8, now, id)) a.select(a.tabs.current(), null);
+        a.forgetChat(id);
         endDelete(a);
     }
 }

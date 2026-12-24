@@ -11,6 +11,12 @@ const rich = text_mac.rich;
 const TextSystem = text_mac.TextSystem;
 const Line = text_mac.Line;
 
+extern "c" fn CTLineGetGlyphRuns(line: cf.CTLineRef) *anyopaque;
+extern "c" fn CFArrayGetCount(arr: *anyopaque) cf.CFIndex;
+extern "c" fn CFArrayGetValueAtIndex(arr: *anyopaque, i: cf.CFIndex) *anyopaque;
+extern "c" fn CTRunGetStatus(run: *anyopaque) u32;
+extern "c" fn CTRunGetStringRange(run: *anyopaque) cf.CFRange;
+
 /// `s` with its spans broken into lines no wider than `max_width`.
 pub fn wrapAttributed(self: *TextSystem, s: []const u8, style: types.TextStyle, spans: []const types.Span, max_width: f32) []const Line {
     const styled = rich.styled(spans);
@@ -88,6 +94,7 @@ fn breakParagraph(self: *TextSystem, lines: *std.ArrayList(Line), s: []const u8,
     defer cf.CFRelease(attr);
     const ln = cf.CTLineCreateWithAttributedString(attr).?;
     defer cf.CFRelease(ln);
+    if (turns(ln)) return breakTurning(self, lines, seg, a, attr, style, spans, max_width);
     // Each character's start and x, then the paragraph's end. Decode
     // defensively: a streaming chunk can end inside a UTF-8 sequence.
     var marks: std.ArrayList(struct { at: usize, x: f32, c: u21 }) = .empty;
@@ -134,6 +141,50 @@ fn appendLine(self: *TextSystem, lines: *std.ArrayList(Line), seg: []const u8, a
     const end_b = if (end < items.len) items[end].at else seg.len;
     const x_end = if (end < items.len) items[end].x else total;
     try lines.append(self.gpa, .{ .start = a + items[from].at, .end = a + end_b, .width = x_end - items[from].x });
+}
+
+/// Whether some of a line reads from right to left, or a mark in it puts words
+/// in another order than they were written in.
+pub fn turns(line: cf.CTLineRef) bool {
+    const right_to_left: u32 = 1; // kCTRunStatusRightToLeft
+    const runs = CTLineGetGlyphRuns(line);
+    var last: cf.CFIndex = 0;
+    var i: cf.CFIndex = 0;
+    while (i < CFArrayGetCount(runs)) : (i += 1) {
+        const run = CFArrayGetValueAtIndex(runs, i);
+        const from = CTRunGetStringRange(run).location;
+        if (CTRunGetStatus(run) & right_to_left != 0 or from < last) return true;
+        last = from;
+    }
+    return false;
+}
+
+/// Breaks a paragraph that `turns`: a place along it says nothing about how
+/// wide the words before it are. The typesetter knows where to break, and each
+/// line is measured as it is drawn, alone.
+fn breakTurning(self: *TextSystem, lines: *std.ArrayList(Line), seg: []const u8, a: usize, attr: cf.CFAttributedStringRef, style: types.TextStyle, spans: []const types.Span, max_width: f32) !void {
+    const ts = cf.CTTypesetterCreateWithAttributedString(attr).?;
+    defer cf.CFRelease(ts);
+    const widest = @max(1, max_width);
+    var at: usize = 0;
+    var unit: cf.CFIndex = 0;
+    while (at < seg.len) {
+        var room = widest;
+        while (true) {
+            const next = at + cf.byteOffset(seg[at..], @max(1, cf.CTTypesetterSuggestLineBreak(ts, unit, room)));
+            const words = std.mem.trimEnd(u8, seg[at..next], " \t");
+            const w = if (rich.styled(spans)) rich.layout(self, words, style, spans, a + at).width else self.width(words, style);
+            // Letter spacing, and a letter cut from the one it joins, take more room.
+            if (w > widest and room > 1) {
+                room = @max(1, room - @max(1, w - widest));
+                continue;
+            }
+            try lines.append(self.gpa, .{ .start = a + at, .end = a + at + words.len, .width = w });
+            unit += cf.utf16Offset(seg[at..next], next - at);
+            at = next;
+            break;
+        }
+    }
 }
 
 /// A character GPUI's `LineWrapper::is_word_char` holds in a word.

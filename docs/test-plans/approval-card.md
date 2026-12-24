@@ -73,6 +73,26 @@ change was built is in `apps/nano/src/tests_ux_approval_edges.zig`.
 | AP-13 | Gets 25 KB on one line | Drawing it takes about as long as the same words on many lines | cost | `a long command on one line costs about what it does on many` |
 | AP-12 | Looks at the chat | The request isn't there a second time | UI | `the chat doesn't repeat the request the card shows` |
 
+## What a second breaker added
+
+| Id | What the person does | What must then be true | Layer | Test |
+|---|---|---|---|---|
+| AP-4 | Presses, opens other chats and gets replies in every order | Nothing is answered that nobody pressed | state | `no order of presses, chats and replies answers what nobody pressed` |
+| AP-5 | Holds either button while the request changes | No request but its own is answered | UI pointer | `a press held on either button answers no request but its own` |
+| AP-7 | Presses Return again within half a second of a button, or holds it down | The draft isn't sent. After a click, a letter or half a second it is | UI keyboard | `a second Return anywhere in the half second, or one held down, doesn't send the draft`, `Return sends the draft at once after a click, a letter, or half a second`, `Return sends the draft at once after a button is clicked or pressed for the person` |
+| AP-7 | Has Return set to start a new line, then presses it twice on a button, or holds it down | One answer, and no lines are added to the draft. Once let go and held down in the message box, it adds lines | UI keyboard | `Return pressed twice, or held, doesn't add lines to the draft`, `Return still down from a button adds no lines, and pressed on purpose it does` |
+| AP-9 | Answers in either pane of a split | Only that pane comes forward | state | `only the pane that was answered comes forward, whichever it is` |
+| AP-10 | Deletes the open chat, or another one | The tab beside it shows with its own card. Another chat's end changes nothing here | state | `deleting the open chat shows the tab beside it with its own card`, `deleting another chat leaves the open one as it is` |
+| AP-10 | Deletes the open chat with a prompt typed in a new chat beside it, or under it in the same tab | The prompt is in the message box, as after closing the tab | state | `a new chat's prompt is still there after the chat beside it is deleted`, `words typed in a new chat come back when the chat beside or over them is deleted` |
+| AP-10 | Deletes the chat in front in a split of two or three panes, in a tab behind this one, among a pane's own tabs, or open in two places | Only that chat's pane or tab closes. The chat beside it is on screen with its card, its draft and the keyboard. The tab on screen doesn't change when the deleted chat was in another | state | `deleting a chat in a split leaves the chat beside it on screen`, `deleting the chat in the middle of three panes keeps the other two and their words`, `deleting a chat in a tab behind this one leaves the chat beside it there`, `a chat open in two places leaves both when it is deleted`, `deleting the chat in front of a pane's own tabs shows the tab beside it` |
+| AP-11 | Answers in both panes of a split, and the pane that isn't in front is refused, before or after its answer is acknowledged | That card comes back and says why. An ordinary question says why once its chat is in front again, never in the other chat | failure | `a refused answer brings its card back though the other pane's was answered next`, `a refusal that comes before its answer is acknowledged still opens the card, in either pane`, `a question whose answer was refused behind another pane says why once it is in front`, `what a queue last said is kept for a few chats, and not for a deleted one` |
+| AP-12 | Gets text with characters that hide some of it, in the command, in who asks, or in a request that can't be read | Every one is written out, and nothing else is | security | `every character that hides text or breaks a line is written out, and only those`, `who asks, and a request that can't be read, hide nothing either` |
+| AP-12 | Gets a JSON request that leaves something out, or one that names a path and "*" | The first is shown as sent. The second says both, in the order they were sent, and "*" alone names nothing | security | `a JSON request that leaves something out is shown as sent`, `a request for everything and one more thing says everything`, `a star is said where it was sent, and names nothing when it is alone` |
+| AP-13 | Scrolls a long command, at every width a pane can have | The number of lines out of sight is right, and it and both buttons have room of their own | UI geometry | `the card counts the lines that are out of sight, as it scrolls too`, `at every width the count and both buttons have room of their own`, `a tall command leaves the chat its room under the bars of its pane` |
+| AP-13 | Gets a command with a stretch of Hebrew or Arabic in it, short or long | Every line is inside the card, as wide as its words, and none is broken into scraps | security | `a command with text from right to left is all inside its card`, `each line of a wrapped command is as wide as its words`, `a few words from right to left don't break a command into scraps`; in the toolkit, `text from right to left breaks into lines that are drawn inside the width` and `only a line that turns is broken by the typesetter` (`nanoui/src/ui/tests_wrap.zig`) |
+| AP-13 | Leaves a long command on screen | Breaking it into lines keeps no memory | cost | `breaking a command into lines keeps no memory` |
+| Q-1 | Deletes a chat in a split, then opens another chat that asks a question | The question and the message box show at once | state | `after deleting a chat in a split the next chat's question shows`, `after deleting the chat beside a blank pane the next chat's question shows` |
+
 ## Guards
 
 These pass before the change and must go on passing.
@@ -92,25 +112,29 @@ and that **Stop turn** ends the turn. No other assertion changed.
 
 ## Mutation result
 
-A breaker who had not seen the change being built tried 61 mutants, one at a
-time, in `view_approval.zig`, `app_question.zig`, `question_outcome.zig`,
-`question_drafts.zig` and the lines that place the card. The tests above the
-breaker's killed 27 of them, and the breaker's first ones 30 more. One of the other four
-changes nothing anyone could tell. For the last three it wrote more tests,
-which are in its table.
+Two breakers who had not seen the change being built went at it one after the
+other. The second ran 105 mutants, the first one's among them, in `view_approval.zig`, `app_question.zig`, `question_outcome.zig`,
+`question_drafts.zig`, `view_chat_menu.zig` and the lines that place the card:
+104 were killed. The last changes nothing anyone could tell. Seven had
+survived until the breakers wrote the tests for them that are in their tables.
 
-The breaker's attack found ten defects, each a row above and fixed in the same
-change: characters that disguise a command, blank lines that hide its end, a
-held press that answers the next request, a second Return that sends the
-draft, two kinds of request that didn't say what they were about, a refusal
-nobody heard of after answering with assistive technology, a card left by a
-deleted chat, buttons cut off in the narrowest pane, and a second-long pause
-for a long one-line command.
+The attacks found eighteen defects, each a row above. Seventeen are fixed in
+the same change: characters that disguise a command, blank lines that hide its
+end, a held press that answers the next request, a second Return that sends
+the draft or adds lines to it, requests that didn't say all they were about,
+refusals nobody heard of, a card left by a deleted chat, a split that closed
+with one of its chats, a prompt lost with the chat beside it, a question that
+stayed hidden after that, buttons cut off in the narrowest pane, a command
+drawn past the edge of its card, and a second-long pause for a long one-line
+command.
 
 ## Left open
 
 - Two approvals open at once in one chat show one card, the newest, as
   questions do.
+- When the open chat is deleted on another computer its card stays. A list of
+  chats can arrive short after a reconnect, and closing the open chat for that
+  would be worse.
 
 ## Running them
 

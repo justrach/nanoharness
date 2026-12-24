@@ -161,8 +161,9 @@ fn linesBelow(c: *ui.Context, view: u32, text_h: f32) u32 {
 
 /// The card is going, or its buttons are waiting again, while one of them
 /// has the keyboard: the message box takes it back, so the next key is
-/// never lost. Return is the exception: pressed again, it was the button's,
-/// so for half a second it doesn't send the draft (`View.return_waits`).
+/// never lost. Return is the exception: still down, or pressed again within
+/// half a second, it is the button's, and does nothing to the draft
+/// (`View.return_waits`).
 fn returnKeys(c: *ui.Context, a: *App, seen: *Seen) void {
     if (!seen.focused) return;
     seen.focused = false;

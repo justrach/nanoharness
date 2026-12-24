@@ -172,6 +172,16 @@ pub const Split = struct {
         return @min(min_pane_share, 0.5 / @as(f32, @floatFromInt(s.panes.items.len)));
     }
 
+    /// Whether anything is beside what is in front: a chat, a panel tab, or a
+    /// new chat somebody left there.
+    fn holdsMore(s: Split) bool {
+        for (s.panes.items, s.drafts.items, 0..) |chat, draft, ix| {
+            if (s.groups[ix].count() > 1) return true;
+            if (ix != s.focus and (chat != null or draft != null)) return true;
+        }
+        return false;
+    }
+
     /// The pane after (or before) the focused one, round.
     pub fn cycled(s: Split, forward: bool) usize {
         const len = s.panes.items.len;
@@ -571,8 +581,9 @@ pub const Tabs = struct {
         t.noteShown();
     }
 
-    /// A chat went away (deleted, or archived elsewhere): its tabs close,
-    /// and panes showing it are left empty.
+    /// A chat went away (deleted, or archived elsewhere): its tabs close, or
+    /// only its pane where more is in the tab, and panes showing it that
+    /// aren't in front are left empty.
     pub fn forget(t: *Tabs, id: []const u8) void {
         for (t.splits.items) |*s| if (s.*) |*x| for (x.panes.items) |*p| if (p.*) |have| if (std.mem.eql(u8, have, id)) {
             t.gpa.free(have);
@@ -594,7 +605,9 @@ pub const Tabs = struct {
         var i = t.items.items.len;
         while (i > 0) {
             i -= 1;
-            if (t.items.items[i]) |have| if (std.mem.eql(u8, have, id)) t.close(i);
+            if (t.items.items[i]) |have| if (std.mem.eql(u8, have, id)) {
+                if (!t.closeFront(i)) t.close(i);
+            };
         }
         var ci = t.closed.items.len;
         while (ci > 0) {
@@ -605,6 +618,21 @@ pub const Tabs = struct {
                 entry.deinit(t.gpa);
             }
         }
+    }
+
+    /// Closes the pane, or the panel tab, in front of tab `i` and keeps the
+    /// rest of the tab. False when there is nothing else in it.
+    fn closeFront(t: *Tabs, i: usize) bool {
+        const s = t.splits.items[i] orelse return false;
+        if (!s.holdsMore()) return false;
+        const active = t.active;
+        const shown = t.shown.items[i];
+        t.active = i;
+        if (!t.closePaneTab()) _ = t.closePane();
+        t.active = active;
+        // A background tab keeps the time it was last on screen.
+        if (i != active) t.shown.items[i] = shown;
+        return true;
     }
 
     /// Whether `split(axis)` would split: no split yet, or one along `axis`

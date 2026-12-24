@@ -51,6 +51,9 @@ Text and selection:
 - In `src/ui/text_mac_wrap.zig`, a paragraph's characters are placed in one
   pass (`Carets`, `CTLineEnumerateCaretOffsets` in `src/ui/cf.zig`), so
   breaking one long line no longer takes time that grows with its square.
+  A paragraph with text that reads from right to left is broken by CoreText's
+  typesetter instead (`breakTurning`), and each of its lines is measured as it
+  is drawn, so none of it falls outside the width.
 - In `src/ui/text_tt.zig`, the portable renderer skips CR and LF when
   advancing the pen and resets kerning at line breaks. This keeps a link
   preview that fits on two lines from wrapping onto a third line.
