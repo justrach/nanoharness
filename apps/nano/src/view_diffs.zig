@@ -291,9 +291,10 @@ fn foldAll(a: *App) void {
     }
 }
 
-/// What changed and how much of it is reviewed. Its button and its warning
-/// stay whole: in a narrow panel the line counts go first, which each file
-/// says on its own header, then the reviewed count, then the title's end.
+/// What changed and how much of it is reviewed. In a narrow panel the line
+/// counts go first, which each file says on its own header, then the reviewed
+/// count, then the title's end. In a split, with no room left for the title,
+/// the warning's second word goes, and last the button.
 fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff, panel_w: f32) void {
     const p = &a.panels;
     const gap: f32 = 8;
@@ -314,14 +315,25 @@ fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff, panel_w: f3
     const rev = panels.reviewedCount(p, d.files);
     const reviewed = if (n > 0) c.print("{d}/{d} reviewed", .{ rev, n }) else "";
     const reviewed_st: ui.TextStyle = .{ .size = 11, .tabular = true, .color = if (rev == n) k.success else k.muted };
-    const next = if (n > 0) panels.nextUnreviewedFile(p, d.files) else null;
+    var next = if (n > 0) panels.nextUnreviewedFile(p, d.files) else null;
     const next_st: ui.TextStyle = .{ .size = 11, .weight = .medium, .color = k.text.alpha(0.9) };
     const partial_st: ui.TextStyle = .{ .size = 10, .color = k.warning.alpha(0.75) };
 
-    // Past the padding, the gap before the spacer and what stays whole.
+    // The title's, past the padding, the gap before the spacer, the button
+    // and the warning.
     var room = panel_w - 32 - gap;
-    if (next != null) room -= gap + c.text.width("Next unreviewed", next_st) + 16;
-    if (d.truncated) room -= gap + c.text.width("Partial snapshot", partial_st) + 12;
+    const next_w = gap + c.text.width("Next unreviewed", next_st) + 16;
+    if (next != null) room -= next_w;
+    var partial: []const u8 = "Partial snapshot";
+    if (d.truncated) {
+        if (room < gap + c.text.width(partial, partial_st) + 12) partial = "Partial";
+        room -= gap + c.text.width(partial, partial_st) + 12;
+    }
+    // Without a title there are two gaps fewer, and the end's padding to use.
+    if (next != null and room < -2 * gap - 16) {
+        next = null;
+        room += next_w;
+    }
     const title_w = c.text.width(title, title_st);
     const reviewed_w = if (reviewed.len > 0) gap + c.text.width(reviewed, reviewed_st) else 0;
     const counts_w = 2 * gap + c.text.width(added, added_st) + c.text.width(removed, removed_st);
@@ -333,7 +345,7 @@ fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff, panel_w: f3
         ui.text(c, removed, removed_st);
     }
     if (show_reviewed) ui.text(c, reviewed, reviewed_st);
-    ui.spacer(c);
+    if (room > 0) ui.spacer(c);
     if (next) |next_ix| {
         ui.key(c, "diff-next-unreviewed");
         const next_btn = ui.div(c).row().h(32).itemsCenter().rounded(6).control();
@@ -346,7 +358,8 @@ fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff, panel_w: f3
     if (d.truncated) {
         const chip = ui.div(c).row().px(6).py(2).rounded(4).bg(k.warning.alpha(0.08));
         defer chip.end();
-        ui.text(c, "Partial snapshot", partial_st);
+        if (partial.len < "Partial snapshot".len) _ = tip.on(chip, k, .{ .text = "Partial snapshot" });
+        ui.text(c, partial, partial_st);
     }
 }
 

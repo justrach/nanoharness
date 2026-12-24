@@ -14,21 +14,52 @@ const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
 /// The line a comment is about (for one on a whole hunk, the hunk's first
-/// changed line), so that it is found again when the diff changes: a hunk
-/// and line index move with every edit further up.
+/// changed line) among all the lines its file's diff showed, so that it is
+/// found again when the diff changes (`spotOf`).
 pub const Mark = struct {
+    gpa: Allocator,
     text: []u8,
-    no: u32,
-    /// `no` counts the old file's lines: the line was removed.
+    /// The new file's lines, or the old file's when the line was removed.
+    rows: []Row,
+    at: usize,
     old: bool,
-    /// The lines either side of it, which tell it from others that read the same.
-    before: u64,
-    after: u64,
-    /// No other line of the file's diff read the same.
-    alone: bool,
-    /// The scope `no` was last right in. Another one may not have the line,
-    /// but where it does, the line has the same number.
-    scope: Scope = .workingTree,
+
+    fn deinit(m: Mark) void {
+        m.gpa.free(m.text);
+        m.gpa.free(m.rows);
+    }
+};
+
+/// A line of the new or the old file, where a diff shows it.
+const Row = struct {
+    /// What it reads, hashed.
+    words: u64,
+    no: u32,
+    /// Its number in the old file, 0 for an added line.
+    old: u32,
+    hunk: u32,
+    line: u32,
+
+    fn is(a: Row, b: Row, same_old: bool) bool {
+        return a.words == b.words and (!same_old or a.old == b.old);
+    }
+};
+
+/// Where a comment's line was last seen, for each scope that has shown it:
+/// each compares with another old file, and may lack the line.
+pub const Marks = struct {
+    by_scope: std.EnumArray(Scope, ?Mark) = .initFill(null),
+    last: Scope = .workingTree,
+
+    fn put(m: *Marks, scope: Scope, mark: Mark) void {
+        if (m.by_scope.get(scope)) |before| before.deinit();
+        m.by_scope.set(scope, mark);
+        m.last = scope;
+    }
+
+    fn deinit(m: *const Marks) void {
+        for (m.by_scope.values) |mark| if (mark) |x| x.deinit();
+    }
 };
 
 /// A review comment anchored to a diff hunk or line until batched to composer.
@@ -38,7 +69,7 @@ pub const DiffComment = struct {
     hunk_ix: usize,
     line_ix: ?usize = null,
     line_no: ?u32 = null,
-    mark: ?Mark = null,
+    marks: Marks = .{},
     body: []u8,
 };
 
@@ -51,7 +82,7 @@ pub const CommentDraft = struct {
     hunk_ix: usize,
     line_ix: ?usize = null,
     line_no: ?u32 = null,
-    mark: ?Mark = null,
+    marks: Marks = .{},
     text: ui.TextBuffer = .{},
     needs_focus: bool = true,
 };
@@ -302,12 +333,12 @@ pub const Panels = struct {
 fn freeComment(gpa: Allocator, cm: DiffComment) void {
     gpa.free(cm.path);
     gpa.free(cm.body);
-    if (cm.mark) |mark| gpa.free(mark.text);
+    cm.marks.deinit();
 }
 
 fn freeCommentDraft(gpa: Allocator, draft: *CommentDraft) void {
     gpa.free(draft.path);
-    if (draft.mark) |mark| gpa.free(mark.text);
+    draft.marks.deinit();
     text_buffer.deinit(&draft.text);
 }
 
@@ -360,13 +391,19 @@ fn keepsReview(a: *const App, id: []const u8) bool {
     return !chat.archived;
 }
 
+/// Whether archiving or deleting `id` can still be undone or refused.
+/// "Reopen closed tab" undoes what closing a tab archived.
+fn mayComeBack(a: *const App, id: []const u8) bool {
+    return a.optimistic.mayComeBack(id) or (a.findChat(id) != null and a.tabs.reopenUnarchives(id));
+}
+
 /// Puts the open chat's review away under its id as another chat opens.
 /// What isn't put away stays where it is, for the caller to clear.
 fn putReviewAway(a: *App) void {
     const p = &a.panels;
     const id = p.chat orelse return;
     const stays = keepsReview(a, id);
-    if (!stays and !a.optimistic.mayComeBack(id)) return;
+    if (!stays and !mayComeBack(a, id)) return;
     if (p.comment_draft) |*draft| if (blankDraft(draft)) {
         freeCommentDraft(p.gpa, draft);
         p.comment_draft = null;
@@ -383,11 +420,12 @@ fn putReviewAway(a: *App) void {
     p.comment_draft = null;
 }
 
-/// Brings back the review the open chat was left with, over a cleared one.
+/// Brings back the review the open chat was left with, over a cleared one:
+/// while its archiving can be undone too, so that Undo finds it here.
 fn bringReviewBack(a: *App) void {
     const p = &a.panels;
     const id = a.selected orelse return;
-    if ((p.kept.getPtr(id) orelse return).leaving) return;
+    if ((p.kept.getPtr(id) orelse return).leaving and !a.optimistic.mayComeBack(id)) return;
     const back = p.kept.fetchRemove(id).?;
     p.gpa.free(back.key);
     p.reviewed.deinit(p.gpa);
@@ -422,19 +460,19 @@ fn dropReview(a: *App, chat_id: []const u8) void {
 }
 
 /// The chat list came, or the engine agreed to archive or delete one here:
-/// forgets the review of each chat that is archived or gone for good.
+/// forgets the review of each chat that is archived or gone for good. One
+/// still leaving though its chat is back goes too: a chat taken out of the
+/// archive starts without one.
 pub fn dropStaleReviews(a: *App) void {
     const p = &a.panels;
     again: while (true) {
         var all = p.kept.iterator();
         while (all.next()) |entry| {
             const id = entry.key_ptr.*;
-            if (keepsReview(a, id)) {
-                entry.value_ptr.leaving = false;
-            } else if (!a.optimistic.mayComeBack(id)) {
-                dropReview(a, id);
-                continue :again;
-            }
+            if (keepsReview(a, id) and !entry.value_ptr.leaving) continue;
+            if (mayComeBack(a, id)) continue;
+            dropReview(a, id);
+            continue :again;
         }
         return;
     }
@@ -499,7 +537,7 @@ pub fn chatChanged(a: *App) void {
 }
 
 /// The chat list came: a panel opened before the chat's folder was known
-/// can fetch now.
+/// can fetch now, and one whose watch ended with the connection starts over.
 pub fn chatsArrived(a: *App) void {
     @import("app_git.zig").reconcile(a);
     @import("app_git_workflow.zig").reconcile(a);
@@ -510,7 +548,7 @@ pub fn chatsArrived(a: *App) void {
     if (p.host_open and p.history.target == null) if (p.activeTab()) |tab| if (tab.kind == .git) @import("app_git.zig").load(a, 0);
     if (p.host_open and p.github_repository.open and p.github_repository.target == null) if (p.activeTab()) |tab| if (tab.kind == .github) @import("app_github_repository.zig").show(a);
     @import("app_actions.zig").refresh(a);
-    if (p.host_open and p.diff == null and !p.diff_loading) {
+    if (p.host_open and (p.w_diffs == null or (p.diff == null and !p.diff_loading))) {
         if (p.activeTab()) |t| if (t.kind == .diffs) openDiffs(a);
     }
     if (p.files_open and p.w_git == null) openFiles(a);
@@ -1022,17 +1060,18 @@ pub fn openCommentDraft(a: *App, path: []const u8, hunk_ix: usize, line_ix: ?usi
     saveCommentDraft(a);
     // Out of memory, the one being written is still there.
     if (p.comment_draft != null) return p.gpa.free(dup);
+    var marks: Marks = .{};
+    if (p.diff) |d| if (markOf(p.gpa, d.files, path, hunk_ix, line_ix)) |mark| marks.put(d.scope, mark);
     p.comment_draft = .{
         .id = p.next_diff_comment_id,
         .path = dup,
         .hunk_ix = hunk_ix,
         .line_ix = line_ix,
         .line_no = line_no,
-        .mark = if (p.diff) |d| markOf(p.gpa, d.files, path, hunk_ix, line_ix) else null,
+        .marks = marks,
         .text = .{},
         .needs_focus = true,
     };
-    if (p.comment_draft.?.mark) |*mark| mark.scope = p.diff.?.scope;
     p.next_diff_comment_id +%= 1;
     if (p.diff) |d| {
         for (d.files, 0..) |f, fi| {
@@ -1072,17 +1111,30 @@ pub fn saveCommentDraft(a: *App) void {
         .hunk_ix = draft.hunk_ix,
         .line_ix = draft.line_ix,
         .line_no = draft.line_no,
-        .mark = draft.mark,
+        .marks = draft.marks,
         .body = body,
     });
-    // Its path and mark are the comment's now.
+    // Its path and marks are the comment's now.
     text_buffer.deinit(&draft.text);
     p.comment_draft = null;
     a.redraw();
 }
 
-fn lineHash(lines: []const diff.Line, ix: usize) u64 {
-    return if (ix < lines.len) std.hash.Wyhash.hash(0, lines[ix].text) else 0;
+/// The lines of the new file that its diff shows, or of the old one.
+fn rowsOf(gpa: Allocator, f: diff.File, old: bool) ![]Row {
+    var n: usize = 0;
+    for (f.hunks) |h| n += h.lines.len;
+    var rows: std.ArrayList(Row) = try .initCapacity(gpa, n);
+    errdefer rows.deinit(gpa);
+    for (f.hunks, 0..) |h, hunk| for (h.lines, 0..) |l, line| {
+        const no = (if (old) l.old else l.new) orelse continue;
+        rows.appendAssumeCapacity(.{ .words = std.hash.Wyhash.hash(0, l.text), .no = no, .old = l.old orelse 0, .hunk = @intCast(hunk), .line = @intCast(line) });
+    };
+    return rows.toOwnedSlice(gpa);
+}
+
+fn lineAt(f: diff.File, row: Row) diff.Line {
+    return f.hunks[row.hunk].lines[row.line];
 }
 
 fn markOf(gpa: Allocator, list: []const diff.File, path: []const u8, hunk_ix: usize, line_ix: ?usize) ?Mark {
@@ -1094,22 +1146,19 @@ fn markOf(gpa: Allocator, list: []const diff.File, path: []const u8, hunk_ix: us
             break :first 0;
         };
         if (ix >= lines.len) return null;
-        const l = lines[ix];
-        const no = l.new orelse l.old orelse return null;
-        return .{
-            .text = gpa.dupe(u8, l.text) catch return null,
-            .no = no,
-            .old = l.kind == .del,
-            .before = if (ix > 0) lineHash(lines, ix - 1) else 0,
-            .after = lineHash(lines, ix + 1),
-            .alone = for (f.hunks, 0..) |other, h| {
-                const twin = for (other.lines, 0..) |x, i| {
-                    if ((h != hunk_ix or i != ix) and (x.kind == .del) == (l.kind == .del) and std.mem.eql(u8, x.text, l.text)) break true;
-                } else false;
-                if (twin) break false;
-            } else true,
-        };
+        return markAt(gpa, f, hunk_ix, ix, lines[ix].kind == .del);
     };
+    return null;
+}
+
+/// Null for "No newline at end of file", which is no line of either file.
+fn markAt(gpa: Allocator, f: diff.File, hunk_ix: usize, line_ix: usize, old: bool) ?Mark {
+    const rows = rowsOf(gpa, f, old) catch return null;
+    for (rows, 0..) |row, at| if (row.hunk == hunk_ix and row.line == line_ix) {
+        const text = gpa.dupe(u8, lineAt(f, row).text) catch break;
+        return .{ .gpa = gpa, .text = text, .rows = rows, .at = at, .old = old };
+    };
+    gpa.free(rows);
     return null;
 }
 
@@ -1118,62 +1167,194 @@ const Spot = struct {
     /// Null when the line isn't in the diff any more: its nearest hunk has it.
     line: ?usize,
     no: u32,
+    /// The line reads as it did.
     same_text: bool = false,
 };
 
-/// Where a marked line is in the file's diff now: the line that reads the
-/// same, preferring the one with the same neighbours, then the nearest;
-/// else the line with its number; else the nearest hunk. A line changed where
-/// it stands comes before one that only reads as it did, if others did too.
+/// Where a marked line is in its file's diff now. The lines shown when it was
+/// marked are lined up with the ones shown now, as a diff of the two would do
+/// it: each that is still there has its own place, so a comment never goes to
+/// another line that already read the same. When its own is gone, it goes to
+/// 1. the new line most like it, between the two lines it stood between;
+/// 2. or the nearest new line that reads as it did: it was moved;
+/// 3. or the new line most like it, beside what is left of its hunk;
+/// 4. or no line, only its hunk or the nearest one.
 fn spotOf(mark: Mark, f: diff.File) ?Spot {
     if (f.hunks.len == 0) return null;
-    var found: ?Spot = null;
-    var found_score: u64 = std.math.maxInt(u64);
-    var numbered: ?Spot = null;
-    var nearest: Spot = .{ .hunk = 0, .line = null, .no = mark.no };
-    var nearest_gap: u32 = std.math.maxInt(u32);
-    for (f.hunks, 0..) |h, hunk| for (h.lines, 0..) |l, line| {
-        const no = l.new orelse l.old orelse continue;
-        const gap = if (no > mark.no) no - mark.no else mark.no - no;
-        if (gap < nearest_gap) {
-            nearest_gap = gap;
-            nearest.hunk = hunk;
-        }
-        if ((l.kind == .del) != mark.old) continue;
-        const same_text = std.mem.eql(u8, l.text, mark.text);
-        const others: u64 = @as(u64, @intFromBool((if (line > 0) lineHash(h.lines, line - 1) else 0) != mark.before)) +
-            @intFromBool(lineHash(h.lines, line + 1) != mark.after);
-        const in_place = !mark.alone and others == 0 and mark.before != 0 and mark.after != 0;
-        if (same_text or in_place) {
-            // After one that reads the same beside one of its neighbours,
-            // before one that does beside neither.
-            const score = gap + if (same_text) others << 32 else 3 << 31;
-            if (score < found_score) {
-                found_score = score;
-                found = .{ .hunk = hunk, .line = line, .no = no, .same_text = same_text };
-            }
-        } else if (gap == 0) numbered = .{ .hunk = hunk, .line = line, .no = no };
-    };
-    return found orelse numbered orelse nearest;
+    var scratch: std.heap.ArenaAllocator = .init(mark.gpa);
+    defer scratch.deinit();
+    return findSpot(scratch.allocator(), mark, f) catch null;
 }
 
-/// The same in a scope that `mark` wasn't made in, whose diff may lack the
-/// line: the very line, or else no line and its nearest hunk.
+fn findSpot(ar: Allocator, mark: Mark, f: diff.File) !Spot {
+    const line = mark.rows[mark.at];
+    const now = try rowsOf(ar, f, mark.old);
+    const same_old = sameOld(mark.rows, now);
+    const to = try lineUp(ar, mark.rows, now, same_old);
+    const taken = try ar.alloc(bool, now.len);
+    @memset(taken, false);
+    // The nearest lines of its hunk that are still there, before it and after.
+    var before: ?usize = null;
+    var after: ?usize = null;
+    var size: usize = 0;
+    var left: usize = 0;
+    for (mark.rows, to, 0..) |row, at, i| {
+        if (at) |x| taken[x] = true;
+        if (row.hunk != line.hunk) continue;
+        size += 1;
+        if (at == null) continue;
+        left += 1;
+        if (i < mark.at) before = i else if (i > mark.at and after == null) after = i;
+    }
+    // Once it was committed, or in the next turn, what lines up may be a few
+    // everyday lines of another change.
+    if (!same_old and left * 2 < size) return nearestHunk(now, line.no);
+    if (to[mark.at]) |at| return spotAt(f, now[at], true);
+
+    // The new lines where it stood: on from the one before it, or else back
+    // from the one after.
+    var changed: ?Row = null;
+    var most: usize = 0;
+    const beside = if (before orelse after) |i| to[i] else null;
+    if (beside) |from| {
+        var at = from;
+        while (true) {
+            if (before != null) at += 1 else if (at > 0) at -= 1 else break;
+            if (at == now.len or taken[at] or now[at].hunk != now[from].hunk) break;
+            const n = alike(lineAt(f, now[at]).text, mark.text);
+            if (changed == null or n > most) {
+                changed = now[at];
+                most = n;
+            }
+        }
+    }
+    var moved: ?Row = null;
+    for (now, taken) |row, known| {
+        if (known or row.words != line.words or (same_old and row.old > 0)) continue;
+        if (moved == null or apart(row.no, line.no) < apart(moved.?.no, line.no)) moved = row;
+    }
+    const between = before != null and before.? + 1 == mark.at and after != null and after.? == mark.at + 1;
+    if (changed) |row| if (between or moved == null) return spotAt(f, row, false);
+    if (moved) |row| return spotAt(f, row, true);
+    if (beside) |at| return .{ .hunk = now[at].hunk, .line = null, .no = line.no };
+    return nearestHunk(now, line.no);
+}
+
+/// The same in a scope that hasn't shown the line yet and may lack it: the
+/// very line, or else no line and its nearest hunk.
 fn spotInScope(mark: Mark, f: diff.File) ?Spot {
     if (f.hunks.len == 0) return null;
-    var nearest: Spot = .{ .hunk = 0, .line = null, .no = mark.no };
-    var nearest_gap: u32 = std.math.maxInt(u32);
-    for (f.hunks, 0..) |h, hunk| for (h.lines, 0..) |l, line| {
-        const no = l.new orelse l.old orelse continue;
-        const gap = if (no > mark.no) no - mark.no else mark.no - no;
-        if (gap == 0 and (l.kind == .del) == mark.old and std.mem.eql(u8, l.text, mark.text))
-            return .{ .hunk = hunk, .line = line, .no = no, .same_text = true };
-        if (gap < nearest_gap) {
-            nearest_gap = gap;
-            nearest.hunk = hunk;
-        }
+    const line = mark.rows[mark.at];
+    const now = rowsOf(mark.gpa, f, mark.old) catch return null;
+    defer mark.gpa.free(now);
+    for (now) |row| if (row.no == line.no and row.words == line.words) return spotAt(f, row, true);
+    return nearestHunk(now, line.no);
+}
+
+fn spotAt(f: diff.File, row: Row, same_text: bool) Spot {
+    return .{ .hunk = row.hunk, .line = row.line, .no = lineAt(f, row).new orelse row.no, .same_text = same_text };
+}
+
+fn nearestHunk(now: []const Row, no: u32) Spot {
+    var spot: Spot = .{ .hunk = 0, .line = null, .no = no };
+    var gap: u32 = std.math.maxInt(u32);
+    for (now) |row| if (apart(row.no, no) < gap) {
+        gap = apart(row.no, no);
+        spot.hunk = row.hunk;
     };
-    return nearest;
+    return spot;
+}
+
+fn apart(a: u32, b: u32) u32 {
+    return if (a > b) a - b else b - a;
+}
+
+/// How much of two lines is the same, from their two ends.
+fn alike(a: []const u8, b: []const u8) usize {
+    const x = std.mem.trim(u8, a, " \t");
+    const y = std.mem.trim(u8, b, " \t");
+    const short = @min(x.len, y.len);
+    var start: usize = 0;
+    while (start < short and x[start] == y[start]) start += 1;
+    var end: usize = 0;
+    while (start + end < short and x[x.len - 1 - end] == y[y.len - 1 - end]) end += 1;
+    return start + end;
+}
+
+/// Whether two diffs compare with the same old file, as they do until a
+/// commit or the next turn. Its lines are then known by their numbers.
+fn sameOld(was: []const Row, now: []const Row) bool {
+    var i: usize = 0;
+    var olds: usize = 0;
+    var met = false;
+    for (now) |row| if (row.old > 0) {
+        olds += 1;
+        while (i < was.len and was[i].old < row.old) i += 1;
+        if (i == was.len or was[i].old != row.old) continue;
+        if (was[i].words != row.words) return false;
+        met = true;
+    };
+    for (was) |row| olds += @intFromBool(row.old > 0);
+    // A new file has none.
+    return met or olds == 0;
+}
+
+/// For each line of `was`, which one of `now` it is, or null when it isn't
+/// there any more: what a diff of the two leaves unmarked, with as few lines
+/// taken out and put in as can be. After a thousand of those it stops, so a
+/// file written anew costs little, and the lines past there have no place.
+fn lineUp(ar: Allocator, was: []const Row, now: []const Row, same_old: bool) ![]?usize {
+    const to = try ar.alloc(?usize, was.len);
+    @memset(to, null);
+    var top: usize = 0;
+    while (top < @min(was.len, now.len) and was[top].is(now[top], same_old)) : (top += 1) to[top] = top;
+    var was_end = was.len;
+    var now_end = now.len;
+    while (was_end > top and now_end > top and was[was_end - 1].is(now[now_end - 1], same_old)) {
+        was_end -= 1;
+        now_end -= 1;
+        to[was_end] = now_end;
+    }
+    const a = was[top..was_end];
+    const b = now[top..now_end];
+    if (a.len == 0 or b.len == 0) return to;
+    // reach[d][out] is how far into `a` one gets with `d` changes, `out` of
+    // them lines taken out and the rest lines put in.
+    var reach: std.ArrayList([]u32) = .empty;
+    var d: usize = 0;
+    var out: usize = 0;
+    search: while (true) : (d += 1) {
+        const far = try ar.alloc(u32, d + 1);
+        try reach.append(ar, far);
+        out = 0;
+        while (out <= d) : (out += 1) {
+            var x = reachedBefore(reach.items, d, out);
+            while (x < a.len and x + d - 2 * out < b.len and a[x].is(b[x + d - 2 * out], same_old)) x += 1;
+            far[out] = @intCast(x);
+            if (x == a.len and x + d - 2 * out == b.len) break :search;
+        }
+        if (d < 1000) continue;
+        // The way that has kept the most lines.
+        out = 0;
+        for (far, 0..) |x, taken_out| if (x - taken_out > far[out] - out) {
+            out = taken_out;
+        };
+        break;
+    }
+    // Back the way it came, from one run of lines that stayed to the next.
+    while (true) : (d -= 1) {
+        const x = reachedBefore(reach.items, d, out);
+        for (x..reach.items[d][out]) |i| to[top + i] = top + i + d - 2 * out;
+        if (d == 0) return to;
+        if (out == d or reach.items[d - 1][out] != x) out -= 1;
+    }
+}
+
+/// How far one is with the last of `d` changes made and nothing after it.
+fn reachedBefore(reach: []const []u32, d: usize, out: usize) usize {
+    if (d == 0) return 0;
+    const fewer = reach[d - 1];
+    return @max(if (out < d) fewer[out] else 0, if (out > 0) fewer[out - 1] + 1 else 0);
 }
 
 test "ux review: a comment stays on its own line among identical, removed, changed and missing ones" {
@@ -1287,20 +1468,20 @@ test "ux review: a comment stays on its own line among identical, removed, chang
 /// where its line is in it. One whose file isn't in it waits.
 fn placeComments(p: *Panels) void {
     const d = p.diff orelse return;
-    for (p.diff_comments.items) |*cm| placeComment(d, cm);
-    if (p.comment_draft) |*draft| placeComment(d, draft);
+    for (p.diff_comments.items) |*cm| placeComment(p.gpa, d, cm);
+    if (p.comment_draft) |*draft| placeComment(p.gpa, d, draft);
 }
 
 /// `comment` is a `*DiffComment` or a `*CommentDraft`.
-fn placeComment(d: Diff, comment: anytype) void {
-    const mark = if (comment.mark) |*m| m else return;
+fn placeComment(gpa: Allocator, d: Diff, comment: anytype) void {
+    const marks = &comment.marks;
+    const known = marks.by_scope.get(d.scope);
+    const mark = known orelse marks.by_scope.get(marks.last) orelse return;
     for (d.files) |f| if (std.mem.eql(u8, f.path, comment.path)) {
-        const spot = (if (mark.scope == d.scope) spotOf(mark.*, f) else spotInScope(mark.*, f)) orelse return;
+        const spot = (if (known != null) spotOf(mark, f) else spotInScope(mark, f)) orelse return;
         comment.hunk_ix = spot.hunk;
-        if (spot.same_text) {
-            mark.no = spot.no;
-            mark.scope = d.scope;
-        }
+        // The next diff is compared with the last one that had the line.
+        if (spot.line) |line| if (markAt(gpa, f, spot.hunk, line, mark.old)) |new| marks.put(d.scope, new);
         // One on a whole hunk has no line of its own.
         if (comment.line_no == null) return;
         comment.line_ix = spot.line;

@@ -66,6 +66,7 @@ pub const PendingKind = union(enum) {
 };
 
 pub const Pending = struct {
+    /// 0 when the call never went out: the next chat list says how the chat is.
     call_id: ?u64 = null,
     chat_id: []u8,
     kind: PendingKind,
@@ -390,10 +391,14 @@ pub fn onMutateReply(a: *App, call_id: u64, reply: rpc.Reply) void {
         },
         .item => return,
         .err => |err_msg| {
+            if (nonFatalOfflineError(err_msg)) {
+                a.optimistic.pending.items[ix].call_id = 0;
+                return;
+            }
             var removed = a.optimistic.pending.orderedRemove(ix);
             defer removed.deinit(a.gpa);
-            if (nonFatalOfflineError(err_msg)) return;
             // Refused, so the chat is as it was, and its review with it.
+            if (removed.kind != .rename) @import("app_panels.zig").reviewStays(a, removed.chat_id);
             defer @import("app_panels.zig").dropStaleReviews(a);
 
             switch (removed.kind) {
@@ -445,6 +450,17 @@ fn sameOptStr(a_opt: ?[]const u8, b_str: []const u8) bool {
 
 /// Re-apply in-flight optimistic mutations after `a.chats.replace(v)`.
 pub fn reconcileChats(a: *App) void {
+    // One that never went out changed nothing: the list has the chat as it is.
+    var i: usize = 0;
+    while (i < a.optimistic.pending.items.len) {
+        if (a.optimistic.pending.items[i].call_id != 0) {
+            i += 1;
+            continue;
+        }
+        var unsent = a.optimistic.pending.orderedRemove(i);
+        defer unsent.deinit(a.gpa);
+        if (unsent.kind != .rename) @import("app_panels.zig").reviewStays(a, unsent.chat_id);
+    }
     if (a.optimistic.pending.items.len == 0) return;
     var changed = false;
     for (a.optimistic.pending.items) |*p| {

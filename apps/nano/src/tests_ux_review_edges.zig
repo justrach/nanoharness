@@ -1,10 +1,11 @@
-//! The breaker's tests for docs/test-plans/changes-review-notes.md: what a
+//! The breakers' tests for docs/test-plans/changes-review-notes.md: what a
 //! person ticks and writes while reviewing changes, at the edges. Made-up
 //! chats and diffs only.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
 const panels = @import("app_panels.zig");
+const optimistic = @import("app_optimistic.zig");
 const view_diffs = @import("view_diffs.zig");
 const testing = std.testing;
 
@@ -99,15 +100,18 @@ fn twinBlocks(comptime first: u32, comptime second: ?u32) []const u8 {
 const Harness = struct {
     a: App,
     t: ui.Tester,
+    truncated: bool = false,
 
     fn init(h: *Harness, width: f32, patch: []const u8) !void {
         @import("theme.zig").registerFonts();
+        h.truncated = false;
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.offscreen = true;
         h.a.dark = true;
         const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
             \\[{"id":"a","deviceId":"made-up","cwd":"/synthetic/project","title":"First notes","archived":false,"createdAt":"2026-10-05T00:00:00Z"},
-            \\ {"id":"b","deviceId":"made-up","cwd":"/synthetic/project","title":"Second notes","archived":false,"createdAt":"2026-10-04T00:00:00Z"}]
+            \\ {"id":"b","deviceId":"made-up","cwd":"/synthetic/project","title":"Second notes","archived":false,"createdAt":"2026-10-04T00:00:00Z"},
+            \\ {"id":"c","deviceId":"made-up","cwd":"/synthetic/project","title":"Third notes","archived":false,"createdAt":"2026-10-03T00:00:00Z"}]
         , .{});
         defer chats.deinit();
         try h.a.chats.replace(chats.value);
@@ -139,6 +143,7 @@ const Harness = struct {
             .checkoutId = "checkout",
             .checksum = try std.fmt.bufPrint(&sum, "{x}", .{std.hash.Wyhash.hash(0, patch)}),
             .patch = patch,
+            .truncated = h.truncated,
             .additions = 4,
             .deletions = 3,
         };
@@ -208,6 +213,17 @@ const Harness = struct {
         for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) {
             if (left == 0) return h.t.ctx.nodes.items[item.node_index].rect;
             left -= 1;
+        };
+        return null;
+    }
+
+    /// The colour the side panel draws `words` in.
+    fn colour(h: *Harness, words: []const u8) ?ui.Color {
+        const chrome = h.a.view.chrome;
+        const left = chrome.x + chrome.width - chrome.host_width - 1;
+        for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .text => |tx| if (n.rect.x >= left and std.mem.eql(u8, tx.str, words)) return tx.color,
+            else => {},
         };
         return null;
     }
@@ -296,6 +312,78 @@ const Harness = struct {
     fn strikeReturn(h: *Harness) void {
         if (!h.t.shortcut(.{ .key = ui.Shortcut.enter })) h.t.key(.enter);
         h.rest();
+    }
+
+    /// The chat list as the engine sends it: an archived chat's id is
+    /// followed by "!".
+    fn list(h: *Harness, ids: []const []const u8) !void {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        for (ids, 0..) |id, i| try text.print(testing.allocator, "{s}{{\"id\":\"{s}\",\"deviceId\":\"made-up\",\"cwd\":\"/synthetic/project\",\"title\":\"Notes {s}\",\"archived\":{},\"createdAt\":\"2026-10-04T00:00:00Z\"}}", .{
+            if (i == 0) "[" else ",", id[0..1], id[0..1], std.mem.endsWith(u8, id, "!"),
+        });
+        try text.appendSlice(testing.allocator, if (ids.len == 0) "[]" else "]");
+        const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator, text.items, .{});
+        defer chats.deinit();
+        try h.a.chats.replace(chats.value);
+        optimistic.reconcileChats(&h.a);
+        panels.chatsArrived(&h.a);
+        h.rest();
+    }
+
+    /// The sessions as the engine sends them.
+    fn sessions(h: *Harness, text: []const u8) !void {
+        const got = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+        defer got.deinit();
+        try h.a.sessions.replace(got.value);
+        panels.turnSeen(&h.a);
+        h.rest();
+    }
+
+    /// The engine's word on the folder, as its watch sends it.
+    fn word(h: *Harness, checkout: []const u8, folder: []const u8, sum: []const u8) !void {
+        const watch = h.a.panels.w_diffs orelse return error.NotWatched;
+        var buf: [300]u8 = undefined;
+        try h.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":[{{\"checkoutId\":\"{s}\",\"cwd\":\"{s}\",\"checksum\":\"{s}\"}}]}}", .{ watch, checkout, folder, sum }));
+        h.rest();
+    }
+
+    fn asked(h: *Harness) usize {
+        var n: usize = 0;
+        for (h.a.engine.sent.items) |frame| n += @intFromBool(std.mem.indexOf(u8, frame, "\"GetCheckoutDiff\"") != null);
+        return n;
+    }
+
+    /// The connection is gone: a call fails at once from here on.
+    fn offline(h: *Harness) void {
+        h.a.engine.mux.failAll("disconnected");
+        for (h.a.engine.queued.items) |q| h.a.engine.gpa.free(q);
+        h.a.engine.queued.clearRetainingCapacity();
+        if (h.a.engine.scene) |*old| old.deinit();
+        h.a.engine.scene = null;
+        h.a.engine.state = .connecting;
+        App.stateChanged(&h.a, .connecting);
+        h.rest();
+    }
+
+    /// Deletes a chat as the dialog does, once its question is answered.
+    fn delete(h: *Harness, id: []const u8) void {
+        optimistic.deleteChat(&h.a, id);
+        h.a.tabs.forget(id);
+        if (h.a.selected) |now| if (std.mem.eql(u8, now, id)) h.a.select("b", null);
+        h.rest();
+    }
+
+    /// A tick and a comment in the open chat.
+    fn review(h: *Harness) !void {
+        try h.press("Mark reviewed src/one.zig", 0);
+        try h.comment("new_tail_one();", "Say why it moved");
+        try testing.expect(h.t.hasText("1/2 reviewed"));
+    }
+
+    fn expectReview(h: *Harness, there: bool) !void {
+        try testing.expect(h.t.hasText(if (there) "1/2 reviewed" else "0/2 reviewed"));
+        try testing.expectEqual(there, h.inPanel("Say why it moved") != null);
     }
 };
 
@@ -1074,4 +1162,1629 @@ test "ux review: the open chat deleted on another device with a comment half wri
     try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
     try testing.expect(h.t.hasText("0/2 reviewed"));
     try testing.expect(h.inPanel("thought") == null);
+}
+
+// ---- What a second look found ----
+
+test "ux review: a line the agent changes keeps its comment though its twin beside the same words is as it was" {
+    const Case = struct { what: []const u8, was: []const u8, line: []const u8, now: []const u8, below: []const u8, above: []const u8, no: []const u8 };
+    const cases = [_]Case{
+        .{ .what = "the same words on both sides", .line = "    return err", .was =
+        \\@@ -10,3 +10,4 @@ func first() error {
+        \\     if err != nil {
+        \\+    return err
+        \\     }
+        \\@@ -200,3 +201,4 @@ func second() error {
+        \\     if err != nil {
+        \\+    return err
+        \\     }
+        \\     return save()
+        \\
+        , .now =
+        \\@@ -10,3 +10,4 @@ func first() error {
+        \\     if err != nil {
+        \\+    return err
+        \\     }
+        \\@@ -200,3 +201,4 @@ func second() error {
+        \\     if err != nil {
+        \\+    return wrap(err)
+        \\     }
+        \\     return save()
+        \\
+        , .above = "return wrap(err)", .below = "return save()", .no = "L202" },
+        .{ .what = "the same words on one side", .line = "leave();", .was =
+        \\@@ -10,2 +10,3 @@
+        \\ first_way();
+        \\+leave();
+        \\ }
+        \\@@ -200,2 +201,4 @@
+        \\ second_way();
+        \\+leave();
+        \\ }
+        \\+after_second();
+        \\
+        , .now =
+        \\@@ -10,2 +10,3 @@
+        \\ first_way();
+        \\+leave();
+        \\ }
+        \\@@ -200,2 +201,4 @@
+        \\ second_way();
+        \\+leave(goodbye);
+        \\ }
+        \\+after_second();
+        \\
+        , .above = "leave(goodbye);", .below = "after_second();", .no = "L202" },
+        .{ .what = "a line that wasn't part of the change", .line = "leave();", .was =
+        \\@@ -10,3 +10,4 @@
+        \\+first_way();
+        \\ leave();
+        \\ after_first();
+        \\@@ -200,2 +201,3 @@
+        \\+second_way();
+        \\ leave();
+        \\ after_second();
+        \\
+        , .now =
+        \\@@ -10,3 +10,4 @@
+        \\+first_way();
+        \\ leave();
+        \\ after_first();
+        \\@@ -200,2 +201,3 @@
+        \\+second_way();
+        \\-leave();
+        \\+leave(goodbye);
+        \\ after_second();
+        \\
+        , .above = "leave(goodbye);", .below = "after_second();", .no = "L202" },
+    };
+    const head = "diff --git a/src/exits.go b/src/exits.go\n--- a/src/exits.go\n+++ b/src/exits.go\n";
+    var wrong: usize = 0;
+    inline for (cases) |case| {
+        var h: Harness = undefined;
+        try h.init(1440, head ++ case.was);
+        defer h.deinit();
+        try h.startCommentAt(case.line, 1);
+        h.write("Say goodbye first");
+        try h.save();
+        try testing.expect(h.inPanel(case.no) != null);
+        try h.changeDiff(head ++ case.now);
+        h.expectBetween("Say goodbye first", case.above, case.below) catch |err| {
+            std.debug.print("{s}: {t}, the comment is on L{?d}\n", .{ case.what, err, h.a.panels.diff_comments.items[0].line_no });
+            wrong += 1;
+        };
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "ux review: a line changed as others are added above it keeps its comment" {
+    const head = "diff --git a/src/moved.zig b/src/moved.zig\n--- a/src/moved.zig\n+++ b/src/moved.zig\n";
+    var h: Harness = undefined;
+    try h.init(1440, head ++
+        \\@@ -10,3 +10,4 @@
+        \\ open();
+        \\+const wait = 3;
+        \\ start(wait);
+        \\ finish();
+        \\
+    );
+    defer h.deinit();
+    try h.comment("const wait = 3;", "Five, please");
+    try h.changeDiff(head ++
+        \\@@ -10,3 +10,6 @@
+        \\+// Waits a little,
+        \\+// then starts.
+        \\ open();
+        \\+const wait = 5;
+        \\ start(wait);
+        \\ finish();
+        \\
+    );
+    try h.expectBetween("Five, please", "const wait = 5;", "start(wait);");
+}
+
+test "ux review: once the engine is back Changes follows the folder again" {
+    var deaf: usize = 0;
+    for ([_]panels.Scope{ .workingTree, .turn }) |scope| {
+        var h: Harness = undefined;
+        try h.init(1440, file_one);
+        defer h.deinit();
+        // The watch stays open, as it does in the app.
+        h.a.engine.hold = true;
+        h.a.panels.scope = scope;
+        panels.showTab(&h.a, h.a.panels.active);
+        try h.release("src/one.zig");
+        try testing.expect(h.a.panels.w_diffs != null);
+        h.offline();
+        try testing.expect(h.a.panels.w_diffs == null);
+        // Back, with the same chats.
+        try h.serve(file_one);
+        h.a.engine.state = .connected;
+        App.stateChanged(&h.a, .connected);
+        try h.list(&.{ "a", "b" });
+        try testing.expect(h.inPanel("src/one.zig") != null);
+        if (h.a.panels.w_diffs == null) {
+            std.debug.print("{s}: nothing listens for changes to the folder any more\n", .{scope.label()});
+            deaf += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), deaf);
+}
+
+test "ux review: a review survives removing its open chat while the engine is away" {
+    var gone: usize = 0;
+    for ([_]bool{ true, false }) |archive| {
+        var h: Harness = undefined;
+        try h.init(1440, two_files);
+        defer h.deinit();
+        try h.review();
+        h.offline();
+        if (archive) {
+            h.a.setArchived("a", true);
+            h.rest();
+            optimistic.State.clearUndo(&h.a.optimistic, h.a.gpa);
+            h.a.openChat("b", null);
+            h.rest();
+        } else h.delete("a");
+        // The engine never heard of it, so the chat is there when it's back.
+        try h.serve(two_files);
+        h.a.engine.state = .connected;
+        try h.list(&.{ "a", "b" });
+        try testing.expect(!h.a.findChat("a").?.archived);
+        try h.goTo("a");
+        h.expectReview(true) catch |err| {
+            std.debug.print("{s}: {t}, the review is gone\n", .{ if (archive) "archived" else "deleted", err });
+            gone += 1;
+        };
+    }
+    try testing.expectEqual(@as(usize, 0), gone);
+}
+
+test "ux review: Undo with the chat open again brings its review back there and then" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    h.a.setArchived("a", true);
+    h.rest();
+    // Back to it, then Undo.
+    try h.goTo("a");
+    optimistic.undoArchive(&h.a);
+    h.rest();
+    // What is done next must not throw the first review away either.
+    try h.press("Mark reviewed src/two.zig", 0);
+    try h.goTo("b");
+    try h.goTo("a");
+    try testing.expect(h.inPanel("Say why it moved") != null);
+    try testing.expect(try h.ticked("src/one.zig"));
+}
+
+test "ux review: Reopen closed tab brings back the review its close archived" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    // Close archives sessions, as Settings can have it: by mistake here.
+    h.a.closeArchiving(true);
+    h.rest();
+    try testing.expect(h.a.findChat("a").?.archived);
+    h.a.reopenClosedTab();
+    h.rest();
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expect(!h.a.findChat("a").?.archived);
+    if (h.a.panels.diff == null) panels.addDiffsTab(&h.a);
+    h.rest();
+    try h.expectReview(true);
+}
+
+test "ux review: a chat taken out of the archive later starts with no review, however that is done" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    h.a.setArchived("a", true);
+    h.rest();
+    // The engine agrees and sends the list while Undo is still on screen.
+    try h.list(&.{ "a!", "b" });
+    try testing.expect(h.a.optimistic.undo != null);
+    h.t.advance(@floatCast(optimistic.undo_ttl_s + 1));
+    try testing.expect(h.a.optimistic.undo == null);
+    // Unarchived in Settings, or on another device: only the list says so.
+    try h.list(&.{ "a", "b" });
+    try h.goTo("a");
+    try h.expectReview(false);
+}
+
+test "ux review: Review under a turn never shows the working tree as that turn" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.serve(file_one);
+    panels.fetchDiff(&h.a);
+    try h.serve(file_two);
+    @import("view_turn_work.zig").review(&h.a, "a", true);
+    h.rest();
+    // The working tree's answer comes first, as it was asked for first.
+    try h.release("src/one.zig");
+    try testing.expect(h.t.hasText("Latest turn"));
+    if (h.a.panels.diff) |d| if (d.files.len == 1) try testing.expect(!std.mem.eql(u8, d.files[0].path, "src/one.zig"));
+    try h.release("src/two.zig");
+    try testing.expect(h.inPanel("src/two.zig") != null);
+}
+
+test "ux review: a comment looked at in another scope finds its line back in its own though it moved" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.comment("const new_one = 2;", "Name it better");
+    panels.setScope(&h.a, .branch);
+    h.rest();
+    try h.expectBetween("Name it better", "const new_one = 2;", "const more_one = 3;");
+    // The agent writes two lines above it, and only then back.
+    try h.serve(file_one_moved);
+    panels.setScope(&h.a, .workingTree);
+    h.rest();
+    try h.expectBetween("Name it better", "const new_one = 2;", "const more_one = 3;");
+    try h.addToChat();
+    try h.expectMessage("`src/one.zig:L13` — Name it better");
+}
+
+const file_one_moved =
+    \\diff --git a/src/one.zig b/src/one.zig
+    \\--- a/src/one.zig
+    \\+++ b/src/one.zig
+    \\@@ -10,3 +10,6 @@ fn one() void {
+    \\+const above_a = 0;
+    \\+const above_b = 0;
+    \\ const keep_one = 1;
+    \\-const old_one = 2;
+    \\+const new_one = 2;
+    \\+const more_one = 3;
+    \\ return_one();
+    \\
+;
+
+// ---- Surviving mutants ----
+
+test "ux review: Undo of an archive brings the review back, from another chat or its own" {
+    for ([_]bool{ false, true }) |open| {
+        for ([_]bool{ false, true }) |answered| {
+            var h: Harness = undefined;
+            try h.init(1440, two_files);
+            defer h.deinit();
+            try h.review();
+            if (!open) try h.goTo("b");
+            h.a.engine.hold = !answered;
+            h.a.setArchived("a", true);
+            h.rest();
+            if (open) {
+                h.a.openChat("b", null);
+                h.rest();
+            }
+            try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
+            if (answered) try h.list(&.{ "a!", "b" });
+            optimistic.undoArchive(&h.a);
+            h.rest();
+            while (h.a.engine.held.items.len > 0) try h.release("");
+            h.a.engine.hold = false;
+            try testing.expectEqual(@as(usize, 1), panels.keptReviews(&h.a.panels));
+            try h.goTo("a");
+            try h.expectReview(true);
+        }
+    }
+}
+
+test "ux review: a late refusal brings the review back though Undo is gone and the list came again" {
+    for ([_]bool{ true, false }) |archive| {
+        for ([_]bool{ false, true }) |open| {
+            var h: Harness = undefined;
+            try h.init(1440, two_files);
+            defer h.deinit();
+            try h.review();
+            if (!open) try h.goTo("b");
+            try h.serveWith(two_files, "the made-up engine is busy");
+            h.a.engine.hold = true;
+            if (archive) {
+                h.a.setArchived("a", true);
+                h.rest();
+                optimistic.State.clearUndo(&h.a.optimistic, h.a.gpa);
+                h.a.openChat("b", null);
+                h.rest();
+            } else h.delete("a");
+            try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
+            // Another chat's news doesn't settle this one's.
+            try h.list(&.{ "a", "b" });
+            try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
+            h.a.engine.hold = false;
+            while (h.a.engine.held.items.len > 0) try h.release("");
+            try testing.expect(!(h.a.findChat("a") orelse return error.ChatNotPutBack).archived);
+            try h.goTo("a");
+            try h.expectReview(true);
+        }
+    }
+}
+
+test "ux review: an archived chat opened from the archive shows no review" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    h.a.setArchived("a", true);
+    h.rest();
+    optimistic.State.clearUndo(&h.a.optimistic, h.a.gpa);
+    try h.goTo("a");
+    try h.expectReview(false);
+}
+
+test "ux review: a chat archived here and brought back on another device starts with no review" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    h.a.engine.hold = true;
+    h.a.setArchived("a", true);
+    optimistic.State.clearUndo(&h.a.optimistic, h.a.gpa);
+    h.a.engine.hold = false;
+    try h.release("");
+    try h.list(&.{ "a", "b" });
+    try h.goTo("a");
+    try h.expectReview(false);
+}
+
+test "ux review: two chats gone at once leave no review, whatever else is on its way" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    for ([_][]const u8{ "a", "c", "b" }) |chat| {
+        try h.goTo(chat);
+        try h.press("Mark reviewed src/one.zig", 0);
+    }
+    try testing.expectEqual(@as(usize, 2), panels.keptReviews(&h.a.panels));
+    // A new name for one and an archive of the open chat wait for an answer.
+    h.a.engine.hold = true;
+    optimistic.renameChat(&h.a, "a", "Renamed notes");
+    h.a.setArchived("b", true);
+    try h.list(&.{"b"});
+    try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
+    try testing.expectEqual(@as(u32, 0), h.a.panels.kept.count());
+}
+
+test "ux review: an older answer never replaces a newer one" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.serve(file_one);
+    panels.fetchDiff(&h.a);
+    try h.serve(file_two);
+    panels.fetchDiff(&h.a);
+    try h.release("src/two.zig");
+    try h.release("src/one.zig");
+    try testing.expect(h.inPanel("src/two.zig") != null);
+    try testing.expect(h.inPanel("src/one.zig") == null);
+}
+
+test "ux review: the last scope's answer coming first is not shown in this one" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.serve(file_one);
+    panels.fetchDiff(&h.a);
+    try h.serve(file_two);
+    panels.setScope(&h.a, .branch);
+    try h.release("src/one.zig");
+    // What was there stays until the branch's own answer is.
+    try testing.expectEqual(@as(usize, 2), h.a.panels.diff.?.files.len);
+    try h.release("src/two.zig");
+    try testing.expectEqual(@as(usize, 1), h.a.panels.diff.?.files.len);
+    try testing.expect(h.inPanel("src/two.zig") != null);
+}
+
+test "ux review: a turn's end asks for a diff only for the open chat's Latest turn on screen" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    h.a.panels.scope = .turn;
+    panels.fetchDiff(&h.a);
+    var n = h.asked();
+    // Another chat's turn runs and ends.
+    try h.sessions("[{\"chatId\":\"b\",\"status\":\"working\"},{\"chatId\":\"a\",\"status\":\"idle\"}]");
+    try h.sessions("[{\"chatId\":\"b\",\"status\":\"idle\"},{\"chatId\":\"a\",\"status\":\"idle\"}]");
+    try testing.expectEqual(n, h.asked());
+    const runs = "[{\"chatId\":\"b\",\"status\":\"idle\"},{\"chatId\":\"a\",\"status\":\"working\"}]";
+    const ended = "[{\"chatId\":\"b\",\"status\":\"idle\"},{\"chatId\":\"a\",\"status\":\"idle\"}]";
+    try h.sessions(runs);
+    try h.sessions(ended);
+    n += 1;
+    try testing.expectEqual(n, h.asked());
+    // The working tree's isn't about a turn.
+    h.a.panels.scope = .workingTree;
+    try h.sessions(runs);
+    try h.sessions(ended);
+    try testing.expectEqual(n, h.asked());
+    // With the panel closed, or another tab over Changes, nobody looks.
+    h.a.panels.scope = .turn;
+    try h.sessions(runs);
+    panels.toggleHost(&h.a);
+    try h.sessions(ended);
+    try testing.expectEqual(n, h.asked());
+    panels.toggleHost(&h.a);
+    n += 1;
+    try testing.expectEqual(n, h.asked());
+    try h.sessions(runs);
+    panels.openDesignCanvas(&h.a);
+    try h.sessions(ended);
+    try testing.expectEqual(n, h.asked());
+}
+
+test "ux review: Branch changes is asked for once for each change of its own folder" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    // The scene ended the first watch: another stays open.
+    panels.showTab(&h.a, h.a.panels.active);
+    panels.setScope(&h.a, .branch);
+    try h.word("checkout", "/synthetic/project", "one");
+    var n = h.asked();
+    try h.word("checkout", "/synthetic/project", "one");
+    try testing.expectEqual(n, h.asked());
+    // The folder by another name is the same checkout, and the same name
+    // with another id is not.
+    try h.word("checkout", "/private/synthetic/project", "two");
+    n += 1;
+    try testing.expectEqual(n, h.asked());
+    try h.word("another", "/synthetic/project", "three");
+    try testing.expectEqual(n, h.asked());
+}
+
+test "ux review: a changed line stays put though only a removed line read the same" {
+    const head = "diff --git a/src/mix.zig b/src/mix.zig\n--- a/src/mix.zig\n+++ b/src/mix.zig\n";
+    const rest =
+        \\@@ -40,3 +41,2 @@
+        \\ early();
+        \\-shut();
+        \\ late();
+        \\@@ -80,2 +80,3 @@
+        \\ open();
+        \\+other();
+        \\ next();
+        \\
+    ;
+    var h: Harness = undefined;
+    try h.init(1440, head ++
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+    ++ rest);
+    defer h.deinit();
+    try h.comment("shut();", "Keep it open");
+    try h.changeDiff(head ++
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+closed();
+        \\+changed();
+        \\
+    ++ rest);
+    try h.expectBetween("Keep it open", "closed();", "changed();");
+}
+
+test "ux review: a moved line is followed past a new one in its old place" {
+    const head = "diff --git a/src/spot.zig b/src/spot.zig\n--- a/src/spot.zig\n+++ b/src/spot.zig\n";
+    const twin =
+        \\@@ -100,2 +110,3 @@
+        \\ far();
+        \\+shut();
+        \\ away();
+        \\
+    ;
+    const cases = [_]struct { was: []const u8, now: []const u8 }{
+        // One neighbour is as it was beside the new line.
+        .{ .was = head ++
+            \\@@ -10,2 +10,3 @@
+            \\ open();
+            \\+shut();
+            \\ next();
+            \\
+        ++ twin, .now = head ++
+            \\@@ -10,2 +10,8 @@
+            \\ open();
+            \\+brace();
+            \\+other();
+            \\+one();
+            \\+shut();
+            \\+two();
+            \\ last();
+            \\
+        ++ twin },
+        // The file's first line has nothing before it.
+        .{ .was = head ++
+            \\@@ -1,1 +1,2 @@
+            \\+shut();
+            \\ next();
+            \\
+        ++ twin, .now = head ++
+            \\@@ -1,1 +1,6 @@
+            \\+brace();
+            \\ next();
+            \\+one();
+            \\+shut();
+            \\+two();
+            \\
+        ++ twin },
+    };
+    for (cases) |case| {
+        var h: Harness = undefined;
+        try h.init(1440, case.was);
+        defer h.deinit();
+        try h.comment("shut();", "Keep it open");
+        try h.changeDiff(case.now);
+        try h.expectBetween("Keep it open", "one();", "two();");
+    }
+}
+
+test "ux review: a comment on the new last line stays off the old one in another scope" {
+    var h: Harness = undefined;
+    try h.init(1440,
+        \\diff --git a/src/end.zig b/src/end.zig
+        \\--- a/src/end.zig
+        \\+++ b/src/end.zig
+        \\@@ -8,2 +8,2 @@
+        \\ before();
+        \\-last();
+        \\\ No newline at end of file
+        \\+last();
+        \\
+    );
+    defer h.deinit();
+    try h.startCommentAt("last();", 1);
+    h.write("Thank you");
+    try h.save();
+    try testing.expectEqual(@as(?usize, 3), h.a.panels.diff_comments.items[0].line_ix);
+    panels.setScope(&h.a, .branch);
+    h.rest();
+    try testing.expectEqual(@as(?usize, 3), h.a.panels.diff_comments.items[0].line_ix);
+}
+
+test "ux review: a scope without a comment's line shows it on the nearest hunk, the first of two as near" {
+    const head = "diff --git a/src/near.zig b/src/near.zig\n--- a/src/near.zig\n+++ b/src/near.zig\n";
+    var h: Harness = undefined;
+    try h.init(1440, head ++
+        \\@@ -5,1 +5,2 @@
+        \\ top();
+        \\+topper();
+        \\@@ -34,2 +35,3 @@
+        \\ above();
+        \\+here();
+        \\ below();
+        \\
+    );
+    defer h.deinit();
+    try h.comment("here();", "Keep this");
+    try h.serve(head ++
+        \\@@ -5,1 +5,1 @@
+        \\ far_off();
+        \\@@ -33,1 +33,2 @@
+        \\ early();
+        \\+earlier();
+        \\@@ -37,1 +38,2 @@
+        \\ late();
+        \\+later();
+        \\
+    );
+    panels.setScope(&h.a, .turn);
+    h.rest();
+    try h.expectBetween("Keep this", "@@ -33,1 +33,2 @@", "early();");
+}
+
+test "ux review: a comment follows its line in the scope it is looked at or made in" {
+    for ([_]bool{ true, false }) |made_there| {
+        var h: Harness = undefined;
+        try h.init(1440, two_files);
+        defer h.deinit();
+        if (!made_there) try h.comment("const new_one = 2;", "Name it better");
+        panels.setScope(&h.a, .branch);
+        h.rest();
+        if (made_there) try h.comment("const new_one = 2;", "Name it better");
+        try h.changeDiff(file_one_moved);
+        try h.expectBetween("Name it better", "const new_one = 2;", "const more_one = 3;");
+        try testing.expect(h.inPanel("L13") != null);
+    }
+}
+
+test "ux review: with nothing changed any more there is a button for the comments and no hunk to step to" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.comment("const new_one = 2;", "Name it better");
+    try h.changeDiff("");
+    try testing.expect(h.inPanel("Add 1 comment to chat") != null);
+    try testing.expect(h.inPanel("Hunk") == null);
+    try testing.expect(h.labelled("Next hunk", 0) == null);
+}
+
+test "ux review: Previous hunk goes round to the last, and Return after it is the message box's" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.press("Previous hunk", 0);
+    try testing.expect(h.t.hasText("Hunk 3/3"));
+    h.strikeReturn();
+    try testing.expect(h.t.hasText("Hunk 3/3"));
+    try h.expectMessageBoxHasKeys();
+}
+
+test "ux review: a letter goes on with a message that is only a quote or a file so far" {
+    for ([_]bool{ true, false }) |quote| {
+        var h: Harness = undefined;
+        try h.init(1440, two_files);
+        defer h.deinit();
+        if (quote)
+            try @import("app_quotes.zig").add(&h.a, "A made-up passage", .{ .entry = "r", .part = "t" })
+        else
+            try @import("app_attachments.zig").stage(&h.a, "made-up.txt", "a few made-up words");
+        h.rest();
+        h.clickRect(h.inPanel("const new_one = 2;") orelse return error.LineMissing);
+        h.strike("rename it");
+        try testing.expectEqualStrings("rename it", h.a.composer.text());
+        try testing.expect(h.t.hasText("0/2 reviewed"));
+    }
+}
+
+test "ux review: while a comment is being written its Save is the one filled button" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.comment("const new_one = 2;", "First thought");
+    const alone = h.colour("Add 1 comment to chat") orelse return error.TextMissing;
+    try h.startComment("new_two();");
+    h.write("Second thought");
+    const save_words = h.colour("Save") orelse return error.TextMissing;
+    const beside = h.colour("Add 1 comment to chat") orelse return error.TextMissing;
+    try testing.expectEqual(save_words, alone);
+    try testing.expect(!std.meta.eql(save_words, beside));
+}
+
+test "ux review: nothing over the diff overlaps or leaves the panel at any width" {
+    try expectRowWhole(.{});
+    try expectRowWhole(.{ .partial = true });
+}
+
+test "ux review: nothing over the diff overlaps or leaves the panel in fullscreen" {
+    try expectRowWhole(.{ .full = true });
+    try expectRowWhole(.{ .full = true, .partial = true });
+}
+
+test "ux review: nothing over the diff overlaps or leaves the panel beside two panes" {
+    try expectRowWhole(.{ .split = true });
+}
+
+test "ux review: nothing over a partial diff leaves the panel beside two panes" {
+    try expectRowWhole(.{ .split = true, .partial = true });
+}
+
+fn expectRowWhole(o: struct { split: bool = false, full: bool = false, partial: bool = false }) !void {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    if (o.split) h.a.splitOpening(.horizontal, "b");
+    h.a.view.full_screen = o.full;
+    h.truncated = o.partial;
+    try h.changeDiff(two_files);
+    // The window is never narrower than 760 (window_lifecycle.zig).
+    var wrong: usize = 0;
+    var width: f32 = 1440;
+    while (width >= 760) : (width -= 20) {
+        h.t.resize(width, 900);
+        h.rest();
+        const next = h.inPanel("Next unreviewed") orelse return error.ButtonMissing;
+        const chrome = h.a.view.chrome;
+        const left = chrome.x + chrome.width - chrome.host_width;
+        const right = chrome.x + chrome.width;
+        var row: [16]ui.Rect = undefined;
+        var n: usize = 0;
+        var counts = false;
+        var said = false;
+        for (h.t.ctx.nodes.items) |node| switch (node.content) {
+            .text => |tx| if (node.rect.x >= left - 1 and @abs(node.rect.y + node.rect.h / 2 - next.y - next.h / 2) < 12 and node.rect.w > 0) {
+                row[n] = node.rect;
+                n += 1;
+                if (std.mem.startsWith(u8, tx.str, "+")) counts = true;
+                if (std.mem.endsWith(u8, tx.str, " reviewed")) said = true;
+            },
+            else => {},
+        };
+        // The counts go before what is reviewed does.
+        if (counts) try testing.expect(said);
+        std.mem.sort(ui.Rect, row[0..n], {}, struct {
+            fn before(_: void, x: ui.Rect, y: ui.Rect) bool {
+                return x.x < y.x;
+            }
+        }.before);
+        for (row[0..n], 0..) |r, i| {
+            const end = if (i + 1 < n) @min(right, row[i + 1].x) else right;
+            if (r.x + r.w <= end + 0.5) continue;
+            wrong += 1;
+            std.debug.print("at {d}, text {d} of {d} from {d} to {d}, room to {d}; the panel from {d} to {d}, partial {}\n", .{ width, i, n, r.x, r.x + r.w, end, left, right, o.partial });
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "ux review: a press in one chat's Changes leaves no key to the next chat" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.press("Mark reviewed src/one.zig", 0);
+    try testing.expect(h.a.panels.keys_held);
+    // Opened from a notification: no key, and no press in the window.
+    try h.goTo("b");
+    // The view gives up the keyboard, as `resignFirstResponder` has it.
+    h.t.ctx.focus = 0;
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.down });
+    try testing.expectEqual(@as(u64, 0), h.t.ctx.focus);
+}
+
+test "ux review: a number answers the question at once, with Changes open and the keyboard with no one" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.a.view.strip.focused = .{ .chat = 0 };
+    h.a.view.focus_composer = true;
+    h.rest();
+    try h.expectMessageBoxHasKeys();
+    // Escape in the message box, and then the agent asks.
+    h.t.key(.escape);
+    h.rest();
+    try testing.expectEqual(@as(u64, 0), h.t.ctx.focus);
+    const asks = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[{"id":"ask","role":"assistant","parts":[{"kind":"input","requestId":"made-up","resolved":false,"questions":[
+        \\{"id":"choice","header":"Plan","question":"Which way?","options":["Keep it","Change it"],"multiSelect":true}]}]}]}
+    , .{});
+    defer asks.deinit();
+    try h.a.transcript.apply(asks.value);
+    @import("app_question.zig").syncWizard(&h.a);
+    h.rest();
+    try testing.expect(h.t.hasText("Keep it"));
+    try testing.expectEqual(@as(u64, 0), h.t.ctx.focus);
+    h.strike("1");
+    try testing.expect(h.a.wizard.?.picked(0));
+    try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+// ---- Attacks that held ----
+
+test "ux review: archive and Undo again and again, answered late, keep the review" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    h.a.engine.hold = true;
+    for (0..5) |_| {
+        h.a.setArchived("a", true);
+        h.rest();
+        optimistic.undoArchive(&h.a);
+        h.rest();
+    }
+    // The answers come newest first.
+    while (h.a.engine.held.items.len > 0) {
+        try h.a.engine.queued.append(h.a.engine.gpa, h.a.engine.held.pop().?);
+        h.rest();
+    }
+    h.a.engine.hold = false;
+    try h.goTo("a");
+    try h.expectReview(true);
+}
+
+test "ux review: two chats archived and both refused have their own reviews again" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.comment("const new_one = 2;", "From the first chat");
+    try h.goTo("b");
+    try h.comment("new_two();", "From the second chat");
+    try h.goTo("c");
+    try h.serveWith(two_files, "the made-up engine is busy");
+    h.a.engine.hold = true;
+    h.a.setArchived("a", true);
+    h.delete("b");
+    h.a.engine.hold = false;
+    while (h.a.engine.held.items.len > 0) {
+        try h.a.engine.queued.append(h.a.engine.gpa, h.a.engine.held.pop().?);
+        h.rest();
+    }
+    try h.goTo("a");
+    try testing.expect(h.inPanel("From the first chat") != null and h.inPanel("From the second chat") == null);
+    try h.goTo("b");
+    try testing.expect(h.inPanel("From the second chat") != null and h.inPanel("From the first chat") == null);
+}
+
+test "ux review: long, right-to-left and combined file names hold at any width and over the whole window" {
+    const name = comptime name: {
+        var long: []const u8 = "";
+        for (0..60) |_| long = long ++ "ملف👩‍👩‍👧é";
+        break :name long ++ ".zig";
+    };
+    var h: Harness = undefined;
+    try h.init(1440, "diff --git a/שלום/" ++ name ++ " b/שלום/" ++ name ++ "\n--- a/שלום/" ++ name ++ "\n+++ b/שלום/" ++ name ++
+        \\
+        \\@@ -1,1 +1,2 @@ دالة()
+        \\ سطر();
+        \\+שורה();
+        \\
+    );
+    defer h.deinit();
+    try h.startComment("שורה();");
+    h.write("مرحبا 👩‍👩‍👧");
+    try h.save();
+    for ([_]f32{ 1440, 900, 620, 400, 1900 }) |width| {
+        h.t.resize(width, 700);
+        h.rest();
+    }
+    @import("view_tab_strip.zig").queue(&h.a, .{ .zoom = .host });
+    h.rest();
+    try testing.expect(h.a.view.strip.expanded != null);
+    try testing.expect(h.inPanel("Next unreviewed") != null);
+    try h.addToChat();
+    try h.expectMessage(name ++ ":L2` — مرحبا 👩‍👩‍👧");
+}
+
+test "ux review: a key held down in Changes only ever acts on the review" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    h.t.ctx.focus = 0;
+    h.t.frame();
+    for (0..31) |_| _ = h.t.shortcut(.{ .key = 'n' });
+    h.rest();
+    try testing.expect(h.t.hasText("Hunk 2/3"));
+    for (0..31) |_| _ = h.t.shortcut(.{ .key = 'r' });
+    h.rest();
+    try testing.expect(h.t.hasText("1/2 reviewed"));
+    try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+test "ux review: in a split, archiving the other side while its diff is on its way keeps this side's review" {
+    var h: Harness = undefined;
+    try h.init(1700, two_files);
+    defer h.deinit();
+    try h.review();
+    h.a.splitOpening(.horizontal, "b");
+    h.rest();
+    try testing.expectEqualStrings("b", h.a.selected.?);
+    h.a.engine.hold = true;
+    panels.fetchDiff(&h.a);
+    h.a.setArchived("b", true);
+    h.a.focusPane(0);
+    h.rest();
+    while (h.a.engine.held.items.len > 0) try h.release("");
+    h.a.engine.hold = false;
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try h.expectReview(true);
+}
+
+// ---- At the edges of the fixes ----
+
+test "ux review: a comment goes where its own line went, never to another that reads the same" {
+    const Case = struct { what: []const u8, was: []const u8, line: []const u8, nth: usize = 0, now: []const u8, above: []const u8, below: []const u8 };
+    const cases = [_]Case{
+        .{ .what = "changed below its twin, with lines added above both", .line = "shut();", .nth = 1, .was =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -200,3 +201,4 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\ second_end();
+        \\
+        , .now =
+        \\@@ -1,1 +1,3 @@
+        \\+one();
+        \\+two();
+        \\ top();
+        \\@@ -10,2 +12,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -200,3 +203,4 @@
+        \\ open();
+        \\+shut(now);
+        \\ next();
+        \\ second_end();
+        \\
+        , .above = "shut(now);", .below = "second_end();" },
+        .{ .what = "changed above its twin, with lines added above both", .line = "shut();", .was =
+        \\@@ -10,3 +10,4 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\ first_end();
+        \\@@ -200,2 +201,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .now =
+        \\@@ -1,1 +1,3 @@
+        \\+one();
+        \\+two();
+        \\ top();
+        \\@@ -10,3 +12,4 @@
+        \\ open();
+        \\+shut(now);
+        \\ next();
+        \\ first_end();
+        \\@@ -200,2 +203,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .above = "shut(now);", .below = "first_end();" },
+        .{ .what = "taken out below its twin", .line = "shut();", .nth = 1, .was =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -200,2 +201,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .now =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .above = "@@ -10,2 +10,3 @@", .below = "open();" },
+        .{ .what = "a line that wasn't part of the change, taken out above its twin", .line = "leave();", .was =
+        \\@@ -10,2 +10,3 @@
+        \\+first_way();
+        \\ leave();
+        \\ after_first();
+        \\@@ -200,2 +201,3 @@
+        \\+second_way();
+        \\ leave();
+        \\ after_second();
+        \\
+        , .now =
+        \\@@ -10,2 +10,2 @@
+        \\+first_way();
+        \\-leave();
+        \\ after_first();
+        \\@@ -200,2 +200,3 @@
+        \\+second_way();
+        \\ leave();
+        \\ after_second();
+        \\
+        , .above = "@@ -10,2 +10,2 @@", .below = "first_way();" },
+        .{ .what = "changed, with a note written above it", .line = "const wait = 3;", .was =
+        \\@@ -10,3 +10,4 @@
+        \\ open();
+        \\+const wait = 3;
+        \\ start(wait);
+        \\ finish();
+        \\
+        , .now =
+        \\@@ -10,3 +10,6 @@
+        \\ open();
+        \\+// Waits a little,
+        \\+// then starts.
+        \\+const wait = 5;
+        \\ start(wait);
+        \\ finish();
+        \\
+        , .above = "const wait = 5;", .below = "start(wait);" },
+        .{ .what = "changed, as the old words are written somewhere else", .line = "shut();", .was =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .now =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+closed();
+        \\ next();
+        \\@@ -50,2 +51,5 @@
+        \\ more();
+        \\+open();
+        \\+shut();
+        \\+next();
+        \\ less();
+        \\
+        , .above = "closed();", .below = "next();" },
+        .{ .what = "changed in a new file, where nothing has an old number", .line = "leave();", .nth = 1, .was =
+        \\@@ -0,0 +1,9 @@
+        \\+first {
+        \\+leave();
+        \\+}
+        \\+second {
+        \\+leave();
+        \\+}
+        \\+third {
+        \\+leave();
+        \\+}
+        \\
+        , .now =
+        \\@@ -0,0 +1,11 @@
+        \\+one();
+        \\+two();
+        \\+first {
+        \\+leave();
+        \\+}
+        \\+second {
+        \\+leave(goodbye);
+        \\+}
+        \\+third {
+        \\+leave();
+        \\+}
+        \\
+        , .above = "leave(goodbye);", .below = "third {" },
+        .{ .what = "taken out of a new file", .line = "leave();", .nth = 1, .was =
+        \\@@ -0,0 +1,9 @@
+        \\+first {
+        \\+leave();
+        \\+}
+        \\+second {
+        \\+leave();
+        \\+}
+        \\+third {
+        \\+leave();
+        \\+}
+        \\
+        , .now =
+        \\@@ -0,0 +1,8 @@
+        \\+first {
+        \\+leave();
+        \\+}
+        \\+second {
+        \\+}
+        \\+third {
+        \\+leave();
+        \\+}
+        \\
+        , .above = "@@ -0,0 +1,8 @@", .below = "first {" },
+        .{ .what = "committed, and the same words in other work since", .line = "leave();", .was =
+        \\@@ -50,6 +50,7 @@
+        \\ read_it();
+        \\ check_it();
+        \\ if (failed) {
+        \\+leave();
+        \\ }
+        \\ keep_it();
+        \\ close_it();
+        \\
+        , .now =
+        \\@@ -120,6 +120,7 @@
+        \\ read_that();
+        \\ check_that();
+        \\ if (failed) {
+        \\+leave();
+        \\ }
+        \\ keep_that();
+        \\ close_that();
+        \\
+        , .above = "@@ -120,6 +120,7 @@", .below = "read_that();" },
+        .{ .what = "committed, and more is changed right below it", .line = "leave();", .was =
+        \\@@ -50,5 +50,6 @@
+        \\ read_it();
+        \\ if (failed) {
+        \\+leave();
+        \\ }
+        \\ keep_it();
+        \\ close_it();
+        \\
+        , .now =
+        \\@@ -52,4 +52,5 @@
+        \\ leave();
+        \\ }
+        \\ keep_it();
+        \\-close_it();
+        \\+log_it();
+        \\+after_it();
+        \\
+        , .above = "leave();", .below = "keep_it();" },
+        .{ .what = "the first line of a new file, changed", .line = "first();", .was =
+        \\@@ -0,0 +1,3 @@
+        \\+first();
+        \\+second();
+        \\+third();
+        \\
+        , .now =
+        \\@@ -0,0 +1,3 @@
+        \\+first(now);
+        \\+second();
+        \\+third();
+        \\
+        , .above = "first(now);", .below = "second();" },
+        .{ .what = "changed in a new file with most of the rest", .line = "three();", .was =
+        \\@@ -0,0 +1,5 @@
+        \\+one();
+        \\+two();
+        \\+three();
+        \\+four();
+        \\+five();
+        \\
+        , .now =
+        \\@@ -0,0 +1,5 @@
+        \\+first();
+        \\+two();
+        \\+three(now);
+        \\+four();
+        \\+last();
+        \\
+        , .above = "three(now);", .below = "four();" },
+        .{ .what = "taken back, as a line is added over the next change", .line = "shut();", .was =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -50,2 +51,3 @@
+        \\ more();
+        \\+other();
+        \\ less();
+        \\
+        , .now =
+        \\@@ -50,2 +50,4 @@
+        \\+fresh();
+        \\ more();
+        \\+other();
+        \\ less();
+        \\
+        , .above = "@@ -50,2 +50,4 @@", .below = "fresh();" },
+        .{ .what = "taken out with what was below it, as the next change starts with a new line", .line = "shut();", .was =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .now =
+        \\@@ -10,2 +10,1 @@
+        \\ open();
+        \\-next();
+        \\@@ -50,1 +49,2 @@
+        \\+fresh();
+        \\ more();
+        \\
+        , .above = "@@ -10,2 +10,1 @@", .below = "open();" },
+        .{ .what = "taken out, as an old line that reads the same comes into view", .line = "shut();", .was =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -50,1 +51,2 @@
+        \\ more();
+        \\+other();
+        \\
+        , .now =
+        \\@@ -50,1 +50,2 @@
+        \\ more();
+        \\+other();
+        \\@@ -90,2 +91,3 @@
+        \\ shut();
+        \\+extra();
+        \\ done();
+        \\
+        , .above = "@@ -50,1 +50,2 @@", .below = "more();" },
+        .{ .what = "taken out, with many lines added above", .line = "shut();", .was =
+        \\@@ -10,2 +10,4 @@
+        \\+first();
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .now =
+        \\@@ -1,1 +1,9 @@
+        \\+a();
+        \\+b();
+        \\+c();
+        \\+d();
+        \\+e();
+        \\+f();
+        \\+g();
+        \\+h();
+        \\ top();
+        \\@@ -10,2 +18,3 @@
+        \\+first();
+        \\ open();
+        \\ next();
+        \\
+        , .above = "@@ -10,2 +18,3 @@", .below = "first();" },
+        .{ .what = "moved, with more of the same written further off", .line = "shut();", .was =
+        \\@@ -100,2 +100,4 @@
+        \\+first();
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+        , .now =
+        \\@@ -10,1 +10,2 @@
+        \\ far_up();
+        \\+shut();
+        \\@@ -90,1 +91,2 @@
+        \\ near_by();
+        \\+shut();
+        \\@@ -100,2 +102,3 @@
+        \\+first();
+        \\ open();
+        \\ next();
+        \\@@ -300,1 +303,2 @@
+        \\ far_down();
+        \\+shut();
+        \\
+        , .above = "near_by();", .below = "@@ -100,2 +102,3 @@" },
+    };
+    const head = "diff --git a/src/exits.zig b/src/exits.zig\n--- a/src/exits.zig\n+++ b/src/exits.zig\n";
+    var wrong: usize = 0;
+    inline for (cases) |case| {
+        var h: Harness = undefined;
+        try h.init(1440, head ++ case.was);
+        defer h.deinit();
+        try h.startCommentAt(case.line, case.nth);
+        h.write("Say goodbye first");
+        try h.save();
+        try h.changeDiff(head ++ case.now);
+        h.expectBetween("Say goodbye first", case.above, case.below) catch |err| {
+            std.debug.print("{s}: {t}, the comment is on L{?d}\n", .{ case.what, err, h.a.panels.diff_comments.items[0].line_no });
+            wrong += 1;
+        };
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "ux review: a comment on a removed line follows it back into the file and out again" {
+    const head = "diff --git a/src/back.zig b/src/back.zig\n--- a/src/back.zig\n+++ b/src/back.zig\n";
+    const removed = head ++
+        \\@@ -5,3 +5,3 @@
+        \\ above();
+        \\-old_way();
+        \\+new_way();
+        \\ below();
+        \\
+    ;
+    var h: Harness = undefined;
+    try h.init(1440, removed);
+    defer h.deinit();
+    try h.comment("old_way();", "Why not this one?");
+    try h.changeDiff(head ++
+        \\@@ -5,3 +5,4 @@
+        \\ above();
+        \\ old_way();
+        \\+extra();
+        \\ below();
+        \\
+    );
+    try h.expectBetween("Why not this one?", "old_way();", "extra();");
+    try h.changeDiff(removed);
+    try h.expectBetween("Why not this one?", "old_way();", "new_way();");
+}
+
+test "ux review: a comment on the second of two equal lines is on the second again after a look at another scope" {
+    const head = "diff --git a/src/twin.zig b/src/twin.zig\n--- a/src/twin.zig\n+++ b/src/twin.zig\n";
+    var h: Harness = undefined;
+    try h.init(1440, head ++
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -200,2 +201,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+    );
+    defer h.deinit();
+    try h.startCommentAt("shut();", 1);
+    h.write("The second one");
+    try h.save();
+    // "Latest turn" has only the first.
+    try h.serve(comptime twinBlocks(10, null));
+    panels.setScope(&h.a, .turn);
+    h.rest();
+    // The agent writes two lines above both, and only then back.
+    try h.serve(head ++
+        \\@@ -1,1 +1,3 @@
+        \\+one();
+        \\+two();
+        \\ top();
+        \\@@ -10,2 +12,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\@@ -200,2 +203,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+    );
+    panels.setScope(&h.a, .workingTree);
+    h.rest();
+    try h.addToChat();
+    try h.expectMessage("`src/twin.zig:L204` — The second one");
+}
+
+test "ux review: a comment made in Branch changes is on its own line in Working tree" {
+    const head = "diff --git a/src/both.zig b/src/both.zig\n--- a/src/both.zig\n+++ b/src/both.zig\n";
+    const own =
+        \\@@ -10,2 +10,3 @@
+        \\ open();
+        \\+shut();
+        \\ next();
+        \\
+    ;
+    var h: Harness = undefined;
+    try h.init(1440, head ++ own);
+    defer h.deinit();
+    panels.setScope(&h.a, .branch);
+    h.rest();
+    try h.comment("shut();", "Is this needed?");
+    // Working tree shows another change first.
+    try h.serve(head ++
+        \\@@ -3,1 +3,1 @@
+        \\-top();
+        \\+topper();
+        \\
+    ++ own);
+    panels.setScope(&h.a, .workingTree);
+    h.rest();
+    try h.expectBetween("Is this needed?", "shut();", "next();");
+}
+
+test "ux review: a comment in a long file keeps its line though over a thousand others came" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    const path = "src/long.zig";
+    var patches: [2]std.ArrayList(u8) = @splat(.empty);
+    defer for (&patches) |*patch| patch.deinit(testing.allocator);
+    for (&patches, [_]usize{ 0, 3 }, [_]usize{ 0, 1200 }) |*patch, above, below| {
+        try patch.print(testing.allocator, "diff --git a/src/long.zig b/src/long.zig\n--- a/src/long.zig\n+++ b/src/long.zig\n@@ -0,0 +1,{d} @@\n", .{2100 + above + below});
+        for (0..above) |i| try patch.print(testing.allocator, "+first_{d}();\n", .{i});
+        for (0..700) |i| {
+            if (i == 690) for (0..below) |n| try patch.print(testing.allocator, "+later_{d}();\n", .{n});
+            try patch.print(testing.allocator, "+block_{d} {{\n+work();\n+}}\n", .{i});
+        }
+    }
+    panels.toggleFold(&h.a, path);
+    try h.changeDiff(patches[0].items);
+    // The end of block 350, one "}" among 700.
+    panels.openCommentDraft(&h.a, path, 0, 1052, 1053);
+    panels.toggleFold(&h.a, path);
+    try h.changeDiff(patches[1].items);
+    const draft = &(h.a.panels.comment_draft orelse return error.CommentMissing);
+    try testing.expectEqual(@as(?u32, 1056), draft.line_no);
+    try testing.expectEqual(@as(?usize, 1055), draft.line_ix);
+}
+
+test "ux review: a very long file written anew takes little to find a comment's place in" {
+    var counted: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    const path = "src/long.zig";
+    var patches: [2]std.ArrayList(u8) = @splat(.empty);
+    defer for (&patches) |*patch| patch.deinit(testing.allocator);
+    for (&patches, [_][]const u8{ "was", "is" }) |*patch, word| {
+        try patch.appendSlice(testing.allocator, "diff --git a/src/long.zig b/src/long.zig\n--- a/src/long.zig\n+++ b/src/long.zig\n@@ -0,0 +1,8000 @@\n");
+        for (0..8000) |i| try patch.print(testing.allocator, "+{s}_{d}();\n", .{ word, i });
+    }
+    // Folded, so that what is measured isn't the drawing.
+    panels.toggleFold(&h.a, path);
+    try h.changeDiff(patches[0].items);
+    panels.openCommentDraft(&h.a, path, 0, 4000, 4001);
+    panels.toggleFold(&h.a, path);
+    h.a.panels.gpa = counted.allocator();
+    try h.changeDiff(patches[1].items);
+    h.a.panels.gpa = testing.allocator;
+    const draft = &(h.a.panels.comment_draft orelse return error.CommentMissing);
+    try testing.expectEqual(@as(?usize, null), draft.line_ix);
+    try testing.expectEqual(@as(?u32, 4001), draft.line_no);
+    // Comparing every line with every other would take 500 MB, and seconds.
+    try testing.expect(counted.allocated_bytes < 64 << 20);
+}
+
+test "ux review: Reopen closed tab brings the review back though Undo is gone by then" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    h.a.closeArchiving(true);
+    h.rest();
+    h.t.advance(@floatCast(optimistic.undo_ttl_s + 1));
+    try testing.expect(h.a.optimistic.undo == null);
+    try h.list(&.{ "a!", "b" });
+    try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
+    h.a.reopenClosedTab();
+    h.rest();
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    if (h.a.panels.diff == null) panels.addDiffsTab(&h.a);
+    h.rest();
+    try h.expectReview(true);
+}
+
+test "ux review: a chat deleted after closing its tab archived it leaves no review behind" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    h.a.closeArchiving(true);
+    h.rest();
+    h.t.advance(@floatCast(optimistic.undo_ttl_s + 1));
+    try h.list(&.{ "a!", "b" });
+    // Held for "Reopen closed tab", which can't bring back a deleted chat.
+    try testing.expectEqual(@as(u32, 1), h.a.panels.kept.count());
+    try h.list(&.{"b"});
+    try testing.expectEqual(@as(u32, 0), h.a.panels.kept.count());
+}
+
+test "ux review: a chat opened again while its archive can be undone has its review, and keeps what is added to it" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    h.a.setArchived("a", true);
+    h.rest();
+    try h.goTo("a");
+    try h.expectReview(true);
+    try h.press("Mark reviewed src/two.zig", 0);
+    // Undone from another chat, and it has both.
+    try h.goTo("b");
+    optimistic.undoArchive(&h.a);
+    h.rest();
+    try h.goTo("a");
+    try testing.expect(h.t.hasText("2/2 reviewed"));
+    try testing.expect(h.inPanel("Say why it moved") != null);
+}
+
+test "ux review: a late refusal with the chat open again leaves its review on screen" {
+    var h: Harness = undefined;
+    try h.init(1440, two_files);
+    defer h.deinit();
+    try h.review();
+    try h.goTo("b");
+    try h.serveWith(two_files, "the made-up engine is busy");
+    h.a.engine.hold = true;
+    h.a.setArchived("a", true);
+    h.rest();
+    optimistic.State.clearUndo(&h.a.optimistic, h.a.gpa);
+    try h.goTo("a");
+    h.a.engine.hold = false;
+    while (h.a.engine.held.items.len > 0) try h.release("");
+    try testing.expect(!h.a.findChat("a").?.archived);
+    try h.expectReview(true);
+    try h.goTo("b");
+    try testing.expectEqual(@as(usize, 1), panels.keptReviews(&h.a.panels));
+    try h.goTo("a");
+    try h.expectReview(true);
+}
+
+test "ux review: a chat removed while the engine is away leaves no review once the list says it is gone" {
+    for ([_]bool{ true, false }) |archive| {
+        for ([_]bool{ true, false }) |open| {
+            var h: Harness = undefined;
+            try h.init(1440, two_files);
+            defer h.deinit();
+            try h.review();
+            if (!open) try h.goTo("b");
+            h.offline();
+            if (archive) {
+                h.a.setArchived("a", true);
+                h.rest();
+                optimistic.State.clearUndo(&h.a.optimistic, h.a.gpa);
+                h.a.openChat("b", null);
+                h.rest();
+            } else h.delete("a");
+            try testing.expectEqual(@as(usize, 0), panels.keptReviews(&h.a.panels));
+            // Somebody removed it from another device meanwhile.
+            try h.serve(two_files);
+            h.a.engine.state = .connected;
+            const left: []const []const u8 = if (archive) &.{ "a!", "b" } else &.{"b"};
+            try h.list(left);
+            try testing.expectEqual(@as(u32, 0), h.a.panels.kept.count());
+        }
+    }
+}
+
+test "ux review: Branch changes follows the folder again after a lost connection, and a chat list asks for nothing while it does" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    h.a.panels.scope = .branch;
+    panels.showTab(&h.a, h.a.panels.active);
+    try h.release("src/one.zig");
+    try testing.expect(h.a.panels.w_diffs != null);
+    const n = h.asked();
+    try h.list(&.{ "a", "b" });
+    try testing.expectEqual(n, h.asked());
+    h.offline();
+    try h.serve(file_two);
+    h.a.engine.state = .connected;
+    App.stateChanged(&h.a, .connected);
+    try h.list(&.{ "a", "b" });
+    try testing.expect(h.a.panels.w_diffs != null);
+    // What changed while nobody listened is there too.
+    try h.release("src/two.zig");
+    try testing.expect(h.inPanel("src/two.zig") != null);
+}
+
+test "ux review: Review shows nothing of the last scope while its own diff is on its way" {
+    for ([_]bool{ true, false }) |latest| {
+        var h: Harness = undefined;
+        try h.init(1440, two_files);
+        defer h.deinit();
+        if (!latest) {
+            panels.setScope(&h.a, .turn);
+            h.rest();
+        }
+        h.a.engine.hold = true;
+        try h.serve(file_first);
+        const n = h.asked();
+        @import("view_turn_work.zig").review(&h.a, "a", latest);
+        h.rest();
+        try testing.expect(h.t.hasText(if (latest) "Latest turn" else "Working tree"));
+        try testing.expect(h.inPanel("src/one.zig") == null);
+        try testing.expect(h.inPanel("Preparing diff") != null);
+        try testing.expectEqual(n + 1, h.asked());
+        try h.release("a_first.zig");
+        try testing.expect(h.inPanel("a_first.zig") != null);
+        // The same line pressed again leaves what is there.
+        @import("view_turn_work.zig").review(&h.a, "a", latest);
+        h.rest();
+        try testing.expect(h.inPanel("a_first.zig") != null);
+    }
+}
+
+test "ux review: a partial diff says so beside two chats or three, with nothing over it past the panel's edge" {
+    for ([_]usize{ 2, 3 }) |chats| {
+        var h: Harness = undefined;
+        try h.init(1900, two_files);
+        defer h.deinit();
+        h.a.splitOpening(.horizontal, "b");
+        h.rest();
+        if (chats == 3) h.a.splitOpening(.horizontal, "c");
+        h.truncated = true;
+        try h.changeDiff(two_files);
+        try testing.expectEqual(chats, h.a.tabs.layout().?.panes.items.len);
+        var wrong: usize = 0;
+        var width: f32 = 1900;
+        while (width >= 760) : (width -= 20) {
+            h.t.resize(width, 900);
+            h.rest();
+            const said = h.inPanel("Partial") orelse return error.WarningMissing;
+            const chrome = h.a.view.chrome;
+            const right = chrome.x + chrome.width;
+            for (h.t.ctx.nodes.items) |node| switch (node.content) {
+                .text => |tx| if (node.rect.x >= right - chrome.host_width - 1 and node.rect.w > 0 and @abs(node.rect.y + node.rect.h / 2 - said.y - said.h / 2) < 12) {
+                    // The warning's own colour goes 6 past its words.
+                    const end = node.rect.x + node.rect.w + @as(f32, if (std.mem.startsWith(u8, tx.str, "Partial")) 6 else 0);
+                    if (end <= right + 0.5) continue;
+                    wrong += 1;
+                    std.debug.print("{d} chats at {d}: \"{s}\" ends at {d}, the panel at {d}\n", .{ chats, width, tx.str, end, right });
+                },
+                else => {},
+            };
+        }
+        try testing.expectEqual(@as(usize, 0), wrong);
+        // Cut to one word, it says the rest when pointed at.
+        try testing.expect(h.inPanel("Partial snapshot") == null);
+        const said = h.inPanel("Partial").?;
+        h.t.moveTo(said.x + said.w / 2, said.y + said.h / 2);
+        h.t.advance(1);
+        try testing.expectEqualStrings("Partial snapshot", h.t.tooltipText() orelse return error.TooltipMissing);
+    }
 }

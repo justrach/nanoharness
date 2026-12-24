@@ -94,6 +94,30 @@ that failed when it was written; each is fixed in the same change.
 | RV-13 | Presses the cross on one of two comments | That one goes and the other stays | UI | `the cross on a comment deletes that comment and no other` |
 | RV-14 | Discards everything, and the engine refuses | The changes, the ticks and the comments stay, and it says why | failure | `discarding that the engine refuses keeps the changes and the review` |
 
+## What a second breaker added
+
+In the same file, marked the same way.
+
+| Id | What the person does | Then | Layer | Test |
+|---|---|---|---|---|
+| RV-1 | Comments on a line the agent then changes, while another line still reads as it did and has the same neighbours, or as lines are added above it (defect) | The comment stays with the changed line. It never goes to the other one | UI | `a line the agent changes keeps its comment though its twin beside the same words is as it was`, `a line changed as others are added above it keeps its comment`, `a comment goes where its own line went, never to another that reads the same` |
+| RV-1 | Comments on a line that is moved, taken out or put back | The comment goes with the line, and to the hunk once the line has gone | UI | `a changed line stays put though only a removed line read the same`, `a moved line is followed past a new one in its old place`, `a comment on a removed line follows it back into the file and out again` |
+| RV-1 | Comments in a file that then grows by over a thousand lines, or is written anew | The comment keeps its line, and finding its place takes little time | UI, cost | `a comment in a long file keeps its line though over a thousand others came`, `a very long file written anew takes little to find a comment's place in` |
+| RV-1 | Looks at a comment in another scope and goes back, the line having moved meanwhile (defect) | It is on its own line again, and says that line's new number | UI | `a comment looked at in another scope finds its line back in its own though it moved`, `a comment on the second of two equal lines is on the second again after a look at another scope` |
+| RV-1 | Looks at a comment in a scope that has the line, or lacks it | On the very line, or on the nearest hunk and no line | UI | `a comment follows its line in the scope it is looked at or made in`, `a comment made in Branch changes is on its own line in Working tree`, `a comment on the new last line stays off the old one in another scope`, `a scope without a comment's line shows it on the nearest hunk, the first of two as near` |
+| RV-3 | Presses "Review" under a turn while the working tree is shown (defect) | Nothing of the working tree is shown as that turn | UI | `Review under a turn never shows the working tree as that turn`, `Review shows nothing of the last scope while its own diff is on its way` |
+| RV-3 | Gets answers out of order | The newest for the scope on screen is shown | UI | `an older answer never replaces a newer one`, `the last scope's answer coming first is not shown in this one` |
+| RV-7 | Archives a chat and undoes it: from the note, from "Reopen closed tab", with the chat open again, or again and again (defects) | The review is there at once, with what was added since | UI | `Undo of an archive brings the review back, from another chat or its own`, `Undo with the chat open again brings its review back there and then`, `Reopen closed tab brings back the review its close archived`, `Reopen closed tab brings the review back though Undo is gone by then`, `a chat opened again while its archive can be undone has its review, and keeps what is added to it`, `archive and Undo again and again, answered late, keep the review` |
+| RV-7 | Archives or deletes a chat while the engine is away (defect), or is refused late | The review is there once the engine says the chat is | failure | `a review survives removing its open chat while the engine is away`, `a late refusal brings the review back though Undo is gone and the list came again`, `a late refusal with the chat open again leaves its review on screen`, `two chats archived and both refused have their own reviews again`, `in a split, archiving the other side while its diff is on its way keeps this side's review` |
+| RV-7 | Has a chat gone for good, or opens one from the archive, or takes one out of it later (defect) | It has no review | UI | `a chat taken out of the archive later starts with no review, however that is done`, `an archived chat opened from the archive shows no review`, `a chat archived here and brought back on another device starts with no review`, `a chat deleted after closing its tab archived it leaves no review behind`, `a chat removed while the engine is away leaves no review once the list says it is gone`, `two chats gone at once leave no review, whatever else is on its way` |
+| RV-10 | Makes the window any width, alone, in fullscreen or beside one or two other chats, with a whole diff or part of one (defect), and with long, right-to-left and combined file names | Nothing above the diff overlaps or leaves the panel, and part of a diff says so | UI geometry | `nothing over the diff overlaps or leaves the panel at any width`, `nothing over the diff overlaps or leaves the panel in fullscreen`, `nothing over the diff overlaps or leaves the panel beside two panes`, `nothing over a partial diff leaves the panel beside two panes`, `a partial diff says so beside two chats or three, with nothing over it past the panel's edge`, `long, right-to-left and combined file names hold at any width and over the whole window` |
+| RV-10 | Has saved comments once nothing is changed any more | Their button is there, and no hunk to step to | UI | `with nothing changed any more there is a button for the comments and no hunk to step to` |
+| RV-11, RV-12 | Holds a key down in Changes, goes to another chat after a press there, steps back past the first hunk, or has a message that is only a quote or a file so far | The keys act on this review only, or go on with the message | UI keyboard | `a key held down in Changes only ever acts on the review`, `a press in one chat's Changes leaves no key to the next chat`, `Previous hunk goes round to the last, and Return after it is the message box's`, `a letter goes on with a message that is only a quote or a file so far` |
+| RV-12 | Presses a number while a question waits and Changes is open | It answers the question | UI keyboard | `a number answers the question at once, with Changes open and the keyboard with no one` |
+| RV-13 | Writes a comment | Its Save is the one filled button | UI | `while a comment is being written its Save is the one filled button` |
+| RV-16 | Loses the connection with Changes open, and gets it back (defect) | Changes follows the folder again, and the chat list alone asks for nothing | failure | `once the engine is back Changes follows the folder again`, `Branch changes follows the folder again after a lost connection, and a chat list asks for nothing while it does` |
+| RV-16 | Has a file change in this folder or another, or a turn end in this chat or another | The diff on screen is asked for once, and only when it can have changed | UI | `Branch changes is asked for once for each change of its own folder`, `a turn's end asks for a diff only for the open chat's Latest turn on screen` |
+
 A review whose chat was archived or deleted here is put aside until that is
 certain: Undo or a refusal brings it back, and the engine's agreement drops it.
 
@@ -142,12 +166,19 @@ lead to them.
 
 ## Mutation result
 
-A breaker who had not seen the change being built tried 92 mutants, one at a
-time, in `app_panels.zig`, `view_diffs.zig`, `app_optimistic.zig` and the lines
-in `view.zig` that notice a press in Changes. The tests above the breaker's
-killed 52 of them, and the breaker's first ones 24 more. For the 16 that were
-left it wrote more tests, which are in its table.
+Two breakers who had not seen the change being built went at it one after the
+other. The second ran 152 mutants, one at a time and the first one's 92 among
+them, in `app_panels.zig`, `view_diffs.zig`, `app_optimistic.zig` and the lines
+in `view.zig` that notice a press in Changes. All were killed. Sixteen had
+survived the first breaker's first tests and four the second's, until each
+wrote the tests for them that are in their tables.
 
-The breaker's attack found eight defects, all fixed in the same change: the
-seven marked in its table, and a "Next unreviewed" cut off in a narrow window,
-which a test above holds.
+The attacks found eighteen defects, all fixed in the same change. Eight came
+from the first: the seven marked in its table, and a "Next unreviewed" cut off
+in a narrow window, which a test above holds. Ten came from the second, marked
+in its table.
+
+A comment used to find its line again by its words, its neighbours and its
+number, each weighed against the others, and every rule of that kind met a file
+it got wrong. The lines that were shown are now lined up with the ones that are
+shown (`lineUp`), as a diff of the two diffs would do it.

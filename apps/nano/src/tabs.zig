@@ -341,6 +341,12 @@ pub const Tabs = struct {
         };
     }
 
+    /// Whether "Reopen closed tab" can still take `id` out of the archive.
+    pub fn reopenUnarchives(t: *const Tabs, id: []const u8) bool {
+        for (t.closed.items) |e| if (e.auto_archived) if (e.chat) |chat| if (std.mem.eql(u8, chat, id)) return true;
+        return false;
+    }
+
     pub fn clearAutoArchived(t: *Tabs, id: []const u8) void {
         for (t.closed.items) |*e| if (e.chat) |chat| if (std.mem.eql(u8, chat, id)) {
             e.auto_archived = false;

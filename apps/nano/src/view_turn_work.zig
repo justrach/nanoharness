@@ -176,7 +176,15 @@ pub fn review(a: *App, chat_id: ?[]const u8, this_turn: bool) void {
         if (!open) a.openChat(id, null);
     }
     const p = &a.panels;
-    if (this_turn) p.scope = .turn else if (p.scope == .turn) p.scope = .workingTree;
+    const scope: panels.Scope = if (this_turn) .turn else if (p.scope == .turn) .workingTree else p.scope;
+    if (scope != p.scope) {
+        p.scope = scope;
+        // The other scope's diff isn't this one's, nor is an answer still on
+        // its way. Showing the tab asks for the one that is.
+        if (p.diff) |d| a.retireArena(d.arena);
+        p.diff = null;
+        p.diff_first = null;
+    }
     for (p.tabs.items, 0..) |t, i| if (t.kind == .diffs) {
         p.host_open = true;
         a.view.strip.focused = .host;
