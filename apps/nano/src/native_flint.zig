@@ -113,6 +113,12 @@ pub const ModelKind = enum {
         };
     }
 
+    pub fn minRamGb(self: ModelKind) u32 {
+        return switch (self) {
+            .flint, .inkling, .qwen4, .glimmer => 32,
+        };
+    }
+
     pub fn dialogTitle(self: ModelKind) []const u8 {
         return switch (self) {
             .flint => "Choose Flint INT4 weights folder",
@@ -158,6 +164,8 @@ pub const Status = struct {
     ram_supported: bool = false,
     ram_tier: RamTier = .unsupported_platform,
     total_ram_gb: u32 = 0,
+    total_ram_bytes: u64 = 0,
+    metal_budget_gb: u32 = 0,
     min_ram_gb: u32 = 32,
     recommended_context: u32 = 0,
     max_context: u32 = 0,
@@ -214,6 +222,8 @@ pub const Status = struct {
         self.ram_supported = boolField(o, "ramSupported", false);
         self.ram_tier = RamTier.parse(strField(o, "ramTier") orelse "unsupported_platform");
         self.total_ram_gb = u32Field(o, "totalRamGb", 0);
+        self.total_ram_bytes = u64Field(o, "totalRamBytes");
+        self.metal_budget_gb = u32Field(o, "metalBudgetGb", 0);
         self.min_ram_gb = u32Field(o, "minRamGb", 32);
         self.recommended_context = u32Field(o, "recommendedContext", 0);
         self.max_context = u32Field(o, "maxContext", 0);
@@ -431,8 +441,37 @@ pub fn effectiveContext(st: *const Status, chosen: ?u32) u32 {
     return 8_192;
 }
 
+pub fn minRamGbFor(kind: ModelKind) u32 {
+    return kind.minRamGb();
+}
+
+pub fn effectiveMinRamGb(st: *const Status, kind: ModelKind) u32 {
+    if (kind == st.model_kind and st.min_ram_gb > 0) return st.min_ram_gb;
+    return minRamGbFor(kind);
+}
+
+pub fn ramSupportedFor(st: *const Status, kind: ModelKind) bool {
+    if (!st.platform_supported) return false;
+    if (kind == st.model_kind) return st.ram_supported;
+    const req = minRamGbFor(kind);
+    if (!st.ram_supported and req >= st.min_ram_gb) return false;
+    if (st.total_ram_gb > 0) return st.total_ram_gb >= req;
+    return st.ram_supported;
+}
+
+pub fn needsRamBadge(min_gb: u32) []const u8 {
+    return switch (min_gb) {
+        32 => "Needs 32 GB RAM",
+        64 => "Needs 64 GB RAM",
+        128 => "Needs 128 GB RAM",
+        256 => "Needs 256 GB RAM",
+        512 => "Needs 512 GB RAM",
+        else => "Insufficient RAM",
+    };
+}
+
 pub fn canStartFor(st: *const Status, kind: ModelKind, selected_context: u32, has_custom_dir: bool) bool {
-    if (!st.platform_supported or !st.ram_supported or !binaryAvailableFor(st, kind)) return false;
+    if (!st.platform_supported or !ramSupportedFor(st, kind) or !binaryAvailableFor(st, kind)) return false;
     if (!checkpointValidFor(st, kind) and !has_custom_dir) return false;
     return selected_context > 0 and selected_context <= st.max_context;
 }
@@ -441,9 +480,16 @@ pub fn canStart(st: *const Status, selected_context: u32, has_custom_dir: bool) 
     return canStartFor(st, st.model_kind, selected_context, has_custom_dir);
 }
 
+fn effectiveFootprintGb(st: *const Status, kind: ModelKind, selected_context: u32) u32 {
+    if (kind == st.model_kind and st.estimated_footprint_gb > 0 and selected_context == st.context) {
+        return st.estimated_footprint_gb;
+    }
+    return estimatedFootprintGbFor(kind, selected_context);
+}
+
 pub fn ramFractionFor(st: *const Status, kind: ModelKind, selected_context: u32) f32 {
     if (st.total_ram_gb == 0) return 0;
-    const est: f32 = @floatFromInt(estimatedFootprintGbFor(kind, selected_context));
+    const est: f32 = @floatFromInt(effectiveFootprintGb(st, kind, selected_context));
     const total: f32 = @floatFromInt(st.total_ram_gb);
     return std.math.clamp(est / total, 0.0, 1.0);
 }
@@ -463,8 +509,8 @@ pub fn statusBadgeFor(st: *const Status, kind: ModelKind, busy: bool, has_custom
         .@"error" => "Error",
         .stopped => if (!st.platform_supported)
             "Apple Silicon only"
-        else if (!st.ram_supported)
-            "Needs 32 GB RAM"
+        else if (!ramSupportedFor(st, kind))
+            needsRamBadge(effectiveMinRamGb(st, kind))
         else if (!binaryAvailableFor(st, kind))
             "Runtime missing"
         else if (!checkpointValidFor(st, kind) and !has_custom_dir)
@@ -492,14 +538,18 @@ pub fn failureText(st: *const Status) []const u8 {
 
 pub fn ramSummaryFor(buf: []u8, st: *const Status, kind: ModelKind, selected_context: u32) []const u8 {
     if (!st.platform_supported) return "Requires macOS on Apple Silicon (arm64)";
-    const est = estimatedFootprintGbFor(kind, selected_context);
-    if (!st.ram_supported) {
+    if (!ramSupportedFor(st, kind)) {
+        const min_est = if (kind == st.model_kind and st.estimated_footprint_gb > 0)
+            st.estimated_footprint_gb
+        else
+            estimatedFootprintGbFor(kind, 8_192);
         return std.fmt.bufPrint(buf, "{d} GB unified memory · needs at least {d} GB (~{d} GB minimum)", .{
             st.total_ram_gb,
-            st.min_ram_gb,
-            estimatedFootprintGbFor(kind, 8_192),
+            effectiveMinRamGb(st, kind),
+            min_est,
         }) catch "Insufficient unified memory";
     }
+    const est = effectiveFootprintGb(st, kind, selected_context);
     return std.fmt.bufPrint(buf, "{d} GB unified memory · ~{d} GB estimated for {s} context", .{
         st.total_ram_gb,
         est,
@@ -511,11 +561,37 @@ pub fn ramSummary(buf: []u8, st: *const Status, selected_context: u32) []const u
     return ramSummaryFor(buf, st, st.model_kind, selected_context);
 }
 
+fn insufficientRamAdvice(min_gb: u32) []const u8 {
+    return switch (min_gb) {
+        32 => "This model needs at least 32 GB of unified memory.",
+        64 => "This model needs at least 64 GB of unified memory.",
+        128 => "This model needs at least 128 GB of unified memory.",
+        256 => "This model needs at least 256 GB of unified memory.",
+        512 => "This model needs at least 512 GB of unified memory.",
+        else => "This Mac does not have enough unified memory for this model.",
+    };
+}
+
+fn tightRamAdvice(min_gb: u32) []const u8 {
+    return switch (min_gb) {
+        32 => "Tight fit on 32 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
+        256 => "Tight fit on 256 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
+        512 => "Tight fit on 512 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
+        else => "Tight fit in unified memory — close memory-heavy apps before starting. Context is capped at 16K.",
+    };
+}
+
 pub fn ramAdviceFor(st: *const Status, kind: ModelKind) []const u8 {
+    if (!st.platform_supported) {
+        return "NanoAttention local models run on Apple Silicon Macs only for now.";
+    }
+    if (!ramSupportedFor(st, kind)) {
+        return insufficientRamAdvice(effectiveMinRamGb(st, kind));
+    }
     return switch (st.ram_tier) {
         .unsupported_platform => "NanoAttention local models run on Apple Silicon Macs only for now.",
-        .insufficient_ram => "Local NanoAttention models need at least 32 GB of unified memory.",
-        .tight => "Tight fit on 32 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
+        .insufficient_ram => insufficientRamAdvice(effectiveMinRamGb(st, kind)),
+        .tight => tightRamAdvice(effectiveMinRamGb(st, kind)),
         .good => switch (kind) {
             .flint => "Fits comfortably in unified memory up to 64K context (32K recommended).",
             .inkling => "Inkling 2 Mini (~19.5 GB) fits comfortably up to 64K context.",
@@ -643,12 +719,16 @@ pub fn downloadProgressLine(buf: []u8, d: Download) []const u8 {
 
 /// What the Download button does, said before it is pressed: how much it
 /// fetches, where it puts it, and what is already there.
-pub fn downloadNote(buf: []u8, d: Download) []const u8 {
+pub fn downloadNoteFor(buf: []u8, kind: ModelKind, d: Download) []const u8 {
     // A folder path too long for `buf` is named by its last part, so the
     // size and what is kept are always said.
-    return downloadNoteWith(buf, d, d.destination) orelse
-        downloadNoteWith(buf, d, std.fs.path.basename(d.destination)) orelse
-        downloadNoteWith(buf, d, "the models folder") orelse "";
+    return downloadNoteWith(buf, kind, d, d.destination) orelse
+        downloadNoteWith(buf, kind, d, std.fs.path.basename(d.destination)) orelse
+        downloadNoteWith(buf, kind, d, "the models folder") orelse "";
+}
+
+pub fn downloadNote(buf: []u8, d: Download) []const u8 {
+    return downloadNoteFor(buf, .qwen4, d);
 }
 
 /// The bytes `downloadNote` needs to name `d`'s whole folder.
@@ -656,14 +736,14 @@ pub fn downloadNoteLen(d: Download) usize {
     return d.destination.len + 256;
 }
 
-fn downloadNoteWith(buf: []u8, d: Download, folder: []const u8) ?[]const u8 {
+fn downloadNoteWith(buf: []u8, kind: ModelKind, d: Download, folder: []const u8) ?[]const u8 {
     // The total to the nearest whole GB ("about 33 GB").
     const about_gb = (d.bytes_total + 500_000_000) / 1_000_000_000;
     var kept_buf: [32]u8 = undefined;
     var w: std.Io.Writer = .fixed(buf);
     w.print("Downloads the 4-bit weights and the DFlash2 draft, about {d} GB, into {s} (the draft goes in the folder beside it).", .{ about_gb, folder }) catch return null;
     if (d.bytes_done > 0) w.print(" {s} already downloaded; the download continues from there.", .{formatSize(&kept_buf, d.bytes_done)}) catch return null;
-    w.writeAll(" Running the model needs 32 GB of unified memory or more.") catch return null;
+    w.print(" Running the model needs {d} GB of unified memory or more.", .{minRamGbFor(kind)}) catch return null;
     return w.buffered();
 }
 
