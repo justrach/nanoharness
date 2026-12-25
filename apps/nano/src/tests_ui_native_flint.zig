@@ -301,3 +301,30 @@ test "NanoAttention card states each model's setup honestly" {
         try testing.expect(t.containsText("Active in Graff as nanoattention/inkling-2-mini"));
     }
 }
+
+const status_spark_256gb_blocked =
+    \\{"platformSupported":true,"ramSupported":false,"ramTier":"insufficient_ram","totalRamGb":256,"totalRamBytes":274877906944,"metalBudgetGb":230,"minRamGb":512,"recommendedContext":0,"maxContext":0,"estimatedFootprintGb":368,"modelKind":"spark","modelId":"muse-spark","binaryAvailable":true,"flintBinaryAvailable":true,"sparkBinaryAvailable":true,"checkpointDir":"/tmp/muse-spark-open-816b-a42b","checkpointValid":true,"flintCheckpointDir":"/tmp/flint-int4","flintCheckpointValid":true,"sparkCheckpointDir":"/tmp/muse-spark-open-816b-a42b","sparkCheckpointValid":true,"sparkDraftDetected":true,"state":"stopped","context":0}
+;
+
+test "NanoAttention card blocks Spark on 256 GB Mac with 512 GB badge" {
+    if (comptime builtin.os.tag != .macos) return;
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try openSettingsAgents(&a, &t, false, status_spark_256gb_blocked);
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    try testing.expect(t.hasText("Needs 512 GB RAM"));
+    try testing.expect(t.containsText("256 GB unified memory"));
+    try testing.expect(t.containsText("needs at least 512 GB"));
+    try testing.expect(t.containsText("DFlash2 draft detected"));
+    // 256 GB Macs still allow choosing a compatible 2-bit Spark checkpoint folder.
+    try testing.expect(t.hasText("Choose weights folder…"));
+    // Switching away from blocked Spark to Flint restores Flint's 128K context and startability.
+    try t.clickText("Flint INT4");
+    t.settle(0.1);
+    try testing.expect(t.hasText("Off"));
+    try testing.expect(t.hasText("128K"));
+    try testing.expect(@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .flint, 65_536, false));
+}

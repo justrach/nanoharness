@@ -27,10 +27,10 @@ use harness_adapters::NativeFlintEnv;
 use crate::flint_policy::{
     FlintHardware, FlintRamAssessment, NativeModelKind, RamTier, assess_hardware_for_model,
     checkpoint_safetensors_bytes, clamp_context_for_assessment, detect_glimmer_draft_dir,
-    detect_qwen4_draft_dir, discover_default_checkpoint_for,
+    detect_qwen4_draft_dir, detect_spark_draft_dir, discover_default_checkpoint_for,
     estimated_footprint_gb_for_checkpoint, probe_host_hardware, resolve_flint_binary,
     resolve_glimmer_binary, resolve_glimmer_shaders, resolve_nano_binary, resolve_runtime_binary,
-    validate_checkpoint_dir, validate_context_for_model_assessment,
+    resolve_spark_binary, validate_checkpoint_dir, validate_context_for_model_assessment,
 };
 use crate::flint_protocol::{
     AdapterError, DEFAULT_MAX_OUTPUT_TOKENS, FlintBackend, FlintTokenizer, FlintWorker,
@@ -131,9 +131,13 @@ pub struct NativeFlintStatus {
     pub nano_binary_available: bool,
     #[serde(default)]
     pub glimmer_binary_available: bool,
+    #[serde(default)]
+    pub spark_binary_available: bool,
     pub checkpoint_dir: String,
     pub checkpoint_valid: bool,
     pub checkpoint_hint: Option<String>,
+    #[serde(default)]
+    pub checkpoint_bytes: u64,
     pub flint_checkpoint_dir: String,
     pub flint_checkpoint_valid: bool,
     pub flint_checkpoint_hint: Option<String>,
@@ -153,6 +157,14 @@ pub struct NativeFlintStatus {
     pub glimmer_checkpoint_hint: Option<String>,
     #[serde(default)]
     pub glimmer_draft_detected: bool,
+    #[serde(default)]
+    pub spark_checkpoint_dir: String,
+    #[serde(default)]
+    pub spark_checkpoint_valid: bool,
+    #[serde(default)]
+    pub spark_checkpoint_hint: Option<String>,
+    #[serde(default)]
+    pub spark_draft_detected: bool,
     /// One entry per model that downloads in the app (`model_download.rs`);
     /// a model without one keeps its browser link.
     #[serde(default)]
@@ -236,6 +248,7 @@ impl RunningServer {
 }
 
 struct Inner {
+    generation: u64,
     state: NativeFlintState,
     server: Option<RunningServer>,
     last_error: Option<String>,
@@ -290,6 +303,7 @@ impl FlintManager {
             registry,
             hardware,
             inner: Mutex::new(Inner {
+                generation: 0,
                 state: NativeFlintState::Stopped,
                 server: None,
                 last_error: None,
@@ -362,6 +376,7 @@ impl FlintManager {
         let saved_inkling_dir = self.registry.native_inkling_checkpoint_dir();
         let saved_qwen4_dir = self.registry.native_qwen4_checkpoint_dir();
         let saved_glimmer_dir = self.registry.native_glimmer_checkpoint_dir();
+        let saved_spark_dir = self.registry.native_spark_checkpoint_dir();
         let saved_kind = self
             .registry
             .native_model_kind()
@@ -370,6 +385,7 @@ impl FlintManager {
         let flint_binary = resolve_flint_binary(&self.data_dir);
         let nano_binary = resolve_nano_binary(&self.data_dir);
         let glimmer_binary = resolve_glimmer_binary(&self.data_dir);
+        let spark_binary = resolve_spark_binary(&self.data_dir);
 
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let (state, active_kind, running_ctx, running_dir, endpoint_url, error) =
@@ -425,6 +441,14 @@ impl FlintManager {
                 &self.data_dir,
             ),
         };
+        let spark_dir = match (&running_dir, active_kind) {
+            (Some(dir), NativeModelKind::Spark) => dir.clone(),
+            _ => discover_default_checkpoint_for(
+                NativeModelKind::Spark,
+                saved_spark_dir.as_deref(),
+                &self.data_dir,
+            ),
+        };
 
         let (flint_checkpoint_valid, flint_checkpoint_hint) =
             validate_expected_checkpoint(&flint_dir, NativeModelKind::Flint);
@@ -438,6 +462,10 @@ impl FlintManager {
             validate_expected_checkpoint(&glimmer_dir, NativeModelKind::Glimmer);
         let glimmer_draft_detected =
             glimmer_checkpoint_valid && detect_glimmer_draft_dir(&glimmer_dir).is_some();
+        let (spark_checkpoint_valid, spark_checkpoint_hint) =
+            validate_expected_checkpoint(&spark_dir, NativeModelKind::Spark);
+        let spark_draft_detected =
+            spark_checkpoint_valid && detect_spark_draft_dir(&spark_dir).is_some();
 
         let (binary, active_dir, checkpoint_valid, checkpoint_hint) = match active_kind {
             NativeModelKind::Flint => (
@@ -463,6 +491,12 @@ impl FlintManager {
                 glimmer_dir.clone(),
                 glimmer_checkpoint_valid,
                 glimmer_checkpoint_hint.clone(),
+            ),
+            NativeModelKind::Spark => (
+                spark_binary.clone(),
+                spark_dir.clone(),
+                spark_checkpoint_valid,
+                spark_checkpoint_hint.clone(),
             ),
         };
         let checkpoint_bytes = checkpoint_safetensors_bytes(&active_dir);
@@ -497,9 +531,11 @@ impl FlintManager {
             flint_binary_available: flint_binary.is_some(),
             nano_binary_available: nano_binary.is_some(),
             glimmer_binary_available: glimmer_binary.is_some(),
+            spark_binary_available: spark_binary.is_some(),
             checkpoint_dir: active_dir.display().to_string(),
             checkpoint_valid,
             checkpoint_hint,
+            checkpoint_bytes: checkpoint_bytes.unwrap_or(0),
             flint_checkpoint_dir: flint_dir.display().to_string(),
             flint_checkpoint_valid,
             flint_checkpoint_hint,
@@ -514,6 +550,10 @@ impl FlintManager {
             glimmer_checkpoint_valid,
             glimmer_checkpoint_hint,
             glimmer_draft_detected,
+            spark_checkpoint_dir: spark_dir.display().to_string(),
+            spark_checkpoint_valid,
+            spark_checkpoint_hint,
+            spark_draft_detected,
             downloads: self
                 .downloader
                 .as_ref()
@@ -531,11 +571,16 @@ impl FlintManager {
             .model_kind
             .or_else(|| self.registry.native_model_kind())
             .unwrap_or(NativeModelKind::Flint);
+        if !self.hardware.macos_arm64 {
+            let pre = self.assessment_for(requested_kind, None);
+            validate_context_for_model_assessment(&pre, requested_kind, 8_192, None)?;
+        }
         let saved_dir = match requested_kind {
             NativeModelKind::Flint => self.registry.native_flint_checkpoint_dir(),
             NativeModelKind::Inkling => self.registry.native_inkling_checkpoint_dir(),
             NativeModelKind::Qwen4 => self.registry.native_qwen4_checkpoint_dir(),
             NativeModelKind::Glimmer => self.registry.native_glimmer_checkpoint_dir(),
+            NativeModelKind::Spark => self.registry.native_spark_checkpoint_dir(),
         };
 
         let checkpoint_dir = match params
@@ -551,22 +596,18 @@ impl FlintManager {
                 &self.data_dir,
             ),
         };
-        let checkpoint_bytes = checkpoint_safetensors_bytes(&checkpoint_dir);
-        let pre_assessment = self.assessment_for(requested_kind, checkpoint_bytes);
-        if !pre_assessment.platform_supported || !pre_assessment.ram_supported {
-            let requested_ctx = params
-                .context
-                .or_else(|| self.registry.native_flint_context())
-                .unwrap_or(pre_assessment.recommended_context);
-            validate_context_for_model_assessment(
-                &pre_assessment,
-                requested_kind,
-                requested_ctx,
-                checkpoint_bytes,
-            )?;
-        }
-
-        let checkpoint_cfg = validate_checkpoint_dir(&checkpoint_dir)?;
+        let checkpoint_cfg = match validate_checkpoint_dir(&checkpoint_dir) {
+            Ok(cfg) => cfg,
+            Err(ckpt_err) => {
+                // If the checkpoint is not present yet, still surface a clear RAM
+                // error first when the host cannot run the requested model at all.
+                let pre = self.assessment_for(requested_kind, None);
+                if !pre.ram_supported {
+                    validate_context_for_model_assessment(&pre, requested_kind, 8_192, None)?;
+                }
+                return Err(ckpt_err);
+            }
+        };
         if let Some(explicit) = params.model_kind
             && explicit != checkpoint_cfg.model_kind
         {
@@ -580,11 +621,12 @@ impl FlintManager {
             ));
         }
         let effective_kind = checkpoint_cfg.model_kind;
+        let checkpoint_bytes = checkpoint_safetensors_bytes(&checkpoint_dir);
         let assessment = self.assessment_for(effective_kind, checkpoint_bytes);
-        let requested_ctx = params
-            .context
-            .or_else(|| self.registry.native_flint_context())
-            .unwrap_or(assessment.recommended_context);
+        let requested_ctx = match params.context {
+            Some(explicit) => explicit,
+            None => clamp_context_for_assessment(&assessment, self.registry.native_flint_context()),
+        };
         let context = validate_context_for_model_assessment(
             &assessment,
             effective_kind,
@@ -612,12 +654,16 @@ impl FlintManager {
                 NativeModelKind::Glimmer => {
                     "Native Glimmer runtime (`nano-glimmer`) was not found in this app bundle or PATH (set NANO_GLIMMER_BIN).".to_string()
                 }
+                NativeModelKind::Spark => {
+                    "Native Muse-Spark runtime (`nano-spark`) was not found in this app bundle or PATH (set NANO_SPARK_BIN).".to_string()
+                }
             }
         })?;
 
         let draft_dir = match effective_kind {
             NativeModelKind::Qwen4 => detect_qwen4_draft_dir(&checkpoint_dir),
             NativeModelKind::Glimmer => detect_glimmer_draft_dir(&checkpoint_dir),
+            NativeModelKind::Spark => detect_spark_draft_dir(&checkpoint_dir),
             NativeModelKind::Flint | NativeModelKind::Inkling => None,
         };
         let shaders_dir = if effective_kind == NativeModelKind::Glimmer {
@@ -632,15 +678,19 @@ impl FlintManager {
             Some(context),
         );
 
-        // Stop any existing server before starting a fresh one.
-        let previous = {
+        // Stop any existing server before starting a fresh one, advancing the
+        // lifecycle generation so an in-flight start cancelled by stop() or a
+        // newer start() cannot resurrect stale state.
+        let (start_gen, previous) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.generation = guard.generation.wrapping_add(1);
+            let generation = guard.generation;
             guard.state = NativeFlintState::Starting;
             guard.last_error = None;
             if guard.server.is_some() {
                 self.registry.set_graff_native_flint(None);
             }
-            guard.server.take()
+            (generation, guard.server.take())
         };
         if let Some(prev) = previous {
             prev.stop();
@@ -658,34 +708,53 @@ impl FlintManager {
         {
             Ok((addr, api_key, cancel, backend)) => {
                 let url = format!("http://{addr}/v1/chat/completions");
-                {
+                let superseded = {
                     let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                    guard.state = NativeFlintState::Running;
-                    guard.last_error = None;
-                    guard.server = Some(RunningServer {
-                        addr,
-                        api_key: api_key.clone(),
-                        model_kind: effective_kind,
-                        context,
-                        checkpoint_dir,
-                        cancel,
-                        backend,
-                    });
-                    // Publish before status can observe Running. A stop must
-                    // never clear a newer server's credentials after unlocking.
-                    self.registry.set_graff_native_flint(Some(NativeFlintEnv {
-                        url,
-                        api_key,
-                        context,
-                    }));
+                    if guard.generation != start_gen {
+                        Some(RunningServer {
+                            addr,
+                            api_key,
+                            model_kind: effective_kind,
+                            context,
+                            checkpoint_dir,
+                            cancel,
+                            backend,
+                        })
+                    } else {
+                        guard.state = NativeFlintState::Running;
+                        guard.last_error = None;
+                        guard.server = Some(RunningServer {
+                            addr,
+                            api_key: api_key.clone(),
+                            model_kind: effective_kind,
+                            context,
+                            checkpoint_dir,
+                            cancel,
+                            backend,
+                        });
+                        // Publish before status can observe Running. A stop must
+                        // never clear a newer server's credentials after unlocking.
+                        self.registry.set_graff_native_flint(Some(NativeFlintEnv {
+                            url,
+                            api_key,
+                            context,
+                        }));
+                        None
+                    }
+                };
+                if let Some(stale) = superseded {
+                    stale.stop();
+                    return Err("Start was cancelled by a newer stop or start request.".into());
                 }
                 Ok(self.status())
             }
             Err(err) => {
                 {
                     let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                    guard.state = NativeFlintState::Error;
-                    guard.last_error = Some(err.clone());
+                    if guard.generation == start_gen {
+                        guard.state = NativeFlintState::Error;
+                        guard.last_error = Some(err.clone());
+                    }
                 }
                 Err(err)
             }
@@ -695,6 +764,7 @@ impl FlintManager {
     pub fn stop(&self) -> NativeFlintStatus {
         let previous = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.generation = guard.generation.wrapping_add(1);
             guard.state = NativeFlintState::Stopped;
             guard.last_error = None;
             self.registry.set_graff_native_flint(None);
@@ -796,6 +866,12 @@ fn session_args(
             }
         }
         NativeModelKind::Glimmer => {}
+        NativeModelKind::Spark => {
+            if let Some(draft) = draft_dir {
+                args.push("--draft".into());
+                args.push(draft.as_os_str().to_os_string());
+            }
+        }
     }
     args
 }
@@ -2299,6 +2375,122 @@ mod tests {
         assert!(st.glimmer_draft_detected);
         assert_eq!(st.glimmer_checkpoint_hint, None);
         assert_eq!(st.estimated_footprint_gb, 23);
+    }
+
+    #[test]
+    fn spark_session_args_include_optional_dflash2_draft() {
+        let dir = Path::new("/tmp/muse-spark-open-816b-a42b");
+        let draft = Path::new("/tmp/muse-spark-open-dflash2");
+
+        let no_draft = session_args(dir, 65_536, NativeModelKind::Spark, None);
+        assert_eq!(
+            no_draft
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![
+                "session",
+                "/tmp/muse-spark-open-816b-a42b",
+                "--context",
+                "65536",
+            ]
+        );
+
+        let with_draft = session_args(dir, 131_072, NativeModelKind::Spark, Some(draft));
+        assert_eq!(
+            with_draft
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![
+                "session",
+                "/tmp/muse-spark-open-816b-a42b",
+                "--context",
+                "131072",
+                "--draft",
+                "/tmp/muse-spark-open-dflash2",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn manager_gates_spark_on_256gb_and_allows_on_512gb() {
+        let root = tempfile::tempdir().unwrap();
+        let spark_dir = root.path().join("muse-spark-open-816b-a42b");
+        std::fs::create_dir_all(&spark_dir).unwrap();
+        std::fs::write(
+            spark_dir.join("config.json"),
+            r#"{"model_type":"musespark1x_omni","text_config":{"model_type":"muse_spark_text","vocab_size":202048,"max_position_embeddings":1048576,"eos_token_id":200001}}"#,
+        )
+        .unwrap();
+        std::fs::write(spark_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(spark_dir.join("model-00001.safetensors"), b"").unwrap();
+
+        let draft_dir = root.path().join("muse-spark-open-dflash2");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        std::fs::write(
+            draft_dir.join("config.json"),
+            r#"{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dflash_config":{"target_layer_ids":[1,16,32,48]}}"#,
+        )
+        .unwrap();
+        std::fs::write(draft_dir.join("model.safetensors"), b"draft").unwrap();
+
+        // 256 GB Mac (live M3 Ultra equivalence) with unmeasured/default Spark weights -> refused.
+        let reg_256 = Arc::new(HarnessRegistry::new());
+        reg_256.set_native_model_prefs(
+            NativeModelKind::Spark,
+            Some(spark_dir.display().to_string()),
+            Some(32_768),
+        );
+        let mgr_256 = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            reg_256,
+            FlintHardware::new(true, 274_877_906_944),
+        );
+        let st_256 = mgr_256.status();
+        assert_eq!(st_256.model_kind, NativeModelKind::Spark);
+        assert_eq!(st_256.model_id, "muse-spark");
+        assert_eq!(st_256.total_ram_gb, 256);
+        assert_eq!(st_256.total_ram_bytes, 274_877_906_944);
+        assert_eq!(st_256.metal_budget_gb, 230);
+        assert!(!st_256.ram_supported);
+        assert_eq!(st_256.ram_tier, RamTier::InsufficientRam);
+        assert_eq!(st_256.min_ram_gb, 512);
+        assert!(st_256.spark_checkpoint_valid);
+        assert!(st_256.spark_draft_detected);
+
+        let err = mgr_256
+            .start(StartNativeFlintParams {
+                checkpoint_dir: Some(spark_dir.display().to_string()),
+                context: Some(8_192),
+                model_kind: Some(NativeModelKind::Spark),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("Muse-Spark-Open-816B-A42B"), "{err}");
+        assert!(err.contains("512 GB"), "{err}");
+
+        // 512 GB Mac: Spark is Optimal with full 128K max context and DFlash2 draft detected.
+        let reg_512 = Arc::new(HarnessRegistry::new());
+        reg_512.set_native_model_prefs(
+            NativeModelKind::Spark,
+            Some(spark_dir.display().to_string()),
+            Some(65_536),
+        );
+        let mgr_512 = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            reg_512,
+            FlintHardware::new(true, 512 * GIB),
+        );
+        let st_512 = mgr_512.status();
+        assert_eq!(st_512.model_kind, NativeModelKind::Spark);
+        assert!(st_512.ram_supported);
+        assert_eq!(st_512.ram_tier, RamTier::Optimal);
+        assert_eq!(st_512.min_ram_gb, 512);
+        assert_eq!(st_512.max_context, 131_072);
+        assert_eq!(st_512.estimated_footprint_gb, 400);
+        assert!(st_512.spark_checkpoint_valid);
+        assert!(st_512.spark_draft_detected);
     }
 
     /// Manual loopback server harness for verifying local NanoAttention models

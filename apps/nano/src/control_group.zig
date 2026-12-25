@@ -8,7 +8,7 @@ const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const behavior = @import("control_behavior.zig");
-const max_options = 4;
+const max_options = 5;
 
 const State = struct {
     ids: [max_options]u64 = @splat(0),

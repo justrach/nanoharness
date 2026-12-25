@@ -207,7 +207,8 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const running = ready and st.state == .running;
     const model = flint.effectiveModel(st, p.flint_model);
     const ram_ok = flint.ramSupportedFor(st, model);
-    const ctx = flint.effectiveContext(st, p.flint_context);
+    const max_ctx = flint.maxContextFor(st, model);
+    const ctx = flint.effectiveContextFor(st, model, p.flint_context);
     const has_custom = p.flint_custom_dir.items.len > 0;
     const can_start = ready and flint.canStartFor(st, model, ctx, has_custom);
     const can_toggle = ready and !p.flint_busy and (running or can_start);
@@ -264,7 +265,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             const frac = flint.ramFractionFor(st, model, ctx);
             const bar_color = if (!ram_ok or frac >= 0.88)
                 k.danger
-            else if (st.ram_tier == .tight or frac >= 0.68)
+            else if (flint.ramTierFor(st, model) == .tight or frac >= 0.68)
                 k.warning
             else
                 k.success;
@@ -298,6 +299,9 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             const kind = flint.ModelKind.all[i];
             if (kind != model) {
                 p.flint_model = kind;
+                if (p.flint_context) |chosen_ctx| {
+                    if (chosen_ctx > flint.maxContextFor(st, kind)) p.flint_context = null;
+                }
                 p.flint_custom_dir.clearRetainingCapacity();
                 p.flint_err.clearRetainingCapacity();
                 a.redraw();
@@ -313,7 +317,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, "Context", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
         set.space(c, 2);
         for (flint.context_presets) |preset| {
-            const allowed = preset <= st.max_context;
+            const allowed = preset <= max_ctx;
             const selected = ctx == preset;
             const interactive = allowed and !running and !p.flint_busy;
             ui.key(c, c.print("native-flint-ctx-{d}", .{preset}));
@@ -356,7 +360,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         kit.dot(c, 6, if (model_ckpt_ok or has_custom) k.success else k.ink(0.22));
         const label_w = @max(w - 14, 120);
         const dir_text = if (shown_dir.len > 0) blk: {
-            if (!has_custom and ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected))) {
+            if (!has_custom and ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .spark and st.spark_draft_detected))) {
                 break :blk c.print("Weights: {s} · DFlash2 draft detected", .{shown_dir});
             }
             break :blk c.print("Weights: {s}", .{shown_dir});
@@ -373,7 +377,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
         defer live_note.end();
-        const active_text = if ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected))
+        const active_text = if ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .spark and st.spark_draft_detected))
             c.print("Active in Graff as {s} · DFlash2 draft · single request at a time.", .{model.modelId()})
         else
             c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()});
@@ -407,7 +411,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const actions = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer actions.end();
-        if (ready and st.platform_supported and ram_ok and p.target == null and !running) {
+        if (ready and flint.canChooseWeightsFor(st, model) and p.target == null and !running) {
             ui.key(c, "native-flint-choose-folder");
             if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }

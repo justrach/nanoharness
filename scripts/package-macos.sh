@@ -197,6 +197,17 @@ if [[ "$ARCH" == "arm64" ]]; then
   }
   install_nano_glimmer
   echo "bundled nano-glimmer ($APP/Contents/Resources/bin/nano-glimmer)"
+
+  # Optional nano-spark runtime (Muse-Spark-Open-816B-A42B) when supplied locally.
+  if [[ -n "${NANO_SPARK_BIN:-}" ]]; then
+    [[ -x "$NANO_SPARK_BIN" ]] || { echo "nano-spark override is not executable: $NANO_SPARK_BIN" >&2; exit 1; }
+    if ! lipo -archs "$NANO_SPARK_BIN" 2>/dev/null | grep -qw "arm64"; then
+      echo "nano-spark override is not an arm64 Mach-O binary: $NANO_SPARK_BIN" >&2
+      exit 1
+    fi
+    install -m 755 "$NANO_SPARK_BIN" "$APP/Contents/Resources/bin/nano-spark"
+    echo "bundled nano-spark ($APP/Contents/Resources/bin/nano-spark)"
+  fi
 fi
 
 # Guard against host-stamped macOS deployment targets (e.g. building on a
@@ -295,6 +306,11 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     codesign --verify --strict "$APP/Contents/Resources/bin/nano-glimmer" 2>/dev/null &&
       codesign -dv "$APP/Contents/Resources/bin/nano-glimmer" 2>&1 | grep -q "Authority=Developer ID Application" ||
       codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano-glimmer"
+  fi
+  if [[ -f "$APP/Contents/Resources/bin/nano-spark" ]]; then
+    codesign --verify --strict "$APP/Contents/Resources/bin/nano-spark" 2>/dev/null &&
+      codesign -dv "$APP/Contents/Resources/bin/nano-spark" 2>&1 | grep -q "Authority=Developer ID Application" ||
+      codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano-spark"
   fi
   # The entitlements let dictation reach the microphone, and dropped or
   # picked files from any folder stay readable, under the hardened runtime

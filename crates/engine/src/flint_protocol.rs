@@ -15,9 +15,11 @@ pub const MODEL_ID: &str = "flint";
 pub const INKLING_MODEL_ID: &str = "inkling-2-mini";
 pub const QWEN4_MODEL_ID: &str = "qwen4-35b-a3b";
 pub const GLIMMER_MODEL_ID: &str = "muse-glimmer-1.5-30b";
+pub const SPARK_MODEL_ID: &str = "muse-spark";
 pub const DEFAULT_INKLING_EFFORT: &str = "low";
 pub const DEFAULT_QWEN4_EFFORT: &str = "low";
 pub const DEFAULT_GLIMMER_EFFORT: &str = "low";
+pub const DEFAULT_SPARK_EFFORT: &str = "low";
 pub const NATIVE_CHUNK: usize = 65_536;
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
 
@@ -2005,15 +2007,17 @@ pub fn validate_request_for_model(
     let Some(obj) = payload.as_object() else {
         return Err(AdapterError::bad_request("request body must be an object"));
     };
-    let model = obj
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or(match kind {
+    let model = match obj.get("model") {
+        None | Some(Value::Null) => match kind {
             NativeModelKind::Flint => MODEL_ID,
             NativeModelKind::Inkling => INKLING_MODEL_ID,
             NativeModelKind::Qwen4 => QWEN4_MODEL_ID,
             NativeModelKind::Glimmer => GLIMMER_MODEL_ID,
-        });
+            NativeModelKind::Spark => SPARK_MODEL_ID,
+        },
+        Some(Value::String(s)) => s.as_str(),
+        _ => return Err(AdapterError::bad_request("model must be a string")),
+    };
     match kind {
         NativeModelKind::Flint => {
             if model != MODEL_ID {
@@ -2041,6 +2045,16 @@ pub fn validate_request_for_model(
             ) {
                 return Err(AdapterError::bad_request(
                     "unknown model; use muse-glimmer-1.5-30b, glimmer, or flint",
+                ));
+            }
+        }
+        NativeModelKind::Spark => {
+            if !matches!(
+                model,
+                SPARK_MODEL_ID | "muse-spark-open" | "muse-spark-open-816b-a42b" | "spark" | MODEL_ID
+            ) {
+                return Err(AdapterError::bad_request(
+                    "unknown model; use muse-spark, spark, or flint",
                 ));
             }
         }
@@ -2391,7 +2405,10 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                         "<|im_end|>"
                     };
                 format!("{open_prefix}{}{close_suffix}", rec.raw)
-            } else if self.model_kind == NativeModelKind::Glimmer {
+            } else if matches!(
+                self.model_kind,
+                NativeModelKind::Glimmer | NativeModelKind::Spark
+            ) {
                 let close_suffix =
                     if rec.raw.ends_with("<|eot|>") || rec.raw.ends_with("<|end_of_text|>") {
                         ""
@@ -2427,6 +2444,13 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 req.reasoning_effort
                     .as_deref()
                     .unwrap_or(DEFAULT_GLIMMER_EFFORT),
+            ),
+            NativeModelKind::Spark => render_glimmer_chat_template(
+                &rendered_messages,
+                &req.tools,
+                req.reasoning_effort
+                    .as_deref()
+                    .unwrap_or(DEFAULT_SPARK_EFFORT),
             ),
         };
         let ids = self
@@ -2565,7 +2589,9 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             NativeModelKind::Qwen4 => {
                 parse_qwen4_completion(&raw, &req.tools, resp.eos, qwen4_thinking_prefilled)?
             }
-            NativeModelKind::Glimmer => parse_glimmer_completion(&raw, &req.tools, resp.eos)?,
+            NativeModelKind::Glimmer | NativeModelKind::Spark => {
+                parse_glimmer_completion(&raw, &req.tools, resp.eos)?
+            }
         };
         if resp.eos && req.require_tool && parsed.tool_calls.is_empty() {
             return Err(AdapterError::new(
@@ -3641,5 +3667,163 @@ mod tests {
                 .unwrap()
                 > 0
         );
+    }
+
+    #[test]
+    fn spark_validates_aliases_and_reuses_muse_atem_protocol() {
+        let req = validate_request_for_model(
+            &json!({
+                "model": "muse-spark",
+                "messages": [{"role": "user", "content": "check spark"}]
+            }),
+            256,
+            NativeModelKind::Spark,
+        )
+        .unwrap();
+        assert_eq!(req.messages.len(), 1);
+
+        assert!(
+            validate_request_for_model(
+                &json!({
+                    "model": "muse-spark-open-816b-a42b",
+                    "messages": [{"role": "user", "content": "alias"}]
+                }),
+                256,
+                NativeModelKind::Spark,
+            )
+            .is_ok()
+        );
+        let bad = validate_request_for_model(
+            &json!({
+                "model": "not-a-spark-model",
+                "messages": [{"role": "user", "content": "hi"}]
+            }),
+            256,
+            NativeModelKind::Spark,
+        )
+        .unwrap_err();
+        assert!(bad.message.contains("muse-spark"), "{}", bad.message);
+
+        struct SparkMockTokenizer;
+        impl FlintTokenizer for SparkMockTokenizer {
+            fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
+                let mut out = Vec::new();
+                let mut rest = text;
+                while !rest.is_empty() {
+                    if let Some(after) = rest.strip_prefix("<|eot|>") {
+                        out.push(296);
+                        rest = after;
+                    } else if let Some(after) = rest.strip_prefix("<|eom|>") {
+                        out.push(295);
+                        rest = after;
+                    } else if let Some(after) = rest.strip_prefix("<|start|>") {
+                        out.push(294);
+                        rest = after;
+                    } else if let Some(after) = rest.strip_prefix("<|message|>") {
+                        out.push(293);
+                        rest = after;
+                    } else {
+                        out.push(rest.as_bytes()[0] as u32);
+                        rest = &rest[1..];
+                    }
+                }
+                Ok(out)
+            }
+            fn decode(&self, ids: &[u32]) -> Result<String, String> {
+                let mut out = String::new();
+                let mut buf = Vec::new();
+                let flush = |buf: &mut Vec<u8>, out: &mut String| -> Result<(), String> {
+                    if !buf.is_empty() {
+                        out.push_str(
+                            &String::from_utf8(std::mem::take(buf)).map_err(|e| e.to_string())?,
+                        );
+                    }
+                    Ok(())
+                };
+                for &id in ids {
+                    match id {
+                        296 => {
+                            flush(&mut buf, &mut out)?;
+                            out.push_str("<|eot|>");
+                        }
+                        295 => {
+                            flush(&mut buf, &mut out)?;
+                            out.push_str("<|eom|>");
+                        }
+                        294 => {
+                            flush(&mut buf, &mut out)?;
+                            out.push_str("<|start|>");
+                        }
+                        293 => {
+                            flush(&mut buf, &mut out)?;
+                            out.push_str("<|message|>");
+                        }
+                        _ => buf.push(id as u8),
+                    }
+                }
+                flush(&mut buf, &mut out)?;
+                Ok(out)
+            }
+        }
+        struct SparkWorker {
+            cache_len: u32,
+            reply: Vec<u32>,
+        }
+        impl FlintWorker for SparkWorker {
+            fn request(&mut self, req: &WorkerRequest) -> Result<WorkerResponse, String> {
+                if req.reset {
+                    self.cache_len = 0;
+                }
+                let before = self.cache_len;
+                let tokens = if req.max_tokens > 0 {
+                    self.reply.clone()
+                } else {
+                    vec![]
+                };
+                self.cache_len = before + (req.tokens.len() as u32) + (tokens.len() as u32);
+                Ok(WorkerResponse {
+                    id: req.id,
+                    eos: tokens.last().is_some_and(|t| *t == 296),
+                    tokens,
+                    cache_before: before,
+                    cache_after: self.cache_len,
+                    prefill_tokens: req.tokens.len(),
+                    decode_forward_tokens: if req.max_tokens > 0 {
+                        self.reply.len()
+                    } else {
+                        0
+                    },
+                    reused_prefix_tokens: before,
+                    prefill_seconds: 0.01,
+                    decode_seconds: 0.02,
+                    kv_allocated_bytes: 1024,
+                    kv_valid_bytes: 512,
+                    kv_storage: "bf16".into(),
+                })
+            }
+            fn close(&mut self, _graceful: bool) {}
+        }
+
+        let reply = SparkMockTokenizer
+            .encode(" to=self<|message|>plan<|eom|><|start|>assistant to=user<|message|>Hi Spark!<|eot|>")
+            .unwrap();
+        let mut backend = FlintBackend::new_for_model(
+            SparkMockTokenizer,
+            Box::new(move || {
+                Ok(SparkWorker {
+                    cache_len: 0,
+                    reply: reply.clone(),
+                })
+            }),
+            NativeModelKind::Spark,
+            8192,
+            vec![296],
+            300,
+        );
+
+        let out = backend.complete(&req).unwrap();
+        assert_eq!(out["model"], "muse-spark");
+        assert_eq!(out["choices"][0]["message"]["content"], "Hi Spark!");
+        assert_eq!(out["choices"][0]["message"]["reasoning_content"], "plan");
     }
 }
