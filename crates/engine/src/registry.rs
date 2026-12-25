@@ -166,7 +166,10 @@ struct HarnessPrefsFile {
     /// Native Muse-Glimmer-1.5-30B-INT4 checkpoint directory preference (macOS Apple Silicon).
     #[serde(skip_serializing_if = "Option::is_none")]
     native_glimmer_checkpoint_dir: Option<String>,
-    /// Selected NanoAttention local model kind (`flint`, `inkling`, `qwen4`, or `glimmer`).
+    /// Native Muse-Spark-Open-816B-A42B checkpoint directory preference (macOS Apple Silicon).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_spark_checkpoint_dir: Option<String>,
+    /// Selected NanoAttention local model kind (`flint`, `inkling`, `qwen4`, `glimmer`, or `spark`).
     #[serde(skip_serializing_if = "Option::is_none")]
     native_model_kind: Option<String>,
     /// Native Flint context window preference (macOS Apple Silicon).
@@ -953,6 +956,10 @@ impl HarnessRegistry {
         self.prefs().native_glimmer_checkpoint_dir.clone()
     }
 
+    pub fn native_spark_checkpoint_dir(&self) -> Option<String> {
+        self.prefs().native_spark_checkpoint_dir.clone()
+    }
+
     pub fn native_model_kind(&self) -> Option<crate::flint_policy::NativeModelKind> {
         self.prefs()
             .native_model_kind
@@ -987,6 +994,9 @@ impl HarnessRegistry {
                     crate::flint_policy::NativeModelKind::Glimmer => {
                         prefs.native_glimmer_checkpoint_dir = Some(dir);
                     }
+                    crate::flint_policy::NativeModelKind::Spark => {
+                        prefs.native_spark_checkpoint_dir = Some(dir);
+                    }
                 }
             }
             if let Some(ctx) = context {
@@ -1017,6 +1027,9 @@ impl HarnessRegistry {
                 }
                 crate::flint_policy::NativeModelKind::Glimmer => {
                     prefs.native_glimmer_checkpoint_dir = Some(dir);
+                }
+                crate::flint_policy::NativeModelKind::Spark => {
+                    prefs.native_spark_checkpoint_dir = Some(dir);
                 }
             }
         }
