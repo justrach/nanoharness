@@ -734,7 +734,13 @@ struct SessionView: View {
                            rowInsets: transcriptRowInsets)
                 .sheet(item: $hostLink) { link in
                     let host = store.hostDeviceId ?? chat.deviceId
-                    HostLinkSheet(link: link, deviceId: host, deviceName: model.deviceName(host))
+                    HostLinkSheet(link: link, deviceId: host, deviceName: model.deviceName(host)) { [owner = attachmentDraft] review in
+                        guard owner === attachmentDraft, chat.id == chatId, store.chatId == chat.id,
+                              (store.hostDeviceId ?? chat.deviceId) == host,
+                              store.openInputRequest == nil, !owner.loading, owner.pageReview == nil else { return false }
+                        owner.pageReview = review
+                        return true
+                    }
                 }
                 .overlay {
                     if store.entries.isEmpty, store.pendingSends.isEmpty,
@@ -912,6 +918,7 @@ struct SessionView: View {
         }
         .onChange(of: chatId) { _, _ in
             imageRecovery = nil
+            hostLink = nil
             attachmentDraft = AttachmentDraft()
             questionClosedAtMs = nil
         }
