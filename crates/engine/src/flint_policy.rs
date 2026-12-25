@@ -48,6 +48,7 @@ pub enum NativeModelKind {
     Flint,
     Inkling,
     Qwen4,
+    Glimmer,
 }
 
 impl NativeModelKind {
@@ -56,6 +57,7 @@ impl NativeModelKind {
             Self::Flint => "flint",
             Self::Inkling => "inkling",
             Self::Qwen4 => "qwen4",
+            Self::Glimmer => "glimmer",
         }
     }
 
@@ -64,6 +66,7 @@ impl NativeModelKind {
             Self::Flint => "flint",
             Self::Inkling => "inkling-2-mini",
             Self::Qwen4 => "qwen4-35b-a3b",
+            Self::Glimmer => "muse-glimmer-1.5-30b",
         }
     }
 
@@ -73,6 +76,7 @@ impl NativeModelKind {
             Self::Flint => "Flint INT4",
             Self::Inkling => "Inkling 2 Mini",
             Self::Qwen4 => "Qwen4-35B-A3B",
+            Self::Glimmer => "Muse-Glimmer-1.5-30B-INT4",
         }
     }
 
@@ -83,6 +87,7 @@ impl NativeModelKind {
             Self::Flint => "https://codegraff.com/flint",
             Self::Inkling => "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
             Self::Qwen4 => "https://codegraff.com/qwen4",
+            Self::Glimmer => "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4",
         }
     }
 
@@ -91,6 +96,12 @@ impl NativeModelKind {
             "flint" => Some(Self::Flint),
             "inkling" | "inkling-2-mini" | "inkling2_loop" => Some(Self::Inkling),
             "qwen4" | "qwen4-35b-a3b" | "qwen4_moe" | "qwen4_moe_text" => Some(Self::Qwen4),
+            "glimmer"
+            | "muse-glimmer"
+            | "muse-glimmer-1.5-30b"
+            | "muse-glimmer-1.5-30b-int4"
+            | "muse_glimmer"
+            | "muse_glimmer_text" => Some(Self::Glimmer),
             _ => None,
         }
     }
@@ -147,6 +158,19 @@ pub fn estimated_footprint_gb_for(kind: NativeModelKind, context: u32) -> u32 {
                 28
             } else {
                 32
+            }
+        }
+        NativeModelKind::Glimmer => {
+            if context <= 8_192 {
+                20
+            } else if context <= 16_384 {
+                21
+            } else if context <= 32_768 {
+                23
+            } else if context <= 65_536 {
+                27
+            } else {
+                35
             }
         }
     }
@@ -360,6 +384,8 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
     let is_inkling = top_model_type == Some("inkling2_loop");
     let is_qwen4 = matches!(top_model_type, Some("qwen4_moe" | "qwen4_moe_text"))
         || matches!(text_model_type, Some("qwen4_moe" | "qwen4_moe_text"));
+    let is_glimmer = matches!(top_model_type, Some("muse_glimmer" | "muse_glimmer_text"))
+        || matches!(text_model_type, Some("muse_glimmer" | "muse_glimmer_text"));
     let (model_kind, vocab_size, max_position_embeddings) = if is_inkling {
         let text = config
             .get("text_config")
@@ -386,7 +412,13 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             vocab_size,
             max_position_embeddings,
         )
-    } else if is_qwen4 {
+    } else if is_qwen4 || is_glimmer {
+        let kind = if is_glimmer {
+            NativeModelKind::Glimmer
+        } else {
+            NativeModelKind::Qwen4
+        };
+        let name = kind.label();
         let text = config
             .get("text_config")
             .and_then(serde_json::Value::as_object);
@@ -397,7 +429,7 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             .and_then(|v| v.as_u64())
             .and_then(|v| usize::try_from(v).ok())
             .filter(|&v| v > 0)
-            .ok_or_else(|| "Qwen4 config.json is missing a positive vocab_size".to_string())?;
+            .ok_or_else(|| format!("{name} config.json is missing a positive vocab_size"))?;
         let max_position_embeddings = text
             .and_then(|t| {
                 t.get("max_position_embeddings")
@@ -413,9 +445,9 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             .and_then(|v| u32::try_from(v).ok())
             .filter(|&v| v > 0)
             .ok_or_else(|| {
-                "Qwen4 config.json is missing a positive max_position_embeddings".to_string()
+                format!("{name} config.json is missing a positive max_position_embeddings")
             })?;
-        (NativeModelKind::Qwen4, vocab_size, max_position_embeddings)
+        (kind, vocab_size, max_position_embeddings)
     } else {
         let vocab_size = config
             .get("vocab_size")
@@ -433,12 +465,30 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             })?;
         (NativeModelKind::Flint, vocab_size, max_position_embeddings)
     };
-    let eos_token_ids = parse_eos_token_ids(&config).or_else(|top_err| {
+    let mut eos_token_ids = parse_eos_token_ids(&config).or_else(|top_err| {
         config
             .get("text_config")
             .ok_or(top_err)
             .and_then(parse_eos_token_ids)
     })?;
+    if model_kind == NativeModelKind::Glimmer {
+        // Muse-Glimmer checkpoints list <|end_of_text|> (200001) in config.json
+        // and [200001, 200008] (<|eot|>) in generation_config.json; nano-glimmer
+        // stops on both.
+        if let Ok(gen_raw) = std::fs::read_to_string(dir.join("generation_config.json"))
+            && let Ok(gen_cfg) = serde_json::from_str::<serde_json::Value>(&gen_raw)
+            && let Ok(gen_eos) = parse_eos_token_ids(&gen_cfg)
+        {
+            for id in gen_eos {
+                if !eos_token_ids.contains(&id) {
+                    eos_token_ids.push(id);
+                }
+            }
+        }
+        if eos_token_ids.contains(&200_001) && !eos_token_ids.contains(&200_008) {
+            eos_token_ids.push(200_008);
+        }
+    }
     if !dir.join("tokenizer.json").is_file() {
         return Err(format!("Missing tokenizer.json in {}", dir.display()));
     }
@@ -470,6 +520,37 @@ fn dir_has_safetensors(dir: &Path) -> Result<bool, String> {
         }))
 }
 
+fn is_valid_dflash_draft_dir(cand: &Path) -> bool {
+    if !cand.is_dir() {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(cand.join("config.json")) else {
+        return false;
+    };
+    let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let has_target_layers = cfg.get("target_layer_ids").is_some()
+        || cfg
+            .get("dflash_config")
+            .and_then(|d| d.get("target_layer_ids"))
+            .is_some();
+    let model_type_dflash = cfg
+        .get("model_type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| s.to_ascii_lowercase().contains("dflash"));
+    let arch_dflash = cfg
+        .get("architectures")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|s| s.to_ascii_lowercase().contains("dflash"))
+        });
+    (has_target_layers || model_type_dflash || arch_dflash)
+        && dir_has_safetensors(cand).unwrap_or(false)
+}
+
 /// Auto-detect an adjacent or nested DFlash2 speculative draft directory for Qwen4-35B-A3B.
 pub fn detect_qwen4_draft_dir(checkpoint_dir: &Path) -> Option<PathBuf> {
     let mut candidates = Vec::new();
@@ -478,36 +559,36 @@ pub fn detect_qwen4_draft_dir(checkpoint_dir: &Path) -> Option<PathBuf> {
     }
     candidates.push(checkpoint_dir.join("dflash2"));
 
-    for cand in candidates {
-        if !cand.is_dir() {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(cand.join("config.json")) else {
-            continue;
-        };
-        let Ok(cfg) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        let has_target_layers = cfg.get("target_layer_ids").is_some();
-        let model_type_dflash = cfg
-            .get("model_type")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| s.to_ascii_lowercase().contains("dflash"));
-        let arch_dflash = cfg
-            .get("architectures")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|arr| {
-                arr.iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .any(|s| s.to_ascii_lowercase().contains("dflash"))
-            });
-        if (has_target_layers || model_type_dflash || arch_dflash)
-            && dir_has_safetensors(&cand).unwrap_or(false)
-        {
-            return Some(cand);
+    candidates.into_iter().find(|c| is_valid_dflash_draft_dir(c))
+}
+
+/// Auto-detect an adjacent or nested DFlash2 INT4 or BF16-gs64 draft directory
+/// for Muse-Glimmer-1.5-30B-INT4 (or an explicit `NANO_GLIMMER_DRAFT` override).
+pub fn detect_glimmer_draft_dir(checkpoint_dir: &Path) -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("NANO_GLIMMER_DRAFT") {
+        let p = PathBuf::from(explicit);
+        if is_valid_dflash_draft_dir(&p) {
+            return Some(p);
         }
     }
-    None
+    detect_glimmer_draft_dir_in(checkpoint_dir)
+}
+
+fn detect_glimmer_draft_dir_in(checkpoint_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(parent) = checkpoint_dir.parent() {
+        if let Some(name) = checkpoint_dir.file_name().and_then(|n| n.to_str()) {
+            candidates.push(parent.join(format!("{name}-assistant")));
+            candidates.push(parent.join(format!("{name}-dflash2")));
+        }
+        candidates.push(parent.join("muse-glimmer-1.5-30b-int4-assistant"));
+        candidates.push(parent.join("muse-glimmer-1.5-30b-bf16-gs64-assistant"));
+        candidates.push(parent.join("muse-glimmer-1.5-30b-dflash2"));
+    }
+    candidates.push(checkpoint_dir.join("assistant"));
+    candidates.push(checkpoint_dir.join("dflash2"));
+
+    candidates.into_iter().find(|c| is_valid_dflash_draft_dir(c))
 }
 
 fn first_valid_candidate(
@@ -577,6 +658,21 @@ pub fn discover_default_checkpoint_for(
                 candidates.push(home.join("models").join("qwen4-35b-a3b"));
             }
             let fallback = data_dir.join("models").join("qwen4-35b-a3b-mlx-4bit");
+            candidates.push(fallback.clone());
+            first_valid_candidate(kind, candidates, fallback)
+        }
+        NativeModelKind::Glimmer => {
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                candidates.push(home.join(".cache").join("muse-glimmer-1.5-30b-int4"));
+                candidates.push(
+                    home.join(".harness")
+                        .join("models")
+                        .join("muse-glimmer-1.5-30b-int4"),
+                );
+                candidates.push(home.join("models").join("muse-glimmer-1.5-30b-int4"));
+            }
+            let fallback = data_dir.join("models").join("muse-glimmer-1.5-30b-int4");
             candidates.push(fallback.clone());
             first_valid_candidate(kind, candidates, fallback)
         }
@@ -704,10 +800,118 @@ pub fn resolve_nano_binary(data_dir: &Path) -> Option<PathBuf> {
     resolve_nano_in(explicit.as_deref(), exe_dir, data_dir, flint_bin.as_deref())
 }
 
+fn resolve_glimmer_in(
+    explicit: Option<&Path>,
+    exe_dir: Option<&Path>,
+    data_dir: &Path,
+    flint_binary: Option<&Path>,
+    nano_binary: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit
+        && is_executable(p)
+    {
+        return Some(p.to_path_buf());
+    }
+    if let Some(macos_dir) = exe_dir {
+        let bundled = macos_dir
+            .parent()
+            .map(|contents| contents.join("Resources").join("bin").join("nano-glimmer"));
+        if let Some(path) = bundled
+            && is_executable(&path)
+        {
+            return Some(path);
+        }
+        let sibling = macos_dir.join("nano-glimmer");
+        if is_executable(&sibling) {
+            return Some(sibling);
+        }
+    }
+    let managed = data_dir.join("bin").join("nano-glimmer");
+    if is_executable(&managed) {
+        return Some(managed);
+    }
+    for peer in [flint_binary, nano_binary].into_iter().flatten() {
+        if let Some(peer_dir) = peer.parent() {
+            let sibling = peer_dir.join("nano-glimmer");
+            if is_executable(&sibling) {
+                return Some(sibling);
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_glimmer_binary(data_dir: &Path) -> Option<PathBuf> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return None;
+    }
+    let explicit = std::env::var_os("NANO_GLIMMER_BIN").map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_deref().and_then(Path::parent);
+    let flint_bin = resolve_flint_binary(data_dir);
+    let nano_bin = resolve_nano_binary(data_dir);
+    if let Some(found) = resolve_glimmer_in(
+        explicit.as_deref(),
+        exe_dir,
+        data_dir,
+        flint_bin.as_deref(),
+        nano_bin.as_deref(),
+    ) {
+        return Some(found);
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("nano-glimmer");
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn dir_has_glimmer_shaders(dir: &Path) -> bool {
+    dir.join("mg_kernels_m4.metallib").is_file() || dir.join("mg_kernels_m3.metallib").is_file()
+}
+
+fn resolve_glimmer_shaders_in(
+    explicit: Option<&Path>,
+    binary: &Path,
+    data_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit
+        && dir_has_glimmer_shaders(p)
+    {
+        return Some(p.to_path_buf());
+    }
+    if let Some(bin_dir) = binary.parent() {
+        for cand in [
+            bin_dir.to_path_buf(),
+            bin_dir.join("glimmer-shaders"),
+            bin_dir.join("build").join("glimmer"),
+        ] {
+            if dir_has_glimmer_shaders(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    let managed = data_dir.join("bin").join("glimmer-shaders");
+    if dir_has_glimmer_shaders(&managed) {
+        return Some(managed);
+    }
+    None
+}
+
+pub fn resolve_glimmer_shaders(binary: &Path, data_dir: &Path) -> Option<PathBuf> {
+    let explicit = std::env::var_os("NANO_GLIMMER_SHADERS").map(PathBuf::from);
+    resolve_glimmer_shaders_in(explicit.as_deref(), binary, data_dir)
+}
+
 pub fn resolve_runtime_binary(kind: NativeModelKind, data_dir: &Path) -> Option<PathBuf> {
     match kind {
         NativeModelKind::Flint => resolve_flint_binary(data_dir),
         NativeModelKind::Inkling | NativeModelKind::Qwen4 => resolve_nano_binary(data_dir),
+        NativeModelKind::Glimmer => resolve_glimmer_binary(data_dir),
     }
 }
 
@@ -964,6 +1168,88 @@ mod tests {
         assert_eq!(
             estimated_footprint_gb_for(NativeModelKind::Qwen4, 131_072),
             32
+        );
+    }
+
+    #[test]
+    fn glimmer_checkpoint_dflash2_draft_binary_and_shaders_resolve() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let glimmer = root.path().join("muse-glimmer-1.5-30b-int4");
+        std::fs::create_dir_all(&glimmer).unwrap();
+        std::fs::write(
+            glimmer.join("config.json"),
+            r#"{"model_type":"muse_glimmer","text_config":{"model_type":"muse_glimmer_text","vocab_size":202048,"max_position_embeddings":1048576,"eos_token_id":200001}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            glimmer.join("generation_config.json"),
+            r#"{"bos_token_id":200000,"eos_token_id":[200001,200008]}"#,
+        )
+        .unwrap();
+        std::fs::write(glimmer.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(glimmer.join("model-00001-of-00004.safetensors"), b"").unwrap();
+
+        let cfg = validate_checkpoint_dir(&glimmer).unwrap();
+        assert_eq!(cfg.model_kind, NativeModelKind::Glimmer);
+        assert_eq!(cfg.vocab_size, 202_048);
+        assert_eq!(cfg.max_position_embeddings, 1_048_576);
+        assert_eq!(cfg.eos_token_ids, vec![200_001, 200_008]);
+        assert_eq!(detect_glimmer_draft_dir_in(&glimmer), None);
+
+        // Adjacent DFlash2 assistant checkpoint (INT4 or BF16-gs64) is auto-detected.
+        let draft = root.path().join("muse-glimmer-1.5-30b-int4-assistant");
+        std::fs::create_dir_all(&draft).unwrap();
+        std::fs::write(
+            draft.join("config.json"),
+            r#"{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dflash_config":{"target_layer_ids":[1,13,25,37,49]}}"#,
+        )
+        .unwrap();
+        std::fs::write(draft.join("model.safetensors"), b"").unwrap();
+        assert_eq!(detect_glimmer_draft_dir_in(&glimmer), Some(draft));
+
+        // Explicit binary override & adjacent metallib shader discovery.
+        let bin_dir = root.path().join("glimmer-bin");
+        let shaders_dir = bin_dir.join("glimmer-shaders");
+        std::fs::create_dir_all(&shaders_dir).unwrap();
+        let glimmer_bin = bin_dir.join("nano-glimmer");
+        std::fs::write(&glimmer_bin, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&glimmer_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&glimmer_bin, perms).unwrap();
+        }
+        std::fs::write(shaders_dir.join("mg_kernels_m4.metallib"), b"MTLB").unwrap();
+
+        assert_eq!(
+            resolve_glimmer_in(Some(&glimmer_bin), None, &data_dir, None, None),
+            Some(glimmer_bin.clone())
+        );
+        assert_eq!(
+            resolve_glimmer_shaders_in(None, &glimmer_bin, &data_dir),
+            Some(shaders_dir)
+        );
+        assert_eq!(
+            NativeModelKind::parse("muse-glimmer-1.5-30b-int4"),
+            Some(NativeModelKind::Glimmer)
+        );
+        assert_eq!(
+            NativeModelKind::parse("muse_glimmer_text"),
+            Some(NativeModelKind::Glimmer)
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Glimmer, 8_192),
+            20
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Glimmer, 32_768),
+            23
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::Glimmer, 131_072),
+            35
         );
     }
 }
