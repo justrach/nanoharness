@@ -8,6 +8,7 @@
 const std = @import("std");
 const json = std.json;
 const ui = @import("nanoui").ui;
+const contrast = @import("contrast.zig");
 const set = @import("view_settings.zig");
 const Harness = @import("tests_ui_tab_strip.zig").Harness;
 const testing = std.testing;
@@ -463,17 +464,15 @@ fn surfaceUnder(h: *Harness, at: u32, base: ui.Color) ui.Color {
     var j = chain.items.len;
     while (j > 0) {
         j -= 1;
-        if (h.t.ctx.nodes.items[chain.items[j]].style.background) |bg| acc = @import("design_canvas.zig").over(bg, acc);
+        if (h.t.ctx.nodes.items[chain.items[j]].style.background) |bg| acc = contrast.over(bg, acc);
     }
     return acc;
 }
 
 /// Measures every text starting with one of `prefixes`, or equal to a
-/// page line, against the surface it's drawn on (the Design Canvas's own
-/// measure); the number below 4.5:1, each printed. `checked` counts those
-/// measured.
+/// page line, against the surface it's drawn on. Prints and counts each
+/// result below 4.5:1. `checked` counts all the lines measured.
 fn lowContrast(h: *Harness, prefixes: []const []const u8, page: []const []const u8, dark: bool, checked: *usize) usize {
-    const canvas = @import("design_canvas.zig");
     const base = @import("theme.zig").colors(dark).background;
     var low: usize = 0;
     for (h.t.ctx.nodes.items, 0..) |node, i| switch (node.content) {
@@ -483,7 +482,7 @@ fn lowContrast(h: *Harness, prefixes: []const []const u8, page: []const []const 
             for (page) |p| ours = ours or std.mem.eql(u8, p, tx.str);
             if (!ours) continue;
             checked.* += 1;
-            const m = canvas.measure(tx.str, tx.color, surfaceUnder(h, @intCast(i), base));
+            const m = contrast.measure(tx.color, surfaceUnder(h, @intCast(i), base));
             if (!m.passed) {
                 std.debug.print("{s}: {d}.{d:0>2}:1 (want 4.5:1): \"{s}\"\n", .{ if (dark) "Dark" else "Light", m.ratio_x100 / 100, m.ratio_x100 % 100, tx.str });
                 low += 1;
@@ -496,8 +495,7 @@ fn lowContrast(h: *Harness, prefixes: []const []const u8, page: []const []const 
 
 // ZD-2 (M2): the 12 px agent lines (each row's "Used by", the drawers'
 // "Not given to" lines, the page's lines) reach 4.5:1 on the surface they
-// are drawn on, in Codegraff Light and Dark, measured as the Design Canvas
-// measures a theme (`design_canvas.measure`).
+// are drawn on, in Codegraff Light and Dark.
 test "mcp agents ui: the agent lines reach 4.5 to 1 on their surface in Light and Dark" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1074,17 +1072,6 @@ fn buttonEdge(h: *Harness, label: []const u8) ?ui.Color {
     return null;
 }
 
-fn luminance(col: ui.Color) u32 {
-    return @import("design_canvas.zig").relativeLuminance10000(col);
-}
-
-/// The contrast of `a` against `b`, times 100.
-fn contrast100(a: ui.Color, b: ui.Color) u32 {
-    const la = luminance(a) + 500;
-    const lb = luminance(b) + 500;
-    return @max(la, lb) * 100 / @min(la, lb);
-}
-
 // ZD-13 (B3): an open drawer recedes from the row it opens from in both
 // themes (its fill darker than the row's), and its buttons' borders stand
 // out from its fill at least as much as the row's buttons' borders from
@@ -1108,16 +1095,18 @@ test "mcp agents ui: an open drawer recedes from its row in Light and Dark, and 
         const row = surfaceUnder(&h, textNode(&h, "acme-wiki") orelse return error.NoSuchRow, base);
         const drawer = surfaceUnder(&h, textNode(&h, "Remove") orelse return error.NoRemove, base);
         const theme_name = if (dark) "Dark" else "Light";
-        if (luminance(drawer) >= luminance(row)) {
-            std.debug.print("{s}: the drawer ({d}) is no darker than its row ({d})\n", .{ theme_name, luminance(drawer), luminance(row) });
+        const drawer_lum = contrast.relativeLuminance10000(drawer);
+        const row_lum = contrast.relativeLuminance10000(row);
+        if (drawer_lum >= row_lum) {
+            std.debug.print("{s}: the drawer ({d}) is no darker than its row ({d})\n", .{ theme_name, drawer_lum, row_lum });
             bad += 1;
         }
         // A button's edge as drawn: Reconnect's on the row, Remove's in
         // the drawer.
         const row_edge = buttonEdge(&h, "Reconnect") orelse return error.NoReconnect;
         const drawer_edge = buttonEdge(&h, "Remove") orelse return error.NoRemove;
-        const on_row = contrast100(@import("design_canvas.zig").over(row_edge, row), row);
-        const on_drawer = contrast100(@import("design_canvas.zig").over(drawer_edge, drawer), drawer);
+        const on_row = contrast.measure(row_edge, row).ratio_x100;
+        const on_drawer = contrast.measure(drawer_edge, drawer).ratio_x100;
         if (on_drawer < on_row) {
             std.debug.print("{s}: a button's border is {d}/100:1 on the drawer, {d}/100:1 on the row\n", .{ theme_name, on_drawer, on_row });
             bad += 1;

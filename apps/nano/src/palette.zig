@@ -37,7 +37,6 @@ pub const Entry = union(enum) {
     open_model_picker,
     open_diffs,
     open_preview,
-    export_review_html,
     archive_chat,
     toggle_pin_chat,
     rename_chat,
@@ -83,7 +82,6 @@ pub const Entry = union(enum) {
             .open_model_picker => "Switch model",
             .open_diffs => "Open diffs",
             .open_preview => "Open live preview",
-            .export_review_html => "Export review HTML",
             .archive_chat => "Archive current session",
             .toggle_pin_chat => "Pin current session",
             .rename_chat => "Rename current session",
@@ -94,7 +92,7 @@ pub const Entry = union(enum) {
             .ui_mode => |m| switch (m) {
                 .zen => "Switch to Zen mode (simple flat view)",
                 .developer => "Switch to Developer mode (full hierarchy)",
-                .design => "Switch to Design mode (Paper canvas)",
+                .design => "Switch to Design mode (Web preview)",
             },
             .toggle_part => |part| switch (part) {
                 .open_workspaces_tree => "Toggle open workspaces tree",
@@ -131,7 +129,6 @@ pub const Entry = union(enum) {
             .open_model_picker => "Switch model agent reasoning",
             .open_diffs => "Open diffs review changes patch",
             .open_preview => "Open live preview dev server localhost webview browser",
-            .export_review_html => "Export review HTML share report design canvas screenshots",
             .archive_chat => "Archive current session chat conversation hide",
             .toggle_pin_chat => "Pin unpin star current session chat conversation",
             .rename_chat => "Rename current session chat conversation title",
@@ -383,14 +380,6 @@ pub fn actionsForFullContext(query: []const u8, ctx: Context) Actions {
         if (matchEntryScore(trimmed, .open_preview, ctx.chat_pinned)) |s| {
             if (rlen < ranked.len) {
                 ranked[rlen] = .{ .entry = .open_preview, .total = 195 + s, .order = rlen };
-                rlen += 1;
-            }
-        }
-    }
-    if (ctx.has_selected_chat or ctx.has_workspace) {
-        if (matchEntryScore(trimmed, .export_review_html, ctx.chat_pinned)) |s| {
-            if (rlen < ranked.len) {
-                ranked[rlen] = .{ .entry = .export_review_html, .total = 175 + s, .order = rlen };
                 rlen += 1;
             }
         }
@@ -866,6 +855,14 @@ test "action search hides an empty section and keeps the order" {
     try expectActions(&.{.settings}, "settings", true);
     try expectActions(&.{ .{ .theme = .toggle }, .{ .theme = .system }, .{ .theme = .light }, .{ .theme = .dark } }, "theme", true);
     try expectActions(&.{}, "deployment", true);
+}
+
+test "Web preview finds Design mode without a live server" {
+    const ctx: Context = .{ .dark = true, .has_selected_chat = true };
+    const found = actionsForFullContext("web preview", ctx);
+    try testing.expect(found.len > 0);
+    try testing.expect(found.slice()[0].eql(.{ .ui_mode = .design }));
+    try testing.expectEqual(@as(usize, 0), actionsForFullContext("export review", ctx).len);
 }
 
 test "Switch theme and Default system theme stay searchable while light/dark stay directly targetable" {

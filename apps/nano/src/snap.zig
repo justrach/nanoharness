@@ -19,6 +19,7 @@
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
+//!                {"inspectPick": {"selector": "#save"}}, // after Inspect, in place of WebKit
 //!                {"clickPicture": [min_w, min_h]}, // the last raster picture at least that big
 //!                {"openURL": "harness://open/folder?path=%2F…"},
 //!                {"splitWith": "chat id"}, {"focusPane": 0}, {"fullScreen": true},
@@ -200,6 +201,10 @@ pub fn main(init: std.process.Init) !void {
             t.typeText(s);
         } else if (str(o, "click")) |s| {
             t.clickText(s) catch return fail(n, "no text to click: {s}", .{s});
+        } else if (o.get("inspectPick")) |pick| {
+            const b = @import("app_browser.zig").activeWebPreview(&a) orelse return error.MissingWebPreview;
+            if (!b.inspecting) return error.InspectorNotActive;
+            @import("dom_inspector.zig").onPicked(&a, b, try json.Stringify.valueAlloc(init.arena.allocator(), pick, .{}));
         } else if (workspaceStep(&t, &a, o) catch return fail(n, "step failed: {s}", .{"workspace step"})) {} else if (point(o, "clickAt")) |p| {
             t.click(p[0], p[1]);
         } else if (point(o, "clickPicture")) |p| {
@@ -596,17 +601,6 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
         a.splitPane(.horizontal);
         a.openChat(sid, null);
         a.focusPane(0);
-    }
-    if (str(scene, "designPreset")) |p| {
-        if (std.mem.eql(u8, p, "mobile")) a.view.design.setPreset(.mobile) else if (std.mem.eql(u8, p, "tablet")) a.view.design.setPreset(.tablet) else if (std.mem.eql(u8, p, "desktop")) a.view.design.setPreset(.desktop);
-    }
-    if (flag(scene, "openDesignCanvas")) {
-        @import("app_panels.zig").openDesignCanvas(a);
-        if (flag(scene, "designSamplePins")) {
-            a.view.design.pin_mode = true;
-            if (a.view.design.addPinNorm(0.28, 0.24)) |ix| a.view.design.pins[ix].note.set("Tighten card spacing to 12px");
-            if (a.view.design.addPinNorm(0.64, 0.56)) |ix| a.view.design.pins[ix].note.set("Check WCAG contrast on mute badge");
-        }
     }
     // The open chat's GitHub pane; its pages come from the scene's
     // "replies" (`BrowseCheckoutGitHub`, a `$seq` of made-up pages), and

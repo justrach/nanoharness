@@ -41,8 +41,25 @@ The same build makes `harness`, the command-line launcher (`src/cli_main.zig`):
   system browser; the link's menu has **Open in CodeGraff**. See
   [the browser's boundaries and checks](../../docs/nano-browser.md).
 - Three workspace modes, Zen (the default), Developer and Design, decide how
-  much chrome the window shows. See "Workspace modes" in
-  [`DESIGN.md`](../../DESIGN.md).
+  much chrome the window shows. On macOS, entering Design mode (`/design`
+  or ⌘⌥D) opens the current chat’s embedded web preview. Click **Web preview**
+  in the chat header to open the same pane without switching modes. Choose
+  **Fill**, **1440**, **768** or **390**, or type a width from 240 to 3840 CSS
+  pixels and press Return. The page resizes without reloading. On localhost,
+  **Inspect** adds the element, computed styles and viewport size to the draft.
+  When a local development build exposes a source file in the current project,
+  **Open source** opens it in the editor and selects the reported line, if known.
+  Use **← Web preview** to return to the page and finish your request. Nothing
+  is sent automatically. Changes appear live if your dev server supports hot reload.
+  React, Vue and Svelte development metadata are detected when available. Other
+  projects can set `data-source-file="src/Hero.tsx"` and optional one-based
+  `data-source-line` and `data-source-column` on an element in development.
+  **Annotate** lets you click on the page and type a comment beside a pin.
+  Return finishes the note, Shift+Return adds a line, and Escape dismisses an
+  empty pin. Click a pin to edit, resolve or delete it. **Add to chat** attaches
+  the marked screenshot, unresolved notes and any available project source
+  locations for review before you send. See "Workspace modes"
+  in [`DESIGN.md`](../../DESIGN.md).
 
 Also: answering the agent's questions, the message queue, the changes pane,
 the file explorer and its editor, project actions with their terminal dock,

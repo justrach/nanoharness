@@ -535,13 +535,13 @@ test "artifact viewer: another tab the person picked keeps the pane, the new ite
     try h.init(true);
     defer h.deinit();
     try push(&h.a, &.{.{ .art = .{ .id = art1 } }}, true);
-    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .design_canvas, .shown = h.a.panels.bumpShown() });
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .tool_access, .shown = h.a.panels.bumpShown() });
     h.a.panels.active = 0;
     h.a.panels.host_open = true;
     try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2, .title = "Draft v2" } } }, false);
     try testing.expectEqual(@as(usize, 2), h.a.panels.tabs.items.len);
     try testing.expectEqual(@as(usize, 0), h.a.panels.active);
-    try testing.expectEqual(app_panels.TabKind.design_canvas, h.a.panels.tabs.items[h.a.panels.active].kind);
+    try testing.expectEqual(app_panels.TabKind.tool_access, h.a.panels.tabs.items[h.a.panels.active].kind);
     try testing.expect(fx.isUnseen(&h.a, art2));
     try testing.expectEqualStrings(art2, fx.currentKey(&h.a).?);
     try testing.expect(fx.tabIndex(&h.a, "a") != null);
@@ -610,7 +610,7 @@ test "artifact viewer: an update while another tab is active waits unseen and lo
     fx.showLatest(&h.a);
     const b = artTab(&h, "a").?.browser.?;
     app_artifacts.frameReady(&h.a, art1, frame_old, far_future);
-    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .design_canvas, .shown = h.a.panels.bumpShown() });
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .tool_access, .shown = h.a.panels.bumpShown() });
     h.a.panels.active = h.a.panels.tabs.items.len - 1;
 
     try push(&h.a, &.{.{ .art = .{ .id = art1, .title = "Draft v2" } }}, false);
@@ -1001,7 +1001,7 @@ test "artifact viewer: an unseen mark stays with its chat" {
     try h.init(true);
     defer h.deinit();
     try push(&h.a, &.{.{ .art = .{ .id = art1 } }}, true);
-    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .design_canvas, .shown = h.a.panels.bumpShown() });
+    try h.a.panels.tabs.append(h.a.panels.gpa, .{ .kind = .tool_access, .shown = h.a.panels.bumpShown() });
     h.a.panels.active = 0;
     h.a.panels.host_open = true;
     try push(&h.a, &.{ .{ .art = .{ .id = art1 } }, .{ .art = .{ .id = art2 } } }, false);

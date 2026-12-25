@@ -329,9 +329,8 @@ pub const FocusAndClose = struct {
         palette_input = 2,
         sidebar_search = 3,
         write_editor = 4,
-        design_note = 5,
-        browse_url = 6,
-        composer = 7,
+        browse_url = 5,
+        composer = 6,
     };
 
     pub fn activeTextOwner(
@@ -339,7 +338,6 @@ pub const FocusAndClose = struct {
         palette_open: bool,
         sidebar_search_focus: bool,
         write_open: bool,
-        design_note_focused: bool,
         browse_url_focused: bool,
         has_chat_area: bool,
     ) TextFocusOwner {
@@ -347,7 +345,6 @@ pub const FocusAndClose = struct {
         if (palette_open) return .palette_input;
         if (sidebar_search_focus) return .sidebar_search;
         if (write_open) return .write_editor;
-        if (design_note_focused) return .design_note;
         if (browse_url_focused) return .browse_url;
         if (has_chat_area) return .composer;
         return .none;
@@ -356,8 +353,7 @@ pub const FocusAndClose = struct {
     pub const SurfaceFocus = enum(u8) {
         chat = 0,
         host = 1,
-        design_canvas = 2,
-        files = 3,
+        files = 2,
     };
 
     pub const CloseDecision = enum(u8) {
@@ -365,11 +361,10 @@ pub const FocusAndClose = struct {
         ask_archive_choice = 1,
         confirm_archive_choice = 2,
         close_host_tab = 3,
-        close_design_canvas = 4,
-        close_files = 5,
-        close_pane_tab = 6,
-        close_split_pane = 7,
-        close_workspace_tab = 8,
+        close_files = 4,
+        close_pane_tab = 5,
+        close_split_pane = 6,
+        close_workspace_tab = 7,
     };
 
     pub fn decideClose(
@@ -385,7 +380,6 @@ pub const FocusAndClose = struct {
         if (close_choice_open) return .confirm_archive_choice;
         return switch (surface) {
             .host => .close_host_tab,
-            .design_canvas => .close_design_canvas,
             .files => .close_files,
             .chat => blk: {
                 if (group_tabs > 1) break :blk .close_pane_tab;
@@ -435,11 +429,11 @@ pub const KeymapPartition = struct {
     pub const key_down: u21 = 261;
 
     pub const cycle_ui_mode: Chord = .{ .code = 'm', .cmd = true, .shift = true };
-    pub const toggle_design_canvas: Chord = .{ .code = 'd', .cmd = true, .alt = true };
+    pub const toggle_design_mode: Chord = .{ .code = 'd', .cmd = true, .alt = true };
 
     pub const fixed_window_chords = [_]Chord{
         cycle_ui_mode,
-        toggle_design_canvas,
+        toggle_design_mode,
         .{ .code = 'w', .cmd = true },
         .{ .code = 'k', .cmd = true },
         .{ .code = 'l', .cmd = true },
@@ -528,7 +522,6 @@ pub const UiMode3 = struct {
         shows_action_toolbar: bool,
         shows_grouped_sections: bool,
         shows_dev_trailing_toggles: bool,
-        shows_design_canvas_toggle: bool,
         shows_zen_new_session_box: bool,
         suppresses_promos: bool,
         composer_corner_radius: u32,
@@ -537,7 +530,7 @@ pub const UiMode3 = struct {
 
     pub fn profileOf(m: UiMode) ModePolicy {
         return switch (m) {
-            .zen => .{
+            .zen, .design => .{
                 .shows_workspace_tree = false,
                 .shows_multi_axis_filters = false,
                 .shows_row_tech_badges = false,
@@ -546,7 +539,6 @@ pub const UiMode3 = struct {
                 .shows_action_toolbar = false,
                 .shows_grouped_sections = false,
                 .shows_dev_trailing_toggles = false,
-                .shows_design_canvas_toggle = false,
                 .shows_zen_new_session_box = true,
                 .suppresses_promos = true,
                 .composer_corner_radius = 16,
@@ -561,26 +553,10 @@ pub const UiMode3 = struct {
                 .shows_action_toolbar = true,
                 .shows_grouped_sections = true,
                 .shows_dev_trailing_toggles = true,
-                .shows_design_canvas_toggle = false,
                 .shows_zen_new_session_box = false,
                 .suppresses_promos = false,
                 .composer_corner_radius = 16,
                 .trailing_button_count = 3,
-            },
-            .design => .{
-                .shows_workspace_tree = false,
-                .shows_multi_axis_filters = false,
-                .shows_row_tech_badges = false,
-                .shows_git_checkout_chrome = false,
-                .shows_prompt_rail = false,
-                .shows_action_toolbar = false,
-                .shows_grouped_sections = false,
-                .shows_dev_trailing_toggles = false,
-                .shows_design_canvas_toggle = true,
-                .shows_zen_new_session_box = true,
-                .suppresses_promos = true,
-                .composer_corner_radius = 16,
-                .trailing_button_count = 2,
             },
         };
     }
@@ -601,7 +577,6 @@ pub const UiMode3 = struct {
 
     pub fn effectiveTrailingCount(m: UiMode, settings_open: bool, avail_px: u32, last_slot_px: u32) u32 {
         if (settings_open) return 0;
-        if (m == .zen) return 1;
         if (avail_px >= 420 and last_slot_px >= 240) return profileOf(m).trailing_button_count;
         return 1;
     }

@@ -89,12 +89,11 @@ private def emitHover : IO Unit := do
           IO.println s!"hover,{cw},{b2u act},{b2u hov},{b2u cc},{res},{lw},{op}"
 
 private def emitClose : IO Unit := do
-  let sId (s : SurfaceFocus) : Nat := match s with | .chat => 0 | .host => 1 | .designCanvas => 2 | .files => 3
+  let sId (s : SurfaceFocus) : Nat := match s with | .chat => 0 | .host => 1 | .files => 2
   let dId (d : CloseDecision) : Nat := match d with
     | .noop => 0 | .askArchiveChoice => 1 | .confirmArchiveChoice => 2 | .closeHostTab => 3
-    | .closeDesignCanvas => 4 | .closeFiles => 5 | .closePaneTab => 6 | .closeSplitPane => 7
-    | .closeWorkspaceTab => 8
-  for sf in [SurfaceFocus.chat, .host, .designCanvas, .files] do
+    | .closeFiles => 4 | .closePaneTab => 5 | .closeSplitPane => 6 | .closeWorkspaceTab => 7
+  for sf in [SurfaceFocus.chat, .host, .files] do
     for cc in [false, true] do
       for gt in [1, 2] do
         for sp in [1, 2] do
@@ -116,7 +115,7 @@ private def emitMode3 : IO Unit := do
   for m in [Nano.UiMode3.UiMode.zen, .developer, .design] do
     let p := profileOf m
     for settingsOpen in [false, true] do
-      IO.println s!"mode3,{mId m},{b2u settingsOpen},{b2u p.showsWorkspaceTree},{b2u p.showsMultiAxisFilters},{b2u p.showsRowTechBadges},{b2u p.showsGitCheckoutChrome},{b2u p.showsPromptRail},{b2u p.showsActionToolbar},{b2u p.showsGroupedSections},{b2u p.showsDevTrailingToggles},{b2u p.showsDesignCanvasToggle},{b2u p.showsZenNewSessionBox},{b2u p.suppressesPromos},{p.composerCornerRadius},{p.trailingButtonCount},{trailingReservePx m settingsOpen},{mId (nextMode m)}"
+      IO.println s!"mode3,{mId m},{b2u settingsOpen},{b2u p.showsWorkspaceTree},{b2u p.showsMultiAxisFilters},{b2u p.showsRowTechBadges},{b2u p.showsGitCheckoutChrome},{b2u p.showsPromptRail},{b2u p.showsActionToolbar},{b2u p.showsGroupedSections},{b2u p.showsDevTrailingToggles},{b2u p.showsZenNewSessionBox},{b2u p.suppressesPromos},{p.composerCornerRadius},{p.trailingButtonCount},{trailingReservePx m settingsOpen},{mId (nextMode m)}"
     for avail in [296, 376, 420, 936] do
       for lastSlot in [214, 240, 468] do
         for so in [false, true] do

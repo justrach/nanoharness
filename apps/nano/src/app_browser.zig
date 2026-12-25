@@ -13,6 +13,10 @@ const Source = struct { tab: u64, pane: ?u64 = null, pane_index: ?usize = null, 
 /// Cached views can precede the first chat snapshot. A known archival or an
 /// authoritative deletion revokes navigation immediately, before repaint.
 fn source(a: *const App, parent: []const u8) ?Source {
+    return sourceForPane(a, parent, false);
+}
+
+fn sourceForPane(a: *const App, parent: []const u8, in_preview: bool) ?Source {
     if (a.view.settings_open or a.view.write_open or a.bots.page != .none) return null;
     const chat = a.findChat(parent);
     if (chat) |ch| {
@@ -43,7 +47,7 @@ fn source(a: *const App, parent: []const u8) ?Source {
             const id = (if (ix == split.focus) focused else pane) orelse continue;
             if (!std.mem.eql(u8, id, parent) or (split.zoomed and ix != split.focus)) continue;
             if (a.view.strip.expanded) |expanded| {
-                if (expanded != .chat or expanded.chat != ix) return null;
+                if (!(in_preview and expanded == .host) and (expanded != .chat or expanded.chat != ix)) return null;
             }
             result.pane = split.identities[ix];
             result.pane_index = ix;
@@ -51,26 +55,31 @@ fn source(a: *const App, parent: []const u8) ?Source {
         }
         return null;
     }
-    if (a.view.strip.expanded) |expanded| if (expanded != .chat) return null;
+    if (a.view.strip.expanded) |expanded| if (expanded != .chat and !(in_preview and expanded == .host)) return null;
     const selected = a.selected orelse return null;
     const active = a.tabs.current() orelse return null;
     return if (std.mem.eql(u8, selected, parent) and std.mem.eql(u8, active, parent)) result else null;
 }
 
-/// Responsive width presets for embedded loopback previews (`390` / `768` / `1440` / full pane).
-pub const Viewport = enum {
-    fill,
-    desktop,
-    tablet,
-    mobile,
+/// The tag is the layout width in CSS pixels. A typed breakpoint and a
+/// preset use exactly the same fit and never start a second navigation.
+pub const Viewport = enum(u16) {
+    fill = 0,
+    desktop = 1440,
+    tablet = 768,
+    mobile = 390,
+    _,
+
+    pub fn parse(text: []const u8) ?Viewport {
+        const digits = std.mem.trim(u8, text, " \t\r\n");
+        for (digits) |ch| if (!std.ascii.isDigit(ch)) return null;
+        const width = std.fmt.parseInt(u16, digits, 10) catch return null;
+        if (width < 240 or width > 3840) return null;
+        return @fromBackingInt(@intCast(width));
+    }
 
     pub fn widthPx(v: Viewport) ?f32 {
-        return switch (v) {
-            .fill => null,
-            .desktop => 1440,
-            .tablet => 768,
-            .mobile => 390,
-        };
+        return if (v == .fill) null else @floatFromInt(@backingInt(v));
     }
 
     pub fn label(v: Viewport) []const u8 {
@@ -79,14 +88,7 @@ pub const Viewport = enum {
             .desktop => "1440",
             .tablet => "768",
             .mobile => "390",
-        };
-    }
-
-    pub fn artboardPreset(v: Viewport) @import("ux_rules.zig").DesignCanvas.ArtboardPreset {
-        return switch (v) {
-            .mobile => .mobile,
-            .tablet => .tablet,
-            .fill, .desktop => .desktop,
+            _ => "Custom",
         };
     }
 };
@@ -103,6 +105,14 @@ pub fn viewportRect(body: nanoui.ui.Rect, viewport: Viewport) nanoui.ui.Rect {
     };
 }
 
+pub const PreviewCapture = struct {
+    active: bool = false,
+    generation: u64 = 0,
+    /// Zero when navigation or closing the tools invalidated this capture.
+    valid: u64 = 0,
+    payload: ?[]u8 = null,
+};
+
 pub const Browser = struct {
     app: *App,
     parent: []u8,
@@ -116,12 +126,22 @@ pub const Browser = struct {
     artifact_id: ?[]u8 = null,
     frame_url: ?[]u8 = null,
     native: ?*Native = null,
+    /// A user-opened, nonpersistent web preview, never a transcript link.
+    web_preview: bool = false,
+    choosing_site: bool = false,
     viewport: Viewport = .fill,
+    width_input: nanoui.ui.TextBuffer = .{},
+    width_invalid: bool = false,
     zoom: f64 = 1.0,
     body_node: u64 = 0,
     editing: bool = false,
     focus_address: bool = true,
     inspecting: bool = false,
+    inspect_origin: ?u64 = null,
+    inspected_source: ?@import("preview_source.zig").Location = null,
+    /// Local preview marks drawn over the page. Tools are off unless this is set.
+    annotating: bool = false,
+    preview_capture: PreviewCapture = .{},
     /// Page loads asked of this view: each reload, and each frame URL a hosted
     /// artifact is sent to (`loadFrame`). An update loads its page once; tests
     /// read this to hold it to that.
@@ -135,8 +155,19 @@ pub const Browser = struct {
         return b;
     }
 
+    pub fn clearSource(b: *Browser) void {
+        if (b.inspected_source) |loc| b.app.gpa.free(loc.path);
+        b.inspected_source = null;
+    }
+
     pub fn destroy(b: *Browser) void {
+        b.clearSource();
+        b.preview_capture.active = false;
+        b.preview_capture.valid = 0;
+        if (b.preview_capture.payload) |payload| b.app.gpa.free(payload);
+        b.preview_capture.payload = null;
         @import("text_buffer.zig").deinit(&b.address);
+        @import("text_buffer.zig").deinit(&b.width_input);
         @import("text_buffer.zig").deinit(&b.title);
         @import("text_buffer.zig").deinit(&b.notice);
         if (comptime builtin.os.tag == .macos) if (b.native) |n| n.destroy();
@@ -151,6 +182,7 @@ pub const Browser = struct {
     }
 
     pub fn usesEmbeddedWebView(b: *const Browser) bool {
+        if (b.web_preview) return true;
         const route = @import("ux_rules.zig").BrowseConnect.routeUrl(b.url);
         return b.mcp_app != null or b.artifact_id != null or route == .local_saved_view or route == .local_preview;
     }
@@ -163,6 +195,7 @@ pub const Browser = struct {
     pub fn belongsTo(b: *const Browser, parent: ?[]const u8) bool {
         const p = parent orelse return false;
         if (std.mem.eql(u8, b.parent, p)) return true;
+        if (b.web_preview) return false;
         if (b.app.selected) |sel| if (std.mem.eql(u8, sel, p)) {
             if (b.app.tabs.layout()) |s| for (s.panes.items) |pane| if (pane) |id| {
                 if (std.mem.eql(u8, b.parent, id)) return true;
@@ -172,15 +205,20 @@ pub const Browser = struct {
     }
 
     pub fn navigate(b: *Browser, input: []const u8) void {
-        if (b.saved_view != null or b.artifact_id != null or source(b.app, b.parent) == null) return;
+        if (b.saved_view != null or b.artifact_id != null) return;
+        if (b.web_preview and !b.belongsTo(b.app.selected)) return;
+        if (sourceForPane(b.app, b.parent, b.web_preview and activeWebPreview(b.app) == b) == null) return;
         const url = web.normalize(b.app.gpa, input) catch |err| {
             b.notice.set(web.message(err));
             b.app.redraw();
             return;
         };
+        b.clearSource();
+        @import("preview_feedback.zig").closeForNavigation(b);
         b.app.gpa.free(b.url);
         b.url = url;
         b.address.set(url);
+        b.choosing_site = false;
         b.notice.clear();
         b.focus_address = false;
         b.inspecting = false;
@@ -209,13 +247,30 @@ pub const Browser = struct {
         // before it, the pane says it is opening rather than show a blank page.
         if (b.artifact_id != null and b.frame_url == null) return;
         const home = if (b.app.env) |env| env.get("HOME") orelse "" else "";
-        const n = Native.createWithOptions(b.app.gpa, b.app.io, home, .{ .ctx = b, .changed = nativeChanged }, b.artifact_id != null) catch {
+        const profile: Native.Profile = if (b.artifact_id != null) .artifact else if (b.web_preview) .preview else .standard;
+        const n = Native.createWithProfile(b.app.gpa, b.app.io, home, .{ .ctx = b, .changed = nativeChanged }, profile) catch {
             b.notice.set("The integrated browser could not start.");
             return;
         };
         b.native = n;
         if (b.zoom != 1.0) n.setZoom(b.zoom);
         n.navigate(b.frame_url orelse b.url);
+    }
+
+    /// User zoom is relative to the fitted page. A 1440 px page in a
+    /// 630 pt pane needs the same scale whether opened by link or Design.
+    fn syncZoom(b: *const Browser, n: *Native, frame: ?nanoui.ui.Rect) void {
+        const width = b.viewport.widthPx() orelse return n.setZoom(b.zoom);
+        const rect = frame orelse return n.setZoom(b.zoom);
+        if (!b.web_preview and !b.isLocalPreview()) return n.setZoom(b.zoom);
+        n.setFittedZoom(b.zoom, @as(f64, rect.w) / width);
+    }
+
+    pub fn setViewport(b: *Browser, vp: Viewport) void {
+        b.viewport = vp;
+        b.width_invalid = false;
+        b.zoom = 1;
+        b.app.redraw();
     }
 
     pub fn applyZoom(b: *Browser, dir: enum { in, out, reset }) void {
@@ -228,12 +283,13 @@ pub const Browser = struct {
             b.zoom = Native.nextZoom(b.zoom, zdir);
             if (b.mcp_app) |s| {
                 s.setZoom(b.zoom);
-            } else if (b.native) |n| n.setZoom(b.zoom);
+            } else if (b.native) |n| b.syncZoom(n, n.rect);
         }
         b.app.redraw();
     }
 
     pub fn reload(b: *Browser) void {
+        b.clearSource();
         b.loads += 1;
         if (b.mcp_app) |s| {
             s.reload();
@@ -263,16 +319,19 @@ pub const Browser = struct {
         const b: *Browser = @ptrCast(@alignCast(ctx));
         const n = b.native orelse return;
         const title = n.title();
-        if (title.len > 0 and b.artifact_id == null) b.title.set(title);
+        // The host tab strip can outlive the selected chat. Don't expose its page title there.
+        if (title.len > 0 and b.artifact_id == null and !b.web_preview) b.title.set(title);
         const url = n.url();
+        if (n.loading or (url.len > 0 and !std.mem.eql(u8, b.url, url))) b.clearSource();
         if (b.saved_view == null and b.artifact_id == null and url.len > 0 and web.allowedNavigation(url) and !std.mem.eql(u8, b.url, url)) {
             if (b.app.gpa.dupe(u8, url)) |owned| {
                 b.app.gpa.free(b.url);
                 b.url = owned;
             } else |_| {}
         }
-        if (!b.editing and b.artifact_id == null and url.len > 0) b.address.set(url);
+        if (!b.editing and !b.choosing_site and b.artifact_id == null and url.len > 0) b.address.set(url);
         if (!n.inspecting) b.inspecting = false;
+        if (!n.annotating) b.annotating = false;
         if (n.error_len > 0) b.notice.set(n.error_text[0..n.error_len]) else b.notice.clear();
         b.app.redraw();
     }
@@ -398,7 +457,7 @@ pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const 
     defer a.gpa.free(norm);
     for (a.panels.tabs.items, 0..) |tab, idx| {
         const existing = tab.browser orelse continue;
-        if (tab.kind != .browser or existing.saved_view != null or existing.artifact_id != null or existing.mcp_app != null) continue;
+        if (tab.kind != .browser or existing.web_preview or existing.saved_view != null or existing.artifact_id != null or existing.mcp_app != null) continue;
         if (!std.mem.eql(u8, existing.parent, parent)) continue;
         if (!std.mem.eql(u8, existing.url, norm)) continue;
         if (title.len > 0) existing.title.set(title);
@@ -419,45 +478,42 @@ pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const 
     a.redraw();
 }
 
-/// Returns the active chat's most recently shown embedded loopback preview tab, if any.
-pub fn findActiveLocalPreview(a: *App) ?*Browser {
-    var best: ?*Browser = null;
-    var best_shown: u64 = 0;
-    for (a.panels.tabs.items) |tab| {
+pub fn activeWebPreview(a: *const App) ?*Browser {
+    if (!a.panels.host_open) return null;
+    const tab = a.panels.activeTab() orelse return null;
+    const b = tab.browser orelse return null;
+    return if (b.web_preview and b.belongsTo(a.selected)) b else null;
+}
+
+pub fn hideWebPreview(a: *App) void {
+    if (activeWebPreview(a) != null) @import("app_panels.zig").toggleHost(a);
+}
+
+pub fn canPreview(a: *const App) bool {
+    return builtin.os.tag == .macos and source(a, a.selected orelse return false) != null;
+}
+
+/// Keep the live page (including scroll and forms) when returning from chat.
+pub fn openWebPreview(a: *App) void {
+    if (!canPreview(a)) return;
+    const parent = a.selected.?;
+    a.view.strip.expanded = null;
+    for (a.panels.tabs.items, 0..) |tab, i| {
         const b = tab.browser orelse continue;
-        if (tab.kind != .browser or !b.belongsTo(a.selected) or !b.isLocalPreview()) continue;
-        if (best == null or tab.shown >= best_shown) {
-            best = b;
-            best_shown = tab.shown;
-        }
+        if (!b.web_preview or !b.belongsTo(parent)) continue;
+        a.panels.host_open = true;
+        a.view.strip.focused = .host;
+        @import("app_panels.zig").showTab(a, i);
+        return;
     }
-    return best;
-}
-
-fn onDesignSnapshot(ctx: *anyopaque, png: []const u8) void {
-    const a: *App = @ptrCast(@alignCast(ctx));
-    a.view.design.setLocalSnapshot(a.gpa, png);
+    const b = Browser.create(a, parent) catch return;
+    b.web_preview = true;
+    b.title.set("Web preview");
+    b.pending_source = source(a, parent);
+    if (@import("app_previews.zig").singleSite(a)) |svc| b.navigate(svc.url);
+    if (a.panels.pending_browser) |old| old.destroy();
+    a.panels.pending_browser = b;
     a.redraw();
-}
-
-/// Capture an embedded loopback preview tab's live pixels into Design Canvas.
-pub fn captureForDesignCanvas(a: *App, b: *Browser) void {
-    a.view.design.source = .local_preview;
-    a.view.design.preview_url.set(b.url);
-    a.view.design.setPreset(b.viewport.artboardPreset());
-    if (comptime builtin.os.tag == .macos) {
-        if (a.window != null and !a.offscreen) {
-            if (b.native) |n| n.captureSnapshot(a, onDesignSnapshot);
-        }
-    }
-    a.redraw();
-}
-
-/// Snapshot a live loopback preview tab and jump directly into Design Canvas to critique it.
-pub fn sendToDesignCanvas(a: *App, b: *Browser) void {
-    captureForDesignCanvas(a, b);
-    a.settings.applyUiMode(.design);
-    @import("app_panels.zig").openDesignCanvas(a);
 }
 
 pub fn openBlank(a: *App) void {
@@ -502,6 +558,11 @@ fn open(a: *App, parent: []const u8, url: ?[]const u8, view: ?saved.View) void {
 }
 
 pub fn settleFrame(a: *App) void {
+    // Settings covers the chat; only open the preview once its host is visible.
+    if (a.view.preview_after_settings and !a.view.settings_open) {
+        a.view.preview_after_settings = false;
+        if (a.settings.uiMode() == .design and a.panels.pending_browser == null) openWebPreview(a);
+    }
     // Keep archived references, but release deleted owners through the same
     // frame-safe surface cleanup as explicit closure. Never prune startup data.
     if (a.chats_synced) {
@@ -525,6 +586,7 @@ pub fn settleFrame(a: *App) void {
     // A peer link is delivered before deferred pointer promotion. Promote
     // through the ordinary path so canvas text/model/device choices park too.
     const selected = if (a.selected) |id| std.mem.eql(u8, id, b.parent) else false;
+    if (b.web_preview and !selected) return b.destroy();
     if (!selected) {
         const pane_index = owner.pane_index orelse return b.destroy();
         a.focusPane(pane_index);
@@ -563,10 +625,7 @@ pub fn syncNative(a: *App, c: *nanoui.ui.Context) void {
     const modal = a.view.setup != null or a.view.project_setup.open or a.view.settings_open or a.picker != .none or a.view.palette.open or a.view.theme_import != null or
         a.view.strip.menu != null or a.view.account_menu or a.view.more_menu or a.view.filter_menu or a.view.space_menu or a.view.checkout_menu or a.view.ref_menu;
     for (a.panels.tabs.items) |t| if (t.browser) |b| {
-        // Public http/https links route to `justrach/browse` Connected Apps;
-        // sandboxed internal `graff-view://` and hosted artifact panes mount local WKWebView.
-        const is_local = b.usesEmbeddedWebView();
-        const visible = is_local and active == b and a.panels.host_open and b.belongsTo(a.selected) and !modal;
+        const visible = b.usesEmbeddedWebView() and !b.choosing_site and active == b and a.panels.host_open and b.belongsTo(a.selected) and !modal;
         if (visible) b.ensureNative();
         if (b.mcp_app) |s| {
             // Mounted only once its HTML is in: until then the panel draws
@@ -595,8 +654,9 @@ pub fn syncNative(a: *App, c: *nanoui.ui.Context) void {
         const n = b.native orelse continue;
         if (visible) {
             if (c.rects.get(b.body_node)) |rect| {
-                const mount_rect = if (b.isLocalPreview()) viewportRect(rect, b.viewport) else rect;
+                const mount_rect = if (b.web_preview or b.isLocalPreview()) viewportRect(rect, b.viewport) else rect;
                 if (mount_rect.w > 0 and mount_rect.h > 0 and !overlayCovers(c, mount_rect)) {
+                    b.syncZoom(n, mount_rect);
                     n.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), mount_rect);
                     continue;
                 }

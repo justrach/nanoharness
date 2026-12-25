@@ -352,7 +352,8 @@ test "ux tabs: opening diffs again shows the open Changes tab" {
     try h.init(true);
     defer h.deinit();
     panels.addDiffsTab(&h.a);
-    panels.openDesignCanvas(&h.a);
+    @import("app_browser.zig").openBlank(&h.a);
+    @import("app_browser.zig").settleFrame(&h.a);
     try testing.expectEqual(@as(usize, 2), h.a.panels.tabs.items.len);
     panels.addDiffsTab(&h.a);
     try testing.expectEqual(@as(usize, 2), h.a.panels.tabs.items.len);
@@ -396,7 +397,8 @@ test "ux tabs: fullscreen's side panel counts its tabs and closes only the one o
     try h.init(true);
     defer h.deinit();
     panels.addDiffsTab(&h.a);
-    panels.openDesignCanvas(&h.a);
+    @import("app_browser.zig").openBlank(&h.a);
+    @import("app_browser.zig").settleFrame(&h.a);
     h.a.setFullScreen(true);
     h.t.settle(1);
     const list = named(&h, "2 open tabs") orelse return error.MissingTabCount;

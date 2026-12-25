@@ -163,7 +163,7 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         else switch (ui_mode) {
             .zen => "Zen mode · calm single flat session list without hierarchy clutter",
             .developer => "Developer mode · full workspaces tree, project groups, git footer & rail",
-            .design => "Design mode · Design Canvas and a flat session list",
+            .design => "Design mode · Web preview and a flat session list",
         };
         const shortcuts = @import("shortcuts.zig");
         var shortcut_buf: [64]u8 = undefined;
@@ -191,14 +191,7 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             .design => 2,
         };
         if (groups.pick(c, k, "Workspace mode", &opts, current, true, .radio_button, .settings)) |i| {
-            const was_design = a.settings.uiMode() == .design;
-            a.settings.applyUiMode(modes[i]);
-            if (modes[i] == .design) {
-                @import("app_panels.zig").openDesignCanvas(a);
-            } else if (was_design) {
-                @import("app_panels.zig").closeDesignCanvas(a);
-            }
-            a.redraw();
+            a.applyUiMode(modes[i]);
         }
     }
 
@@ -1316,8 +1309,12 @@ test "appearance names the Design preset in default and customized layouts" {
     try f.t.clickText("Design");
     f.t.settle(0.2);
     try testing.expectEqual(@import("motion_rules.zig").UiMode.design, f.a.settings.uiMode());
-    try testing.expect(f.t.hasText("Design mode · Design Canvas and a flat session list"));
+    try testing.expect(f.t.hasText("Design mode · Web preview and a flat session list"));
     try testing.expect(!f.t.containsText("Zen mode ·"));
+    // A preset still works without a selected chat, but has no page to open.
+    try testing.expect(f.a.selected == null);
+    try testing.expect(f.a.panels.pending_browser == null);
+    try testing.expect(!f.a.panels.host_open);
     f.a.settings.toggleMovingPart(.prompt_rail);
     f.t.settle(0.2);
     try testing.expect(f.t.hasText("Customized Design layout · individual parts overridden"));

@@ -1229,11 +1229,11 @@ pub const HierarchyProfile = struct {
     shows_prompt_rail: bool,
     shows_action_toolbar: bool,
     flat_session_list: bool,
-    shows_design_canvas_toggle: bool = false,
+    is_design_mode: bool = false,
 
     pub fn ofMode(m: UiMode) HierarchyProfile {
         return switch (m) {
-            .zen => .{
+            .zen, .design => .{
                 .shows_open_workspaces_tree = false,
                 .shows_multi_axis_filters = false,
                 .shows_row_tech_badges = false,
@@ -1241,7 +1241,7 @@ pub const HierarchyProfile = struct {
                 .shows_prompt_rail = false,
                 .shows_action_toolbar = false,
                 .flat_session_list = true,
-                .shows_design_canvas_toggle = false,
+                .is_design_mode = m == .design,
             },
             .developer => .{
                 .shows_open_workspaces_tree = true,
@@ -1251,17 +1251,6 @@ pub const HierarchyProfile = struct {
                 .shows_prompt_rail = true,
                 .shows_action_toolbar = true,
                 .flat_session_list = false,
-                .shows_design_canvas_toggle = false,
-            },
-            .design => .{
-                .shows_open_workspaces_tree = false,
-                .shows_multi_axis_filters = false,
-                .shows_row_tech_badges = false,
-                .shows_git_checkout_chrome = false,
-                .shows_prompt_rail = false,
-                .shows_action_toolbar = false,
-                .flat_session_list = true,
-                .shows_design_canvas_toggle = true,
             },
         };
     }
@@ -1350,17 +1339,15 @@ test "lean UiMode state machine: default is zen, toggle is involutive, and zen f
         };
     }
 
-    // 3-mode cycle has period 3 and Design mode enables the Design Canvas while hiding dev chrome.
+    // Design shares Zen's moving parts but remains a distinct mode.
     for ([_]UiMode{ .zen, .developer, .design }) |m| {
         try std.testing.expectEqual(m, m.cycle().cycle().cycle());
+        try std.testing.expectEqual(m, HierarchyProfile.ofMode(m).effectiveMode());
     }
     const des = HierarchyProfile.ofMode(.design);
-    try std.testing.expect(des.shows_design_canvas_toggle);
-    try std.testing.expect(des.flat_session_list);
-    try std.testing.expect(!des.shows_action_toolbar);
-    try std.testing.expect(!des.shows_multi_axis_filters);
-    try std.testing.expect(!zen.shows_design_canvas_toggle);
-    try std.testing.expect(!dev.shows_design_canvas_toggle);
+    for (MovingPart.all) |part| {
+        try std.testing.expectEqual(zen.partEnabled(part), des.partEnabled(part));
+    }
 }
 
 test "lean QuestionPanel kernel: the question and its options share the budget, the question yielding first" {

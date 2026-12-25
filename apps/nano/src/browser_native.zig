@@ -8,6 +8,7 @@ const web = @import("browser_url.zig");
 const saved = @import("saved_view.zig");
 const ux = @import("ux_rules.zig").BrowseConnect;
 const dom_inspector = @import("dom_inspector.zig");
+const preview_annotations = @import("preview_annotations.zig");
 
 pub const Events = struct {
     ctx: *anyopaque,
@@ -16,6 +17,14 @@ pub const Events = struct {
 
 pub const SnapshotFn = *const fn (ctx: *anyopaque, png: []const u8) void;
 pub const InspectFn = *const fn (ctx: *anyopaque, payload: []const u8) void;
+pub const EvalFn = *const fn (ctx: *anyopaque, result: ?[]const u8) void;
+
+const EvalJob = struct {
+    gpa: std.mem.Allocator,
+    guard: *SnapshotGuard,
+    ctx: *anyopaque,
+    cb: EvalFn,
+};
 
 const SnapshotGuard = struct {
     active: bool = true,
@@ -43,7 +52,7 @@ pub const Native = struct {
     events: Events,
     snapshot_guard: *SnapshotGuard,
     saved_view: ?saved.View = null,
-    ephemeral: bool = false,
+    profile: Profile = .standard,
     loading: bool = false,
     visible: bool = false,
     attached: bool = false,
@@ -56,6 +65,11 @@ pub const Native = struct {
     inspect_handler_registered: bool = false,
     inspect_ctx: ?*anyopaque = null,
     inspect_cb: ?InspectFn = null,
+    annotating: bool = false,
+    annotation_handler_registered: bool = false,
+    annotation_cb: ?EvalFn = null,
+    annotation_ctx: ?*anyopaque = null,
+    annotation_payload: ?[]u8 = null,
 
     pub const min_zoom: f64 = 0.25;
     pub const max_zoom: f64 = 4.0;
@@ -75,7 +89,14 @@ pub const Native = struct {
         return createWithOptions(gpa, io, home, events, false);
     }
 
+    // A preview is private like an artifact, but navigates like a website.
+    pub const Profile = enum { standard, artifact, preview };
+
     pub fn createWithOptions(gpa: std.mem.Allocator, io: std.Io, home: []const u8, events: Events, ephemeral: bool) !*Native {
+        return createWithProfile(gpa, io, home, events, if (ephemeral) .artifact else .standard);
+    }
+
+    pub fn createWithProfile(gpa: std.mem.Allocator, io: std.Io, home: []const u8, events: Events, profile: Profile) !*Native {
         const pool = objc.Pool.push();
         defer pool.pop();
         const self = try gpa.create(Native);
@@ -95,16 +116,15 @@ pub const Native = struct {
             .{ .name = "webView:didFailProvisionalNavigation:withError:", .imp = &failed, .types = "v@:@@@" },
             .{ .name = "webView:startURLSchemeTask:", .imp = &schemeStart, .types = "v@:@@" },
             .{ .name = "webView:stopURLSchemeTask:", .imp = &schemeStop, .types = "v@:@@" },
-            .{ .name = "userContentController:didReceiveScriptMessage:", .imp = &didReceiveInspectMessage, .types = "v@:@@" },
+            .{ .name = "userContentController:didReceiveScriptMessage:", .imp = &didReceiveScriptMessage, .types = "v@:@@" },
         } });
         const delegate = objc.msg(objc.Object, cls, "new", .{});
         const config = objc.new("WKWebViewConfiguration");
         defer objc.release(config);
-        // Sandboxed artifacts and tests never consult or mutate persistent website data.
-        if (ephemeral or builtin.is_test) objc.msg(void, config, "setWebsiteDataStore:", .{objc.msg(objc.Object, objc.class("WKWebsiteDataStore"), "nonPersistentDataStore", .{})});
-        if (!ephemeral) objc.msg(void, config, "setURLSchemeHandler:forURLScheme:", .{ delegate, objc.nsString("graff-view") });
+        if (profile != .standard or builtin.is_test) objc.msg(void, config, "setWebsiteDataStore:", .{objc.msg(objc.Object, objc.class("WKWebsiteDataStore"), "nonPersistentDataStore", .{})});
+        if (profile == .standard) objc.msg(void, config, "setURLSchemeHandler:forURLScheme:", .{ delegate, objc.nsString("graff-view") });
         const view = objc.msg(objc.Object, objc.alloc("WKWebView"), "initWithFrame:configuration:", .{ objc.CGRect{}, config });
-        self.* = .{ .gpa = gpa, .io = io, .home = owned_home, .view = view, .delegate = delegate, .events = events, .snapshot_guard = snapshot_guard, .ephemeral = ephemeral };
+        self.* = .{ .gpa = gpa, .io = io, .home = owned_home, .view = view, .delegate = delegate, .events = events, .snapshot_guard = snapshot_guard, .profile = profile };
         objc.setZig(delegate, self);
         objc.msg(void, view, "setNavigationDelegate:", .{delegate});
         objc.msg(void, view, "setUIDelegate:", .{delegate});
@@ -116,6 +136,7 @@ pub const Native = struct {
     pub fn destroy(s: *Native) void {
         // WebKit may still deliver a cancellation or snapshot completion after removeFromSuperview.
         s.clearInspectMode(false);
+        s.clearAnnotateMode(false);
         s.snapshot_guard.active = false;
         s.snapshot_guard.release(s.gpa);
         objc.setZig(s.delegate, null);
@@ -131,14 +152,16 @@ pub const Native = struct {
 
     pub fn navigate(s: *Native, address: []const u8) void {
         const generated = saved.fromUrl(address);
-        const sandboxed = s.ephemeral and @import("artifact_url.zig").isSandboxFrameUrl(address);
-        if (s.ephemeral and !sandboxed) return;
-        if (!s.ephemeral and generated == null and !web.allowedNavigation(address)) return;
+        switch (s.profile) {
+            .standard => if (generated == null and !web.allowedNavigation(address)) return,
+            .preview => if (!web.allowedNavigation(address)) return,
+            .artifact => if (!@import("artifact_url.zig").isSandboxFrameUrl(address)) return,
+        }
         const pool = objc.Pool.push();
         defer pool.pop();
         s.clearInspectMode(false);
         s.saved_view = generated;
-        objc.msg(void, s.view, "setAllowsBackForwardNavigationGestures:", .{if (generated == null and !s.ephemeral) objc.YES else objc.NO});
+        objc.msg(void, s.view, "setAllowsBackForwardNavigationGestures:", .{if (generated == null and s.profile != .artifact) objc.YES else objc.NO});
         s.allow_blank = false;
         s.error_len = 0;
         const target_url = objc.msg(?objc.Object, objc.class("NSURL"), "URLWithString:", .{objc.nsString(address)}) orelse return;
@@ -200,9 +223,18 @@ pub const Native = struct {
     }
 
     pub fn setZoom(s: *Native, factor: f64) void {
-        const clamped = std.math.clamp(factor, min_zoom, max_zoom);
-        s.zoom = clamped;
-        objc.msg(void, s.view, "setPageZoom:", .{@as(objc.CGFloat, clamped)});
+        s.setFittedZoom(factor, 1);
+    }
+
+    /// The 25–400% limits apply to the user's zoom, not the fit needed to
+    /// lay out a desktop page in a narrow split. WebKit scales both axes.
+    pub fn setFittedZoom(s: *Native, factor: f64, fit: f64) void {
+        if (fit <= 0) return;
+        const scale = std.math.clamp(factor, min_zoom, max_zoom) * @min(1, fit);
+        if (s.zoom == scale) return;
+        s.zoom = scale;
+        objc.msg(void, s.view, "setPageZoom:", .{@as(objc.CGFloat, scale)});
+        if (s.annotating) s.syncAnnotationScale();
     }
 
     pub fn pageZoom(s: *const Native) f64 {
@@ -214,7 +246,7 @@ pub const Native = struct {
     pub fn captureSnapshot(s: *Native, ctx: *anyopaque, cb: SnapshotFn) void {
         const pool = objc.Pool.push();
         defer pool.pop();
-        const job = s.gpa.create(SnapshotJob) catch return;
+        const job = s.gpa.create(SnapshotJob) catch return cb(ctx, "");
         s.snapshot_guard.refs += 1;
         job.* = .{ .gpa = s.gpa, .guard = s.snapshot_guard, .ctx = ctx, .cb = cb };
         var block = objc.Block(SnapshotJob, &.{ ?objc.Object, ?objc.Object }).init(job, onSnapshot);
@@ -231,7 +263,7 @@ pub const Native = struct {
         }
         const pool = objc.Pool.push();
         defer pool.pop();
-        if (s.ephemeral or s.saved_view != null) return false;
+        if (s.profile == .artifact or s.saved_view != null) return false;
         if (ux.routeUrl(s.url()) != .local_preview) return false;
         if (!s.inspect_handler_registered) {
             const cfg = objc.msg(objc.Object, s.view, "configuration", .{});
@@ -264,6 +296,66 @@ pub const Native = struct {
         }
     }
 
+    /// Show the in-page review tools on a verified local preview. Hiding keeps
+    /// the marks in the page so reopening the tools restores them.
+    pub fn setAnnotateMode(s: *Native, on: bool) bool {
+        if (!on) {
+            s.clearAnnotateMode(true);
+            return false;
+        }
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        if (s.profile == .artifact or s.saved_view != null) return false;
+        if (ux.routeUrl(s.url()) != .local_preview) return false;
+        s.annotating = true;
+        objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(preview_annotations.enable_js), @as(?*anyopaque, null) });
+        s.syncAnnotationScale();
+        return true;
+    }
+
+    fn syncAnnotationScale(s: *Native) void {
+        if (ux.routeUrl(s.url()) != .local_preview) return;
+        var buf: [96]u8 = undefined;
+        const script = std.fmt.bufPrint(&buf, "window.__cgAnnotations?.setScale({d})", .{1.0 / s.zoom}) catch return;
+        objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(script), @as(?*anyopaque, null) });
+    }
+
+    pub fn clearAnnotateMode(s: *Native, run_hide_js: bool) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const was_annotating = s.annotating;
+        s.annotating = false;
+        if (run_hide_js and was_annotating) {
+            objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(preview_annotations.disable_js), @as(?*anyopaque, null) });
+        }
+    }
+
+    pub fn restoreAnnotationTools(s: *Native) void {
+        if (!s.annotating or ux.routeUrl(s.url()) != .local_preview) return;
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(preview_annotations.restore_js), @as(?*anyopaque, null) });
+    }
+
+    /// Ask the page for its current annotation JSON. The callback gets null if
+    /// the page is gone or has no annotation layer.
+    pub fn collectAnnotations(s: *Native, ctx: *anyopaque, cb: EvalFn) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        if (s.profile == .artifact or s.saved_view != null) {
+            cb(ctx, null);
+            return;
+        }
+        const job = s.gpa.create(EvalJob) catch {
+            cb(ctx, null);
+            return;
+        };
+        s.snapshot_guard.refs += 1;
+        job.* = .{ .gpa = s.gpa, .guard = s.snapshot_guard, .ctx = ctx, .cb = cb };
+        var block = objc.Block(EvalJob, &.{ ?objc.Object, ?objc.Object }).init(job, onEval);
+        objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(preview_annotations.collect_js), &block });
+    }
+
     fn notify(s: *Native) void {
         s.events.changed(s.events.ctx);
     }
@@ -283,7 +375,7 @@ fn decide(delegate: objc.Object, _: objc.SEL, _: objc.Object, action: objc.Objec
     const address = objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
     const frame = objc.msg(?objc.Object, action, "targetFrame", .{});
     const main = if (frame) |f| objc.msg(objc.BOOL, f, "isMainFrame", .{}) else true;
-    const allowed = if (s.ephemeral)
+    const allowed = if (s.profile == .artifact)
         (if (main) @import("artifact_url.zig").isSandboxFrameUrl(address) else std.mem.startsWith(u8, address, "https://") or std.mem.eql(u8, address, "about:blank"))
     else if (s.saved_view) |view|
         saved.allowedNavigation(view, address, main)
@@ -297,7 +389,7 @@ fn decide(delegate: objc.Object, _: objc.SEL, _: objc.Object, action: objc.Objec
 
 fn createPopup(delegate: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, action: objc.Object, _: objc.Object) callconv(.c) ?objc.Object {
     const s = objc.getZig(Native, delegate) orelse return null;
-    if (s.saved_view != null or s.ephemeral) return null;
+    if (s.saved_view != null or s.profile == .artifact) return null;
     const request = objc.msg(objc.Object, action, "request", .{});
     const url = objc.msg(?objc.Object, request, "URL", .{}) orelse return null;
     const address = objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
@@ -311,6 +403,7 @@ fn createPopup(delegate: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Objec
 fn started(delegate: objc.Object, _: objc.SEL, _: objc.Object, _: ?objc.Object) callconv(.c) void {
     const s = objc.getZig(Native, delegate) orelse return;
     s.clearInspectMode(false);
+    s.clearAnnotateMode(false);
     s.loading = true;
     s.error_len = 0;
     s.notify();
@@ -366,9 +459,13 @@ fn schemeFail(task: objc.Object) void {
 
 fn schemeStop(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object) callconv(.c) void {}
 
+fn didReceiveScriptMessage(delegate: objc.Object, sel: objc.SEL, ucc: objc.Object, message: objc.Object) callconv(.c) void {
+    didReceiveInspectMessage(delegate, sel, ucc, message);
+}
+
 fn didReceiveInspectMessage(delegate: objc.Object, _: objc.SEL, _: objc.Object, message: objc.Object) callconv(.c) void {
     const s = objc.getZig(Native, delegate) orelse return;
-    if (!s.inspecting or s.ephemeral or s.saved_view != null) return;
+    if (!s.inspecting or s.profile == .artifact or s.saved_view != null) return;
     const pool = objc.Pool.push();
     defer pool.pop();
 
@@ -392,6 +489,27 @@ fn didReceiveInspectMessage(delegate: objc.Object, _: objc.SEL, _: objc.Object, 
     if (cb) |f| if (ctx) |c| f(c, copy);
 }
 
+fn onEval(job: *EvalJob, maybe_result: ?objc.Object, _: ?objc.Object) void {
+    const gpa = job.gpa;
+    const guard = job.guard;
+    const ctx = job.ctx;
+    const cb = job.cb;
+    gpa.destroy(job);
+    defer guard.release(gpa);
+    if (!guard.active) return;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const result = maybe_result orelse {
+        cb(ctx, null);
+        return;
+    };
+    if (!objc.msg(objc.BOOL, result, "isKindOfClass:", .{objc.class("NSString")})) {
+        cb(ctx, null);
+        return;
+    }
+    cb(ctx, objc.fromNSString(result));
+}
+
 fn onSnapshot(job: *SnapshotJob, maybe_img: ?objc.Object, _: ?objc.Object) void {
     const gpa = job.gpa;
     const guard = job.guard;
@@ -400,18 +518,23 @@ fn onSnapshot(job: *SnapshotJob, maybe_img: ?objc.Object, _: ?objc.Object) void 
     gpa.destroy(job);
     defer guard.release(gpa);
     if (!guard.active) return;
-    const img = maybe_img orelse return;
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    const tiff = objc.msg(?objc.Object, img, "TIFFRepresentation", .{}) orelse return;
-    const rep = objc.msg(?objc.Object, objc.class("NSBitmapImageRep"), "imageRepWithData:", .{tiff}) orelse return;
-    const props = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
-    // NSBitmapImageFileTypePNG = 4
-    const data = objc.msg(?objc.Object, rep, "representationUsingType:properties:", .{ @as(objc.NSUInteger, 4), props }) orelse return;
-    const len = objc.msg(objc.NSUInteger, data, "length", .{});
-    if (len == 0) return;
-    const ptr = objc.msg(?[*]const u8, data, "bytes", .{}) orelse return;
-    const png = gpa.dupe(u8, ptr[0..len]) catch return;
+    // A failed snapshot must still release the in-page capture state.
+    const png = snapshotPng(gpa, maybe_img) orelse return cb(ctx, "");
     defer gpa.free(png);
     cb(ctx, png);
+}
+
+fn snapshotPng(gpa: std.mem.Allocator, maybe_img: ?objc.Object) ?[]u8 {
+    const img = maybe_img orelse return null;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const tiff = objc.msg(?objc.Object, img, "TIFFRepresentation", .{}) orelse return null;
+    const rep = objc.msg(?objc.Object, objc.class("NSBitmapImageRep"), "imageRepWithData:", .{tiff}) orelse return null;
+    const props = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
+    // NSBitmapImageFileTypePNG = 4
+    const data = objc.msg(?objc.Object, rep, "representationUsingType:properties:", .{ @as(objc.NSUInteger, 4), props }) orelse return null;
+    const len = objc.msg(objc.NSUInteger, data, "length", .{});
+    if (len == 0) return null;
+    const ptr = objc.msg(?[*]const u8, data, "bytes", .{}) orelse return null;
+    return gpa.dupe(u8, ptr[0..len]) catch null;
 }

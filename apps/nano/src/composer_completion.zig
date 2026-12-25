@@ -291,7 +291,7 @@ const native = [_]Native{
     .{ .action = .help, .name = "help", .description = "Show keyboard shortcuts" },
     .{ .action = .custom_theme, .name = "custom-theme", .description = "Create or pick a custom theme and animated backdrop" },
     .{ .action = .zen_mode, .name = "zen", .description = "Toggle Zen / Developer workspace mode" },
-    .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Paper canvas)" },
+    .{ .action = .design_mode, .name = "design", .description = "Toggle Design mode (Web preview)" },
     .{ .action = .diff, .name = "diff", .description = "Open changes", .chat = true },
     .{ .action = .files, .name = "files", .description = "Open files", .chat = true },
     .{ .action = .terminal, .name = "terminal", .description = "Toggle terminal", .chat = true },
@@ -497,23 +497,8 @@ pub fn activate(a: *App, action: Action) void {
         .terminal => @import("app_actions.zig").toggleDock(a),
         .stop => a.interrupt(),
         .custom_theme => @import("view_custom_theme_studio.zig").open(a),
-        .zen_mode => {
-            const was_design = a.settings.uiMode() == .design;
-            a.settings.toggleUiMode();
-            if (was_design and a.settings.uiMode() != .design) @import("app_panels.zig").closeDesignCanvas(a);
-            a.redraw();
-        },
-        .design_mode => {
-            const panels = @import("app_panels.zig");
-            if (a.settings.uiMode() == .design) {
-                a.settings.applyUiMode(.zen);
-                panels.closeDesignCanvas(a);
-            } else {
-                a.settings.applyUiMode(.design);
-                panels.openDesignCanvas(a);
-            }
-            a.redraw();
-        },
+        .zen_mode => a.applyUiMode(a.settings.uiMode().flip()),
+        .design_mode => a.applyUiMode(if (a.settings.uiMode() == .design) .zen else .design),
         .rename => if (a.selected) |id| {
             var own: std.ArrayList(u8) = .empty;
             own.appendSlice(a.gpa, id) catch return;
