@@ -30,12 +30,17 @@ pub fn asks(chosen: bool, archiving_on: bool, has_chat: bool) bool {
 }
 
 /// The sidebar's note for a running session's close, for 5 seconds.
-pub const running_notice = "Still running \u{2014} closed without archiving";
+pub const running_notice = "Still running, so it wasn't archived";
 pub const notice_s: f64 = 5;
 
-/// Settings › Archived's line under its switch (`archive_on_close_copy`).
+/// Settings › Archived's switch, and the one line under it
+/// (`archive_on_close_copy`): its keys as bound, the second left out when
+/// closing without archiving has none.
+pub const settings_title = "Archive chats when you close them";
+
 pub fn settingsCopy(buf: []u8, close: []const u8, close_only: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, "Closing a session tab or pane with {s} or its \u{2715} button archives it if idle, unless it is still open in another tab or pane in this app. The first {s} asks you to choose this default. {s} always closes without archiving. Running sessions and sessions waiting for input remain in the sidebar. Closing the app or a window does not archive sessions.", .{ close, close, close_only }) catch "";
+    if (close_only.len == 0) return std.fmt.bufPrint(buf, "{s} and a tab's \u{2715} archive a chat that is idle.", .{close}) catch "";
+    return std.fmt.bufPrint(buf, "{s} and a tab's \u{2715} archive a chat that is idle. {s} only closes it.", .{ close, close_only }) catch "";
 }
 
 /// The first-close dialog's title and body (`archive_choice_copy`).
@@ -64,8 +69,10 @@ test "the first ⌘W asks until a choice is made; archiving already on counts as
 test "the copy names both shortcuts (archive_on_close_copy_names_what_the_toggle_covers)" {
     var b: [600]u8 = undefined;
     const copy = settingsCopy(&b, "\u{2318}W", "\u{2325}\u{2318}W");
-    try std.testing.expect(std.mem.indexOf(u8, copy, "The first \u{2318}W asks you to choose this default") != null);
-    try std.testing.expect(std.mem.indexOf(u8, copy, "\u{2325}\u{2318}W always closes without archiving.") != null);
+    try std.testing.expectEqualStrings("\u{2318}W and a tab's \u{2715} archive a chat that is idle. \u{2325}\u{2318}W only closes it.", copy);
+    // No key for closing without archiving: nothing is said about one.
+    var only: [600]u8 = undefined;
+    try std.testing.expectEqualStrings("\u{2318}W and a tab's \u{2715} archive a chat that is idle.", settingsCopy(&only, "\u{2318}W", ""));
     var t: [80]u8 = undefined;
     try std.testing.expectEqualStrings("What should \u{2318}W do when you close a chat?", choiceTitle(&t, "\u{2318}W"));
 }

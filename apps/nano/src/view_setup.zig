@@ -28,6 +28,7 @@ const dictate = @import("app_dictation.zig");
 const global = @import("app_dictation_global.zig");
 const system_mac = if (local.supported) @import("dictation_system_mac.zig") else struct {};
 const account = @import("app_account.zig");
+const model_picker = @import("model_picker.zig");
 const controls = @import("control_behavior.zig");
 const App = @import("app.zig").App;
 
@@ -129,6 +130,12 @@ const capabilities = [_][]const u8{ "Read files and run searches", "Edit files i
 
 pub const Setup = struct {
     step: usize = 0,
+    /// How many steps Next has confirmed: Skip setup keeps those answers.
+    passed: usize = 0,
+    /// The keyboard was taken from whatever had it when setup opened.
+    focus_taken: bool = false,
+    /// A sign-in is under way: Graff's models are asked for again after it.
+    signing_in: bool = false,
     engine_seeded: bool = false,
     opening_sign_in: bool = false,
     sign_in_error: ?[]const u8 = null,
@@ -203,6 +210,35 @@ fn syncEngine(a: *App, s: *Setup) void {
     if (a.engine.call("GetAutonomy", .{}, .of(App, a, onAutonomy))) |id| s.autonomy_call = id;
     agent.ensureModels(a, "graff");
     a.redraw();
+}
+
+/// Graff's models were asked for when setup opened. A sign-in that finishes
+/// here brings the account's own, so they are asked for again.
+fn syncModels(a: *App, s: *Setup) void {
+    const cg = a.account.codegraff;
+    if (s.opening_sign_in or cg.pending) {
+        s.signing_in = true;
+        return;
+    }
+    if (!s.signing_in or !cg.signed_in or !s.engine_seeded or !a.engine.up()) return;
+    // The first ask may still be out: its answer predates the sign-in.
+    if (graffCatalog(a)) |cat| if (cat.loading) return;
+    s.signing_in = false;
+    _ = model_picker.refreshCatalog(a, "graff");
+}
+
+fn graffCatalog(a: *const App) ?*const model_picker.Catalog {
+    return a.view.model_picker.catalogs.get("graff");
+}
+
+/// The model row's words while it has no models to show.
+fn noModels(a: *const App) []const u8 {
+    const loading = "Loading Graff's models…";
+    if (!a.engine.up()) return loading;
+    const cat = graffCatalog(a) orelse return loading;
+    if (cat.loading) return loading;
+    if (!a.account.codegraff.signed_in) return "Sign in to choose a model";
+    return if (cat.loaded and !cat.failed) "No models found" else "Couldn't load Graff's models";
 }
 
 /// Opens it at `step` (Replay setup: 0), over Settings too.
@@ -479,6 +515,7 @@ pub fn next(a: *App) void {
     }
     if (s.step >= questions) return finish(a, false);
     s.step += 1;
+    s.passed = @max(s.passed, s.step);
     a.redraw();
 }
 
@@ -505,7 +542,7 @@ fn nudge(a: *App, by: i32) void {
             if (local.supported and s.step == 4) {
                 const cur: i32 = @intCast(s.voice_style);
                 s.voice_style = @intCast(std.math.clamp(cur + by, 0, 2));
-            } else if (!welcome.canStartDraft(a)) {
+            } else if (!welcome.canStartDraft(a) or !offersStarters(a)) {
                 return;
             } else if (by > 0) {
                 s.starter = if (s.starter) |idx| (if (idx + 1 < starters.len) idx + 1 else null) else 0;
@@ -518,19 +555,27 @@ fn nudge(a: *App, by: i32) void {
     a.redraw();
 }
 
+/// The starters read and change a project's code: without one the agent
+/// would go looking through the home folder.
+fn offersStarters(a: *const App) bool {
+    return a.newChatSpace() != null;
+}
+
 /// Done (or skipped): the gate says so; finished, the new chat runs Graff
 /// on the picked model and level, notifications as answered, the starter
-/// in the composer.
+/// in the composer. Skipped, only the steps Next confirmed are answered;
+/// the rest stay at their defaults.
 pub fn finish(a: *App, skipped: bool) void {
     if (skipped) if (a.view.setup) |*cur| if (cur.installing != null) cancelInstall(a);
     const s = a.view.setup orelse return;
     writeGate(a, true);
-    if (!skipped) {
+    const picked = effort(a, &s);
+    if (!skipped or (s.passed > 1 and picked != null)) {
         var model: ?[]u8 = null;
         var level: ?[]u8 = null;
         defer if (model) |m| a.gpa.free(m);
         defer if (level) |l| a.gpa.free(l);
-        if (effort(a, &s)) |e| {
+        if (picked) |e| {
             model = a.gpa.dupe(u8, e.model.id) catch null;
             if (e.at) |i| level = a.gpa.dupe(u8, e.levels[i]) catch null;
         }
@@ -540,8 +585,12 @@ pub fn finish(a: *App, skipped: bool) void {
             if (a.new_reasoning) |old| a.gpa.free(old);
             a.new_reasoning = a.gpa.dupe(u8, l) catch null;
         }
+    }
+    if (!skipped or s.passed > 3) {
         if (a.settings.get(.notifications_enabled) != s.notify) a.settings.set(.notifications_enabled, s.notify);
-        if (comptime local.supported) {
+    }
+    if (comptime local.supported) {
+        if (!skipped or s.passed > 4) {
             if (a.settings.get(.global_dictation_enabled) != s.voice_enabled) {
                 a.settings.set(.global_dictation_enabled, s.voice_enabled);
             }
@@ -555,18 +604,28 @@ pub fn finish(a: *App, skipped: bool) void {
             }
             global.reconcile(a);
         }
-        if (s.starter) |i| if (welcome.canStartDraft(a)) a.composer.set(starters[i]);
     }
+    if (!skipped) if (s.starter) |i| if (offersStarters(a) and welcome.canStartDraft(a)) a.composer.set(starters[i]);
     a.view.setup = null;
     a.view.focus_composer = true;
     a.redraw();
 }
 
-/// Open, it has every key: Return goes on, Escape cancels active install or steps back, ←/→ adjust.
+/// Before setup's keys: the workspace's focus is dropped once, as setup
+/// opens. After that only Tab moves it; a click acts and leaves Return to
+/// Next.
+pub fn settleFocus(c: *ui.Context, a: *App) void {
+    const s = if (a.view.setup) |*x| x else return;
+    if (!s.focus_taken or !c.focus_indicated) c.focus = 0;
+    s.focus_taken = true;
+}
+
+/// Open, it has every key: Return presses the control Tab reached, else goes
+/// on; Escape cancels active install or steps back, ←/→ adjust.
 pub fn keys(c: *ui.Context, a: *App) bool {
     const s = if (a.view.setup) |*x| x else return false;
     const S = ui.Shortcut;
-    if (c.shortcut(.{ .key = S.enter })) {
+    if (c.focus == 0 and c.shortcut(.{ .key = S.enter })) {
         next(a);
     } else if (c.shortcut(.{ .key = S.escape })) {
         if (s.step == 0 and s.installing != null) cancelInstall(a) else back(a);
@@ -605,11 +664,18 @@ pub fn opaqueColor(color: ui.Color) ui.Color {
     return .{ .r = color.r, .g = color.g, .b = color.b, .a = 1 };
 }
 
+/// Tab goes through a step's answers before Back, Next and Skip setup
+/// (`first..rest`), which are drawn before them.
+fn answersFirst(c: *ui.Context, first: usize, rest: usize) void {
+    std.mem.rotate(u64, c.focusable_ids.items[first..], rest - first);
+}
+
 pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     ensureChecked(a);
     const s = if (a.view.setup) |*x| x else return;
     seed(a, s);
     syncEngine(a, s);
+    syncModels(a, s);
     ui.key(c, "setup-overlay");
     const m = layoutMetrics(c.size.w);
     const root_base = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(9).bg(opaqueColor(k.shell)).clip();
@@ -628,7 +694,11 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer ui.end(c);
         const col = ui.div(c).column().w(m.left_w).py(24).gap(16).itemsCenter();
         defer col.end();
+        const first = c.focusable_ids.items.len;
         questionPane(c, a, k, s, m.left_w, true);
+        // Starting a session or skipping ends setup, and `s` with it.
+        if (a.view.setup == null) return;
+        const rest = c.focusable_ids.items.len;
         _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
         const right_wrap = ui.div(c).column().w(m.right_w).pt(8).pb(16);
         defer right_wrap.end();
@@ -640,10 +710,14 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             4 => if (comptime local.supported) voicePane(c, a, k, s, m.right_w) else readyPane(c, a, k, s, m.right_w),
             else => readyPane(c, a, k, s, m.right_w),
         }
+        answersFirst(c, first, rest);
     } else {
         const root = root_base.row();
         defer root.end();
+        const first = c.focusable_ids.items.len;
         questionPane(c, a, k, s, m.left_w, false);
+        if (a.view.setup == null) return;
+        const rest = c.focusable_ids.items.len;
         _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .fill, .background = k.border }, .none, null);
         const right_bg = ui.div(c).column().grow().w(0).hFull().bg(opaqueColor(k.composer)).clip();
         defer right_bg.end();
@@ -665,6 +739,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             4 => if (comptime local.supported) voicePane(c, a, k, s, m.right_w) else readyPane(c, a, k, s, m.right_w),
             else => readyPane(c, a, k, s, m.right_w),
         }
+        answersFirst(c, first, rest);
     }
 }
 
@@ -676,7 +751,7 @@ fn copy(a: *const App, s: *const Setup) [2][]const u8 {
         else if (cg.pending)
             "Return to your browser to finish signing in. You can continue setup while you wait."
         else if (!a.engine.up())
-            "You can continue setup now. Once connected, choose Sign in with Codegraff from the account menu."
+            "You can continue setup now and sign in here once CodeGraff is connected."
         else
             "Graff comes with CodeGraff. Sign in to use CodeGraff models, or continue and choose a provider later." },
         1 => .{ "How hard should it think?", "Set a default for new Graff sessions. You can change it before sending any message." },
@@ -690,7 +765,7 @@ fn copy(a: *const App, s: *const Setup) [2][]const u8 {
             else if (cg.pending)
                 "Return to your browser to finish signing in before using CodeGraff models."
             else
-                "To use CodeGraff models, choose Sign in with Codegraff from the account menu in the sidebar." },
+                "To use CodeGraff models, sign in with Codegraff in Settings › Accounts." },
     };
 }
 
@@ -749,6 +824,7 @@ fn questionPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, pane_w: f32
         ui.text(c, why, set.st(c, 12.5, .{ .wrap = true, .color = k.danger_muted }));
     }
     if (!stacked) ui.spacer(c);
+    const last = s.step >= questions;
     {
         const blocked = s.step == 0 and s.installing != null;
         const r = ui.div(c).row().w(text_w).gap(8).itemsCenter();
@@ -758,27 +834,28 @@ fn questionPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, pane_w: f32
             const b = ui.div(c).row().px(14).py(9).rounded(9).border(k.border).borderW(1).hover(k.ink(0.05));
             defer b.end();
             ui.text(c, "Back", set.st(c, 13, .{ .color = k.text }));
-            if (b.clicked()) back(a);
+            if (controls.activate(c, b, k, "Back", true, false)) back(a);
         }
         ui.spacer(c);
         ui.key(c, "setup-next");
         var n = ui.div(c).row().px(18).py(9).rounded(9).bg(if (blocked) k.ink(0.18) else k.text);
         if (!blocked) n = n.hover(k.text.alpha(0.88));
         defer n.end();
-        ui.text(c, if (s.step >= questions) "Start a session" else "Next", set.st(c, 13, .{ .weight = .medium, .color = if (blocked) k.muted else k.on_solid }));
-        if (n.clicked()) next(a);
+        const label = if (last) "Start a session" else "Next";
+        ui.text(c, label, set.st(c, 13, .{ .weight = .medium, .color = if (blocked) k.muted else k.on_solid }));
+        if (controls.activate(c, n, k, label, true, false)) next(a);
     }
     {
-        const r = ui.div(c).row().w(text_w).itemsCenter();
+        const r = ui.div(c).row().w(text_w).h(32).itemsCenter();
         defer r.end();
-        if (s.step >= questions) {
+        if (last) {
             ui.text(c, "Change any of this in Settings", set.st(c, 12, .{ .color = k.faint }));
         } else {
             ui.key(c, "setup-skip");
-            const sk = ui.div(c).row().py(4).hover(k.ink(0.04)).rounded(6);
+            const sk = ui.div(c).row().hFull().itemsCenter().hover(k.ink(0.04)).rounded(6);
             defer sk.end();
             ui.text(c, "Skip setup", set.st(c, 12, .{ .color = if (sk.hovered()) k.text else k.muted }));
-            if (sk.clicked()) finish(a, true);
+            if (controls.activate(c, sk, k, "Skip setup", true, false)) finish(a, true);
         }
     }
 }
@@ -863,7 +940,7 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
             defer both.end();
             icons.icon(c, .@"download-minimalistic", 11, k.on_solid, 0);
             ui.text(c, "Install both", set.st(c, 11, .{ .weight = .medium, .color = k.on_solid }));
-            if (both.clicked()) installBoth(a);
+            if (controls.activate(c, both, k, "Install both", true, false)) installBoth(a);
         }
         if (s.installing == null) {
             ui.key(c, "setup-refresh-clis");
@@ -875,7 +952,7 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
             } else {
                 icons.icon(c, .refresh, 11, k.muted, 0);
                 ui.text(c, "Check again", set.st(c, 11, .{ .color = k.muted }));
-                if (ref.clicked()) refreshClis(a);
+                if (controls.activate(c, ref, k, "Check again", true, false)) refreshClis(a);
             }
         }
     }
@@ -936,7 +1013,7 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
                 const cancel_btn = ui.div(c).row().px(10).py(5).rounded(7).border(k.border).borderW(1).hover(k.ink(0.05));
                 defer cancel_btn.end();
                 ui.text(c, "Cancel", set.st(c, 11.5, .{ .color = k.muted }));
-                if (cancel_btn.clicked()) cancelInstall(a);
+                if (controls.activate(c, cancel_btn, k, c.print("Cancel installing {s}", .{ex.summary_name}), true, false)) cancelInstall(a);
             } else if (installed) {
                 checkCircle(c, k, picked);
             } else if (s.extras_seen and can_install) {
@@ -947,12 +1024,12 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
                 defer inst.end();
                 icons.icon(c, .@"download-minimalistic", 11.5, if (blocked) k.muted else k.on_solid, 0);
                 ui.text(c, "Install CLI", set.st(c, 11.5, .{ .weight = .medium, .color = if (blocked) k.muted else k.on_solid }));
-                if (!blocked and inst.clicked()) installExtra(a, i);
+                if (controls.activate(c, inst, k, c.print("Install {s} CLI", .{ex.summary_name}), !blocked, false)) installExtra(a, i);
             }
-            if (installed and !busy and top.clicked()) {
-                s.extras_on[i] = !s.extras_on[i];
-                a.redraw();
-            }
+        }
+        if (installed and !busy and controls.activate(c, card_box, k, ex.summary_name, true, picked)) {
+            s.extras_on[i] = !s.extras_on[i];
+            a.redraw();
         }
         if (s.extras_seen and !installed and !busy) {
             const cmd_bar = ui.div(c).row().wFull().px(10).py(6).rounded(8).bg(k.shell).border(k.border).borderW(1).gap(8).itemsCenter();
@@ -966,7 +1043,7 @@ fn agentsPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
             defer cp.end();
             icons.icon(c, if (copied) .check else .copy, 11, if (copied) k.success else k.muted, 0);
             ui.text(c, if (copied) "Copied" else "Copy", set.st(c, 11, .{ .weight = .medium, .color = if (copied) k.success else k.muted }));
-            if (cp.clicked()) {
+            if (controls.activate(c, cp, k, c.print("Copy the {s} install command", .{ex.summary_name}), true, false)) {
                 c.clipboard.write(c.clipboard.ctx, ex.cmd);
                 s.copied = i;
                 s.copied_until = c.time + 2.0;
@@ -986,7 +1063,7 @@ fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
     {
         const tabs = ui.div(c).row().gap(6).p(4).rounded(10).bg(k.ink(0.04));
         defer tabs.end();
-        if (ms.len == 0) ui.text(c, "Loading Graff's models…", set.st(c, 12, .{ .color = k.muted }));
+        if (ms.len == 0) ui.text(c, noModels(a), set.st(c, 12, .{ .color = k.muted }));
         for (ms, 0..) |m, i| {
             const on = i == @min(s.model, ms.len - 1);
             ui.key(c, c.print("setup-model-{d}", .{i}));
@@ -994,7 +1071,7 @@ fn effortPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32)
             t = if (on) t.bg(k.card).border(k.border).borderW(1) else t.hover(k.ink(0.05));
             defer t.end();
             kit.ellipsisText(c, m.label, set.st(c, 12.5, .{ .weight = if (on) .medium else .regular, .color = if (on) k.text else k.muted }), @max(80, (right_w - 36) / @as(f32, @floatFromInt(@max(1, ms.len)))));
-            if (t.clicked() and !on) {
+            if (controls.activate(c, t, k, m.label, true, on) and !on) {
                 s.model = i;
                 s.level = null;
                 a.redraw();
@@ -1056,7 +1133,7 @@ fn autonomyPane(c: *ui.Context, k: theme.Colors, s: *Setup, right_w: f32) void {
             t = if (on) t.bg(k.card).border(k.border).borderW(1) else t.hover(k.ink(0.05));
             defer t.end();
             ui.text(c, x.label(), set.st(c, 12.5, .{ .weight = if (on) .medium else .regular, .color = if (on) k.text else k.muted }));
-            if (t.clicked()) s.autonomy = x;
+            if (controls.activate(c, t, k, x.label(), true, on)) s.autonomy = x;
         }
     }
     {
@@ -1099,7 +1176,7 @@ fn notifyPane(c: *ui.Context, k: theme.Colors, s: *Setup, right_w: f32) void {
             ui.text(c, ch.body, set.st(c, 12, .{ .color = k.muted, .wrap = true }));
         }
         checkCircle(c, k, picked);
-        if (d.clicked()) s.notify = ch.on;
+        if (controls.activate(c, d, k, ch.title, true, picked)) s.notify = ch.on;
     }
     const note = ui.div(c).column().w(right_w).pt(4);
     defer note.end();
@@ -1111,7 +1188,7 @@ fn readinessAction(c: *ui.Context, k: theme.Colors, key_id: []const u8, label: [
     const btn = ui.div(c).row().px(10).py(5).rounded(7).border(k.border).borderW(1).bg(k.shell).hover(k.ink(0.06));
     defer btn.end();
     ui.text(c, label, set.st(c, 11.5, .{ .weight = .medium, .color = k.text }));
-    return btn.clicked();
+    return controls.activate(c, btn, k, label, true, false);
 }
 
 fn voicePane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) void {
@@ -1180,7 +1257,7 @@ fn voicePane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
             ui.text(c, "Hold or double-tap Option to dictate into CodeGraff or any app.", set.st(c, 12, .{ .wrap = true, .color = k.muted }));
         }
         checkCircle(c, k, s.voice_enabled);
-        if (vc.clicked()) {
+        if (controls.activate(c, vc, k, "Use Option anywhere on your Mac", true, s.voice_enabled)) {
             s.voice_enabled = !s.voice_enabled;
             a.redraw();
         }
@@ -1307,13 +1384,13 @@ fn readyPane(c: *ui.Context, a: *App, k: theme.Colors, s: *Setup, right_w: f32) 
     }
     const can_fill = welcome.canStartDraft(a);
     const hint = if (!can_fill)
-        "Your current draft will be preserved. Start a new chat to use these prompts."
-    else if (a.newChatSpace() == null)
-        "Start with an editable draft or a blank message. For project tasks, choose a folder from “No project” before sending."
+        (if (offersStarters(a)) "Your current draft will be preserved. Start a new chat to use these prompts." else "Your current draft will be preserved.")
+    else if (!offersStarters(a))
+        "The chat runs in your home folder unless you choose a project below the message box."
     else
         "Choose a prompt to draft, or start with a blank message. You can edit it before sending.";
     ui.text(c, hint, set.st(c, 13, .{ .wrap = true, .color = k.muted }));
-    {
+    if (offersStarters(a)) {
         const chips = if (right_w < 300) ui.div(c).column().itemsStart().gap(8) else ui.div(c).row().gap(8);
         defer chips.end();
         for (starter_labels, 0..) |label, i| {

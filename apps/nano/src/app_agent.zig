@@ -401,6 +401,15 @@ pub fn newChatSpace(a: *const App) ?workspace.Space {
     return a.findSpace(a.space) orelse if (a.spaces.items.len > 0) a.spaces.items[0] else null;
 }
 
+/// Where a new chat's agent starts, in words: its project, or the home
+/// folder. A project picked before its details arrive sends nothing yet
+/// (`App.sendDraft`), so it isn't called the home folder.
+pub fn draftFolder(a: *const App) []const u8 {
+    if (newChatSpace(a)) |space| return space.name;
+    if (a.selected == null and !a.new_chat_mode and !a.new_no_project and a.space != null) return "Project not synced yet";
+    return rules.home_folder;
+}
+
 const chat_mode = @import("chat_mode.zig");
 
 /// Whether the open chat, else the new one, is a plain chat.
@@ -433,10 +442,57 @@ pub fn chatNote(a: *const App) ?[]const u8 {
     return chat_mode.noteFor(target(a).model);
 }
 
+/// What a coding session was set to when its draft became a plain chat.
+pub const Picks = struct {
+    harness: []u8,
+    model: ?[]u8 = null,
+    reasoning: ?[]u8 = null,
+    orchestrator: ?[]u8 = null,
+    service_tier: ?[]u8 = null,
+
+    fn of(a: *const App) !Picks {
+        var p: Picks = .{ .harness = try a.gpa.dupe(u8, a.new_harness) };
+        errdefer p.deinit(a.gpa);
+        if (a.new_model) |v| p.model = try a.gpa.dupe(u8, v);
+        if (a.new_reasoning) |v| p.reasoning = try a.gpa.dupe(u8, v);
+        if (a.new_orchestrator) |v| p.orchestrator = try a.gpa.dupe(u8, v);
+        if (a.new_service_tier) |v| p.service_tier = try a.gpa.dupe(u8, v);
+        return p;
+    }
+
+    pub fn deinit(p: *Picks, gpa: std.mem.Allocator) void {
+        gpa.free(p.harness);
+        if (p.model) |v| gpa.free(v);
+        if (p.reasoning) |v| gpa.free(v);
+        if (p.orchestrator) |v| gpa.free(v);
+        if (p.service_tier) |v| gpa.free(v);
+    }
+};
+
+/// Whether the draft still holds what a plain chat starts with, or a tier
+/// picked in it.
+fn hasPlainPicks(a: *const App) bool {
+    return std.mem.eql(u8, a.new_harness, chat_mode.harness) and (a.new_model == null or chat_mode.offers(a.new_model.?));
+}
+
+/// The coding picks back on the draft, exactly as they were. Nothing was
+/// chosen, so nothing is remembered for the next chat.
+fn restorePicks(a: *App, p: Picks) void {
+    a.view.roll_model_label = true;
+    a.retireSlice(a.new_harness);
+    a.new_harness = p.harness;
+    inline for (.{ .{ "new_model", "model" }, .{ "new_reasoning", "reasoning" }, .{ "new_orchestrator", "orchestrator" }, .{ "new_service_tier", "service_tier" } }) |f| {
+        if (@field(a, f[0])) |old| a.retireSlice(old);
+        @field(a, f[0]) = @field(p, f[1]);
+    }
+    ensureModels(a, a.new_harness);
+    a.redraw();
+}
+
 /// Switches the new chat between a plain chat and a coding session
 /// (`set_chat_mode`): a chat drops its project and starts on Auto (low);
-/// either way the picks start over. With no tier on offer it stays a
-/// coding session and asks graff's catalog again.
+/// going back returns the agent and model picked before. With no tier on
+/// offer it stays a coding session and asks graff's catalog again.
 pub fn setChatMode(a: *App, on: bool) void {
     if (a.selected != null or a.new_chat_mode == on) return;
     if (on and chatAvailability(a) == .unavailable) {
@@ -444,6 +500,15 @@ pub fn setChatMode(a: *App, on: bool) void {
         return a.redraw();
     }
     a.new_chat_mode = on;
+    if (a.code_picks) |kept| {
+        var picks = kept;
+        a.code_picks = null;
+        if (!on and hasPlainPicks(a)) return restorePicks(a, picks);
+        picks.deinit(a.gpa);
+        // Another tab's coding draft came back meanwhile: it keeps its own.
+        if (!on) return a.redraw();
+    }
+    if (on) a.code_picks = Picks.of(a) catch null;
     setHarness(a, chat_mode.harness);
 }
 

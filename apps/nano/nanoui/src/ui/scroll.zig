@@ -157,8 +157,15 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
 /// (`Style.scroll_anchor`).
 pub fn holdAnchor(c: *Context, index: u32, box: types.Rect, held: types.ScrollAnchor) void {
     const n = c.node(index);
-    const target = findBox(c, n.first_child, held.id) orelse return;
-    const drift = c.node(target).rect.y - box.y - held.y;
+    const drift = if (held.id != 0) blk: {
+        const target = findBox(c, n.first_child, held.id) orelse return;
+        break :blk c.node(target).rect.y - box.y - held.y;
+    } else blk: {
+        // `rects` are the last layout's until this one is done.
+        const view = c.rects.get(n.id) orelse return;
+        const top = topOf(c, n.first_child, view) orelse return;
+        break :blk (top.now - box.y) - (top.was - view.y) - held.y;
+    };
     if (@abs(drift) < 0.25) return;
     const at = c.scroll.getPtr(n.id) orelse return;
     const max = c.scroll_max.get(n.id) orelse return;
@@ -168,6 +175,34 @@ pub fn holdAnchor(c: *Context, index: u32, box: types.Rect, held: types.ScrollAn
     at.* = next;
     if (n.style.follow_end) c.scroll_seen.put(c.gpa, n.id, next) catch {};
     shiftBoxes(c, n.first_child, -moved);
+}
+
+/// The topmost thing drawn under `first` that showed in `view` in the last
+/// layout and is in this one. For a block cut by the top edge, estimate
+/// how much of its change in height belongs above the reader.
+fn topOf(c: *Context, first: u32, view: types.Rect) ?struct { was: f32, now: f32 } {
+    var child = first;
+    while (child != none) : (child = c.node(child).next) {
+        const n = c.node(child);
+        // Not in the flow of what is read.
+        if (n.style.absolute or n.style.fixed) continue;
+        const before = c.rects.get(n.id);
+        if (before) |r| if (r.y + r.h <= view.y + 1) continue;
+        if (n.content != .none) if (before) |r| if (r.h > 0) {
+            if (r.y >= view.y + view.h) return null;
+            const over = std.math.clamp((view.y - r.y) / r.h, 0, 1);
+            var shift = over * (n.rect.h - r.h);
+            // Wrapping adds or removes whole lines. Keep the same part of
+            // a line visible rather than nudging it on every resize frame.
+            if (n.content == .text and n.content.text.lines.len > 0 and n.rect.h > 0) {
+                const line = n.rect.h / @as(f32, @floatFromInt(n.content.text.lines.len));
+                shift = @round(shift / line) * line;
+            }
+            return .{ .was = r.y, .now = n.rect.y + shift };
+        };
+        if (topOf(c, n.first_child, view)) |found| return found;
+    }
+    return null;
 }
 
 fn findBox(c: *Context, first: u32, id: u64) ?u32 {
@@ -192,7 +227,12 @@ fn shiftBoxes(c: *Context, first: u32, dy: f32) void {
 /// Resolves vertical scroll and rubber-band overscroll for box `n` in `layout.arrange`.
 pub fn arrangeScrollY(c: *Context, n: *const ctx_mod.Node, inner_main: f32, used: f32) f32 {
     const st = n.style;
-    const max_scroll = @max(0, used - inner_main);
+    // The viewport's height is known only now. A final block sized for the
+    // previous layout may be too short to reach the top in this one.
+    const max_scroll = if (st.scroll_tail) |tail|
+        @max(0, used - inner_main, used - c.node(tail.index).measured.h + tail.past)
+    else
+        @max(0, used - inner_main);
     if (st.follow_end) {
         const prev_max = c.scroll_max.get(n.id) orelse 0;
         const gop = c.scroll.getOrPut(c.gpa, n.id) catch null;

@@ -368,6 +368,9 @@ pub const Style = struct {
     /// re-broken at a new width): its offset moves by as much, within its
     /// range. CSS's scroll anchoring, for the layouts that set it.
     scroll_anchor: ?ScrollAnchor = null,
+    /// Allow the final block of a column (this build's node index) to
+    /// scroll to the top, plus `past`, even if the viewport just grew.
+    scroll_tail: ?struct { index: u32, past: f32 } = null,
     /// Its texts (and its children's) can be selected with the pointer and
     /// copied, as a terminal's or a page's (`selection.zig`).
     selectable: bool = false,
@@ -443,8 +446,9 @@ pub const Style = struct {
 pub const Spring = struct { response: f32, damping: f32 };
 
 /// The box `id` (a node's id) held `y` points below its scrolling
-/// ancestor's top (`Style.scroll_anchor`).
-pub const ScrollAnchor = struct { id: u64, y: f32 };
+/// ancestor's top (`Style.scroll_anchor`). With no `id`, whatever was at the
+/// top of the view in the last layout, held `y` points below where it was.
+pub const ScrollAnchor = struct { id: u64 = 0, y: f32 };
 
 const text_style = @import("text_style.zig");
 pub const Span = text_style.Span;

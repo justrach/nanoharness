@@ -15,6 +15,7 @@ const panels = @import("app_panels.zig");
 const diff = @import("diff.zig");
 const highlight = @import("highlight.zig");
 const host_view = @import("view_host.zig");
+const tip = @import("view_tooltip.zig");
 const menu_surface = @import("menu_surface.zig");
 const App = @import("app.zig").App;
 
@@ -24,6 +25,7 @@ const comment_draft_h: f32 = 84;
 pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
     toolbar(c, a, k);
     const p = &a.panels;
+    p.diffs_frame = c.frame;
     if (p.diff_error) |e| return centered(c, k, panels.friendlyDiffError(e));
     const d = p.diff orelse {
         if (p.diff_loading) return centered(c, k, "Preparing diff…");
@@ -32,15 +34,15 @@ pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
         };
         return centered(c, k, "No diff yet");
     };
-    summary(c, a, k, d);
+    const panel_w = if (a.view.chrome.host_width > 0) a.view.chrome.host_width else host_view.width;
+    summary(c, a, k, d, panel_w);
+    if (panels.totalDiffHunks(a) > 0 or p.diff_comments.items.len > 0) reviewBar(c, a, k);
     if (d.files.len == 0) return centered(c, k, switch (p.scope) {
         .workingTree => "No uncommitted changes",
         .branch => c.print("No changes vs {s}", .{p.base_ref}),
         .turn => "No changes this turn",
     });
-    if (panels.totalDiffHunks(a) > 0 or p.diff_comments.items.len > 0) reviewBar(c, a, k);
     {
-        const panel_w = if (a.view.chrome.host_width > 0) a.view.chrome.host_width else host_view.width;
         const viewport = ui.div(c).column().wFull().grow().h(0).clip();
         defer viewport.end();
         const scroll_at = c.nodes.items.len;
@@ -100,77 +102,151 @@ pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (p.scope == .workingTree and !d.truncated) reviewFooter(c, a, k);
 }
 
+/// A key pressed while Changes is open, for `keyOwner`.
+pub const KeyPress = struct {
+    /// As `ui.Shortcut` has it: a letter in lower case.
+    key: u21,
+    shift: bool = false,
+    /// Command, Control or Option is held.
+    command: bool = false,
+    /// A text field has the keyboard.
+    text_field: bool = false,
+    /// A button or another control that isn't text has it.
+    control: bool = false,
+    /// Changes is on screen with no page, menu or dialog over it.
+    changes_shown: bool = true,
+    message_box_shown: bool = true,
+    /// The message box already holds words, a file or a quote.
+    message_started: bool = false,
+};
+
+/// Who a key belongs to; `as_before` is whoever had it without this rule.
+pub const KeyOwner = enum { review, message_box, as_before };
+
+/// The rule written down in docs/test-plans/changes-review-notes.md
+/// ("Who gets a key"): the review's own letters are its until a message has
+/// been started, and anything else that types starts or goes on with one.
+pub fn keyOwner(press: KeyPress) KeyOwner {
+    if (!press.changes_shown or press.text_field or press.command) return .as_before;
+    const goes_on = press.message_started and press.message_box_shown;
+    if (!press.shift and !goes_on) switch (press.key) {
+        'n', 'p', 'r', '[', ']' => return .review,
+        else => {},
+    };
+    // Return, Tab, Escape and Backspace, then the arrows and function keys.
+    const types = press.key >= ' ' and press.key != ui.Shortcut.backspace and (press.key < 0xF700 or press.key > 0xF8FF);
+    if (!types or !press.message_box_shown) return .as_before;
+    // Space presses the button that has the keyboard.
+    if (press.key == ' ' and press.control) return .as_before;
+    return .message_box;
+}
+
+/// Changes is on screen with no page, menu or dialog over it.
+fn onScreen(c: *const ui.Context, a: *const App) bool {
+    const view = @import("view.zig");
+    if (a.panels.diffs_frame + 1 < c.frame or a.view.settings_open or a.view.close_choice or a.view.menus.open != null) return false;
+    return !view.menuKeepsKeys(a) and !view.popupOpen(a);
+}
+
+/// The message box holds something a letter could go on with.
+fn messageStarted(a: *const App) bool {
+    return a.composer.text().len > 0 or @import("app_attachments.zig").count(a) > 0 or @import("app_quotes.zig").count(a) > 0;
+}
+
+/// A press in Changes that left the keyboard with no one: it stays so, for
+/// `keys` to share out, rather than going back to the message box at once.
+pub fn holdsKeys(c: *const ui.Context, a: *const App) bool {
+    return a.panels.pressed and onScreen(c, a);
+}
+
 pub fn keys(c: *ui.Context, a: *App) bool {
     const p = &a.panels;
     if (!p.host_open) return false;
-    if (p.comment_draft != null or p.revert_target != null or p.discard_confirm) {
+    if (p.revert_target != null or p.discard_confirm) {
+        if (!c.shortcut(.{ .key = ui.Shortcut.escape })) return false;
+        panels.cancelRevert(a);
+        c.focus = 0;
+        p.keys_held = true;
+        c.changed = true;
+        return true;
+    }
+    const pressed = c.input.shortcut orelse return false;
+    const shown = onScreen(c, a);
+    const typing = c.focus != 0 and (c.focus_is_text or c.focus == a.actions.typing_in);
+    // Escape in the message box is that box's: it doesn't throw away the
+    // comment being written beside it.
+    if (shown) if (p.comment_draft) |*draft| if (!typing or c.focus == draft.text.last_id) {
         if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
-            if (p.comment_draft != null) panels.cancelCommentDraft(a) else panels.cancelRevert(a);
+            panels.cancelCommentDraft(a);
             c.focus = 0;
+            p.keys_held = true;
             c.changed = true;
             return true;
         }
-        return false;
+    };
+    if (c.focus != 0) p.keys_held = false;
+    const box_shown = a.view.composer_id != 0 and a.view.composer_frame + 1 >= c.frame and !a.view.write_open;
+    var owner = keyOwner(.{
+        .key = pressed.key,
+        .shift = pressed.shift,
+        .command = pressed.cmd or pressed.ctrl or pressed.alt,
+        .text_field = typing,
+        .control = c.focus != 0 and !typing,
+        .changes_shown = shown,
+        .message_box_shown = box_shown,
+        .message_started = messageStarted(a),
+    });
+    const files: []const diff.File = if (p.diff_error != null) &.{} else if (p.diff) |d| d.files else &.{};
+    // With nothing to review, its letters are only letters.
+    if (owner == .review and files.len == 0) owner = if (box_shown) .message_box else .as_before;
+    // The press took the keyboard from the message box, so what isn't the
+    // review's (Return, Paste) is still the box's.
+    const window_key = pressed.key == ui.Shortcut.tab or pressed.key == ui.Shortcut.escape;
+    if (owner == .as_before and p.keys_held and shown and box_shown and !window_key) owner = .message_box;
+    switch (owner) {
+        .as_before => return false,
+        .message_box => {
+            // Not taken: the box gets this very key once it has the keyboard.
+            p.keys_held = false;
+            a.view.focus_composer = true;
+            c.focus = a.view.composer_id;
+            return false;
+        },
+        .review => {},
     }
-    if (c.focus != 0) return false;
-    const tab = p.activeTab() orelse return false;
-    if (tab.kind != .diffs) return false;
-    const d = p.diff orelse return false;
-    if (d.files.len == 0) return false;
-    if (c.shortcut(.{ .key = ']' })) {
-        panels.stepDiffFile(a, 1);
-        return true;
+    _ = c.shortcut(pressed);
+    switch (pressed.key) {
+        ']' => panels.stepDiffFile(a, 1),
+        '[' => panels.stepDiffFile(a, -1),
+        'n' => panels.stepDiffHunk(a, 1),
+        'p' => panels.stepDiffHunk(a, -1),
+        else => panels.toggleReviewed(a, files[@min(p.selected_diff_file, files.len - 1)]),
     }
-    if (c.shortcut(.{ .key = '[' })) {
-        panels.stepDiffFile(a, -1);
-        return true;
-    }
-    if (c.shortcut(.{ .key = 'n' })) {
-        panels.stepDiffHunk(a, 1);
-        return true;
-    }
-    if (c.shortcut(.{ .key = 'p' })) {
-        panels.stepDiffHunk(a, -1);
-        return true;
-    }
-    if (c.shortcut(.{ .key = 'r' })) {
-        const ix = @min(p.selected_diff_file, d.files.len - 1);
-        panels.toggleReviewed(a, d.files[ix]);
-        return true;
-    }
-    return false;
+    return true;
 }
 
-/// GPUI's footer under a working-tree diff (`render_review_footer`): the
-/// review is done. Undo asks first, as the toolbar's discard does, and
-/// Keep changes closes the pane: the edits are on disk already.
-pub const review_note = "Undo reverts every uncommitted file.";
-pub const review_undo = "Undo all changes";
+/// A button of Changes. Clicked, it leaves the keyboard for `keys` to share
+/// out: Return is the message box's, not another press of the button.
+fn pressButton(c: *ui.Context, d: ui.Div, k: theme.Colors, label: []const u8, selected: bool) bool {
+    const hit = control_behavior.activate(c, d, k, label, true, selected);
+    if (hit and c.input.released) c.focus = 0;
+    return hit;
+}
 
+/// Throwing every uncommitted change away, by the one name it has.
+const discard_all = "Discard all changes";
+
+/// Under a working-tree diff. It asks first, as the toolbar's bin does.
+/// Nothing here claims to keep the changes: they are on disk already.
 fn reviewFooter(c: *ui.Context, a: *App, k: theme.Colors) void {
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
     ui.key(c, "changes-review");
-    const bar = ui.div(c).row().wFull().px(12).py(8).gap(8).itemsCenter();
+    const bar = ui.div(c).row().wFull().px(8).py(4).itemsCenter().justifyEnd();
     defer bar.end();
-    {
-        const note = ui.div(c).column().grow().w(0).clip();
-        defer note.end();
-        const panel_w = if (a.view.chrome.host_width > 0) a.view.chrome.host_width else host_view.width;
-        kit.ellipsisText(c, review_note, .{ .size = 11, .color = k.muted }, @max(40, panel_w - 260));
-    }
-    {
-        const undo = ui.div(c).row().px(12).py(6).rounded(8).hover(k.ink(0.06));
-        defer undo.end();
-        if (undo.clicked()) panels.requestRevertAll(a);
-        ui.text(c, review_undo, .{ .size = 13, .color = if (undo.hovered()) k.text else k.muted });
-    }
-    {
-        var keep = ui.div(c).row().px(12).py(6).rounded(8).bg(k.solid);
-        if (keep.hovered()) keep = keep.opacity(0.9);
-        defer keep.end();
-        if (keep.clicked()) a.panels.host_open = false;
-        ui.text(c, "Keep changes", .{ .size = 13, .weight = .medium, .color = k.on_solid });
-    }
+    const discard = ui.div(c).row().h(32).px(12).itemsCenter().rounded(8).hover(k.ink(0.06)).control();
+    defer discard.end();
+    if (pressButton(c, discard, k, discard_all, false)) panels.requestRevertAll(a);
+    ui.text(c, discard_all, .{ .size = 13, .color = if (discard.hovered()) k.text else k.muted });
 }
 
 fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -193,8 +269,8 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     ui.spacer(c);
     const clean = if (p.diff) |d| d.files.len == 0 or d.truncated else true;
-    // The footer's "Undo all changes", as an icon: the same name.
-    if (p.scope == .workingTree and kit.iconButton(c, k, .@"trash-bin-minimalistic", .{ .icon = 14, .disabled = clean, .tip = .{ .text = review_undo } }))
+    // The footer's button, as an icon: the same name.
+    if (p.scope == .workingTree and kit.iconButton(c, k, .@"trash-bin-minimalistic", .{ .icon = 14, .disabled = clean, .tip = .{ .text = discard_all } }))
         panels.requestRevertAll(a);
     if (kit.iconButton(c, k, .@"fold-vertical", .{ .icon = 14, .tip = .{ .text = if (anyOpen(a)) "Collapse all files" else "Expand all files" } })) foldAll(a);
 }
@@ -215,44 +291,75 @@ fn foldAll(a: *App) void {
     }
 }
 
-fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff) void {
+/// What changed and how much of it is reviewed. In a narrow panel the line
+/// counts go first, which each file says on its own header, then the reviewed
+/// count, then the title's end. In a split, with no room left for the title,
+/// the warning's second word goes, and last the button.
+fn summary(c: *ui.Context, a: *App, k: theme.Colors, d: panels.Diff, panel_w: f32) void {
     const p = &a.panels;
-    const strip = ui.div(c).row().wFull().h(38).px(16).gap(8).itemsCenter();
+    const gap: f32 = 8;
+    const strip = ui.div(c).row().wFull().h(38).px(16).gap(gap).itemsCenter();
     defer strip.end();
     const n = d.files.len;
     const s = if (n == 1) "" else "s";
-    ui.text(c, switch (p.scope) {
+    const title = switch (p.scope) {
         .workingTree => c.print("{d} Uncommitted change{s}", .{ n, s }),
         .branch => c.print("{d} Changed file{s} vs {s}", .{ n, s, p.base_ref }),
         .turn => c.print("{d} Changed file{s} this turn", .{ n, s }),
-    }, .{ .size = 12, .color = k.muted });
-    ui.text(c, c.print("+{d}", .{d.additions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add }));
-    ui.text(c, c.print("−{d}", .{d.deletions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del }));
-    if (n > 0) {
-        const rev = panels.reviewedCount(p, d.files);
-        const all_rev = rev == n;
-        ui.text(c, c.print("{d}/{d} reviewed", .{ rev, n }), .{
-            .size = 11,
-            .tabular = true,
-            .color = if (all_rev) k.success else k.muted,
-        });
-    }
-    ui.spacer(c);
-    if (n > 0) if (panels.nextUnreviewedFile(p, d.files)) |next_ix| {
-        ui.key(c, "diff-next-unreviewed");
-        const next_btn = ui.div(c).row().px(8).py(3).rounded(6).bg(k.ink(if (k.dark) 0.08 else 0.05)).hover(k.selected).control();
-        defer next_btn.end();
-        ui.text(c, "Next unreviewed", .{ .size = 11, .weight = .medium, .color = k.text.alpha(0.9) });
-        if (next_btn.clicked()) {
-            p.selected_diff_file = next_ix;
-            _ = p.folded.remove(d.files[next_ix].path);
-            a.redraw();
-        }
     };
+    const title_st: ui.TextStyle = .{ .size = 12, .color = k.muted };
+    const added = c.print("+{d}", .{d.additions});
+    const removed = c.print("−{d}", .{d.deletions});
+    const added_st = theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add });
+    const removed_st = theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del });
+    const rev = panels.reviewedCount(p, d.files);
+    const reviewed = if (n > 0) c.print("{d}/{d} reviewed", .{ rev, n }) else "";
+    const reviewed_st: ui.TextStyle = .{ .size = 11, .tabular = true, .color = if (rev == n) k.success else k.muted };
+    var next = if (n > 0) panels.nextUnreviewedFile(p, d.files) else null;
+    const next_st: ui.TextStyle = .{ .size = 11, .weight = .medium, .color = k.text.alpha(0.9) };
+    const partial_st: ui.TextStyle = .{ .size = 10, .color = k.warning.alpha(0.75) };
+
+    // The title's, past the padding, the gap before the spacer, the button
+    // and the warning.
+    var room = panel_w - 32 - gap;
+    const next_w = gap + c.text.width("Next unreviewed", next_st) + 16;
+    if (next != null) room -= next_w;
+    var partial: []const u8 = "Partial snapshot";
+    if (d.truncated) {
+        if (room < gap + c.text.width(partial, partial_st) + 12) partial = "Partial";
+        room -= gap + c.text.width(partial, partial_st) + 12;
+    }
+    // Without a title there are two gaps fewer, and the end's padding to use.
+    if (next != null and room < -2 * gap - 16) {
+        next = null;
+        room += next_w;
+    }
+    const title_w = c.text.width(title, title_st);
+    const reviewed_w = if (reviewed.len > 0) gap + c.text.width(reviewed, reviewed_st) else 0;
+    const counts_w = 2 * gap + c.text.width(added, added_st) + c.text.width(removed, removed_st);
+    const show_reviewed = reviewed.len > 0 and title_w + reviewed_w <= room;
+    const show_counts = title_w + reviewed_w + counts_w <= room;
+    kit.fadeText(c, title, title_st, if (title_w <= room) title_w else @max(0, room));
+    if (show_counts) {
+        ui.text(c, added, added_st);
+        ui.text(c, removed, removed_st);
+    }
+    if (show_reviewed) ui.text(c, reviewed, reviewed_st);
+    if (room > 0) ui.spacer(c);
+    if (next) |next_ix| {
+        ui.key(c, "diff-next-unreviewed");
+        const next_btn = ui.div(c).row().h(32).itemsCenter().rounded(6).control();
+        defer next_btn.end();
+        if (pressButton(c, next_btn, k, "Next unreviewed", false)) panels.goToDiffFile(a, next_ix);
+        const pill = ui.div(c).row().px(8).py(3).rounded(6).bg(if (next_btn.hovered()) k.selected else k.ink(if (k.dark) 0.08 else 0.05));
+        defer pill.end();
+        ui.text(c, "Next unreviewed", next_st);
+    }
     if (d.truncated) {
         const chip = ui.div(c).row().px(6).py(2).rounded(4).bg(k.warning.alpha(0.08));
         defer chip.end();
-        ui.text(c, "Partial snapshot", .{ .size = 10, .color = k.warning.alpha(0.75) });
+        if (partial.len < "Partial snapshot".len) _ = tip.on(chip, k, .{ .text = "Partial snapshot" });
+        ui.text(c, partial, partial_st);
     }
 }
 
@@ -260,12 +367,12 @@ fn reviewBar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.panels;
     const total = panels.totalDiffHunks(a);
     const cur = panels.hunkGlobalIndex(a);
-    const bar = ui.div(c).row().wFull().h(30).px(16).gap(6).itemsCenter().bg(k.ink(0.015));
+    const bar = ui.div(c).row().wFull().h(32).px(16).gap(6).itemsCenter().bg(k.ink(0.015));
     defer bar.end();
     if (total > 0) {
         ui.key(c, "diff-prev-hunk");
         const prev = ui.div(c).row().w(22).h(22).center().rounded(5).bg(k.ink(if (k.dark) 0.08 else 0.05)).hover(k.selected).control();
-        if (control_behavior.activate(c, prev, k, "Previous hunk", true, false)) panels.stepDiffHunk(a, -1);
+        if (pressButton(c, prev, k, "Previous hunk", false)) panels.stepDiffHunk(a, -1);
         ui.text(c, "‹", .{ .size = 12, .color = k.muted });
         prev.end();
 
@@ -273,7 +380,7 @@ fn reviewBar(c: *ui.Context, a: *App, k: theme.Colors) void {
 
         ui.key(c, "diff-next-hunk");
         const next = ui.div(c).row().w(22).h(22).center().rounded(5).bg(k.ink(if (k.dark) 0.08 else 0.05)).hover(k.selected).control();
-        if (control_behavior.activate(c, next, k, "Next hunk", true, false)) panels.stepDiffHunk(a, 1);
+        if (pressButton(c, next, k, "Next hunk", false)) panels.stepDiffHunk(a, 1);
         ui.text(c, "›", .{ .size = 12, .color = k.muted });
         next.end();
     }
@@ -281,12 +388,19 @@ fn reviewBar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const count = p.diff_comments.items.len;
     if (count > 0) {
         const s = if (count == 1) "" else "s";
-        const label = c.print("Send {d} comment{s}", .{ count, s });
-        ui.key(c, "diff-send-comments");
-        const send = ui.div(c).row().h(22).px(9).itemsCenter().rounded(6).bg(k.accent).hover(k.accent.mix(k.text, 0.14)).control();
-        if (control_behavior.activate(c, send, k, label, true, false)) panels.sendInlineCommentsToComposer(a);
-        ui.text(c, label, .{ .size = 11, .weight = .medium, .color = k.onColor(k.accent) });
-        send.end();
+        // They go into the message box: nothing is sent until the message is.
+        const label = c.print("Add {d} comment{s} to chat", .{ count, s });
+        // While a comment is being written, its Save is the filled button.
+        const filled = p.comment_draft == null;
+        ui.key(c, "diff-add-comments");
+        const add = ui.div(c).row().h(32).itemsCenter().rounded(6).control();
+        defer add.end();
+        if (control_behavior.activate(c, add, k, label, true, false)) panels.sendInlineCommentsToComposer(a);
+        const hot = add.hovered();
+        const fill = if (filled) (if (hot) k.accent.mix(k.text, 0.14) else k.accent) else if (hot) k.selected else k.ink(if (k.dark) 0.08 else 0.05);
+        const pill = ui.div(c).row().h(22).px(9).itemsCenter().rounded(6).bg(fill);
+        defer pill.end();
+        ui.text(c, label, .{ .size = 11, .weight = .medium, .color = if (filled) k.onColor(k.accent) else k.text.alpha(0.9) });
     }
 }
 
@@ -297,6 +411,8 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
     const can_revert = !sticky and p.scope == .workingTree and !truncated;
     const is_selected = !sticky and file_count > 0 and file_ix == @min(p.selected_diff_file, file_count - 1);
     const surface = if (sticky) k.composer else if (is_selected) k.selected else k.ink(0.025);
+    // Keyed: files above it come and go as they scroll.
+    ui.key(c, c.print("file-header-{s}", .{f.path}));
     const wrap = ui.div(c).column().wFull();
     defer wrap.end();
     {
@@ -308,10 +424,10 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
         }
         icons.icon(c, if (folded) .@"alt-arrow-right" else .@"alt-arrow-down", 13, k.muted.alpha(0.7), 0);
         file_icons.icon(c, f.path, false, k.dark, 14);
-        const path_budget: f32 = if (can_revert) panel_w - 360 else panel_w - 300;
-        kit.fadeText(c, f.path, .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) }, @max(60, path_budget));
-        if (f.binary) ui.text(c, "BIN", .{ .size = 10, .color = k.faint });
-        ui.spacer(c);
+        const added = c.print("+{d}", .{f.additions});
+        const removed = c.print("−{d}", .{f.deletions});
+        const counts = countsFit(c, f, panel_w, laidOut(c, added, countStyle(k.diff_add)) + 8 + laidOut(c, removed, countStyle(k.diff_del)));
+        if (fileName(c, k, f, panel_w)) |whole| _ = tip.on(h, k, .{ .text = whole });
         var pill_clicked = false;
         if (can_revert) {
             ui.key(c, "diff-revert-file");
@@ -338,29 +454,78 @@ fn fileHeader(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, fil
         {
             const reviewed = panels.isReviewed(p, f.*);
             ui.key(c, "diff-reviewed-file");
-            const rv = ui.div(c).row().px(7).py(2).rounded(5)
-                .bg(if (reviewed) k.success.alpha(0.18) else k.ink(if (k.dark) 0.07 else 0.045))
-                .hover(k.selected).control();
+            const rv = ui.div(c).row().h(32).itemsCenter().rounded(5).control();
             defer rv.end();
-            ui.text(c, if (reviewed) "✓ Reviewed" else "Reviewed", .{
-                .size = 10.5,
-                .weight = if (reviewed) .medium else .regular,
-                .color = if (reviewed) k.success else k.muted,
-            });
-            if (rv.clicked()) {
+            const ticked = pressButton(c, rv, k, c.print("{s} {s}", .{ if (reviewed) "Reviewed" else "Mark reviewed", f.path }), reviewed);
+            {
+                const words: ui.TextStyle = .{ .size = 10.5, .color = if (reviewed) k.success else k.muted };
+                // As wide as the longer of its two names: a tick moves nothing.
+                const w = @ceil(@max(c.text.width("Mark reviewed", words), c.text.width("✓ Reviewed", words))) + 14;
+                const rest = if (reviewed) k.success.alpha(0.18) else k.ink(if (k.dark) 0.07 else 0.045);
+                const pill = ui.div(c).row().w(w).py(2).center().rounded(5).bg(if (rv.hovered()) k.selected else rest);
+                defer pill.end();
+                ui.text(c, if (reviewed) "✓ Reviewed" else "Mark reviewed", words);
+            }
+            if (ticked) {
                 pill_clicked = true;
                 p.selected_diff_file = file_ix;
                 panels.toggleReviewed(a, f.*);
             }
         }
-        ui.text(c, c.print("+{d}", .{f.additions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_add }));
-        ui.text(c, c.print("−{d}", .{f.deletions}), theme.roleStyle(.numeric, .{ .size = 11, .color = k.diff_del }));
+        if (counts) {
+            ui.key(c, counts_key);
+            const pair = ui.div(c).row().gap(8).itemsCenter();
+            defer pair.end();
+            ui.text(c, added, countStyle(k.diff_add));
+            ui.text(c, removed, countStyle(k.diff_del));
+        }
         if (!pill_clicked and h.clicked()) {
             p.selected_diff_file = file_ix;
             panels.toggleFold(a, f.path);
         }
     }
     if (sticky) _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
+}
+
+const name_key = "diff-file-name";
+const counts_key = "diff-file-counts";
+
+fn countStyle(color: ui.Color) ui.TextStyle {
+    return theme.roleStyle(.numeric, .{ .size = 11, .color = color });
+}
+
+/// How wide a layout makes `text` at the most: it rounds up.
+fn laidOut(c: *ui.Context, text: []const u8, st: ui.TextStyle) f32 {
+    return @ceil(c.text.width(text, st));
+}
+
+/// Whether a file's counts, `w` wide, leave its own name whole: they give
+/// way to it. By the room the two had between them in the last layout.
+fn countsFit(c: *ui.Context, f: *const diff.File, panel_w: f32, w: f32) bool {
+    const name = c.rects.get(c.peekId(name_key));
+    const counts = c.rects.get(c.peekId(counts_key));
+    const room = if (name) |r| r.w + (if (counts) |x| x.w + 8 else 0) - w - 8 else panel_w - 330;
+    const own = if (std.mem.lastIndexOfScalar(u8, f.path, '/')) |i| c.print("…{s}", .{f.path[i..]}) else f.path;
+    const bin = if (f.binary) laidOut(c, "BIN", .{ .size = 10 }) + 8 else 0;
+    return c.text.width(own, .{ .size = 12, .mono = true }) + bin <= room;
+}
+
+/// A file's name in all the room its buttons leave. One too long loses its
+/// folders before its own name; the whole path is returned, for a tooltip.
+fn fileName(c: *ui.Context, k: theme.Colors, f: *const diff.File, panel_w: f32) ?[]const u8 {
+    ui.key(c, name_key);
+    const cell = ui.div(c).row().grow().w(0).gap(8).itemsCenter().clip();
+    defer cell.end();
+    const st: ui.TextStyle = .{ .size = 12, .mono = true, .color = k.text.alpha(0.85) };
+    const bin: ui.TextStyle = .{ .size = 10, .color = k.faint };
+    const last = c.rects.get(cell.id());
+    if (last == null) c.animationFrame();
+    const room = (if (last) |r| r.w else @max(48, panel_w - 330)) - if (f.binary) laidOut(c, "BIN", bin) + 8 else 0;
+    const buf = c.alloc().alloc(u8, f.path.len + 3) catch return null;
+    const shown = @import("github_display.zig").middleTruncate(buf, f.path, room, @import("view_git_workflow.zig").Measure{ .c = c, .st = st });
+    ui.text(c, shown, st);
+    if (f.binary) ui.text(c, "BIN", bin);
+    return if (shown.ptr == f.path.ptr) null else f.path;
 }
 
 fn fileContentWidth(c: *ui.Context, f: *const diff.File, panel_w: f32) f32 {
@@ -454,7 +619,8 @@ fn fileBlock(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, file
     if (f.binary and !drew_img) notice(c, k, "Binary file — contents not shown");
     const content_w = fileContentWidth(c, f, panel_w);
     if (content_w > panel_w + 0.5) {
-        _ = c.open(.{ .direction = .column, .width = .fill, .scroll_x = true, .padding = .{ .bottom = 8 } }, "diff-scroll-x");
+        // Its own key: files sharing one share their presses too.
+        _ = c.open(.{ .direction = .column, .width = .fill, .scroll_x = true, .padding = .{ .bottom = 8 } }, c.print("diff-scroll-x-{s}", .{f.path}));
         defer c.end();
         const inner = ui.div(c).column().w(content_w);
         defer inner.end();
@@ -627,7 +793,7 @@ fn renderAnchoredComments(c: *ui.Context, a: *App, k: theme.Colors, path: []cons
         }
         ui.key(c, "diff-cm-del");
         const rm = ui.div(c).row().w(22).h(22).center().rounded(5).hover(k.ink(0.08)).control();
-        if (control_behavior.activate(c, rm, k, "Delete comment", true, false)) delete_id = cm.id;
+        if (pressButton(c, rm, k, "Delete comment", false)) delete_id = cm.id;
         ui.text(c, "×", .{ .size = 12, .color = k.muted });
         rm.end();
     }
@@ -643,7 +809,7 @@ fn renderAnchoredDraft(c: *ui.Context, a: *App, k: theme.Colors, path: []const u
 
     var action: enum { none, save, cancel } = .none;
     {
-        ui.key(c, "diff-comment-draft");
+        ui.key(c, c.print("diff-comment-draft-{d}", .{draft.id}));
         const wrap = if (panel_w > 0) ui.div(c).row().w(panel_w).h(comment_draft_h).px(12).py(4) else ui.div(c).row().wFull().h(comment_draft_h).px(12).py(4);
         defer wrap.end();
         const card = ui.div(c).column().wFull().h(comment_draft_h - 8).p(8).gap(6).bg(k.composer).border(k.accent.alpha(0.35)).borderW(1).rounded(8);
@@ -688,11 +854,13 @@ fn renderAnchoredDraft(c: *ui.Context, a: *App, k: theme.Colors, path: []const u
         .none => {},
         .save => {
             c.focus = 0;
+            p.keys_held = true;
             c.changed = true;
             panels.saveCommentDraft(a);
         },
         .cancel => {
             c.focus = 0;
+            p.keys_held = true;
             c.changed = true;
             panels.cancelCommentDraft(a);
         },

@@ -36,7 +36,8 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     // A selected chat can be visible while host/files own the keys. Do not
     // mount its answer field or replace it with a second prompt editor.
     const question = @import("app_question.zig");
-    if ((a.wizard != null or question.pendingInput(a) != null) and !question.ownsActivePane(a)) return;
+    // An approval takes no keys, so its card and the box stay in view.
+    if ((a.wizard != null or question.pendingInput(a) != null) and question.approval(a) == null and !question.ownsActivePane(a)) return;
     // A question that cannot fit this pane has one window-bounded outlet,
     // rendered after the split tree, never a second squeezed copy here.
     if (@import("view_question.zig").expanded(c, a)) return;
@@ -50,6 +51,19 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Keyed: the tray coming and going must not change the input's id
     // (which would take its focus).
     dictationStatus(c, a, k, w);
+    if (a.selected) |chat| {
+        const actions = @import("view_actions.zig");
+        ui.key(c, "approval");
+        _ = @import("view_approval.zig").card(c, a, k, .{
+            .chat = chat,
+            .transcript = &a.transcript,
+            .pane = if (a.tabs.layout()) |s| s.focus else 0,
+            .width = w,
+            .dock = outer.index,
+            .bars = @import("view_chat_header.zig").height(a) + actions.toolbarHeight(a) + actions.dockHeight(a),
+            .gap = if (queued) 0 else queue_view.gap,
+        });
+    }
     ui.key(c, "queue-tray");
     _ = queue_view.tray(c, a, k, w);
     ui.key(c, "composer-stopping");
@@ -473,12 +487,11 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     const close_w: f32 = 18;
     const gap: f32 = 8;
     const border_w: f32 = 2;
-    const show_icon = w >= 160;
+    // A progress notice needs no warning or clock. Give its text the room.
+    const calm = a.notice_calm and !is_setup_prompt;
+    const show_icon = w >= 160 and !calm;
     const chrome_w = border_w + pad_x * 2 + (if (show_icon) icon_w + gap else 0) + gap + close_w;
     const text_w = @max(1, w - chrome_w);
-    // Progress (an answer the host still holds) is not an error: no danger
-    // colour or warning sign for something that hasn't failed (#241).
-    const calm = a.notice_calm and !is_setup_prompt;
     const tone = if (calm) k.muted else k.danger;
     const card_bg = if (is_setup_prompt)
         k.accent.alpha(if (k.dark) 0.12 else 0.08)
@@ -502,7 +515,7 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
         defer ic.end();
         icons.icon(
             c,
-            if (is_setup_prompt) .microphone else if (calm) .@"clock-circle" else .@"danger-triangle",
+            if (is_setup_prompt) .microphone else .@"danger-triangle",
             icon_w,
             if (is_setup_prompt) k.accent else tone,
             0,
@@ -569,7 +582,10 @@ fn promptHint(c: *ui.Context, a: *const App, full: []const u8, width: f32) []con
         .starting => .{ "Starting engine…", "Starting…" },
         .missing => .{ "Install CodeGraff", "Not installed" },
         .failed => .{ "Engine failed", "Failed" },
-    } else if (a.queue_edit != null) .{ "Edit message…", "Edit…" } else .{ "Message…", "Ask…" };
+    } else if (a.queue_edit != null) .{ "Edit message…", "Edit…" } else if (a.queues())
+        (if (@import("app_queue.zig").followUpHere(a) == .steer) .{ "Steer turn…", "Steer…" } else .{ "Add to queue…", "Queue…" })
+    else
+        .{ "Message…", "Ask…" };
     for (shorter) |hint| if (c.text.width(hint, style) <= width) return hint;
     return "";
 }
@@ -582,6 +598,9 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
         @import("engine_start.zig").waiting(a)
     else if (a.queue_edit != null)
         "Edit queued message…"
+    else if (a.queues())
+        // What Return does while a turn runs.
+        (if (@import("app_queue.zig").followUpHere(a) == .steer) "Steer this turn…" else "Add to the queue…")
     else if (transcript_view.canFollowUp(a))
         "Ask a follow-up…"
     else
@@ -640,12 +659,17 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     // new line and ⌘↩ sends (`composerSendBehavior`).
     a.view.composer_caret = r.caret;
     const on_enter = @import("view_settings_shortcuts.zig").sendsOnEnter(a);
-    if (r.submitted) {
+    if (a.view.return_waits) |until| {
+        const afresh = r.submitted and !c.input.repeat and c.time >= until;
+        if (r.changed or afresh) a.view.return_waits = null;
+    }
+    if (r.submitted and a.view.return_waits == null) {
         // Shift-Return is always a newline. The field owns this translation,
         // but keep the app boundary safe if a native submit arrives with the
         // modifier still set: it must never send the draft.
         if (on_enter and !c.input.shift) {
-            a.send();
+            // One held down since it pressed something else is not a send.
+            if (!c.input.repeat) a.send();
         } else {
             _ = a.composer.insert(r.caret, "\n");
             a.composer.want_caret = r.caret + 1;
@@ -656,7 +680,8 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     // `on_follow_up_shortcut`).
     const queue_mod = @import("app_queue.zig");
     const has_content = std.mem.trim(u8, a.composer.text(), " \n\t").len > 0 or attachments.count(a) > 0 or quotes.count(a) > 0;
-    const other = queue_mod.opposite(queue_mod.followUpBehavior(a));
+    // Where a turn can't be steered there is no other: both queue.
+    const other: queue_mod.FollowUp = if (queue_mod.canSteerDraft(a)) queue_mod.opposite(queue_mod.followUpBehavior(a)) else .queue;
     if (has_content and c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true })) {
         if (on_enter and a.queues() and a.queue_edit == null) a.sendFollowUp(other) else a.send();
     }
@@ -665,7 +690,7 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     }
     recall(c, a, field_id);
     // ⌘↩ with nothing typed sends the newest queued message now.
-    if (c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }) and std.mem.trim(u8, a.composer.text(), " \n\t").len == 0) {
+    if (!has_content and c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true })) {
         if (a.queue.items.len > 0) a.queueSendNow(a.queue.items[a.queue.items.len - 1].id);
     }
     if (a.queue_edit != null and c.shortcut(.{ .key = ui.Shortcut.escape })) a.queueFinishEdit(.cancel);
@@ -857,33 +882,40 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     return drawn_w;
 }
 
-/// Whether the footer has a follow-up switch to draw.
+/// Whether the footer says what a message sent now does: only while a turn
+/// runs, when it does something other than start one.
 pub fn followUpShown(a: *const App) bool {
-    return @import("app_queue.zig").targetSteersMidTurn(a);
+    return @import("app_queue.zig").followUpMatters(a);
 }
 
 /// "Steer" or "Queue", as the follow-up switch says it.
 pub fn followUpLabel(a: *const App) []const u8 {
-    return if (@import("app_queue.zig").followUpBehavior(a) == .steer) "Steer" else "Queue";
+    return if (@import("app_queue.zig").followUpHere(a) == .steer) "Steer" else "Queue";
 }
 
 /// Follow-up mode switch in the composer footer: shows whether a message
-/// sent during a live turn will Steer or Queue, and toggles on click.
+/// sent during a live turn will Steer or Queue, and toggles on click. In a
+/// chat that can't be steered it is a plain label.
 /// `glyph_only` leaves its word to the tooltip where the footer is narrow.
 pub fn followUpChip(c: *ui.Context, a: *App, k: theme.Colors, glyph_only: bool) void {
     const queue_mod = @import("app_queue.zig");
     if (!followUpShown(a)) return;
-    const mode = queue_mod.followUpBehavior(a);
-    const is_steer = mode == .steer;
-    const hint = if (is_steer)
-        "Follow-ups steer into the active turn. Click to queue for the next turn"
+    const is_steer = queue_mod.followUpHere(a) == .steer;
+    const switches = queue_mod.canSteerDraft(a);
+    const hint = if (attachments.count(a) > 0)
+        "Messages with attachments wait until the turn finishes. Your follow-up setting stays the same."
+    else if (!switches)
+        (if (queue_mod.onAnotherComputer(a)) "Messages sent during a turn wait until it finishes. A chat on another computer can't be steered" else "Messages sent during a turn wait until it finishes. This agent can't be steered")
+    else if (is_steer)
+        "Messages sent during a turn reach the agent at its next step. Click to queue them instead, in every chat"
     else
-        "Follow-ups wait in the queue until the turn finishes. Click to steer immediately";
+        "Messages sent during a turn wait until it finishes. Click to steer instead, in every chat";
     ui.key(c, "composer-follow-up-chip");
-    var b = ui.div(c).row().h(20).px(if (glyph_only) 4 else 8).gap(if (glyph_only) 0 else 5).itemsCenter().rounded(6).hover(k.hover);
+    var b = ui.div(c).row().h(20).px(if (glyph_only) 4 else 8).gap(if (glyph_only) 0 else 5).itemsCenter().rounded(6);
+    if (switches) b = b.hover(k.hover).control();
     b = @import("view_tooltip.zig").on(b, k, .{ .text = hint });
     defer b.end();
-    const hot = b.hovered();
+    const hot = switches and b.hovered();
     const color = if (hot) k.text else if (is_steer) k.text.alpha(0.78) else k.metadata(0.7);
     icons.icon(c, if (is_steer) .@"fast-tier" else .@"queue-drag-handle", 12, color, 0);
     if (!glyph_only) ui.text(c, followUpLabel(a), .{
@@ -892,7 +924,12 @@ pub fn followUpChip(c: *ui.Context, a: *App, k: theme.Colors, glyph_only: bool) 
         .weight = theme.ui_medium_weight,
         .color = color,
     });
-    if (b.clicked()) queue_mod.toggleFollowUp(a);
+    if (!switches) return;
+    if (@import("control_behavior.zig").activate(c, b, k, if (is_steer) "Steer, messages reach the running turn" else "Queue, messages wait for the turn to finish", true, false)) {
+        queue_mod.toggleFollowUp(a);
+        // A press must not leave the message box without the keys.
+        if (!c.keyboard_modality) a.view.focus_composer = true;
+    }
 }
 
 /// The selected model's maker mark, or the catalog's first model's when
@@ -969,7 +1006,11 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     const empty = std.mem.trim(u8, a.composer.text(), " \n\t").len == 0 and attachments.count(a) == 0 and quotes.count(a) == 0;
     const facts: SendFacts = .{
         .empty = empty,
-        .running = a.selectedStatus() == .working,
+        // A turn waiting for an answer is still running, and Stop ends it.
+        .running = switch (a.selectedStatus()) {
+            .working, .awaiting_input => true,
+            else => false,
+        },
         .stopping = a.optimistic.isStopping(a.selected),
         .chat_blocked = @import("app_agent.zig").chatSendBlocked(a),
         .uploads_ready = attachments.ready(a),
@@ -990,7 +1031,7 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
         "Save changes"
     else if (!a.queues())
         "Send message"
-    else if (@import("app_queue.zig").followUpBehavior(a) == .steer)
+    else if (@import("app_queue.zig").followUpHere(a) == .steer)
         "Steer turn"
     else
         "Queue message";

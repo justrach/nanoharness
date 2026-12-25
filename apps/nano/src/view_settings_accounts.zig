@@ -8,7 +8,8 @@
 //! there (`ListHarnesses`). The device switcher in the header points every
 //! call at another device (`targetDeviceId`).
 //!
-//! The cloud sandboxes card reads the list the app keeps
+//! The cloud computer, cloud sandboxes and browse cards come after the
+//! groups. The cloud sandboxes card reads the list the app keeps
 //! (app_sandboxes.zig, the GPUI app's `AppState::cloud_sandboxes`). A
 //! failed run's "Log in" lands here through `signIn`.
 const std = @import("std");
@@ -219,6 +220,13 @@ fn loadUsage(a: *App) void {
     if (!engineUp(a)) return p.usage.fail(a.gpa, "Engine not connected");
     p.usage.phase = .loading;
     p.usage.call = a.engine.call("CodegraffUsage", .{ .targetDeviceId = target(a) }, .of(App, a, handler("usage", accounts.parseUsage)));
+}
+
+/// A CodeGraff sign-in finished in the browser: a page already open shows it.
+pub fn codegraffSignedIn(a: *App) void {
+    if (!a.view.accounts.started or target(a) != null) return;
+    loadUsage(a);
+    loadJobs(a);
 }
 
 pub fn loadJobs(a: *App) void {
@@ -579,7 +587,6 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (p.key_notice) if (rows.warningStrip(c, k, key_rejected_notice)) {
         p.key_notice = false;
     };
-    if (browse.shown(a)) browse.card(c, a, k);
     codegraff(c, a, k, now);
     graff.group(c, a, k, now);
     providerSections(c, a, k, now);
@@ -589,6 +596,10 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer f.end();
         ui.text(c, "Switching rewrites the CLI\u{2019}s stored login, so new agent sessions use the selected account immediately. On macOS, an already-\u{2060}running Claude Code can hold the previous login for up to ~30 seconds (Keychain cache).", .{ .size = 12, .line_height = 19, .wrap = true, .color = k.muted.alpha(0.6) });
     }
+    // After the sign-ins, which are what the page is opened for.
+    @import("view_settings_accounts_computer.zig").card(c, a, k);
+    cloud.card(c, a, k);
+    if (browse.shown(a)) browse.card(c, a, k);
 }
 
 pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -729,7 +740,7 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         rows.sectionHead(c, k, .@"graff-mark", null, "CodeGraff");
         ui.spacer(c);
         // Signing out of Codegraff lives here, beside what it pays for.
-        if (signed_in) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
+        if (signed_in) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out of CodeGraff", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
         if (rows.ghost(c, k, .{ .label = "Add credits" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/billing");
         if (rows.ghost(c, k, .{ .label = "View usage" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/usage");
     }
@@ -740,12 +751,30 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         switch (p.usage.shown()) {
             .idle, .loading => rows.skeleton(c, k, true, false),
             .failed => quietBody(c, k, c.print("CodeGraff usage unavailable: {s}", .{p.usage.why.items}), 12),
-            .ready => if (p.usage.value) |u| usageRow(c, k, u, now) else quietBody(c, k, "Sign in with Codegraff from the account menu to see your usage.", 13),
+            .ready => if (p.usage.value) |u| usageRow(c, k, u, now) else if (deviceName(a)) |name|
+                // Signing in works for this computer only: say where to.
+                quietBody(c, k, c.print("To see its usage, sign in from CodeGraff on {s}.", .{name}), 13)
+            else
+                codegraffSignedOut(c, a, k, "Sign in to see your usage"),
         }
     }
     jobsCard(c, a, k);
-    @import("view_settings_accounts_computer.zig").card(c, a, k);
-    cloud.card(c, a, k);
+}
+
+/// Signed out of CodeGraff: what signing in is for, and the button that does
+/// it. Settings › GitHub CI draws it too.
+pub fn codegraffSignedOut(c: *ui.Context, a: *App, k: theme.Colors, purpose: []const u8) void {
+    const waiting = a.account.codegraff.pending;
+    const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsCenter();
+    defer r.end();
+    ui.text(c, if (waiting) "Waiting for your browser" else purpose, st(c, 13, .{ .color = k.muted }));
+    ui.spacer(c);
+    ui.key(c, "codegraff-sign-in");
+    const label = if (waiting) "Reopen browser" else "Sign in";
+    if (rows.word(c, k, label, if (waiting) "Reopen browser to sign in to CodeGraff" else "Sign in to CodeGraff", true, false)) {
+        a.view.accounts.notice.clearRetainingCapacity();
+        @import("app_account.zig").signIn(a);
+    }
 }
 
 /// The signed-in CodeGraff account: credits, 30 days' spend, the key budget.
@@ -862,12 +891,18 @@ fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
             if (!toolShown(a, pv)) continue;
             const s = p.snapshot.value;
             ui.key(c, c.print("accounts-provider-{s}", .{pv.harness.wire()}));
-            if (toolHead(c, a, k, pv, true)) login.begin(a, pv.harness, null);
+            // With no login yet, the group's one button is its row's Sign in.
+            const sign_in = accounts.countOf(s, pv.harness) == 0 and pv.harness != .cursor;
+            if (toolHead(c, a, k, pv, !sign_in)) login.begin(a, pv.harness, null);
             for (s.warnings) |w| if (std.mem.eql(u8, w.harness, pv.harness.wire())) {
                 _ = rows.warningStrip(c, k, w.message);
             };
             const cd = rows.card(c, k, 8);
             defer cd.end();
+            if (sign_in) {
+                if (rows.signInRow(c, k, pv)) login.begin(a, pv.harness, null);
+                continue;
+            }
             if (accounts.countOf(s, pv.harness) == 0) {
                 var buf: [256]u8 = undefined;
                 rows.emptyLine(c, k, c.print("{s}", .{accounts.emptyCopy(&buf, pv)}));

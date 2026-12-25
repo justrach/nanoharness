@@ -354,3 +354,46 @@ test "v200 synthetic PR screenshots" {
         try t.screenshot(try std.fmt.bufPrint(&path_buf, "{s}/after-kyoto-rain-backdrop.png", .{out_dir}));
     }
 }
+
+test "ux palette: the backdrop studio shows its controls and takes what is typed" {
+    theme.registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.dark = true;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 780, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+
+    @import("view_palette.zig").toggle(&a, .preserve_tabs);
+    t.settle(1);
+    t.typeText("backdrop scene studio");
+    t.settle(1);
+    t.key(.enter);
+    t.settle(1);
+    try testing.expect(a.view.custom_theme_open);
+
+    // The controls sit in a box tall enough to show them.
+    const nodes = t.ctx.nodes.items;
+    var at: u32 = for (nodes, 0..) |node, i| switch (node.content) {
+        .text => |x| if (std.mem.eql(u8, x.str, "Generate")) break @intCast(i),
+        else => {},
+    } else return error.MissingGenerate;
+    while (at < nodes.len and !nodes[at].style.scroll) at = nodes[at].parent;
+    try testing.expect(at < nodes.len);
+    try testing.expect(nodes[at].rect.h > 400);
+
+    t.typeText("snowy night");
+    t.settle(1);
+    try testing.expectEqualStrings("snowy night", a.view.custom_theme_prompt.text());
+    try testing.expectEqualStrings("", a.composer.text());
+
+    // A press on the dialog's own ground leaves the keys with it.
+    try t.clickText("Custom themes & animated backdrops");
+    t.settle(1);
+    t.typeText("!");
+    t.settle(1);
+    try testing.expect(std.mem.indexOfScalar(u8, a.view.custom_theme_prompt.text(), '!') != null);
+    try testing.expectEqualStrings("", a.composer.text());
+}

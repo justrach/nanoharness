@@ -12,8 +12,9 @@ Resting the pointer on the ring for half a second opens the context card:
 its "Context" heading, the count against the window, a 62-segment bar split by
 what fills it (chat history or its summary, files, commands and "System & other", estimated from
 the transcript since its last compaction and scaled to the reported total), its
-legend, a status line, the prompt cache share when known, graff's savings meter
-and the exact numbers (`apps/nano/src/context_window.zig`).
+legend, what compaction has done, from 75% what happens when it fills up, the
+prompt cache share when the agent reports it, and graff's savings meter
+(`apps/nano/src/context_window.zig`).
 
 The host normalizes context occupancy separately from billing `Usage` events:
 

@@ -16,7 +16,6 @@ const tabs = @import("tabs.zig");
 const strip = @import("view_tab_strip.zig");
 const shortcuts = @import("shortcuts.zig");
 const footer_view = @import("view_session_footer.zig");
-const header_view = @import("view_chat_header.zig");
 const sidebar = @import("view_sidebar.zig");
 const palette_view = @import("view_palette.zig");
 const App = @import("app.zig").App;
@@ -55,10 +54,10 @@ pub fn sidebarColors(a: *const App, app_k: theme.Colors) theme.Colors {
     return sk;
 }
 
-fn knownDevice(a: *const App, id: ?[]const u8) ?[]const u8 {
-    const want = id orelse return null;
-    for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want)) return d.name;
-    return null;
+fn knownDevice(a: *const App, id: ?[]const u8) bool {
+    const want = id orelse return false;
+    for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want)) return true;
+    return false;
 }
 
 pub fn clearLeftPeek(a: *App) void {
@@ -227,7 +226,8 @@ pub fn drawTabsButton(c: *ui.Context, a: *App) void {
         }
     }
     const dk = theme.colors(true);
-    const label = "Show tabs and controls";
+    const hidden = strip.rendering.offScreenState(a).state;
+    const label = strip.rendering.attentionName(c, "Show tabs and controls", hidden);
     ui.key(c, "fullscreen-tabs");
     const button = tip.on(ui.div(c).fixed().offset(chrome.fsTabsX(x), 8)
         .size(tabs_width, 28).row().gap(5).center().rounded(6).layer(3).control(), dk, .{
@@ -246,6 +246,7 @@ pub fn drawTabsButton(c: *ui.Context, a: *App) void {
     }
     ui.text(c, "Tabs", .{ .size = 12, .line_height = 16, .weight = .medium, .color = ink });
     icons.icon(c, .@"alt-arrow-down", 11, ink, 0);
+    strip.rendering.attentionDot(c, dk, hidden, tabs_width - 8, 3);
 }
 
 pub fn drawLeftHandle(c: *ui.Context, a: *App) void {
@@ -376,20 +377,23 @@ fn navigationEnds(c: *ui.Context, a: *App) void {
     const bar_x = a.view.sidebar_width;
     if (!a.view.sidebar_open and !a.view.settings_open and !a.view.fs_left_peek and a.view.fs_left_peek_w < 0.5 and bar_x < 0.5) {
         ui.key(c, "fullscreen-sidebar-toggle");
+        const hidden = strip.rendering.sidebarState(c.alloc(), a).state;
+        const name = strip.rendering.attentionName(c, "Show sidebar", hidden);
         const button = tip.on(ui.div(c).fixed().offset(8, 5).size(32, 32).center().rounded(6)
             .hover(ui.Color.white.alpha(0.14)).layer(3).control(), dk, .{
-            .text = tip.withKey(c, &a.settings, "Show sidebar", "toggleSidebar"),
+            .text = tip.withKey(c, &a.settings, name, "toggleSidebar"),
             .look = .tab,
             .delay = tip.delayFor(.full_screen),
         });
         defer button.end();
-        if (@import("control_behavior.zig").activate(c, button, dk, "Show sidebar", true, false)) {
+        if (@import("control_behavior.zig").activate(c, button, dk, name, true, false)) {
             clearLeftPeek(a);
             a.view.sidebar_open = true;
             a.view.fs_top_peek = false;
             a.redraw();
         }
         icons.icon(c, .@"sidebar-minimalistic-left", 16, ui.Color.white.alpha(0.80), 0);
+        strip.rendering.attentionDot(c, dk, hidden, 22, 4);
     }
 
     const exit = chrome.fsExitTarget(c.size.w, bar_x);
@@ -432,9 +436,11 @@ fn projectAnchor(c: *ui.Context, a: *App, pane_ix: usize, id: u64) void {
 
 const focus_space: f32 = 5 + 6;
 
-fn focusDot(c: *ui.Context, k: theme.Colors, focused: bool) void {
+/// Which of a split's panes has the keys. White, as its title is: a
+/// coloured dot in these bars means a chat wants the person.
+fn focusDot(c: *ui.Context, shown: bool) void {
     // Preserve the gap and the following controls' hit targets on focus.
-    ui.div(c).size(5, 5).rounded(2.5).bg(if (focused) k.accent.alpha(0.92) else .transparent).end();
+    ui.div(c).size(5, 5).rounded(2.5).bg(if (shown) ui.Color.white.alpha(0.78) else .transparent).end();
 }
 
 pub fn chatHeader(
@@ -476,7 +482,7 @@ pub fn chatHeader(
             const path = if (chat) |ch| (ch.cwd orelse sp.path) else sp.path;
             proj_tip = if (sp.git) c.print("{s} \u{00b7} {s}", .{ checkout.label(), path }) else path;
         } else if (chat) |ch| if (ch.cwd) |cwd| if (cwd.len > 0) {
-            proj_name = header_view.pathBasename(cwd);
+            proj_name = @import("rules.zig").projectLabel(cwd);
             proj_tip = cwd;
         };
 
@@ -486,7 +492,7 @@ pub fn chatHeader(
             null;
         const dev_id: ?[]const u8 = if (chat) |ch| ch.device_id else null;
         const is_remote = if (dev_id) |did| (if (a.device_id) |local| !std.mem.eql(u8, did, local) else true) else false;
-        const device_name: ?[]const u8 = if (is_remote or pane_w >= 620) knownDevice(a, dev_id) else null;
+        const device_name: ?[]const u8 = if ((is_remote or pane_w >= 620) and knownDevice(a, dev_id)) strip.deviceLabel(a, dev_id) else null;
         const title: []const u8 = if (chat) |ch| sidebar.chatLabel(ch) else "Conversation";
 
         const trailing_w: f32 = if (is_split) 74 else 128;
@@ -518,7 +524,7 @@ pub fn chatHeader(
             const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
             defer lead.end();
             if (focused) projectAnchor(c, a, pane_ix, c.node(lead.index).id);
-            focusDot(c, k, focused);
+            focusDot(c, focused and is_split);
             icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
             const title_style: ui.TextStyle = .{
                 .size = 11.5,
@@ -576,7 +582,7 @@ pub fn chatHeader(
         // Draft pane: explicit clickable project & computer pills on the black bezel strip.
         const target: strip.Panel = .{ .chat = pane_ix };
         const proj = strip.folder(a, target);
-        const proj_name = if (proj) |f| f.name else "No project";
+        const proj_name = if (proj) |f| f.name else @import("rules.zig").home_folder;
         const computer = strip.deviceLabel(a, strip.device(a, target));
         // Leave both controls and all three split actions reachable after
         // docking. Each pill has 12 pt padding, a 10 pt arrow and 4 pt gap.
@@ -587,7 +593,7 @@ pub fn chatHeader(
         const pill_chrome: f32 = 12 + 10 + 4 + (if (icons_visible) @as(f32, 11 + 4) else 0);
         const chip_cap = if (labels) pill_room - pill_chrome else 0;
 
-        focusDot(c, k, focused);
+        focusDot(c, focused and is_split);
         {
             ui.key(c, c.print("fs-draft-folder-{d}", .{pane_ix}));
             var fpill = tip.on(
@@ -730,7 +736,7 @@ fn trailingControls(
     }
 }
 
-pub fn hostHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void {
+pub fn hostHeader(c: *ui.Context, a: *App, focused: bool) void {
     const dk = theme.colors(true);
     ui.key(c, "fs-host-header");
     const bar = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).px(6).gap(6).itemsCenter().clip();
@@ -738,7 +744,7 @@ pub fn hostHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void 
     {
         const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
         defer lead.end();
-        focusDot(c, k, focused);
+        focusDot(c, focused and strip.chatCount(a) > 1);
         icons.icon(c, strip.glyph(a, .host), 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
         ui.text(c, strip.title(a, .host), .{
             .size = 11.5,
@@ -748,13 +754,40 @@ pub fn hostHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void 
         });
         if (!focused and lead.clicked()) strip.queue(a, .{ .focus = .host });
     }
+    // Several tabs: their count opens the window's own panel menu, and the
+    // close takes the one on screen, as the panel's tab does in a window.
+    const count = strip.tabCount(a, .host);
+    if (count > 1 and a.panels.active < a.panels.tabs.items.len) {
+        const control = @import("control_behavior.zig");
+        {
+            ui.key(c, "fs-host-tabs");
+            const open = a.view.strip.menu == .panel and strip.same(a.view.strip.target, .host);
+            const name = c.print("{d} open tabs", .{count});
+            const button = tip.on(ui.div(c).row().h(chrome.fs_pane_header_h).minW(32).px(6).gap(3).center().rounded(5)
+                .hover(ui.Color.white.alpha(0.12)).control(), dk, .{ .text = if (open) "" else name, .look = .tab, .delay = tip.delayFor(.full_screen) });
+            defer button.end();
+            const ink = ui.Color.white.alpha(if (button.hovered() or open) 0.92 else 0.58);
+            ui.text(c, c.print("{d}", .{count}), .{ .size = 11, .line_height = 14, .weight = .medium, .tabular = true, .color = ink });
+            icons.icon(c, .@"alt-arrow-down", 10, ink, 0);
+            if (control.activate(c, button, dk, name, true, open)) {
+                if (open) a.view.strip.menu = null else strip.open(a, .panel, .host, c.rects.get(c.node(button.index).id));
+            }
+        }
+        ui.key(c, "fs-host-close-tab");
+        const close = tip.on(ui.div(c).row().size(32, chrome.fs_pane_header_h).center().rounded(5)
+            .hover(ui.Color.white.alpha(0.12)).control(), dk, .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane), .look = .tab, .delay = tip.delayFor(.full_screen) });
+        defer close.end();
+        icons.icon(c, .close, 10.5, ui.Color.white.alpha(if (close.hovered()) 0.92 else 0.58), 0);
+        if (control.activate(c, close, dk, "Close tab", true, false)) strip.queue(a, .{ .close_host_tab = a.panels.active });
+        return;
+    }
     ui.key(c, "fs-host-close");
     if (darkIconButton(c, dk, .close, 22, 10.5, tip.withKey(c, &a.settings, "Close panel", "toggleChanges"), false)) {
         strip.queue(a, .{ .close = .host });
     }
 }
 
-pub fn filesHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void {
+pub fn filesHeader(c: *ui.Context, a: *App, focused: bool) void {
     const dk = theme.colors(true);
     ui.key(c, "fs-files-header");
     const bar = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).px(6).gap(6).itemsCenter().clip();
@@ -762,7 +795,7 @@ pub fn filesHeader(c: *ui.Context, a: *App, k: theme.Colors, focused: bool) void
     {
         const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
         defer lead.end();
-        focusDot(c, k, focused);
+        focusDot(c, focused and strip.chatCount(a) > 1);
         icons.icon(c, .folder, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
         ui.text(c, "Files", .{
             .size = 11.5,

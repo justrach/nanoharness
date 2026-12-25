@@ -197,6 +197,8 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
     a.view.popup.begin(.artifact_switcher);
     defer a.view.popup.end();
     const current = av.currentKey(a);
+    // Shown once every row is drawn: showing one frees `current`.
+    var chosen: ?[]const u8 = null;
     var i = list.len;
     while (i > 0) {
         i -= 1;
@@ -222,9 +224,10 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
             const slot = ui.div(c).size(12, 12);
             slot.end();
         }
-        if (picked) {
-            s.switcher_open = false;
-            av.showKey(a, it.key);
-        }
+        if (picked) chosen = it.key;
+    }
+    if (chosen) |key| {
+        s.switcher_open = false;
+        av.showKey(a, key);
     }
 }

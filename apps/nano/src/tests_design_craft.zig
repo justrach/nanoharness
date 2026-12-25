@@ -560,7 +560,7 @@ test "design craft: diff review tracks hunk signatures, comments, shortcuts, and
     try testing.expect(h.t.hasText("Next unreviewed"));
     try testing.expectEqual(@as(?usize, 1), panels.nextUnreviewedFile(&h.a.panels, files));
 
-    try h.t.clickText("Reviewed");
+    try h.t.clickText("Mark reviewed");
     h.t.frame();
     try testing.expect(panels.isReviewed(&h.a.panels, files[0]));
     try testing.expect(h.t.hasText("1/40 reviewed"));
@@ -581,6 +581,14 @@ test "design craft: diff review tracks hunk signatures, comments, shortcuts, and
     _ = h.t.shortcut(.{ .key = 'r' });
     h.t.frame();
     try testing.expect(!panels.isReviewed(&h.a.panels, files[1]));
+
+    // The comment has started a message, so letters go on with it until it
+    // is sent or cleared.
+    h.t.ctx.focus = 0;
+    _ = h.t.shortcut(.{ .key = ']' });
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_file);
+    h.a.composer.set("");
 
     h.t.ctx.focus = 0;
     _ = h.t.shortcut(.{ .key = ']' });
@@ -906,7 +914,7 @@ test "design craft: diff review hunk stepping, inline comments, and per-file/hun
     try testing.expectEqual(@as(usize, 0), h.a.panels.selected_diff_hunk);
     try testing.expect(h.t.hasText("Hunk 3/3"));
 
-    // 2. Inline comment on active hunk: + Comment -> type -> Save -> anchored card -> Send 1 comment.
+    // 2. Inline comment on active hunk: + Comment -> type -> Save -> anchored card -> Add 1 comment to chat.
     try h.t.clickText("+ Comment");
     h.t.frame();
     try testing.expect(h.a.panels.comment_draft != null);
@@ -917,9 +925,9 @@ test "design craft: diff review hunk stepping, inline comments, and per-file/hun
     try testing.expect(h.a.panels.comment_draft == null);
     try testing.expectEqual(@as(usize, 1), h.a.panels.diff_comments.items.len);
     try testing.expect(h.t.containsText("Verify note accuracy"));
-    try testing.expect(h.t.hasText("Send 1 comment"));
+    try testing.expect(h.t.hasText("Add 1 comment to chat"));
 
-    try h.t.clickText("Send 1 comment");
+    try h.t.clickText("Add 1 comment to chat");
     h.t.frame();
     try testing.expectEqual(@as(usize, 0), h.a.panels.diff_comments.items.len);
     try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "`src/notes.md`") != null);
@@ -934,8 +942,8 @@ test "design craft: diff review hunk stepping, inline comments, and per-file/hun
     h.t.frame();
     try h.t.clickText("Save");
     h.t.frame();
-    try testing.expect(h.t.hasText("Send 1 comment"));
-    try h.t.clickText("Send 1 comment");
+    try testing.expect(h.t.hasText("Add 1 comment to chat"));
+    try h.t.clickText("Add 1 comment to chat");
     h.t.frame();
     try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "src/cache.zig:L13") != null);
     try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Keep null check") != null);

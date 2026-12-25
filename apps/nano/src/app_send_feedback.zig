@@ -124,6 +124,17 @@ pub fn active(a: *const App, chat: []const u8, t: *const tr.Transcript) ?*Pendin
     return null;
 }
 
+/// The message this window sent last, while the document doesn't hold it.
+pub fn own(a: *const App, chat: []const u8, t: *const tr.Transcript) ?*Pending {
+    var i = a.pending_sends.items.len;
+    while (i > 0) {
+        i -= 1;
+        const p = a.pending_sends.items[i];
+        if (!p.remote and visible(p, chat, t)) return p;
+    }
+    return null;
+}
+
 /// A full WatchQueue snapshot can arrive before WatchDocMessages on any device.
 /// Keep its UI-only entries out of delivery acknowledgements and local draft recovery.
 pub fn syncRemote(a: *App, chat: []const u8, value: std.json.Value) void {
@@ -143,7 +154,8 @@ pub fn syncRemote(a: *App, chat: []const u8, value: std.json.Value) void {
         const text = item.object.get("text") orelse continue;
         const issued = item.object.get("issuedAt") orelse continue;
         if (id != .string or id.string.len == 0 or text != .string or issued != .integer or issued.integer <= 0) continue;
-        const millis = std.math.mul(i64, issued.integer, 1000) catch continue;
+        // Epoch milliseconds, as the engine keeps them (`issued_at`).
+        const millis = issued.integer;
         const attached = item.object.get("waitingForAttachments");
         const waiting = if (attached) |v| (v == .bool and v.bool) else false;
         var found: ?*Pending = null;

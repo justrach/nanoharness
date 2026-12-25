@@ -28,6 +28,15 @@ fn queue(a: *App, count: usize) !void {
     try a.queue.replace(parsed.value);
 }
 
+/// A turn runs in the open chat, so its queue offers to steer and interrupt.
+fn working(a: *App) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, a.gpa,
+        \\[{"chatId":"synthetic","status":"working","updatedAt":"2099-01-01T00:00:00Z"}]
+    , .{});
+    defer parsed.deinit();
+    try a.sessions.replace(parsed.value);
+}
+
 fn attach(a: *App) !void {
     const Item = @import("app_attachments.zig").Item;
     const item = try a.gpa.create(Item);
@@ -126,6 +135,7 @@ test "composer dock keeps priority queue actions visible in narrow panes" {
         a.view.strip.focused = .{ .chat = 0 };
         a.caps.actions = true;
         try queue(&a, 1);
+        try working(&a);
         try t.expect(@import("app_queue.zig").rowCanSteer(&a, a.queue.items[0]));
         var tester: ui.Tester = undefined;
         try tester.init(t.allocator, .init(&a, view), .{ .width = @floatFromInt(width), .height = 480, .theme = theme.ui(false) });
@@ -195,6 +205,7 @@ test "composer dock wrapped queue controls dispatch their original actions" {
         , .{});
         a.engine.state = .connected;
         try queue(&a, 1);
+        try working(&a);
         var tester: ui.Tester = undefined;
         try tester.init(t.allocator, .init(&a, view), .{ .width = @floatFromInt(width), .height = 480, .theme = theme.ui(false) });
         defer tester.deinit();
@@ -278,6 +289,7 @@ test "composer dock keeps the narrow footer stable through a jump to bottom" {
     a.transcript.window = 200_000;
     a.transcript.tokens = 96_000;
     a.view.jump_box = 777;
+    try working(&a);
     try t.expect(@import("view_composer.zig").followUpShown(&a));
 
     var tester: ui.Tester = undefined;

@@ -48,6 +48,12 @@ App and window options:
   `src/ui/text_{mac,tt}.zig`.
 
 Text and selection:
+- In `src/ui/text_mac_wrap.zig`, a paragraph's characters are placed in one
+  pass (`Carets`, `CTLineEnumerateCaretOffsets` in `src/ui/cf.zig`), so
+  breaking one long line no longer takes time that grows with its square.
+  A paragraph with text that reads from right to left is broken by CoreText's
+  typesetter instead (`breakTurning`), and each of its lines is measured as it
+  is drawn, so none of it falls outside the width.
 - In `src/ui/text_tt.zig`, the portable renderer skips CR and LF when
   advancing the pen and resets kerning at line breaks. This keeps a link
   preview that fits on two lines from wrapping onto a third line.
@@ -79,7 +85,9 @@ Layout and scrolling:
   measured at keeps its size, so nested growing rows do not cost 2^depth.
   Ported onto upstream's `measureAt`; a refit at an assigned width is never
   reused. The layout tests compare every rect with reuse off.
-- `Style.scroll_anchor` / `ScrollAnchor` and `scroll.holdAnchor`.
+- `Style.scroll_anchor` / `ScrollAnchor` and `scroll.holdAnchor`: hold a
+  named box or the first visible content through reflow. `Style.scroll_tail`
+  keeps the last block reachable at the top when the viewport grows.
 - Overlay scrollbars: the thumb is its own hit target, hover strips
   (`Context.overlay_strips`, `pointerOverOverlayStrip`), the thumb stays while
   dragged and its fade restarts on release, a smooth fade at display refresh;

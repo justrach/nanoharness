@@ -326,6 +326,7 @@
   ],
   "notDrawn": [
    "Cancel question",
+   "Stop turn",
    "Submit",
    "Type your own answer, or pick an option above",
    "Settings: `ACME_TOKEN` (value hidden)",

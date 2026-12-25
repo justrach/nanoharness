@@ -104,7 +104,8 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, d: agents.Descriptor, first: bo
         }
         if (page.toggle(c, k, enabled, rule.interactive)) page.setEnabled(a, id, !enabled);
     }
-    if (paste_code) pasteCodeBar(c, a, k, &p.sign_in.?);
+    // Cancel above ends the sign-in.
+    if (paste_code) if (p.sign_in) |*s| pasteCodeBar(c, a, k, s);
 }
 
 fn pasteCodeBar(c: *ui.Context, a: *App, k: theme.Colors, s: *page.SignIn) void {

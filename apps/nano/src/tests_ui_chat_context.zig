@@ -173,7 +173,8 @@ test "minimal full screen keeps project, chat title, branch, host, and clickable
     try testing.expect(h.t.hasText("fieldnotes"));
     try testing.expect(h.t.hasText("Cedar layout audit for desktop shell"));
     try testing.expect(h.t.hasText("feat/context-bar"));
-    try testing.expect(h.t.hasText("Studio Mac"));
+    // This computer goes by one name everywhere, not by its stored one.
+    try testing.expect(h.t.hasText(@import("strip_device.zig").localLabel()));
     try testing.expect(h.t.hasText(kbd));
     h.snap("context-after-fullscreen");
 
@@ -245,7 +246,7 @@ test "3-pane split draft always exposes clickable folder and computer selectors 
     h.t.settle(1);
 
     // Focused 3rd pane is a ~380px draft split off pane 2 ("rowan" on "builder"): developer mode keeps labeled Project and Computer pills reachable.
-    try testing.expect(h.t.hasText("No project") or h.t.hasText("harbor"));
+    try testing.expect(h.t.hasText("Home folder") or h.t.hasText("harbor"));
     try testing.expect(h.t.hasText("Run on: Build box") or h.t.hasText("Build box"));
     h.snap("browse-narrow-zen-draft");
 
@@ -254,7 +255,7 @@ test "3-pane split draft always exposes clickable folder and computer selectors 
     h.a.setFullScreen(true);
     h.t.settle(1);
     try testing.expect(h.t.hasText("Build box"));
-    try testing.expect(h.t.hasText("No project") or h.t.hasText("harbor"));
+    try testing.expect(h.t.hasText("Home folder") or h.t.hasText("harbor"));
     h.snap("browse-fs-draft-targets");
 }
 
@@ -272,7 +273,7 @@ test "browse-style Cmd+K switcher previews selected items, splits with Cmd+D, an
     _ = h.t.shortcut(.{ .key = 'k', .cmd = true });
     h.t.settle(1);
     try testing.expect(h.a.view.palette.open);
-    try testing.expect(h.t.hasText("Open Tabs"));
+    try testing.expect(h.t.hasText("Open tabs"));
     try testing.expect(h.t.hasText("3 open"));
     try testing.expect(h.t.hasText("Switch to Tab ↩"));
     try testing.expect(h.t.hasText("Split ⌘D"));

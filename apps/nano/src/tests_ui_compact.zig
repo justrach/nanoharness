@@ -31,7 +31,8 @@ const Harness = struct {
     }
 
     fn liveLabel(h: *Harness, buf: []u8) []const u8 {
-        return @import("tools.zig").label(buf, h.a.transcript.entries.items[1].parts.items);
+        // Its command has no result yet, so it is running.
+        return @import("tools.zig").desktopLabel(buf, h.a.transcript.entries.items[1].parts.items, true);
     }
 
     fn deinit(h: *Harness) void {

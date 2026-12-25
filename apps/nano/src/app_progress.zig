@@ -47,6 +47,8 @@ const Feed = struct {
                 const rows = @import("queue.zig").items(value);
                 f.queued = if (rows == .array) rows.array.items.len else null;
                 @import("app_send_feedback.zig").syncRemote(f.app, f.chat, value);
+                // This pane's approval may have been answered: how that went.
+                @import("app_question.zig").onQueueFrame(f.app, f.chat, value);
             },
             .done, .err => {
                 f.queued = null;

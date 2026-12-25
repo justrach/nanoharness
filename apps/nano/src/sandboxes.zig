@@ -52,7 +52,7 @@ pub const List = struct {
 pub const create_copy = "Keeps running until you turn it off. Billed per second from your Codegraff credit.";
 
 /// Temporary API/tool machines, apart from persistent Harness devices.
-pub const temporary_copy = "For API and tool tasks, not a CodeGraff device. Uses our fleet with Daytona fallback. Fleet sandboxes are deleted after 30 minutes; Daytona auto-stops after 30 idle minutes. Delete when done. Billed from your Codegraff credit.";
+pub const temporary_copy = "For API and tool tasks. It doesn't appear in your devices. Some are deleted after 30 minutes; others only stop after 30 idle minutes, so delete it when you're done. Billed from your CodeGraff credit.";
 
 /// Turn off's label, its in-progress label, and what it does.
 pub const turn_off = .{ "Turn off", "Turning off…" };
@@ -248,7 +248,7 @@ fn leaseRemaining(ar: Allocator, at_ms: i64, now_ms: i64) ![]const u8 {
 fn runningOutlook(ar: Allocator, s: Sandbox, now_ms: i64) !?[]const u8 {
     if (isTemporary(s)) {
         if (!eq(s.provider, "fleet")) return "auto-stops after 30 idle min; delete when done";
-        const ends = s.expires_ms orelse return "temporary — delete when done";
+        const ends = s.expires_ms orelse return "delete when done";
         const lease = try leaseRemaining(ar, ends, now_ms);
         return std.mem.replaceOwned(u8, ar, lease, "pauses", "deletes") catch lease;
     }
@@ -332,7 +332,7 @@ pub fn runningSummary(ar: Allocator, list: List, now_ms: i64) !?Summary {
     } else if (temporary and lives.items.len == 1)
         try capitalize(ar, (try runningOutlook(ar, lives.items[0], now_ms)) orelse "Temporary sandbox")
     else if (temporary)
-        "Includes temporary sandboxes — manage in Settings"
+        "Includes temporary sandboxes. Manage them in Settings."
     else blk: {
         for (running.items) |s| if (!keepsRunning(s)) {
             if (try runningOutlook(ar, s, now_ms)) |lease| if (std.mem.startsWith(u8, lease, "pauses")) break :blk try capitalize(ar, lease);

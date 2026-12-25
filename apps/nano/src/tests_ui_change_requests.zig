@@ -221,6 +221,33 @@ test "Merge asks Merge #90?; Cancel takes it back; confirming without an engine 
     try testing.expect(h.t.hasText("Merge"));
 }
 
+test "Merge can be pressed again beside a long refusal, in the footer and in the GitHub panel" {
+    // The press drops the refusal, which was then measured to be cut to size.
+    const refusal = "GitHub refused to merge this pull request: two required checks haven't finished and one review is missing";
+    for ([_]bool{ false, true }) |panel| {
+        var h: Harness = undefined;
+        try h.init("own", .open);
+        defer h.deinit();
+        if (panel) @import("app_git.zig").open(&h.a, .github);
+        h.a.change_requests.busy = try testing.allocator.dupe(u8, "own");
+        merging.applyMerge(&h.a, .{ .merged = false, .message = refusal });
+        h.t.settle(1);
+        try testing.expect(h.t.containsText("GitHub refused"));
+        // The panel is right of the chat, and so is its Merge.
+        var merge: ?ui.Rect = null;
+        for (h.t.ctx.nodes.items) |n| switch (n.content) {
+            .text => |tx| if (std.mem.eql(u8, tx.str, "Merge") and (merge == null or n.rect.x > merge.?.x)) {
+                merge = n.rect;
+            },
+            else => {},
+        };
+        h.t.click(merge.?.x + merge.?.w / 2, merge.?.y + merge.?.h / 2);
+        h.t.settle(1);
+        try testing.expect(h.a.change_requests.isArmed("own", 90));
+        try testing.expect(!h.t.containsText("GitHub refused"));
+    }
+}
+
 test "a merge running says Merging #90…; the host's yes is in success" {
     var h: Harness = undefined;
     try h.init("own", .open);

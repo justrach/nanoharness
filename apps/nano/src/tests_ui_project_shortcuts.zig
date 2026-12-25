@@ -175,7 +175,7 @@ test "shortcut edge: repeated new-tab chooser creates one tab and supports an ex
     try testing.expectEqual(count, h.a.tabs.items.items.len);
     try h.t.clickText("Build box");
     h.t.settle(1);
-    try h.t.clickText("Don't work in a project");
+    try h.t.clickText("Home folder");
     h.t.settle(1);
     try testing.expectEqual(count + 1, h.a.tabs.items.items.len);
     try testing.expect(h.a.new_no_project);

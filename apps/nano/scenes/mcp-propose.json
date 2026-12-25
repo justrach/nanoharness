@@ -160,7 +160,7 @@
    "expect": "Saves to /work/fieldnotes/.mcp.json"
   },
   {
-   "expectNot": "Cancel question"
+   "expectNot": "Stop turn"
   },
   {
    "expectNot": "Type your own answer"
@@ -196,7 +196,7 @@
    "expect": "Saves to /work/fieldnotes/.mcp.json"
   },
   {
-   "expectNot": "Cancel question"
+   "expectNot": "Stop turn"
   },
   {
    "expectNot": "Type your own answer"

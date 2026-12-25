@@ -586,9 +586,9 @@ test "control audit: the diffs toolbar's discard and fold icons are named" {
     h.a.panels.diff = d;
     h.a.panels.diff_loading = false;
     h.t.settle(1);
-    const trash = button(&h, "Undo all changes") orelse return error.MissingDiscardName;
+    const trash = button(&h, "Discard all changes") orelse return error.MissingDiscardName;
     try testing.expectEqual(@as(usize, 1), iconsUnder(&h, trash.node_index, "trash-bin-minimalistic"));
-    try testing.expectEqualStrings("Undo all changes", tipAt(&h, rectOf(&h, trash)) orelse return error.MissingDiscardTooltip);
+    try testing.expectEqualStrings("Discard all changes", tipAt(&h, rectOf(&h, trash)) orelse return error.MissingDiscardTooltip);
     const fold = button(&h, "Collapse all files") orelse return error.MissingFoldName;
     try testing.expectEqualStrings("Collapse all files", tipAt(&h, rectOf(&h, fold)) orelse return error.MissingFoldTooltip);
 }

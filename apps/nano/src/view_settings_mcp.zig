@@ -786,6 +786,8 @@ fn server(c: *ui.Context, a: *App, k: theme.Colors, s: Server, ix: usize, compac
     if (otherAgents(c, a, k, s)) set.space(c, 4);
     if (mayHaveApps(s)) appsSection(c, a, dk, s, actionable);
     if (s.tools.len == 0) {
+        // Reconnecting a server that failed fails the same way; its row says why.
+        if (std.mem.eql(u8, s.state, "failed")) return;
         ui.text(c, "No tools known yet. Reconnect lists them.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted.alpha(0.65) });
         return;
     }

@@ -10,51 +10,49 @@ pub const row_inset: f32 = 6;
 pub const footer_height: f32 = 24;
 pub const footer_gap: f32 = 6;
 
-/// Whether expansion would reveal anything beyond the header. The original
-/// invocation stays on Part for the access map; this is only a presentation rule.
-/// `header_fits` comes from the actual header width, never the serialized JSON's
-/// length (wire formatting is not visible information).
+/// Whether opening the row shows anything its header doesn't: what came of
+/// the call, or the whole command, path or query when the header had to cut
+/// it (`header_fits`, from the actual header width) or flatten it. The call's
+/// own JSON is never something to open: Tool access keeps the arguments.
 pub fn hasVisibleBody(a: Allocator, p: *const tr.Part, header_fits: bool) bool {
-    if (p.kind == .reasoning or p.output.len > 0 or p.output_ref.len > 0 or p.diff_new != null or p.stats.len > 0 or p.is_error) return true;
-    if (p.invocation.len == 0) return false;
-    return !header_fits or !headerRepresentsInvocation(a, p);
+    if (p.kind == .reasoning or hasResult(p)) return true;
+    if (p.agent) return p.invocation.len > 0;
+    if (!header_fits) return true;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const call = fullCall(arena.allocator(), p) orelse return false;
+    // Headers are plain labels; a URL in the body is a link to follow.
+    if (@import("browser_url.zig").findBareUrl(call, 0) != null) return true;
+    // File headers show a basename, not the full path.
+    const shown = if (p.path.len > 0) @import("file_icons.zig").basename(p.path) else p.text.items;
+    return !std.mem.eql(u8, call, shown);
 }
 
-fn headerRepresentsInvocation(a: Allocator, p: *const tr.Part) bool {
-    // Fetches, patches, writes, unknown/MCP payloads and linked tools can carry
-    // information their summary does not describe. Be conservative with them.
+/// Whether the call left something to read: output, a diff or its counts.
+pub fn hasResult(p: *const tr.Part) bool {
+    return p.output.len > 0 or p.output_ref.len > 0 or p.diff_new != null or p.stats.len > 0;
+}
+
+/// The command, path, pattern, address or query a call was made with, as it
+/// was written. Null for a call that has none of them. Strings go in `a`,
+/// an arena.
+pub fn fullCall(a: Allocator, p: *const tr.Part) ?[]const u8 {
     const field: []const u8 = switch (p.tool) {
         .exec => "command",
-        .readFile => "path",
+        .readFile, .writeFile, .editFile, .applyPatch => "path",
         .glob, .search => "pattern",
+        .webFetch => "url",
         .webSearch => "query",
-        else => return false,
+        .todo, .mcp, .unknown => return null,
     };
-    const parsed = std.json.parseFromSlice(std.json.Value, a, p.invocation, .{}) catch return false;
-    defer parsed.deinit();
-    if (parsed.value != .object) return false;
-    const count = parsed.value.object.count();
-    const search_path = if (p.tool == .search) parsed.value.object.get("path") else null;
-    if (count != 2 and !(count == 3 and search_path != null)) return false;
-    const kind = parsed.value.object.get("kind") orelse return false;
-    if (kind != .string or !std.mem.eql(u8, kind.string, @tagName(p.tool))) return false;
-    const value = parsed.value.object.get(field) orelse return false;
-    if (value != .string or value.string.len == 0 or value.string.len > 120 or std.mem.indexOfAny(u8, value.string, "\r\n\t") != null) return false;
-    if (p.text.items.len > 120) return false;
-    // Headers are plain labels; a URL in the body is an actionable transcript
-    // link, so its expansion is useful even when the label contains that URL.
-    const web = @import("browser_url.zig");
-    if (web.findBareUrl(value.string, 0) != null) return false;
-    if (search_path) |path| {
-        if (path != .string or std.mem.indexOfAny(u8, path.string, "\r\n\t") != null or web.findBareUrl(path.string, 0) != null) return false;
-        const full = std.fmt.allocPrint(a, "{s} in {s}", .{ value.string, path.string }) catch return false;
-        defer a.free(full);
-        return std.mem.eql(u8, full, p.text.items);
-    }
-    if (!std.mem.eql(u8, value.string, p.text.items)) return false;
-    // File headers show a basename badge, not the full path.
-    if (p.path.len > 0 and !std.mem.eql(u8, @import("file_icons.zig").basename(p.path), value.string)) return false;
-    return true;
+    if (p.invocation.len == 0) return null;
+    const call = std.json.parseFromSliceLeaky(std.json.Value, a, p.invocation, .{}) catch return null;
+    if (call != .object) return null;
+    const value = call.object.get(field) orelse return null;
+    if (value != .string or value.string.len == 0) return null;
+    if (p.tool == .search) if (call.object.get("path")) |path| if (path == .string)
+        return std.fmt.allocPrint(a, "{s} in {s}", .{ value.string, path.string }) catch null;
+    return value.string;
 }
 
 pub const Result = union(enum) {
@@ -237,6 +235,30 @@ pub fn workspacePath(a: Allocator, root: []const u8, path: []const u8) ?[]const 
     return std.mem.join(a, "/", components.items) catch null;
 }
 
+test "ux run: a row opens onto what its header cut or what came of it, never onto the call's JSON" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: tr.Part = .{ .id = @constCast("synthetic"), .kind = .tool, .tool = .exec, .is_error = true, .invocation = @constCast("{\"kind\":\"exec\",\"command\":\"make\\n  check\",\"cwd\":\"/synthetic\"}") };
+    p.text.items = @constCast("make check");
+    try std.testing.expectEqualStrings("make\n  check", fullCall(a, &p).?);
+    // A failure that left no word of why has nothing to open.
+    p.invocation = @constCast("{\"kind\":\"exec\",\"command\":\"make check\"}");
+    try std.testing.expect(!hasVisibleBody(a, &p, true));
+    try std.testing.expect(!hasResult(&p));
+    p.tool = .readFile;
+    p.path = @constCast("notes/synthetic.md");
+    p.invocation = @constCast("{\"kind\":\"readFile\",\"path\":\"notes/synthetic.md\"}");
+    try std.testing.expect(hasVisibleBody(a, &p, true));
+    try std.testing.expectEqualStrings("notes/synthetic.md", fullCall(a, &p).?);
+    p.path = &.{};
+    p.tool = .mcp;
+    p.invocation = @constCast("{\"kind\":\"mcp\",\"server\":\"notes\",\"tool\":\"find\"}");
+    try std.testing.expect(!hasVisibleBody(a, &p, true));
+    try std.testing.expect(hasVisibleBody(a, &p, false));
+    try std.testing.expect(fullCall(a, &p) == null);
+}
+
 test "retention 309 body suppression is semantic and never discards arguments or results" {
     var p: tr.Part = .{ .id = @constCast("synthetic"), .kind = .tool, .tool = .exec, .text = .empty, .invocation = @constCast("{\"kind\":\"exec\",\"command\":\"echo synthetic\"}") };
     p.text.items = @constCast("echo synthetic");
@@ -247,7 +269,7 @@ test "retention 309 body suppression is semantic and never discards arguments or
     p.invocation = @constCast("{\n  \"command\": \"echo synthetic\",\n  \"kind\": \"exec\"\n}");
     try std.testing.expect(!hasVisibleBody(a, &p, true));
     p.invocation = @constCast("{\"kind\":\"exec\",\"command\":\"echo synthetic\",\"cwd\":\"/synthetic\"}");
-    try std.testing.expect(hasVisibleBody(a, &p, true));
+    try std.testing.expect(!hasVisibleBody(a, &p, true));
     p.invocation = @constCast("{\"kind\":\"exec\",\"command\":\"echo\\nsynthetic\"}");
     try std.testing.expect(hasVisibleBody(a, &p, true));
     p.invocation = @constCast("{\"kind\":\"exec\",\"command\":\"echo synthetic\"}");
@@ -271,7 +293,7 @@ test "retention 309 body suppression is semantic and never discards arguments or
     p.invocation = @constCast("{\"kind\":\"search\",\"pattern\":\"synthetic\",\"path\":\"src\"}");
     try std.testing.expect(!hasVisibleBody(a, &p, true));
     p.invocation = @constCast("{\"kind\":\"search\",\"pattern\":\"synthetic\",\"path\":\"src\",\"maxResults\":10}");
-    try std.testing.expect(hasVisibleBody(a, &p, true));
+    try std.testing.expect(!hasVisibleBody(a, &p, true));
     p.tool = .webFetch;
     p.invocation = @constCast("{\"kind\":\"webFetch\",\"url\":\"https://example.invalid\"}");
     try std.testing.expect(hasVisibleBody(a, &p, true));

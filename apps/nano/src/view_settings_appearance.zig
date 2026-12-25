@@ -1,6 +1,6 @@
 //! Settings › Appearance, as the GPUI app's (settings/appearance.rs): System,
 //! Light or Dark from previews; the themes, the accent and the theme
-//! library; frosted glass and the composer's background; compact mode;
+//! library; frosted glass; compact mode;
 //! motion; and first, the type: the interface font, text size and the
 //! conversation's width. What it sets is the GPUI
 //! app's own `ui-settings.json`; the appearance, accent and width apply here
@@ -100,7 +100,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             const r = set.row(c, k, true, false);
             defer r.end();
             set.tile(c, k, .@"eye-closed");
-            words(c, k, "Compact mode", "Fold a turn's thinking, tool calls, and narration into one collapsed row — only the reply shows.", 32);
+            words(c, k, "Compact mode", "Fold a turn's thinking, tool calls, and narration into one collapsed row, so only the reply shows.", 32);
             if (switch_(c, k, a.settings.get(.transcript_compact_mode), 0)) a.settings.toggle(.transcript_compact_mode);
         }
         {
@@ -568,10 +568,6 @@ fn windowCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             c.changed = true;
         }
     }
-    const r = set.row(c, k, false, false);
-    defer r.end();
-    set.tile(c, k, .@"file-image");
-    words(c, k, "New thread composer background", "Custom images for empty new threads aren't available in CodeGraff.", 0);
 }
 
 /// `compact_action`: a small bordered button.
@@ -847,7 +843,7 @@ fn textSizeRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     // name the minus key.
     const mod = if (@import("builtin").os.tag == .macos) "⌘" else "Ctrl+";
     const readout_w = sizeReadoutWidth(c);
-    words(c, k, "Interface scale", c.print("Scale text across the app with {s}= or {s}-.", .{ mod, mod }), 2 * 2 + 2 * 2 + 2 * stepper_button + readout_w);
+    words(c, k, "Text size", c.print("Scale text across the app with {s}= or {s}-.", .{ mod, mod }), 2 * 2 + 2 * 2 + 2 * stepper_button + readout_w);
     const end = rowEnd(c);
     defer end.end();
     const size = a.settings.uiFontSize();
@@ -855,7 +851,7 @@ fn textSizeRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     const value = scaleLabel(c, size);
     const well = ui.div(c).row().p(2).gap(2).itemsCenter().rounded(8).bg(k.ink(if (k.dark) 0.08 else 0.055));
     defer well.end();
-    c.adjustable(well.index, .{ .label = "Interface scale", .value = value });
+    c.adjustable(well.index, .{ .label = "Text size", .value = value });
     var step: i32 = well.interaction().a11y_step;
     if (stepButton(c, k, "settings-ui-font-smaller", .minus, "Smaller text", size > sizes[0])) step = -1;
     {
@@ -1126,7 +1122,7 @@ test "appearance: Typography is the page's first section and holds the font, siz
     // One card: the three rows share the card that starts under the caption.
     const c = &f.t.ctx;
     const font_row = rowAround(c, textIndex(c, "Interface font").?).?;
-    const size_row = rowAround(c, textIndex(c, "Interface scale").?).?;
+    const size_row = rowAround(c, textIndex(c, "Text size").?).?;
     const width_row = rowAround(c, textIndex(c, "Conversation width").?).?;
     try testing.expectEqual(c.node(font_row).parent, c.node(size_row).parent);
     try testing.expectEqual(c.node(font_row).parent, c.node(width_row).parent);
@@ -1144,8 +1140,7 @@ test "appearance: a row that only says a setting can't change is gone" {
         \\{"uiFontFamily":"installed:Fixture UI","terminalFontFamily":"installed:Fixture Terminal","codeFontFamily":"installed:Fixture Code","terminalFontSize":13,"codeFontSize":12.5}
     );
     f.t.settle(0.2);
-    try testing.expect(f.t.hasText("Custom images for empty new threads aren't available in CodeGraff."));
-    for ([_][]const u8{ "Terminal font", "Code & diff font", "Choose image", "Fixture UI", "Fixture Terminal", "Fixture Code", "13 px", "12.5 px", "Cycle size · 16 px" }) |label| {
+    for ([_][]const u8{ "New thread composer background", "Terminal font", "Code & diff font", "Choose image", "Fixture UI", "Fixture Terminal", "Fixture Code", "13 px", "12.5 px", "Cycle size · 16 px" }) |label| {
         try testing.expect(!f.t.hasText(label));
     }
     try testing.expect(!f.t.containsText("NanoHarness"));

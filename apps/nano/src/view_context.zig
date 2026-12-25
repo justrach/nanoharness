@@ -1,9 +1,9 @@
 //! The context ring at the composer footer's right (context_usage.rs
 //! `render`) and the card it opens on hover (`UsageCard` over
 //! context_window.rs `ContextWindowCard`): "Context reading", the count of
-//! the window, a 62-segment bar split by what fills it, its legend, a
-//! status line, graff's savings meter and the exact numbers. Nothing at all
-//! for an agent that reports no window.
+//! the window, a 62-segment bar split by what fills it, its legend, what
+//! compaction has done, from 75% what happens when it fills up, and graff's
+//! savings meter. Nothing at all for an agent that reports no window.
 //!
 //! The card is a gpui tooltip, so a window of its own laying its text out in
 //! the system's font, not the theme's, with digits of one width where
@@ -72,6 +72,7 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
     const hot = hit.hovered() or near or s.open;
     var pill = ui.div(c).row().h(24).px(if (compact) 4 else 6).gap(if (compact) 0 else 5).itemsCenter().rounded(6);
     if (hot) pill = pill.bg(k.ink(0.05));
+    c.addA11y(pill.index, .button, if (f) |v| c.print("Context, {d:.0}% full", .{v * 100}) else "Context", "", s.open, true);
     defer pill.end();
     if (c.rects.get(c.node(pill.index).id)) |r| s.anchor = r;
     if (pill.clicked() or hit.clicked()) {
@@ -185,7 +186,7 @@ const caption: f32 = 11;
 const title: f32 = 13;
 const phi: f32 = 1.618;
 
-fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
+fn estimateCardHeight(c: *ui.Context, a: *const App, b: cw.Breakdown) f32 {
     var non_zero: usize = 0;
     for (cw.Slot.all) |slot| if (b.items[@backingInt(slot)] > 0) {
         non_zero += 1;
@@ -195,8 +196,17 @@ fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
         @as(f32, @floatFromInt(legend_rows)) * 19.5 + @as(f32, @floatFromInt(legend_rows - 1)) * 8.0
     else
         0;
-    var win_h: f32 = 21.5 + 16.0 + legend_h + 19.5 + 18.0;
-    var children: usize = if (legend_rows > 0) 5 else 4;
+    var win_h: f32 = 21.5 + 16.0 + legend_h + 18.0;
+    var children: usize = if (legend_rows > 0) 4 else 3;
+    if (statusOf(c, a, b).len > 0) {
+        win_h += 19.5;
+        children += 1;
+    }
+    // Two lines at the card's width.
+    if (cw.fillNote(b) != null) {
+        win_h += 39;
+        children += 1;
+    }
     if (cw.promptCachePercent(b.tokens, a.transcript.savings, a.transcript.turn_cache_read_tokens, a.transcript.turn_input_tokens) != null) {
         win_h += 19.5;
         children += 1;
@@ -206,7 +216,7 @@ fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
         children += 1;
     };
     win_h += @as(f32, @floatFromInt(children - 1)) * 10.0;
-    return @round(26.0 + win_h + 8.0 + 38.0);
+    return @round(26.0 + win_h);
 }
 
 /// The card, over everything, above the ring and ending at its right edge.
@@ -241,7 +251,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         s.card = r;
     };
     const w = cw.bar_width + 2 * 12 + 2;
-    const h = if (s.card) |r| r.h else estimateCardHeight(a, b);
+    const h = if (s.card) |r| r.h else estimateCardHeight(c, a, b);
     var at = tooltipAt(s.at, .{ .w = w, .h = h }, c.size);
     if (at.y < s.at.y) at.y = @min(at.y, @max(8, anchor.y - h - 6));
     const raw: f32 = if (c.reduced_motion) 1 else @floatCast(std.math.clamp((c.time - (s.opened_at orelse c.time)) / 0.16, 0, 1));
@@ -266,11 +276,12 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         s.card = r;
     }
     windowCard(c, a, k, b);
-    // The exact numbers, a line each.
-    var lines = std.mem.splitScalar(u8, cw.details(c.alloc(), a.transcript.tokens, a.transcript.window), '\n');
-    const d = ui.div(c).column();
-    defer d.end();
-    while (lines.next()) |l| ui.text(c, l, .{ .system_font = true, .tabular = true, .size = body, .line_height = 19, .color = k.muted });
+}
+
+/// The line under the legend; empty when the count above says it all.
+fn statusOf(c: *ui.Context, a: *const App, b: cw.Breakdown) []const u8 {
+    if (a.transcript.tokens == null) return "Waiting for context usage";
+    return cw.statusLine(c.alloc(), b);
 }
 
 /// `ContextWindowCard`, settled (no transition in flight).
@@ -303,7 +314,9 @@ fn windowCard(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown) void {
         while (drawn < cw.segments) : (drawn += 1) segment(c, k.faint.alpha(0.22), cw.segment_h);
     }
     legend(c, k, b);
-    ui.text(c, cw.statusLine(c.alloc(), b), .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.faint });
+    const status = statusOf(c, a, b);
+    if (status.len > 0) ui.text(c, status, .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.faint });
+    if (cw.fillNote(b)) |note| ui.text(c, note, .{ .system_font = true, .size = body, .line_height = body * phi, .wrap = true, .color = k.muted });
     if (cw.promptCachePercent(b.tokens, a.transcript.savings, a.transcript.turn_cache_read_tokens, a.transcript.turn_input_tokens)) |pct| {
         promptCacheRow(c, k, pct, if (a.transcript.savings) |sv| sv.cache_read_tokens else 0);
     }

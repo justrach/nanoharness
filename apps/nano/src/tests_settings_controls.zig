@@ -272,12 +272,13 @@ test "settings controls: shortcuts name the chat split, and no fixed row repeats
             try testing.expect(std.mem.indexOf(u8, sc.title, "chat") != null);
         }
         if (sc.default.len == 0) continue;
-        var buf: [64]u8 = undefined;
-        const shown = shortcuts.display(&buf, sc.default);
-        for (shortcuts.fixed) |f| if (f.keys.len > 0 and std.mem.eql(u8, f.keys, shown)) {
-            std.debug.print("fixed row \"{s}\" repeats {s} ({s})\n", .{ f.title, shown, sc.title });
+        for (shortcuts.fixed) |f| {
+            var chord_buf: [64]u8 = undefined;
+            const keys = if (f.chord) |chord| shortcuts.fromShortcut(&chord_buf, chord) orelse "" else f.combo;
+            if (!std.mem.eql(u8, keys, sc.default)) continue;
+            std.debug.print("fixed row \"{s}\" repeats {s} ({s})\n", .{ f.title, sc.default, sc.title });
             return error.DuplicateShortcutRow;
-        };
+        }
     }
     // Titles are listed once across both groups.
     for (shortcuts.fixed, 0..) |f, i| for (shortcuts.fixed[i + 1 ..]) |g| try testing.expect(!std.mem.eql(u8, f.title, g.title));
@@ -291,8 +292,9 @@ test "settings controls: shortcuts name the chat split, and no fixed row repeats
     }
     openOn(&h, .shortcuts, 5200);
     try snap(&h, "shortcuts-rebound");
-    for ([_][]const u8{ "Cmd+Opt+S", "Cmd+Opt+Y", "Cmd+Opt+U" }) |now| try testing.expect(h.t.hasText(now));
-    for ([_][]const u8{ "Cmd+D", "Cmd+T", "Cmd+Shift+T" }) |stale| {
+    const mac = @import("builtin").os.tag == .macos;
+    for (if (mac) [_][]const u8{ "⌥⌘S", "⌥⌘Y", "⌥⌘U" } else [_][]const u8{ "Ctrl+Alt+S", "Ctrl+Alt+Y", "Ctrl+Alt+U" }) |now| try testing.expect(h.t.hasText(now));
+    for (if (mac) [_][]const u8{ "⌘D", "⌘T", "⇧⌘T" } else [_][]const u8{ "Ctrl+D", "Ctrl+T", "Ctrl+Shift+T" }) |stale| {
         if (h.t.hasText(stale)) std.debug.print("stale key on the Shortcuts page: {s}\n", .{stale});
         try testing.expect(!h.t.hasText(stale));
     }

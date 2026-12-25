@@ -1,4 +1,4 @@
-//! What happens to a submitted answer or Cancel question (#241). The
+//! What happens to a submitted answer or Stop turn (#241). The
 //! `QueueCommand` reply only says the command was queued; the host's outcome
 //! for it arrives later in the `WatchQueue` frame's `commands`
 //! (protocol/desktop/question-outcomes.json). A timer alone never decides
@@ -12,7 +12,7 @@ pub fn parseStatus(name: []const u8) ?Status {
     return std.meta.stringToEnum(Status, name);
 }
 
-/// Answer or Cancel question: the same rules, different words.
+/// Answer or Stop turn: the same rules, different words.
 pub const Kind = enum { answer, dismiss };
 
 /// No reply to `QueueCommand` in this long: the command may not have arrived.
@@ -103,15 +103,15 @@ fn once(in: Input, notice: Notice) Step {
 pub fn text(buf: []u8, notice: Notice, kind: Kind, reason: ?[]const u8) []const u8 {
     const answer = kind == .answer;
     const fixed: []const u8 = switch (notice) {
-        .waiting => if (answer) "Your answer is queued; the agent hasn't taken it yet" else "Cancel question is queued; the agent hasn't taken it yet",
-        .applied_slow => if (answer) "Your answer was applied; waiting for the conversation to show it" else "The question was cancelled; waiting for the conversation to show it",
-        .expired => if (answer) "Your answer expired before the agent took it; it is still here to send again" else "Cancel question expired before the agent took it; the question is still open",
+        .waiting => if (answer) "Your answer is queued; the agent hasn't taken it yet" else "Stop turn is queued; the agent hasn't taken it yet",
+        .applied_slow => if (answer) "Your answer was applied; waiting for the conversation to show it" else "The turn was stopped; waiting for the chat to show it",
+        .expired => if (answer) "Your answer expired before the agent took it; it is still here to send again" else "Stop turn expired before the agent took it; the question is still open",
         .superseded => if (answer) "Another answer reached the agent first; yours is still here if the question is still open" else "Another reply reached the agent first; the question is still here if it is still open",
-        .cancelled => if (answer) "Your answer was withdrawn before the agent took it; it is still here to send again" else "Cancel question was withdrawn before the agent took it; the question is still open",
-        .no_reply => if (answer) "No reply from the engine in 30 seconds, so your answer may not have arrived; it is still here to send again" else "No reply from the engine in 30 seconds, so Cancel question may not have arrived; the question is still open",
-        .unreported => if (answer) "This engine doesn't report whether answers arrive; your answer is still here to send again if the question is still open" else "This engine doesn't report whether Cancel question arrives; the question is still here if it is still open",
+        .cancelled => if (answer) "Your answer was withdrawn before the agent took it; it is still here to send again" else "Stop turn was withdrawn before the agent took it; the question is still open",
+        .no_reply => if (answer) "No reply from the engine in 30 seconds, so your answer may not have arrived; it is still here to send again" else "No reply from the engine in 30 seconds, so Stop turn may not have arrived; the question is still open",
+        .unreported => if (answer) "This engine doesn't report whether answers arrive; your answer is still here to send again if the question is still open" else "This engine doesn't report whether Stop turn arrives; the question is still here if it is still open",
         .rejected => {
-            const head = if (answer) "The agent didn't take your answer" else "The question wasn't cancelled";
+            const head = if (answer) "The agent didn't take your answer" else "The turn wasn't stopped";
             const tail = if (answer) ". Your answer is still here to send again" else ". The question is still open";
             const why = std.mem.trim(u8, reason orelse "", " \t\r\n.");
             if (why.len == 0) return std.fmt.bufPrint(buf, "{s}{s}", .{ head, tail }) catch head;
@@ -125,6 +125,29 @@ pub fn text(buf: []u8, notice: Notice, kind: Kind, reason: ?[]const u8) []const 
         },
     };
     return fixed;
+}
+
+/// Why an approval is open again, for its card, whose buttons are the
+/// remedy. `reason` is the host's, for a rejection.
+pub fn approvalText(buf: []u8, notice: Notice, reason: ?[]const u8) []const u8 {
+    return switch (notice) {
+        .expired => "Your answer expired before the agent took it",
+        .superseded => "Another answer reached the agent first",
+        .cancelled => "Your answer was withdrawn before the agent took it",
+        .no_reply => "No reply from the engine in 30 seconds, so your answer may not have arrived",
+        .unreported => "This engine doesn't report whether answers arrive, so yours may not have",
+        // Only a refusal carries the host's own reason; the two that keep
+        // waiting never open the card again.
+        .rejected, .waiting, .applied_slow => {
+            const head = "The agent didn't take your answer";
+            const why = std.mem.trim(u8, reason orelse "", " \t\r\n.");
+            if (why.len == 0) return head;
+            var end = @min(why.len, buf.len -| (head.len + 2));
+            // Never split a UTF-8 sequence.
+            while (end > 0 and end < why.len and (why[end] & 0xC0) == 0x80) end -= 1;
+            return std.fmt.bufPrint(buf, "{s}: {s}", .{ head, why[0..end] }) catch head;
+        },
+    };
 }
 
 /// One command the host reported, borrowed from the frame.

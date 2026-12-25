@@ -151,13 +151,16 @@ pub const View = struct {
     /// A prompt was just sent: position the new turn near the top, even
     /// when the reader was browsing older work.
     stick_end: bool = false,
+    /// The person sent a waiting message on, or steered the running turn:
+    /// the turn it starts goes to the top of the page when it arrives.
+    next_turn: bool = false,
     /// Where the messages sent while a turn worked arrived in its reply.
     steer: @import("steer_order.zig").Store = .{},
     /// Each transcript owns its current-turn anchor, including split peers.
     reply_anchors: std.AutoHashMapUnmanaged(u64, @import("view_transcript.zig").TurnAnchor) = .empty,
     /// The column each transcript's scroll box last laid out in: a new one
     /// re-breaks its text (`motion_rules.rewrapHold`).
-    wrap_cols: std.AutoHashMapUnmanaged(u64, f32) = .empty,
+    wrap_cols: std.AutoHashMapUnmanaged(u64, @import("motion_rules.zig").WrapCol) = .empty,
     /// Captured and pending durable viewport state, keyed by the chat's scroll box.
     transcript_positions: std.AutoHashMapUnmanaged(u64, TranscriptPosition) = .empty,
     /// The jump pill is up. It stays until the reader is near the end.
@@ -245,6 +248,11 @@ pub const View = struct {
     settings_open: bool = false,
     settings_search: nanoui.ui.TextBuffer = .{},
     settings_search_focus: bool = false,
+    /// The row a search result opened its page for, by its title, and the
+    /// page's scroll offset as last left for it (view_settings.zig
+    /// `holdRow`).
+    settings_reveal: ?[]const u8 = null,
+    settings_reveal_at: ?f32 = null,
     /// Settings › Shortcuts: the shortcut whose chip waits for keys, and
     /// why the last combination was refused.
     recording: ?usize = null,
@@ -261,6 +269,8 @@ pub const View = struct {
     link_menu: @import("view_link_menu.zig").Menu = .{},
     dialogs: @import("view_chat_menu.zig").Dialogs = .{},
     shortcut_notice: std.ArrayList(u8) = .empty,
+    /// The shortcut `shortcut_notice` is about.
+    shortcut_notice_row: ?usize = null,
     space_anchor: ?nanoui.ui.Rect = null,
     chip_anchor: ?nanoui.ui.Rect = null,
     model_picker: @import("model_picker.zig").State = .{},
@@ -307,6 +317,13 @@ pub const View = struct {
     seam_inset: f32 = 0,
     /// Stable compact-capacity decision, with the GPUI composer's hysteresis.
     composer_expanded: bool = false,
+    /// The footer's own Merge back, as last drawn (view_session_footer.zig).
+    tree_merge: @import("view_session_footer.zig").MergeBack = .{},
+    /// Each pane's approval as last drawn (view_approval.zig).
+    approvals: [tabs_mod.max_panes]@import("view_approval.zig").Seen = @splat(.{}),
+    /// Return in the message box is still the approval button's that gave it
+    /// the keyboard, until it is pressed afresh after this time.
+    return_waits: ?f64 = null,
     /// The composer's caret as of its last frame: where dictated words go.
     composer_caret: usize = 0,
     /// The prompt rail's hover and glide (view_rail.zig).
@@ -624,6 +641,8 @@ pub const App = struct {
     new_ref: ?[]u8 = null,
     /// The new chat is a plain chat (chat_mode.zig), not a coding session.
     new_chat_mode: bool = false,
+    /// The coding picks it had before that, put back with Code.
+    code_picks: ?@import("app_agent.zig").Picks = null,
     /// An explicit projectless draft, unlike an uninitialized folder pick.
     new_no_project: bool = false,
     /// A draft's execution target; never changes this machine's identity.
@@ -648,6 +667,8 @@ pub const App = struct {
     /// being edited in the composer (or asked for).
     queue: @import("queue.zig").Rows,
     w_queue: Watch = .{},
+    /// Whether what waits in it is on hold: nothing runs that would send it.
+    queue_hold: queue_mod.Hold = .{},
     live_progress: @import("app_progress.zig").State = .{},
     caps: queue_mod.Caps = .{},
     queue_edit: ?queue_mod.Edit = null,
@@ -869,6 +890,7 @@ pub const App = struct {
         if (a.new_reasoning) |m| a.gpa.free(m);
         if (a.new_orchestrator) |o| a.gpa.free(o);
         if (a.new_service_tier) |t| a.gpa.free(t);
+        if (a.code_picks) |*p| p.deinit(a.gpa);
         if (a.new_device) |id| a.gpa.free(id);
         if (a.new_ref) |r| a.gpa.free(r);
         a.gpa.free(a.models_for);
@@ -1391,6 +1413,9 @@ pub const App = struct {
     }
 
     pub fn flushRememberedTabs(a: *App) void {
+        // Review edits don't dirty the tab layout. A launch that never got
+        // WatchChats must leave the previous session's reviews untouched.
+        if (a.chats_synced) @import("app_review_store.zig").save(a);
         a.rememberTabs();
         if (!a.tabs_dirty) return;
         a.tabs_dirty = false;
@@ -1415,10 +1440,24 @@ pub const App = struct {
         a.select(chat_id, space_id);
     }
 
+    /// Opens a chat as one step of the history. The workspace shown and the
+    /// empty canvas made on the way to it aren't places the person went.
+    pub fn openChatInTab(a: *App, chat_id: []const u8) void {
+        if (a.nav_restoring) return a.showChatInTab(chat_id);
+        const from: ?[]u8 = if (a.selected) |s| a.gpa.dupe(u8, s) catch null else null;
+        defer if (from) |s| a.gpa.free(s);
+        a.nav_restoring = true;
+        a.showChatInTab(chat_id);
+        a.nav_restoring = false;
+        const now = a.selected orelse return;
+        if (from) |s| if (std.mem.eql(u8, s, now)) return;
+        a.recordNav(from, now);
+    }
+
     /// Navigation reuses an open conversation, then its project's workspace.
     /// Conversations in that workspace share panel tabs; another project's
     /// workspace keeps its own panels and drafts (`open_chat_preserving_tabs`).
-    pub fn openChatInTab(a: *App, chat_id: []const u8) void {
+    fn showChatInTab(a: *App, chat_id: []const u8) void {
         if (a.findChat(chat_id) == null) return;
         a.view.settings_open = false;
         if (a.selected) |s| if (std.mem.eql(u8, s, chat_id)) {
@@ -1668,6 +1707,21 @@ pub const App = struct {
         const was_chat = a.selected != null;
         @import("app_navigation.zig").parkActive(a);
         a.tabs.close(i);
+        a.showWhatIsLeft(was_chat);
+    }
+
+    /// A deleted chat leaves every tab. If it was open, what is left shows as
+    /// it does after closing one.
+    pub fn forgetChat(a: *App, id: []const u8) void {
+        const open = if (a.selected) |now| std.mem.eql(u8, now, id) else false;
+        a.tabs.forget(id);
+        a.question_drafts.forgetFrame(a.gpa, id);
+        if (open) a.showWhatIsLeft(false) else a.rememberTabs();
+    }
+
+    /// The tab or pane that takes a closed one's place, with the draft parked
+    /// there. `clear` empties the message box of a new chat without one.
+    fn showWhatIsLeft(a: *App, clear: bool) void {
         @import("app_navigation.zig").validateCurrent(a);
         a.view.split_reveal = null;
         a.view.strip.expanded = null;
@@ -1686,7 +1740,7 @@ pub const App = struct {
                 var unused = d;
                 unused.deinit(a.gpa);
             }
-        } else if (was_chat and a.selected == null) {
+        } else if (clear and a.selected == null) {
             @import("app_attachments.zig").clear(a);
             a.composer.clear();
         }
@@ -1715,6 +1769,7 @@ pub const App = struct {
         }
         a.tabs.park(a.tabs.active, a.tabs.layout().?.focus - 1, d);
         reveal.new_index = a.tabs.layout().?.focus;
+        a.view.strip.focused = .{ .chat = reveal.new_index };
         a.view.split_reveal = reveal;
         a.select(null, null);
         drafts.adopt(a, fresh);
@@ -1746,6 +1801,8 @@ pub const App = struct {
         var d = drafts.canvas(a) catch return;
         if (!(a.tabs.split(axis) catch false)) return d.deinit(a.gpa);
         a.tabs.park(a.tabs.active, a.tabs.layout().?.focus - 1, d);
+        // The keys follow it: its question shows and ⌘↑ scrolls it at once.
+        a.view.strip.focused = .{ .chat = a.tabs.layout().?.focus };
         a.tabs.detach(chat_id);
         a.tabs.setCurrent(chat_id);
         a.select(chat_id, null);
@@ -2081,6 +2138,8 @@ pub const App = struct {
             .item => |v| {
                 a.chats.replace(v) catch return;
                 @import("app_optimistic.zig").reconcileChats(a);
+                // Seed the parked reviews before restoring tabs selects a chat.
+                if (!a.chats_synced) @import("app_review_store.zig").restore(a);
                 a.chats_synced = true;
                 a.awaiting_chat_snapshot = false;
                 a.resort();
@@ -2104,6 +2163,9 @@ pub const App = struct {
             .item => |v| {
                 a.sessions.replace(v) catch {};
                 @import("app_optimistic.zig").reconcileSessions(a);
+                @import("app_panels.zig").turnSeen(a);
+                // Its turn may run and end while its chat isn't on screen.
+                for (a.sessions.items) |s| if (s.status == .working) a.graff_worktree.turnRuns(a.gpa, s.chat_id);
             },
             .done, .err => a.ended(&a.w_sessions),
             .ok => {},
@@ -2574,15 +2636,14 @@ pub const App = struct {
         if (@import("app_agent.zig").chatSendBlocked(a)) return;
         if (a.queues()) {
             const blocker = queue_mod.steerBlocker(a, message.len > 0, attachments.count(a) > 0);
-            const action = explicit orelse queue_mod.followUpBehavior(a);
+            // A deferred shortcut may have chosen Steer before the file arrived.
+            const action: queue_mod.FollowUp = if (attached != null) .queue else explicit orelse queue_mod.followUpHere(a);
             if (action == .steer) {
                 if (blocker) |why| {
                     a.setNotice(why);
                     return a.redraw();
                 }
                 queue_mod.steer(a, prompt, prompt_quotes);
-                // It lands in the transcript, as a prompt does: show it.
-                a.view.stick_end = true;
             } else queue_mod.queueMessage(a, prompt, prompt_quotes);
             attachments.clear(a);
             quotes.clear(a);

@@ -56,6 +56,7 @@ pub fn close(a: *App) void {
     a.view.settings_open = false;
     a.view.settings_search_focus = false;
     a.view.settings_search.clear();
+    a.view.settings_reveal = null;
     a.view.focus_composer = true;
     a.redraw();
 }
@@ -65,7 +66,51 @@ fn show(a: *App, s: Section) void {
     a.view.agents.computer_use = .normal;
     a.settings.setSection(s);
     a.view.settings_search.clear();
+    a.view.settings_reveal = null;
+    a.view.shortcut_notice.clearRetainingCapacity();
     a.redraw();
+}
+
+/// Opens a search result: its page, at the setting it names.
+fn openFound(a: *App, f: catalog.Found, computer_use: bool) void {
+    if (computer_use) return openComputerUse(a);
+    show(a, f.section);
+    a.view.settings_reveal = f.title;
+    a.view.settings_reveal_at = null;
+}
+
+/// Keeps the row a search result named near the page's top, through what
+/// loads above it, until the reader scrolls or clicks. Works from where the
+/// row and the page's column were last laid out; a row that isn't drawn
+/// (yet) leaves the page where it is.
+fn holdRow(c: *ui.Context, a: *App, box: u64, column: u64, from: usize) void {
+    const title = a.view.settings_reveal orelse return;
+    const now = c.scroll.get(box) orelse 0;
+    const limit = c.scroll_max.get(box) orelse now;
+    if (a.view.settings_reveal_at) |was| {
+        // A shorter page pulls the offset back to its end; nobody did that.
+        const pulled = now < was and @abs(now - limit) < 0.5;
+        const in_page = if (c.rects.get(box)) |r| c.input.mouse.x >= r.x else false;
+        if ((c.input.pressed and in_page) or (@abs(now - was) > 0.5 and !pulled)) {
+            a.view.settings_reveal = null;
+            return;
+        }
+    }
+    a.view.settings_reveal_at = now;
+    const id = for (c.nodes.items[from..]) |n| switch (n.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, title)) break n.id,
+        else => {},
+    } else return;
+    const row_at = c.rects.get(id) orelse {
+        c.animating = true;
+        return;
+    };
+    const top = c.rects.get(column) orelse return;
+    const to = std.math.clamp(row_at.y - top.y - 64, 0, limit);
+    if (@abs(to - now) <= 0.5) return;
+    c.scroll.put(c.gpa, box, to) catch return;
+    a.view.settings_reveal_at = to;
+    c.animating = true;
 }
 
 /// Match task words, not just the name of the section that owns them.
@@ -123,6 +168,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
             defer h.end();
             backButton(c, a, k);
         }
+        var submitted = false;
         {
             // 33 tall: GPUI's search is a composer input, 5 above and below.
             const s = ui.div(c).row().wFull().h(33).px(8).gap(6).itemsCenter().rounded(8)
@@ -142,7 +188,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
             const salt: u32 = 0;
             anim_h.update(std.mem.asBytes(&salt));
             _ = c.anims.remove(anim_h.final());
-            _ = ui.textField(c, &a.view.settings_search, .{ .placeholder = "Search settings", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .line_height = 22.75 });
+            submitted = ui.textField(c, &a.view.settings_search, .{ .placeholder = "Search settings", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .line_height = 22.75 }).submitted;
             // The search's key, in every mode now the page header has no
             // second way in.
             if (a.view.settings_search.text().len == 0) kit.kbdHint(c, k, "⌘F");
@@ -152,8 +198,10 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer rows.end();
         const query = std.mem.trim(u8, a.view.settings_search.text(), " \t\r\n");
         if (query.len > 0) {
-            var buf: [Section.all.len]Section = undefined;
-            const found = matches(query, &buf);
+            var buf: [catalog.max_found]catalog.Found = undefined;
+            const found = catalog.search(query, &buf);
+            // Before Clear, which empties the field `query` is in.
+            const direct = @import("builtin").os.tag == .macos and catalog.matchesComputerUse(query);
             if (found.len == 0) {
                 const e = ui.div(c).column().wFull().px(8).py(6).gap(4);
                 defer e.end();
@@ -163,7 +211,7 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
             {
                 const info = ui.div(c).row().wFull().px(8).py(4).itemsCenter();
                 defer info.end();
-                ui.text(c, c.print("{d} {s}", .{ found.len, if (found.len == 1) "section" else "sections" }), st(c, 11, .{ .color = k.muted }));
+                ui.text(c, c.print("{d} {s}", .{ found.len, if (found.len == 1) "result" else "results" }), st(c, 11, .{ .color = k.muted }));
                 ui.spacer(c);
                 if (ghost(c, k, "Clear")) {
                     a.view.settings_search.clear();
@@ -171,12 +219,15 @@ fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
                     a.redraw();
                 }
             }
-            const direct = @import("builtin").os.tag == .macos and catalog.matchesComputerUse(query);
-            for (found) |s| {
-                const cua = direct and s == .harnesses;
-                if (navRow(c, k, s, s == a.settings.section, if (cua) .computer_use else .result, nav_w)) {
-                    if (cua) openComputerUse(a) else show(a, s);
-                }
+            for (found, 0..) |f, i| {
+                const s = f.section;
+                const cua = direct and s == .harnesses and f.title == null;
+                const pressed = if (f.title) |title|
+                    settingRow(c, k, s, title, nav_w)
+                else
+                    navRow(c, k, s, s == a.settings.section, if (cua) .computer_use else .result, nav_w);
+                // Return in the field opens the first.
+                if (pressed or (submitted and i == 0)) openFound(a, f, cua);
             }
         } else {
             var group: []const u8 = "";
@@ -228,6 +279,21 @@ fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, kind: enu
     return activated;
 }
 
+/// A search result that is one setting: its title, and the page it's on.
+fn settingRow(c: *ui.Context, k: theme.Colors, s: Section, title: []const u8, width: f32) bool {
+    ui.key(c, c.print("setting-{s}", .{title}));
+    const r = kit.pressFeedback(ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8).hover(k.hover).control());
+    c.node(r.index).style.min_height = 32;
+    defer r.end();
+    const activated = @import("control_behavior.zig").activate(c, r, k, c.print("{s}, {s}", .{ title, s.label() }), true, false);
+    icons.icon(c, s.icon(), 16, k.muted, 0);
+    const text = ui.div(c).column().w(@max(80, width - 64)).gap(2).pt(kit.capNudge(13));
+    defer text.end();
+    ui.text(c, title, st(c, 13, .{ .wrap = true, .color = if (r.hovered()) k.text else k.muted }));
+    ui.text(c, s.label(), st(c, 11, .{ .color = k.muted, .wrap = true }));
+    return activated;
+}
+
 /// The open section's page.
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Prevent retain.store from caching a viewport-culled partial scene for
@@ -258,6 +324,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         ui.scroll(c, page_style);
         defer ui.end(c);
+        const scroll_id = c.node(c.stack.items[c.stack.items.len - 1]).id;
         // Keep the 768pt cap. The pinned Back row supplies the top inset in compact mode.
         ui.key(c, c.print("settings-page-{s}", .{@tagName(a.settings.section)}));
         const enter = ui.motion.springFrame(c, .fast, .{
@@ -278,6 +345,8 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         // Appearance's theme menu doesn't outlive its page.
         if (a.settings.section != .appearance) a.view.theme_menu = null;
+        const drawn = c.nodes.items.len;
+        defer holdRow(c, a, scroll_id, col.id(), drawn);
         switch (a.settings.section) {
             .account => @import("view_settings_profile.zig").page(c, a, k),
             .notifications => notifications(c, a, k),
@@ -321,7 +390,7 @@ pub var inner_w: f32 = 720;
 pub const refreshing_opacity: f32 = 0.6;
 
 /// A card row's words: the row less its insets, tile, gaps and switch.
-fn wordsWidth(trailing: f32) f32 {
+pub fn wordsWidth(trailing: f32) f32 {
     return @max(inner_w - 2 - 2 * 20 - 36 - 14 - 14 - trailing, 80);
 }
 
@@ -350,6 +419,12 @@ pub fn fieldLabel(c: *ui.Context, k: theme.Colors, label: []const u8) void {
 /// box pads by its width.
 pub fn card(c: *ui.Context, k: theme.Colors) ui.Div {
     space(c, 24);
+    return cardBox(c, k);
+}
+
+/// The card itself, for a page that spaces its own: every card in Settings
+/// has this one fill and edge.
+pub fn cardBox(c: *ui.Context, k: theme.Colors) ui.Div {
     const fill = k.ink(if (k.dark) 0.038 else 0.025);
     const edge_col = if (k.dark) k.border else @import("view_panel_chrome.zig").zenEdge(k);
     return ui.div(c).column().wFull().p(1).rounded(12).border(edge_col).borderW(1).bg(fill);
@@ -401,7 +476,7 @@ pub fn toggle(c: *ui.Context, k: theme.Colors, on: bool, enabled: bool) bool {
 }
 
 /// A row: tile, title and line, and its switch.
-fn switchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.Flag, icon: icons.Name, title: []const u8, meta: []const u8, first: bool, enabled: bool) void {
+pub fn switchRow(c: *ui.Context, a: *App, k: theme.Colors, comptime flag: settings.Flag, icon: icons.Name, title: []const u8, meta: []const u8, first: bool, enabled: bool) void {
     ui.key(c, @tagName(flag));
     var r = row(c, k, first, !enabled);
     if (enabled) r = r.control();

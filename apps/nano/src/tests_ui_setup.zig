@@ -45,6 +45,15 @@ const Harness = struct {
     }
 };
 
+/// A project on this computer, so setup offers "Tour this project".
+fn addProject(h: *Harness) !void {
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"sample","deviceId":"local","path":"/work/Sketchbook"}]
+    , .{});
+    defer spaces.deinit();
+    try h.a.spaces.replace(spaces.value);
+}
+
 fn journeyText(t: *ui.Tester, fragment: []const u8) bool {
     for (t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| if (std.ascii.findIgnoreCasePos(tx.str, 0, fragment) != null) return true,
@@ -124,6 +133,7 @@ test "journey: replaying setup protects an existing draft from starter clicks an
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     const draft = "Keep this draft through setup.";
     h.a.composer.set(draft);
     setup.open(&h.a, setup.questions);
@@ -213,7 +223,7 @@ test "journey: opening setup during an existing browser sign-in observes complet
     try testing.expectEqual(0, journeyCalls(&h.a, "CodegraffSignIn"));
 }
 
-test "journey: projectless setup explains the editable draft and where to sign in" {
+test "journey: projectless setup says where the chat runs and where to sign in, and offers no prompt" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -221,11 +231,12 @@ test "journey: projectless setup explains the editable draft and where to sign i
     h.t.settle(1);
     try testing.expect(!journeyText(&h.t, "Graff is live"));
     try testing.expect(h.t.hasText("Your first session"));
-    try testing.expect(journeyText(&h.t, "draft") and journeyText(&h.t, "No project"));
-    try testing.expect(journeyText(&h.t, "account menu") and journeyText(&h.t, "Sign in with Codegraff"));
-    try h.t.clickText("Tour this project");
+    try testing.expect(journeyText(&h.t, "home folder"));
+    try testing.expect(journeyText(&h.t, "Settings › Accounts") and journeyText(&h.t, "Sign in with Codegraff"));
+    try testing.expect(!h.t.hasText("Tour this project") and !h.t.hasText("Fix a small bug"));
     h.press(.{ .key = S.enter });
-    try testing.expect(std.mem.startsWith(u8, h.a.composer.text(), "Tour this project"));
+    try testing.expect(h.a.view.setup == null);
+    try testing.expectEqualStrings("", h.a.composer.text());
     try testing.expect(h.a.selected == null and h.a.newChatSpace() == null);
     try testing.expectEqual(0, journeyCalls(&h.a, "CreateChat"));
 }
@@ -552,7 +563,7 @@ test "workspace polish: enabled starters read as actions and the footer keeps so
                 try testing.expectEqual(theme.ui_medium_weight, tx.style.weight);
                 starters += 1;
             }
-            if (node.rect.y > composer.y and (std.mem.eql(u8, tx.str, "Queue") or std.mem.eql(u8, tx.str, "No project"))) {
+            if (node.rect.y > composer.y and (std.mem.eql(u8, tx.str, "Queue") or std.mem.eql(u8, tx.str, "Home folder"))) {
                 const ink = tx.style.color.?;
                 try testing.expectEqual(@as(f32, 1), ink.a);
                 try testing.expect(theme.contrast(ink, k.column()) >= 4.5);
@@ -825,6 +836,7 @@ test "Return walks the questions; Escape goes back; the answers land" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     setup.open(&h.a, 0);
     h.t.settle(1);
     h.press(.{ .key = S.enter });
@@ -941,6 +953,7 @@ test "Ready shortcut hints show the three platform defaults underneath both star
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     setup.open(&h.a, setup.questions - 1);
     h.t.settle(1);
     for (ready_shortcut_names) |name| try testing.expect(!h.t.hasText(name));
@@ -954,6 +967,7 @@ test "Ready shortcut hints follow both live remaps and keep the fixed command pa
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     setup.open(&h.a, setup.questions);
     h.t.settle(1);
 
@@ -975,6 +989,7 @@ test "Ready shortcut hints show the New chat fallback and remove stale keys when
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     try setReadyBinding(&h.a, "splitTerminal", "ctrl-alt-right");
     setup.open(&h.a, setup.questions);
     h.t.settle(1);
@@ -1018,6 +1033,7 @@ test "Ready shortcut hints omit a Split chat right chord that dispatches to New 
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     try setReadyBinding(&h.a, "newSession", "");
     try setReadyBinding(&h.a, "splitTerminal", "mod-n");
     setup.open(&h.a, setup.questions);
@@ -1039,6 +1055,7 @@ test "Ready shortcut hints stay readable in a narrow window and fullscreen" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
+    try addProject(&h);
     try setReadyBinding(&h.a, "newSession", "ctrl-alt-shift-right");
     const long_badge = if (mac) "⌃⌥⇧Right" else "Ctrl+Alt+Shift+Right";
     setup.open(&h.a, setup.questions);
@@ -1182,7 +1199,7 @@ test "onboarding stays within narrow and short window bounds without clipping co
     try testing.expect(setup.layoutMetrics(760).stacked);
     try testing.expect(t.hasText("Skip setup"));
     try testing.expect(t.hasText("Next"));
-    try testing.expect(journeyText(&t, "account menu"));
+    try testing.expect(journeyText(&t, "sign in here once CodeGraff is connected"));
     try testing.expect(!journeyText(&t, "Ready locally"));
     for (t.ctx.nodes.items) |node| {
         if (node.rect.w > 0 and node.rect.h > 0) {
@@ -1233,6 +1250,7 @@ test "onboarding guards Next during active CLI install and supports arrow keys o
     h.press(.{ .key = S.left });
     try testing.expect(h.a.view.setup.?.notify);
 
+    try addProject(&h);
     h.a.view.setup.?.step = setup.questions;
     h.t.settle(1);
     h.press(.{ .key = S.right });

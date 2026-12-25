@@ -43,10 +43,10 @@ const NativeSpeech = struct {
     }
 
     fn deinit(n: *@This()) void {
-        n.runtime.running = true;
+        // There is no app loop here. Close stopped so NanoUI unregisters the
+        // surface before the test allocator goes away. A delayed caret wake
+        // carries only its id and cannot find it in the next test.
         n.window.close();
-        nanoui.runFor(0.1);
-        n.runtime.running = false;
         n.runtime.windows.deinit(testing.allocator);
         n.a.deinit();
     }
@@ -192,6 +192,18 @@ test "native speech selection is isolated between native windows" {
     try a.selectOutput();
     try testing.expectEqualStrings(selected, objc.fromNSString(objc.msg(?objc.Object, a.window.surface.?.nsview, "accessibilitySelectedText", .{})));
     try testing.expectEqualStrings("", objc.fromNSString(objc.msg(?objc.Object, b.window.surface.?.nsview, "accessibilitySelectedText", .{})));
+}
+
+test "native selection fixture releases its surface with a wake still pending" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    var n: NativeSpeech = undefined;
+    try n.init();
+    defer n.deinit();
+    // Model a caret wake due after teardown without racing the main queue.
+    // The test allocator must be clear before the next fixture starts.
+    n.window.surface.?.wake.pending += 1;
 }
 
 test "published native text frame retains its arena across occlusion" {

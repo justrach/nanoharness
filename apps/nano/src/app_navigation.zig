@@ -115,7 +115,10 @@ pub fn reopen(a: *App) void {
             e = .{};
             return;
         };
-        if (undo_archive) |id| a.setArchived(id, false);
+        if (undo_archive) |id| {
+            @import("app_panels.zig").reviewStays(a, id);
+            a.setArchived(id, false);
+        }
         a.view.split_reveal = null;
         a.view.strip.expanded = null;
         a.view.strip.menu = null;

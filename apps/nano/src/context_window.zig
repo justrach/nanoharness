@@ -246,28 +246,21 @@ pub fn withSeparators(buf: []u8, n: u64) []const u8 {
     return buf[0..i];
 }
 
-/// The status line under the legend, without a transition in flight
-/// (`status_line(b, b)`).
+/// What compaction is doing or has done, for the line under the legend;
+/// empty when there is nothing the count doesn't already say.
 pub fn statusLine(a: std.mem.Allocator, b: Breakdown) []const u8 {
     var x: [16]u8 = undefined;
-    var y: [16]u8 = undefined;
     if (b.compacting) return if (b.pending == .sealed) "Compacting older chat into a sealed item" else "Summarizing older chat to free up space";
     if (b.compacted() and b.freed > 0) return std.fmt.allocPrint(a, "Older chat {s}, {s} freed so far", .{ if (b.history == .sealed) "sealed" else "summarized", compactCount(&x, b.freed) }) catch "";
-    return std.fmt.allocPrint(a, "{s} free of {s}", .{ compactCount(&x, b.window -| b.tokens), compactCount(&y, b.window) }) catch "";
+    return "";
 }
 
-/// The card's numbers under the bar (`details`).
-pub fn details(a: std.mem.Allocator, tokens: ?u64, window: ?u64) []const u8 {
-    var x: [32]u8 = undefined;
-    var y: [32]u8 = undefined;
-    var z: [32]u8 = undefined;
-    const w = window orelse 0;
-    if (tokens) |t| {
-        if (w > 0) return std.fmt.allocPrint(a, "{s} / {s} tokens\n{s} tokens remaining", .{ withSeparators(&x, t), withSeparators(&y, w), withSeparators(&z, w -| t) }) catch "";
-        return std.fmt.allocPrint(a, "{s} tokens used\nContext limit not reported", .{withSeparators(&x, t)}) catch "";
-    }
-    if (w > 0) return std.fmt.allocPrint(a, "{s} token capacity\nWaiting for context usage", .{withSeparators(&x, w)}) catch "";
-    return "Context usage not reported by this harness yet";
+/// What happens when the context fills up, from where the ring warns; null
+/// before that and while it is happening.
+pub fn fillNote(b: Breakdown) ?[]const u8 {
+    const f = fraction(b.tokens, b.window) orelse return null;
+    if (b.compacting or f < 0.75) return null;
+    return "When this fills up, the agent summarizes older messages to make room and carries on.";
 }
 
 /// The ring's fill, when there's a total to measure (`ContextUsage::fraction`).
@@ -281,16 +274,19 @@ pub fn fraction(tokens: ?u64, window: ?u64) ?f32 {
 /// Uses the latest turn's cache-read delta over that turn's input tokens when
 /// available so the percentage updates dynamically on every model turn, falling
 /// back to the snapshot's `cache_read_tokens` vs `tokens` when opening a chat.
+/// Null for an agent that hasn't reported a cache read: "0%" would say its
+/// cache fails when it has only said nothing about it.
 pub fn promptCachePercent(tokens: ?u64, savings: ?tr.Savings, turn_cache_read: ?u64, turn_input: ?u64) ?u64 {
-    if (savings == null and tokens == null) return null;
+    const c_total = if (savings) |s| s.cache_read_tokens else return null;
+    if (c_total == 0) return null;
     const tok = tokens orelse 0;
     if (turn_cache_read != null and turn_input != null and turn_input.? > 0) {
         const c = turn_cache_read.?;
         const inp = @max(turn_input.?, c);
         return @min(100, (c * 100 + inp / 2) / inp);
     }
-    const c = if (savings) |s| s.cache_read_tokens else if (tok > 0) @as(u64, 0) else return null;
-    if (c == 0 or tok == 0) return 0;
+    const c = c_total;
+    if (tok == 0) return null;
     if (c <= tok) return @min(100, (c * 100 + tok / 2) / tok);
     return @min(100, (c * 100 + (c + tok) / 2) / (c + tok));
 }
@@ -457,7 +453,7 @@ test "segments never overflow and small slots stay visible (segments_never_overf
     try testing.expect(sum <= segments);
 }
 
-test "counts read as GPUI's (compact_count, with_separators, details)" {
+test "counts read as GPUI's (compact_count, with_separators)" {
     var b: [32]u8 = undefined;
     try testing.expectEqualStrings("999", compactCount(&b, 999));
     try testing.expectEqualStrings("1.2k", compactCount(&b, 1_250));
@@ -466,14 +462,23 @@ test "counts read as GPUI's (compact_count, with_separators, details)" {
     try testing.expectEqualStrings("0", withSeparators(&b, 0));
     try testing.expectEqualStrings("5,417", withSeparators(&b, 5417));
     try testing.expectEqualStrings("1,048,576", withSeparators(&b, 1_048_576));
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try testing.expectEqualStrings("5,417 / 1,048,576 tokens\n1,043,159 tokens remaining", details(a, 5417, 1_048_576));
-    try testing.expectEqualStrings("250 / 200 tokens\n0 tokens remaining", details(a, 250, 200));
-    try testing.expect(std.mem.indexOf(u8, details(a, 10, 0), "limit not reported") != null);
-    try testing.expect(std.mem.indexOf(u8, details(a, null, null), "not reported") != null);
-    try testing.expectEqualStrings("160k free of 200k", statusLine(a, .{ .tokens = 40_000, .window = 200_000 }));
+}
+
+test "the card says the count once, and from 75% what happens when it fills up" {
+    const gpa = testing.allocator;
+    try testing.expectEqualStrings("", statusLine(gpa, .{ .tokens = 40_000, .window = 200_000 }));
+    try testing.expect(fillNote(.{ .tokens = 149_999, .window = 200_000 }) == null);
+    try testing.expect(std.mem.indexOf(u8, fillNote(.{ .tokens = 150_000, .window = 200_000 }).?, "summarizes older messages") != null);
+    // Not while that is what it's doing.
+    try testing.expect(fillNote(.{ .tokens = 190_000, .window = 200_000, .compacting = true }) == null);
+}
+
+test "prompt cache is null for an agent that reports none, not 0%" {
+    try testing.expectEqual(@as(?u64, null), promptCachePercent(46_000, null, null, null));
+    try testing.expectEqual(@as(?u64, null), promptCachePercent(46_000, .{ .handle_bytes = 96_000, .compacted_tokens = 0, .cache_read_tokens = 0 }, 0, 46_000));
+    try testing.expectEqual(@as(?u64, 50), promptCachePercent(46_000, .{ .handle_bytes = 0, .compacted_tokens = 0, .cache_read_tokens = 23_000 }, null, null));
+    // A turn that read nothing from a cache the agent does report.
+    try testing.expectEqual(@as(?u64, 0), promptCachePercent(46_000, .{ .handle_bytes = 0, .compacted_tokens = 0, .cache_read_tokens = 23_000 }, 0, 46_000));
 }
 
 test "saved segments split the meter and leave the cache out (saved_segments_split_the_meter_and_leave_the_cache_out)" {

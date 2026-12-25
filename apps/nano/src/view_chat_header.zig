@@ -120,7 +120,7 @@ fn drawRow(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_w
         proj_tip = if (sp.git) c.print("{s} \u{00b7} {s}", .{ checkout.label(), path }) else path;
     } else if (chat.cwd) |cwd| {
         if (cwd.len > 0) {
-            proj_name = pathBasename(cwd);
+            proj_name = @import("rules.zig").projectLabel(cwd);
             proj_tip = cwd;
         }
     }

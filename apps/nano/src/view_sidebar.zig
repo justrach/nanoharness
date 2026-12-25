@@ -270,12 +270,23 @@ fn navTitle(c: *ui.Context, label: []const u8, st: ui.TextStyle, room: f32, titl
             if (at < space) {
                 const phrase = label[at..];
                 const end = std.mem.indexOfScalar(u8, phrase, ' ') orelse phrase.len;
-                // After a shared opening, align the contrasting words even
-                // when just one of the labels would fit a little more text.
-                const suffix = c.print("… {s}", .{phrase});
-                if (c.text.width(suffix, st) <= room) return suffix;
+                // The opening words are what a person looks for. Keep them
+                // whenever the word that tells this title from its closest
+                // match still shows, with the final identifier if it fits.
                 const ordinary = kit.ellipsized(c, label, st, room);
-                if (!distinguishingTail(tail) and std.mem.startsWith(u8, ordinary, label[0 .. at + end])) return ordinary;
+                if (std.mem.startsWith(u8, ordinary, label[0 .. at + end])) {
+                    if (!distinguishingTail(tail)) return ordinary;
+                    var cut: usize = space;
+                    while (cut >= at + end) {
+                        const both = c.print("{s}…{s}", .{ label[0..cut], tail });
+                        if (c.text.width(both, st) <= room) return both;
+                        cut = std.mem.lastIndexOfScalar(u8, label[0..cut], ' ') orelse break;
+                    }
+                } else {
+                    // A long shared opening hides the contrasting word.
+                    const suffix = c.print("… {s}", .{phrase});
+                    if (c.text.width(suffix, st) <= room) return suffix;
+                }
                 // If the full phrase does not fit, keep its key word and
                 // final identifier together, with only one ellipsis.
                 const pair = c.print("{s}…{s}", .{ phrase[0..end], tail });
@@ -335,7 +346,12 @@ pub fn openWorkspaces(c: *ui.Context, a: *App, k: theme.Colors) void {
     var sessions: std.ArrayList(OpenSession) = .empty;
     var grouped = false;
     for (a.tabs.items.items, 0..) |id, ws| {
-        if (!show_flat and a.tabs.splits.items[ws] == null) continue;
+        // The strip already shows a lone pane's tabs. This list says what
+        // the strip can't: which panes share the window.
+        if (!show_flat) {
+            const split = a.tabs.splits.items[ws] orelse continue;
+            if (split.panes.items.len < 2) continue;
+        }
         if (a.tabs.items.items.len > 1) {
             if (a.view.filter) |filter| if (a.findSpace(filter) != null) {
                 const project = a.workspaceProject(ws) orelse continue;
@@ -602,12 +618,7 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (controls.activate(c, row, k, item.title, true, item.active)) switch (item.action) {
             .new => a.newTab(),
             .search => @import("view_sidebar_search.zig").toggle(a),
-            .pulls => {
-                const gh = @import("app_github_repository.zig");
-                gh.bind(a);
-                @import("app_git.zig").open(a, .github);
-                gh.show(a);
-            },
+            .pulls => @import("app_github_repository.zig").browse(a),
             .projects => {
                 const menus = @import("view_sidebar_menus.zig");
                 if (a.view.filter_menu) menus.close(a) else menus.openProjects(a);
@@ -912,9 +923,23 @@ const ChatItem = struct {
     listed: bool = false,
     outside_activity: bool = false,
     pinned: bool = false,
+    /// It has a question for you.
+    needs: bool = false,
     row_h: f32 = 30,
     group_key: []const u8 = "",
 };
+
+/// The flat list's rows, as indexes into the chats: those with a question
+/// for you first, each part in the chats' own order.
+fn flatOrder(gpa: std.mem.Allocator, chats: []const workspace.Chat, items: []const ChatItem) ![]const usize {
+    var out: std.ArrayList(usize) = .empty;
+    for ([_]bool{ true, false }) |needs| {
+        for (chats, items, 0..) |ch, it, i| {
+            if (it.listed and !ch.archived and !it.pinned and it.needs == needs) try out.append(gpa, i);
+        }
+    }
+    return out.items;
+}
 
 fn prepareItems(
     gpa: std.mem.Allocator,
@@ -953,7 +978,7 @@ fn prepareItems(
         };
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
-        const sess = if (!ch.archived and (grouped or last_activity != .all)) lk.sessionOf(a, ch.id) else null;
+        const sess = if (!ch.archived) lk.sessionOf(a, ch.id) else null;
         const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
         if (!ch.archived) {
             if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
@@ -980,7 +1005,7 @@ fn prepareItems(
                 else => ch.device_id orelse "",
             };
         }
-        out[idx] = .{ .listed = true, .pinned = is_pinned, .row_h = row_h, .group_key = gkey };
+        out[idx] = .{ .listed = true, .pinned = is_pinned, .needs = mark == .needs_you, .row_h = row_h, .group_key = gkey };
     }
     return out;
 }
@@ -1065,6 +1090,8 @@ const Prepared = struct {
     pins: []const []const u8,
     items: []const ChatItem,
     groups: ?GroupIndex,
+    /// The ungrouped list's rows in order; empty with groups.
+    order: []const usize,
     collapse_keys: []const []const u8,
     times: []TimeLabel,
     active: usize,
@@ -1088,6 +1115,7 @@ const Prepared = struct {
             for (keys, ix.groups.items) |*key, group| key.* = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ by.prefix(), group.key });
             break :keys keys;
         } else &.{};
+        const order: []const usize = if (grouped) &.{} else try flatOrder(gpa, a.chats.items, items);
         const times = try gpa.alloc(TimeLabel, items.len);
         @memset(times, .{});
         var active: usize = 0;
@@ -1124,6 +1152,7 @@ const Prepared = struct {
             .pins = pins,
             .items = items,
             .groups = index,
+            .order = order,
             .collapse_keys = collapse_keys,
             .times = times,
             .active = active,
@@ -1149,6 +1178,11 @@ fn sameId(x: ?[]const u8, y: ?[]const u8) bool {
 pub const Cache = struct {
     arena: ?std.heap.ArenaAllocator = null,
     prepared: ?*Prepared = null,
+    /// What had the keys when the list was last drawn, so a new holder is
+    /// scrolled into view once.
+    focus: u64 = 0,
+    /// The row the keys are in: itself, then the buttons it showed.
+    keyed: [4]u64 = @splat(0),
 
     pub fn deinit(self: *Cache) void {
         if (self.arena) |*arena| arena.deinit();
@@ -1249,10 +1283,33 @@ pub fn zenIndexPass(a: *const App, gpa: std.mem.Allocator) struct { listed: usiz
     return .{ .listed = listed_n, .archived = archived_n, .active_marks = marks_n };
 }
 
+/// A row the keyboard moved to comes into view, clear of the list's fade.
+fn revealFocus(c: *ui.Context, a: *App, scroll: u32) void {
+    const cache = &a.sidebar_cache;
+    if (c.focus == cache.focus) return;
+    cache.focus = c.focus;
+    if (c.focus == 0 or !c.keyboard_modality) return;
+    for (c.nodes.items[scroll + 1 ..]) |*node| {
+        if (node.id == c.focus) break;
+    } else return;
+    const list_id = c.node(scroll).id;
+    const box = c.rects.get(list_id) orelse return;
+    const r = c.rects.get(c.focus) orelse return;
+    const margin = 20;
+    const now = c.scroll.get(list_id) orelse 0;
+    const above = box.y + margin - r.y;
+    const below = r.y + r.h + margin - box.y - box.h;
+    const to = @max(0, if (above > 0) now - above else if (below > 0) now + below else now);
+    if (to == now) return;
+    c.scroll.put(c.gpa, list_id, to) catch return;
+    c.changed = true;
+}
+
 fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
     ui.scroll(c, .{ .grow = 1, .width = .fill, .padding = .{ .left = 8, .right = 8, .top = 4, .bottom = 8 }, .gap = 2, .scroll_bar_idle = 3, .scroll_edge_fade = 16 });
     defer ui.end(c);
     const scroll = c.stack.items[c.stack.items.len - 1];
+    defer revealFocus(c, a, scroll);
     // Read the current offset on every rebuild: wheel input can change it
     // between builds before layout. A window-height bound also covers the
     // first layout and a resize without relying on stale viewport rectangles.
@@ -1369,12 +1426,13 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         window.y += 2;
         var rows: Rows = .{};
         const unpinning = source_pin != null and target != null and target.? == .regular;
-        for (a.chats.items, items, 0..) |ch, it, i| if (it.listed and !ch.archived and !it.pinned) {
+        for (prep.order) |i| {
+            const ch = a.chats.items[i];
             const held = moving != null and std.mem.eql(u8, moving.?, ch.id);
             // Dragged to the pins, a session's row leaves the list.
             if (held and target != null and target.? == .pinned) continue;
-            if (rows.include(c, &window, it.row_h)) slotRow(c, a, k, ch, 0, held, prep, i, by.now);
-        };
+            if (rows.include(c, &window, items[i].row_h)) slotRow(c, a, k, ch, 0, held, prep, i, by.now);
+        }
         rows.flush(c);
         if (active == 0) window.y += 48 + 2;
         if (unpinning) _ = c.leaf(.{ .height = .{ .px = row_slot - 2 } }, .none, null);
@@ -1457,7 +1515,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, prep: *Prepared, by: Groupin
         else if (by.org == .by_status)
             workspace.StatusGroup.fromKey(key).?.label()
         else if (by_project)
-            (if (std.mem.startsWith(u8, key, "home:")) "~" else if (prep.lookup.findSpace(a, key)) |sp| sp.name else "?")
+            (if (std.mem.startsWith(u8, key, "home:")) rules.home_folder else if (prep.lookup.findSpace(a, key)) |sp| sp.name else "?")
         else
             a.deviceName(key);
         {
@@ -1536,31 +1594,51 @@ pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
             while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
         }
     } else if (a.view.sessions_open) {
-        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
-            out.append(gpa, ch.id) catch {};
-        };
+        for (prep.order) |i| out.append(gpa, a.chats.items[i].id) catch {};
     }
     return out.items;
 }
 
-/// Every listed session in the order the sidebar shows them, pins first,
-/// whether or not its group is collapsed. Archived sessions are left out.
+/// Every session in the order the sidebar shows them, pins first, whether
+/// or not its group is collapsed or its project filtered out: a question
+/// waits whatever the list shows. Archived sessions are left out.
 fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
     const gpa = c.alloc();
     var out: std.ArrayList([]const u8) = .empty;
-    const prep = a.sidebar_cache.get(a, gpa, Grouping.of(a)) orelse return &.{};
+    const filter = a.view.filter;
+    a.view.filter = null;
+    defer a.view.filter = filter;
+    const by = Grouping.of(a);
+    // The cached list keeps the filter the sidebar is drawn with.
+    const prep = (if (filter == null) a.sidebar_cache.get(a, gpa, by) else Prepared.build(gpa, a, by, Inputs.of(a, by)) catch null) orelse return &.{};
     out.appendSlice(gpa, prep.pins) catch {};
     if (prep.groups) |index| {
         for (index.groups.items) |group| {
             var member: ?usize = group.first;
             while (member) |i| : (member = index.next[i]) out.append(gpa, a.chats.items[i].id) catch {};
         }
-    } else {
-        for (a.chats.items, prep.items) |ch, it| if (it.listed and !ch.archived and !it.pinned) {
-            out.append(gpa, ch.id) catch {};
-        };
-    }
+    } else for (prep.order) |i| out.append(gpa, a.chats.items[i].id) catch {};
     return out.items;
+}
+
+/// Step through all projects in chat order, not tab order or the sidebar's
+/// attention groups: asking a question shouldn't move a run in the cycle.
+pub fn adjacentActiveChat(c: *ui.Context, a: *const App, forward: bool) ?[]const u8 {
+    const n = a.chats.items.len;
+    if (n == 0) return null;
+    const lk = RowLookup.init(c.alloc(), a);
+    const current = if (a.selected) |id| lk.chatIndex(a, id) else null;
+    var i = current orelse if (forward) n - 1 else 0;
+    const span = if (current != null) n - 1 else n;
+    const now = a.nowMs();
+    for (0..span) |_| {
+        i = if (forward) (i + 1) % n else (i + n - 1) % n;
+        const chat = a.chats.items[i];
+        if (chat.archived or !listedWith(a, chat, &lk, null)) continue;
+        const state = lk.markOf(a, chat, now);
+        if (state == .working or state == .needs_you) return chat.id;
+    }
+    return null;
 }
 
 /// ⇧⌘J: open the next session after the open one, in the sidebar's order
@@ -1734,10 +1812,10 @@ fn remote(a: *const App, ch: workspace.Chat) bool {
     return !std.mem.eql(u8, mine, dev);
 }
 
-/// "project @ device" (`sidebar_chat_data`): "~" for no project, and no
+/// "project @ device" (`sidebar_chat_data`): its folder for no project, and no
 /// device when it isn't known.
 fn folderLabelWith(c: *ui.Context, a: *const App, ch: workspace.Chat, space: ?workspace.Space) []const u8 {
-    const project = if (space) |s| s.name else if (ch.space_id == null) "~" else "?";
+    const project = if (space) |s| s.name else if (ch.space_id == null) rules.projectLabel(ch.cwd) else "?";
     const dev = ch.device_id orelse return project;
     if (a.device_id) |local| if (std.mem.eql(u8, local, dev)) return project;
     for (a.devices.items) |d| if (std.mem.eql(u8, d.id, dev)) return c.print("{s} @ {s}", .{ project, d.name });
@@ -1835,7 +1913,7 @@ fn cornerWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, hove
         defer b.end();
         icons.icon(c, if (ch.archived) .@"archive-up-minimalistic" else .@"archive-minimalistic", 11, k.muted, 0);
         ui.text(c, if (ch.archived) "Unarchive" else "Archive", .{ .size = 10, .color = k.muted });
-        return b.clicked();
+        return controls.activate(c, b, k, if (ch.archived) "Unarchive chat" else "Archive chat", true, false);
     }
     const look = session_state.look(mark);
     if (look.label) |word| {
@@ -1866,12 +1944,43 @@ pub const SearchRow = struct {
     /// The sidebar search follows the lists' compact setting; the command
     /// palette always shows the two-line row.
     follow_compact: bool = false,
+    /// The title doesn't have the query: its project, computer or branch
+    /// does. The two-line row says which, whatever the lists look like.
+    elsewhere: bool = false,
     /// A wash under the pointer. The command palette's pointer moves its
     /// keyboard row instead, so only `lit` fills a row there.
     hover_fill: bool = true,
+    /// An archived chat's corner says so in place of its state or age.
+    say_archived: bool = false,
 };
 
 pub const SearchHit = struct { clicked: bool = false, pressed: bool = false };
+
+/// A long title with its opening words, then the first match: "Import
+/// notes… Reading list". Null when even one opening word leaves no room.
+const Excerpt = struct {
+    text: []const u8,
+    /// Where the opening words end, and where the title goes on.
+    cut: usize,
+    from: usize,
+
+    const joint = "… ";
+
+    fn of(c: *ui.Context, title: []const u8, match: @import("palette.zig").Range, st: ui.TextStyle, room: f32) ?Excerpt {
+        const from = if (std.mem.lastIndexOfScalar(u8, title[0..match.start], ' ')) |space| space + 1 else return null;
+        // The whole ending if it fits, else the matched word clear of the fade.
+        for ([_]usize{ title.len, match.end }, [_]f32{ room, room - 20 }) |end, limit| {
+            // No sidebar shows more than this of a title's opening.
+            var cut = std.mem.lastIndexOfScalar(u8, title[0..@min(from, 160)], ' ');
+            while (cut) |at| : (cut = std.mem.lastIndexOfScalar(u8, title[0..at], ' ')) {
+                if (at == 0) break;
+                if (c.text.width(c.print("{s}" ++ joint ++ "{s}", .{ title[0..at], title[from..end] }), st) <= limit)
+                    return .{ .text = c.print("{s}" ++ joint ++ "{s}", .{ title[0..at], title[from..] }), .cut = at, .from = from };
+            }
+        }
+        return null;
+    }
+};
 
 /// Keep the first matched word out of the trailing fade. Match offsets
 /// refer to complete UTF-8 characters in the original, case-preserved title.
@@ -1884,6 +1993,14 @@ fn searchTitle(c: *ui.Context, k: theme.Colors, box: ?ui.Div, title: []const u8,
         const first = matches[0];
         const prefix = "…";
         if (first.start > prefix.len and c.text.width(title[0..first.end], st) > room - 20) {
+            if (Excerpt.of(c, title, first, st, room)) |e| {
+                const at = e.cut + Excerpt.joint.len;
+                for (matches) |*match| {
+                    match.start = match.start - e.from + at;
+                    match.end = match.end - e.from + at;
+                }
+                return kit.highlightRanges(c, k, e.text, st, room, matches);
+            }
             const excerpt = c.print("{s}{s}", .{ prefix, title[first.start..] });
             for (matches) |*match| {
                 match.start -= first.start - prefix.len;
@@ -1898,7 +2015,7 @@ fn searchTitle(c: *ui.Context, k: theme.Colors, box: ?ui.Div, title: []const u8,
 pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: SearchRow) SearchHit {
     // The sidebar's own row (`render_chat_row`): compact, a result is one
     // line like the lists', its title lit where it matches.
-    if (o.follow_compact and (a.settings.get(.sidebar_compact) or a.settings.uiMode() == .zen)) return compactSearchRow(c, a, k, ch, o);
+    if (o.follow_compact and !o.elsewhere and (a.settings.get(.sidebar_compact) or a.settings.uiMode() == .zen)) return compactSearchRow(c, a, k, ch, o);
     const meta: f32 = if (o.pr != null) 16 else if (o.branch != null) 14 else 0;
     const h: f32 = if (meta == 0) 45 else 47 + meta;
     var r = ui.div(c).column().wFull().h(h).px(8).py(6).gap(2).rounded(10).clip();
@@ -1911,13 +2028,16 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
     {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer line.end();
-        const corner_w = cornerWidth(c, a, ch, hovered);
+        const put_away = o.say_archived and ch.archived;
+        const mark: session_state.State = if (put_away) .idle else rowMark(a, ch);
+        const said: ?[]const u8 = if (put_away) "Archived" else null;
+        const corner_w = cornerWidthWith(c, a, ch, hovered, mark, said);
         {
             const t = ui.div(c).row().grow().w(0).clip();
             defer t.end();
             kit.highlightText(c, k, o.folder, .{ .size = 11, .line_height = 14, .color = subline }, o.inner - 8 - corner_w, o.query);
         }
-        archive = cornerIn(c, a, k, ch, hovered, subline);
+        archive = cornerWith(c, a, k, ch, hovered, subline, mark, said);
     }
     {
         const line = ui.div(c).row().wFull().gap(8).itemsCenter();
@@ -1930,7 +2050,7 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
         }
         const t = ui.div(c).row().grow().w(0).clip();
         defer t.end();
-        searchTitle(c, k, t, chatLabel(ch), kit.style(c, 13, 17, .{ .color = k.text }), o.inner - marks_w, o.query);
+        searchTitle(c, k, t, chatLabel(ch), kit.style(c, 13, 17, .{ .color = k.text }), o.inner - marks_w, if (o.elsewhere) "" else o.query);
     }
     if (meta > 0) {
         const line = ui.div(c).row().wFull().gap(4).itemsCenter();
@@ -2051,8 +2171,13 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const lh = kit.listenerHover(&a.view.hovers, if (selected) r.bg(k.selected) else r, if (selected) k.selected else if (waiting) k.accent.alpha(0.13) else k.hover);
     r = lh.div;
     defer r.end();
-    // No hover while a session is dragged over the rows.
-    const hovered = lh.hovered and !@import("view_drag.zig").dragging(a);
+    // No hover while a session is dragged over the rows. With the keys on
+    // the row or on one of its buttons, it shows them as it does hovered.
+    const cache = &a.sidebar_cache;
+    const keyed = c.keyboard_modality and (c.focus == r.id() or
+        (cache.keyed[0] == r.id() and std.mem.indexOfScalar(u64, cache.keyed[1..], c.focus) != null and c.focus != 0));
+    const hovered = (lh.hovered or keyed) and !@import("view_drag.zig").dragging(a);
+    const first_stop = c.focusable_ids.items.len;
 
     // The "…" pressed: its rect, so the menu it opened doesn't close at its
     // press and reopen at its release; a second click closes it.
@@ -2082,7 +2207,16 @@ fn sessionRowWith(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, 
     const drag = @import("view_drag.zig");
     const it = r.interaction();
     if (it.pressed and c.input.pressed) drag.press(c, a, ch.id, it.rect);
-    if (@import("control_behavior.zig").activate(c, r, k, chatLabel(ch), true, current) and !drag.dragging(a)) a.openChatInTab(ch.id);
+    const pressed = controls.activate(c, r, k, chatLabel(ch), true, current);
+    // Tab goes to the row first, then to the buttons it shows.
+    const stops = c.focusable_ids.items[@min(first_stop, c.focusable_ids.items.len)..];
+    if (stops.len > 1) std.mem.rotate(u64, stops, stops.len - 1);
+    if (c.focus != 0 and std.mem.indexOfScalar(u64, stops, c.focus) != null) {
+        cache.keyed = @splat(0);
+        const n = @min(stops.len, cache.keyed.len);
+        @memcpy(cache.keyed[0..n], stops[0..n]);
+    }
+    if (pressed and !drag.dragging(a)) a.openChatInTab(ch.id);
 }
 
 /// "2 queued" when follow-ups wait in a chat whose queue this client
@@ -2214,7 +2348,8 @@ fn chatLine(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: Lin
         }
     } else {
         if (far) {
-            icons.icon(c, .@"remote-server", 13, k.muted, 16);
+            const online = @import("view_sidebar_menus.zig").online(a, ch.device_id, a.nowMs());
+            icons.icon(c, if (online) .@"remote-server" else .@"wifi-off", 13, k.muted, 16);
             if (status_w > 0) ui.div(c).w(8).end();
         }
         if (o.mark != .idle) {
@@ -2227,6 +2362,8 @@ fn chatLine(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o: Lin
 const ChatPreview = struct {
     name: []const u8,
     detail: []const u8,
+    /// Its computer can't be reached: a line of its own.
+    offline: ?[]const u8 = null,
     title_style: ui.TextStyle,
     detail_style: ui.TextStyle,
     width: f32,
@@ -2239,17 +2376,36 @@ const ChatPreview = struct {
         defer col.end();
         ui.text(c, p.name, p.title_style);
         ui.text(c, p.detail, p.detail_style);
+        if (p.offline) |line| ui.text(c, line, p.detail_style);
     }
 
     fn height(p: ChatPreview, c: *ui.Context) f32 {
         var h: f32 = pad.vertical() + 2 + gap;
-        for ([_][]const u8{ p.name, p.detail }, [_]ui.TextStyle{ p.title_style, p.detail_style }) |s, style| {
+        for ([_][]const u8{ p.name, p.detail, p.offline orelse "" }, [_]ui.TextStyle{ p.title_style, p.detail_style, p.detail_style }, 0..) |s, style, i| {
+            if (i == 2) {
+                if (p.offline == null) break;
+                h += gap;
+            }
             const lines = c.text.wrapAttributed(s, style, &.{}, p.width);
             h += style.line_height * @as(f32, @floatFromInt(std.math.clamp(lines.len, 1, style.max_lines)));
         }
         return h;
     }
 };
+
+/// "Build box is offline, last seen 5m ago", while the chat's computer
+/// can't be reached.
+fn offlineLine(c: *ui.Context, a: *const App, device: ?[]const u8) ?[]const u8 {
+    const now = a.nowMs();
+    const id = device orelse return null;
+    if (@import("view_sidebar_menus.zig").online(a, id, now)) return null;
+    for (a.devices.items) |d| if (std.mem.eql(u8, d.id, id)) {
+        if (d.last_seen_ms == 0) return c.print("{s} is offline", .{d.name});
+        var buf: [32]u8 = undefined;
+        return c.print("{s} is offline, last seen {s}", .{ d.name, @import("view_settings_devices.zig").lastSeen(&buf, d.last_seen_ms, now) });
+    };
+    return null;
+}
 
 /// Only the title requests a preview. The harness, archive and menu
 /// targets retain their own short hints as the pointer crosses the row.
@@ -2288,10 +2444,12 @@ fn chatTip(c: *ui.Context, a: *App, k: theme.Colors, title: ui.Div, ch: workspac
     } else meta;
     const ts = kit.style(c, 13, 18, .{ .color = k.text, .weight = .medium, .wrap = true, .max_lines = 5 });
     const ds = kit.style(c, 12, 16, .{ .color = k.muted, .wrap = true, .max_lines = 2 });
-    const natural = @ceil(@max(c.text.width(name, ts), c.text.width(detail, ds)));
+    const offline = offlineLine(c, a, ch.device_id);
+    const natural = @ceil(@max(c.text.width(name, ts), c.text.width(detail, ds), if (offline) |line| c.text.width(line, ds) else 0));
     preview.* = .{
         .name = name,
         .detail = detail,
+        .offline = offline,
         .title_style = ts,
         .detail_style = ds,
         .width = @max(1, @min(max_w - ChatPreview.pad.horizontal() - 2, natural)),
@@ -2557,8 +2715,7 @@ fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, ap
 
 fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
     const appearance = @import("view_settings_appearance.zig");
-    const sys = appearance.isSystemDefault(a);
-    const glyph: icons.Name = if (sys) .monitor else if (app_dark) .moon else .sun;
+    const glyph: icons.Name = if (app_dark) .moon else .sun;
     const hit: f32 = if (a.settings.uiMode() == .zen) 24 else 32;
     ui.key(c, "sidebar-theme-button");
     const btn = tip.on(
@@ -2571,7 +2728,7 @@ fn sidebarThemeButton(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) 
     const hot = btn.hovered();
     {
         defer btn.end();
-        icons.icon(c, glyph, 14, if (sys) k.accent else if (hot) k.text else k.muted, 0);
+        icons.icon(c, glyph, 14, if (hot) k.text else k.muted, 0);
     }
     if (clicked) {
         appearance.toggleLightDark(a);

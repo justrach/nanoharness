@@ -31,6 +31,8 @@ pub const Activity = struct {
     now: ?*const tr.Part = null,
     plan: ?[]const u8 = null,
     thought: ?[]const u8 = null,
+    /// The reply itself is being written: nothing is being worked out.
+    writing: bool = false,
 };
 
 /// Whether the transcript still has an unanswered turn. A session row can
@@ -50,9 +52,13 @@ pub fn activity(t: *const tr.Transcript) Activity {
         const e = &t.entries.items[i];
         if (e.role != .assistant or e.status != .streaming) continue;
         var j = e.parts.items.len;
+        var after = false;
         while (j > 0) {
             j -= 1;
             const p = &e.parts.items[j];
+            const said = p.kind != .text or std.mem.trim(u8, p.text.items, " \t\r\n").len > 0;
+            if (p.kind == .text and said and !after) out.writing = true;
+            after = after or said;
             if (p.kind == .tool and p.tool == .todo and out.plan == null and p.todo_step.len > 0) out.plan = p.todo_step;
             if (p.kind == .tool and !p.resolved and p.tool != .todo and out.now == null) out.now = p;
             if (p.kind == .reasoning and out.thought == null and std.mem.trim(u8, p.text.items, " \t\r\n").len > 0) out.thought = p.text.items;
@@ -112,6 +118,19 @@ pub fn buildWaitLabel(buf: []u8, wait: ?@import("app_tool_progress.zig").BuildWa
         std.fmt.bufPrint(buf, "Queued for a build slot: {s} and {d} more", .{ command, w.queued - 1 }) catch build_wait_label;
 }
 
+/// What a message on its way to the computer that runs its chat waits for.
+/// One that is off is named, with how long the engine keeps the message for
+/// it: a day (`COMMAND_DEFAULT_TTL_MS`, crates/doc/src/constants.rs), and a
+/// quarter of an hour with files (`ATTACHMENT_WAIT_MAX`,
+/// crates/engine/src/doc_host.rs).
+fn hostWait(c: *ui.Context, a: *const App, chat_id: []const u8, attachments: bool) []const u8 {
+    if (a.findChat(chat_id)) |chat| if (!@import("view_sidebar_menus.zig").online(a, chat.device_id, a.nowMs())) {
+        for (a.devices.items) |d| if (std.mem.eql(u8, d.id, chat.device_id.?))
+            return c.print("{s} is offline. This sends if it is back within {s}.", .{ if (d.name.len > 0) d.name else "Its computer", if (attachments) "15 minutes" else "a day" });
+    };
+    return if (attachments) "Waiting for attachments" else "Waiting for host";
+}
+
 pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t: *const tr.Transcript, width: f32) void {
     const id = chat_id orelse return;
     const pending = @import("app_send_feedback.zig").active(a, id, t);
@@ -128,7 +147,8 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         return;
     }
     const now = a.nowMs();
-    const quiet = if (pending != null or build_wait != null) false else if (session) |s|
+    const stopping = a.optimistic.isStopping(id);
+    const quiet = if (pending != null or build_wait != null or stopping) false else if (session) |s|
         now - s.updated_ms > workspace.stale_ms
     else
         false;
@@ -141,7 +161,7 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         if (p.kind == .input and !p.resolved) return;
     };
     var build_wait_buf: [160]u8 = undefined;
-    const wait_label: ?[]const u8 = if (build_wait != null) c.print("{s}", .{buildWaitLabel(&build_wait_buf, @import("app_progress.zig").waitingCommand(a, id))}) else if (pending) |p| (if (p.delivery_pending) (if (p.waiting_for_attachments) "Waiting for attachments" else "Waiting for host") else null) else null;
+    const wait_label: ?[]const u8 = if (stopping) "Stopping…" else if (build_wait != null) c.print("{s}", .{buildWaitLabel(&build_wait_buf, @import("app_progress.zig").waitingCommand(a, id))}) else if (pending) |p| (if (p.delivery_pending) hostWait(c, a, id, p.waiting_for_attachments) else null) else null;
     const started: ?i64 = if (build_wait) |since| (std.math.mul(i64, since, 1000) catch now) else if (pending) |p| p.started_ms else session.?.started_ms;
     const elapsed = if (started) |start| @divTrunc(@max(now - start, 0), 1000) else 0;
     ui.key(c, "working-trailer");
@@ -164,7 +184,7 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         var updated_buf: [48]u8 = undefined;
         const silent = @divTrunc(@max(now - session.?.updated_ms, 0), 1000);
         break :blk c.print("{s}no update for {s}", .{ if (tight) waiting ++ " · " else "", elapsedLabel(&updated_buf, silent) });
-    } else if (wait_label == null and live.now == null and live.plan == null and live.thought == null)
+    } else if (wait_label == null and !live.writing and live.now == null and live.plan == null and live.thought == null)
         "Working out the next step"
     else
         "";
@@ -270,6 +290,25 @@ test "working activity names the current plan step and action" {
     const clipped = preview(&short, "aébcde", 2);
     try testing.expectEqualStrings("a…", clipped);
     try testing.expect(std.unicode.utf8ValidateSlice(clipped));
+}
+
+test "ux run: a reply being written is not working out its next step" {
+    const testing = std.testing;
+    var t: tr.Transcript = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    for ([_]struct { []const u8, bool }{
+        .{ "{\"id\":\"t\",\"kind\":\"text\",\"text\":\"Synthetic words\"}", true },
+        .{ "{\"id\":\"t\",\"kind\":\"text\",\"text\":\"Synthetic words\"},{\"id\":\"b\",\"kind\":\"text\",\"text\":\" \"}", true },
+        .{ "{\"id\":\"t\",\"kind\":\"text\",\"text\":\"Synthetic words\"},{\"id\":\"r\",\"kind\":\"tool\",\"resolved\":true,\"call\":{\"kind\":\"exec\",\"command\":\"true\"}}", false },
+        .{ "{\"id\":\"b\",\"kind\":\"text\",\"text\":\"\"}", false },
+    }) |case| {
+        const text = try std.fmt.allocPrint(testing.allocator, "{{\"reset\":[{{\"id\":\"a\",\"role\":\"assistant\",\"status\":\"streaming\",\"parts\":[{s}]}}]}}", .{case[0]});
+        defer testing.allocator.free(text);
+        var frame = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+        defer frame.deinit();
+        try t.apply(frame.value);
+        try testing.expectEqual(case[1], activity(&t).writing);
+    }
 }
 
 test "working trailer uses GPUI's elapsed formatting and seven-second vocabulary rotation" {

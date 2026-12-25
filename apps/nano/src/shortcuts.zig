@@ -2,7 +2,8 @@
 //! (crates/ui/src/settings.rs `ShortcutId`, `KeymapConfig`): each one's
 //! name in `ui-settings.json`'s `keymap`, its label, group and description
 //! on Settings › Shortcuts, and its macOS default. Combinations are stored
-//! platform-neutral ("mod-shift-r") and shown as "Cmd+Shift+R".
+//! platform-neutral ("mod-shift-r") and shown as the platform writes them
+//! (`platformBadge`): "⇧⌘R" on the Mac, "Ctrl+Shift+R" elsewhere.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 
@@ -86,39 +87,45 @@ fn jumps() [9]Shortcut {
 /// The read-only group under them: the window's own keys
 /// (`fixed_rows`, from the live keymap on macOS). None repeats a rebindable
 /// row: those keys follow the binding, so a fixed copy would go stale.
-pub const Fixed = struct { title: []const u8, keys: []const u8 = "", chord: ?ui.Shortcut = null };
+pub const Fixed = struct { title: []const u8, combo: []const u8 = "", chord: ?ui.Shortcut = null };
 pub const fixed_label = "Panes, tabs and the composer";
 pub const fixed = [_]Fixed{
-    .{ .title = "Close the pane (back to one column)", .keys = "Cmd+W" },
-    .{ .title = "Next pane", .keys = "Cmd+]" },
-    .{ .title = "Previous pane", .keys = "Cmd+[" },
-    .{ .title = "Move to the pane on the left", .keys = "Opt+Cmd+←" },
-    .{ .title = "Move to the pane on the right", .keys = "Opt+Cmd+→" },
-    .{ .title = "Move to the pane above", .keys = "Opt+Cmd+↑" },
-    .{ .title = "Move to the pane below", .keys = "Opt+Cmd+↓" },
+    .{ .title = "Close the pane (back to one column)", .combo = "mod-w" },
+    .{ .title = "Next pane", .combo = "mod-]" },
+    .{ .title = "Previous pane", .combo = "mod-[" },
+    .{ .title = "Move to the pane on the left", .combo = "mod-alt-left" },
+    .{ .title = "Move to the pane on the right", .combo = "mod-alt-right" },
+    .{ .title = "Move to the pane above", .combo = "mod-alt-up" },
+    .{ .title = "Move to the pane below", .combo = "mod-alt-down" },
     .{ .title = "Grow the pane to the left", .chord = resizePane(ui.Shortcut.left) },
     .{ .title = "Grow the pane to the right", .chord = resizePane(ui.Shortcut.right) },
     .{ .title = "Grow the pane up", .chord = resizePane(ui.Shortcut.up) },
     .{ .title = "Grow the pane down", .chord = resizePane(ui.Shortcut.down) },
-    .{ .title = "Make all panes the same size", .keys = "Ctrl+Cmd+=" },
-    .{ .title = "Zoom the pane (and back)", .keys = "Cmd+Shift+Enter" },
-    .{ .title = "Next chat tab", .keys = "Cmd+Shift+]" },
-    .{ .title = "Previous chat tab", .keys = "Cmd+Shift+[" },
-    .{ .title = "First chat tab (2–8 for the next ones)", .keys = "Ctrl+1" },
-    .{ .title = "Last chat tab", .keys = "Ctrl+9" },
-    .{ .title = "Jump to the message box", .keys = "Cmd+L" },
-    .{ .title = "Write the message on a full page (and back)", .keys = "Cmd+Shift+E" },
-    .{ .title = command_palette_title, .keys = "Cmd+K" },
-    .{ .title = "Visual tab overview", .keys = "Cmd+Shift+\\" },
-    .{ .title = "Enter or exit full screen", .keys = "Ctrl+Cmd+F" },
+    .{ .title = "Make all panes the same size", .combo = "mod-ctrl-=" },
+    .{ .title = "Zoom the pane (and back)", .chord = zoom_pane },
+    .{ .title = "Next chat tab", .combo = "mod-shift-]" },
+    .{ .title = "Previous chat tab", .combo = "mod-shift-[" },
+    .{ .title = "First chat tab (2–8 for the next ones)", .combo = "ctrl-1" },
+    .{ .title = "Last chat tab", .combo = "ctrl-9" },
+    .{ .title = "Jump to the message box", .combo = "mod-l" },
+    .{ .title = "Scroll the chat up", .combo = "Page Up" },
+    .{ .title = "Scroll the chat down", .combo = "Page Down" },
+    .{ .title = "Go to the top of the chat (with an empty message box)", .combo = "mod-up" },
+    .{ .title = "Go to the newest message (with an empty message box)", .combo = "mod-down" },
+    .{ .title = "Write the message on a full page (and back)", .combo = "mod-shift-e" },
+    .{ .title = command_palette_title, .combo = "mod-k" },
+    .{ .title = "Visual tab overview", .combo = "mod-shift-\\" },
+    .{ .title = "Enter or exit full screen", .chord = full_screen },
     .{ .title = "Toggle Zen / Developer mode", .chord = cycle_ui_mode },
     .{ .title = "Toggle Design Canvas", .chord = toggle_design_canvas },
-    .{ .title = "Search sessions", .keys = "Cmd+F" },
+    .{ .title = "Search sessions", .combo = "mod-f" },
     .{ .title = "Next session that needs you", .chord = next_needing_you },
-    .{ .title = "Settings", .keys = "Cmd+," },
-    .{ .title = "Bigger text (zoom in)", .keys = "Cmd+=" },
-    .{ .title = "Smaller text (zoom out)", .keys = "Cmd+-" },
-    .{ .title = "Actual size (reset zoom)", .keys = "Cmd+0" },
+    .{ .title = "Next active chat", .chord = next_active_chat },
+    .{ .title = "Previous active chat", .chord = previous_active_chat },
+    .{ .title = "Settings", .combo = "mod-," },
+    .{ .title = "Bigger text (zoom in)", .combo = "mod-=" },
+    .{ .title = "Smaller text (zoom out)", .combo = "mod--" },
+    .{ .title = "Actual size (reset zoom)", .combo = "mod-0" },
 };
 
 fn badgeParts(combo: []const u8) struct { mods: []const u8, key: []const u8 } {
@@ -178,27 +185,6 @@ pub fn platformBadgeFor(os: std.Target.Os.Tag, buf: []u8, combo: []const u8) []c
 
 pub fn platformBadge(buf: []u8, combo: []const u8) []const u8 {
     return platformBadgeFor(@import("builtin").os.tag, buf, combo);
-}
-
-/// "mod-shift-r" as the page shows it, "Cmd+Shift+R" (`display_combo`):
-/// the stored order, each part named, a key's first letter upper case.
-pub fn display(buf: []u8, combo: []const u8) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    var it = std.mem.splitScalar(u8, combo, '-');
-    var first = true;
-    while (it.next()) |part| {
-        if (part.len == 0) continue;
-        if (!first) w.writeByte('+') catch break;
-        first = false;
-        const name: ?[]const u8 = if (std.mem.eql(u8, part, "mod")) "Cmd" else if (std.mem.eql(u8, part, "alt")) "Opt" else if (std.mem.eql(u8, part, "shift")) "Shift" else if (std.mem.eql(u8, part, "ctrl")) "Ctrl" else null;
-        if (name) |n| {
-            w.writeAll(n) catch break;
-        } else {
-            w.writeByte(std.ascii.toUpper(part[0])) catch break;
-            w.writeAll(part[1..]) catch break;
-        }
-    }
-    return w.buffered();
 }
 
 /// A pressed combination as stored: mod, ctrl, alt, shift, then the key
@@ -276,12 +262,12 @@ const testing = std.testing;
 
 test "combinations shown and stored as the GPUI app's" {
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("Cmd+Shift+R", display(&buf, "mod-shift-r"));
-    try testing.expectEqualStrings("Cmd+Opt+W", display(&buf, "mod-alt-w"));
-    try testing.expectEqualStrings("Ctrl+Shift+Tab", display(&buf, "ctrl-shift-tab"));
-    try testing.expectEqualStrings("Cmd+/", display(&buf, "mod-/"));
+    try testing.expectEqualStrings("⇧⌘R", platformBadgeFor(.macos, &buf, "mod-shift-r"));
+    try testing.expectEqualStrings("⌥⌘W", platformBadgeFor(.macos, &buf, "mod-alt-w"));
+    try testing.expectEqualStrings("⌃⇧Tab", platformBadgeFor(.macos, &buf, "ctrl-shift-tab"));
+    try testing.expectEqualStrings("⌘/", platformBadgeFor(.macos, &buf, "mod-/"));
     var raw: [64]u8 = undefined;
-    try testing.expectEqualStrings("Cmd+Shift+R", display(&buf, fromShortcut(&raw, .{ .key = 'r', .cmd = true, .shift = true }).?));
+    try testing.expectEqualStrings("⇧⌘R", platformBadgeFor(.macos, &buf, fromShortcut(&raw, .{ .key = 'r', .cmd = true, .shift = true }).?));
     try testing.expectEqualStrings("mod-alt-w", fromShortcut(&buf, .{ .key = 'w', .cmd = true, .alt = true }).?);
     try testing.expect(fromShortcut(&buf, .{ .key = 'r' }) == null);
     try testing.expect(fromShortcut(&buf, .{ .key = ui.Shortcut.escape, .cmd = true }) == null);
@@ -343,6 +329,8 @@ pub const close_pane: ui.Shortcut = .{ .key = 'w', .cmd = true };
 pub const search_sessions: ui.Shortcut = .{ .key = 'f', .cmd = true };
 /// The next session with a question or a failure, in the sidebar's order.
 pub const next_needing_you: ui.Shortcut = .{ .key = 'j', .cmd = true, .shift = true };
+pub const next_active_chat: ui.Shortcut = .{ .key = ']', .cmd = true, .alt = true };
+pub const previous_active_chat: ui.Shortcut = .{ .key = '[', .cmd = true, .alt = true };
 pub const open_settings: ui.Shortcut = .{ .key = ',', .cmd = true };
 pub const zoom_pane: ui.Shortcut = .{ .key = ui.Shortcut.enter, .cmd = true, .shift = true };
 pub const tab_overview: ui.Shortcut = .{ .key = '\\', .cmd = true, .shift = true };
@@ -377,6 +365,9 @@ pub fn chordBadge(buf: []u8, chord: ui.Shortcut) []const u8 {
     return chordBadgeFor(@import("builtin").os.tag, buf, chord);
 }
 
+/// Keep fixed workspace mode and active-chat keys out of both recorded and
+/// previously saved overrides, including native Control aliases.
 pub fn isWorkspaceModeBinding(combo: []const u8) bool {
-    return matches(combo, cycle_ui_mode) or matches(combo, toggle_design_canvas);
+    return matches(combo, cycle_ui_mode) or matches(combo, toggle_design_canvas) or
+        matches(combo, next_active_chat) or matches(combo, previous_active_chat);
 }

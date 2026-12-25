@@ -56,7 +56,7 @@ Harness action are not advertised as executable commands.
 Skills are offered after both `/` and `$`. A `$` followed by a digit is not a
 trigger, so prices stay text. Selecting a skill stores its identity in the
 composer; literal dollar signs, code, and unselected text keep their meaning.
-Settings → Shortcuts → Composer completion has no per-agent switches.
+There are no per-agent switches for it.
 
 ## Discovery and delivery
 

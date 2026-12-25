@@ -164,7 +164,7 @@ pub fn view(a: *App, c: *ui.Context) void {
         // Dedicated full-window onboarding screen: nothing from the workspace,
         // sidebar, tab strip, or popovers mounts or receives input underneath.
         a.view.in_pre_tree = false;
-        c.focus = 0;
+        @import("view_setup.zig").settleFocus(c, a);
         _ = @import("view_setup.zig").keys(c, a);
         if (a.view.setup != null) {
             if (!setup_opaque) _ = @import("app_surface.zig").sync(a, false, dark);
@@ -345,7 +345,7 @@ pub fn view(a: *App, c: *ui.Context) void {
                 if (expanded != null) a.view.chrome.files_width = a.view.chrome.width;
                 const fcol = ui.div(c).column().w(a.view.chrome.files_width).hFull();
                 defer fcol.end();
-                if (fs) @import("view_fullscreen_chrome.zig").filesHeader(c, a, k, a.view.strip.focused == .files);
+                if (fs) @import("view_fullscreen_chrome.zig").filesHeader(c, a, a.view.strip.focused == .files);
                 const files = panel_chrome.workspaceBody(c, k, fs, inset).grow().wFull().h(0).clip();
                 defer files.end();
                 if (c.input.pressed and files.interaction().hovered) a.view.strip.focused = .files;
@@ -408,8 +408,13 @@ pub fn view(a: *App, c: *ui.Context) void {
     })) {
         // In the next frame, not this one again: what a release leaves for
         // the next frame's start (a drop's split) must not run under this one.
-        a.view.focus_composer = true;
-        c.frameIn(0);
+        // A press in Changes leaves its letters to the review instead.
+        if (@import("view_diffs.zig").holdsKeys(c, a)) {
+            a.panels.keys_held = true;
+        } else {
+            a.view.focus_composer = true;
+            c.frameIn(0);
+        }
     }
     @import("frame_profile.zig").frame(a, c);
 }
@@ -495,7 +500,11 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer panel.end();
     @import("view_attachment_drop.zig").target(c, a, panel.index, if (a.tabs.layout()) |s| s.focus else null);
     @import("view_attachment_drop.zig").shade(c, a, k, panel.index);
-    if (c.input.pressed and panel.interaction().hovered) a.view.strip.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
+    // Asked on every frame: a press only finds a box that was already asking.
+    // The panel is no button, so the pointer over it stays an arrow.
+    const hit = panel.interaction();
+    if (c.hot == hit.id) c.cursor_hand = false;
+    if (c.input.pressed and hit.hovered) a.view.strip.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
     // Decorative shoulders change node count as the sidebar slides; the
     // writing subtree must keep its identity and keyboard focus.
     ui.key(c, "chat-panel-content");
@@ -683,12 +692,16 @@ fn hostPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     const fs = a.view.full_screen;
     const hcol = ui.div(c).column().w(a.view.chrome.host_width).hFull();
     defer hcol.end();
-    if (fs) @import("view_fullscreen_chrome.zig").hostHeader(c, a, k, a.view.strip.focused == .host);
+    if (fs) @import("view_fullscreen_chrome.zig").hostHeader(c, a, a.view.strip.focused == .host);
     ui.key(c, "workspace-host-body");
     const host = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
     defer host.end();
     const host_hit = host.interaction();
     if (c.input.pressed and host_hit.hovered) a.view.strip.focused = .host;
+    if (c.input.pressed) {
+        a.panels.pressed = host_hit.hovered;
+        a.panels.keys_held = false;
+    }
     if (!a.view.full_screen and !zen and @import("app_github_repository.zig").surface(a)) {
         if (a.view.strip.host_tab_rect) |tab| if (c.rects.get(c.node(host.index).id)) |body| {
             panel_chrome.join(c, k, a.view.chrome.host_width, @max(0, tab.x - body.x), @min(a.view.chrome.host_width, tab.x + tab.w - body.x));
@@ -761,6 +774,7 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
     }
     // Panes that yielded their room to GitHub (#396): rails until it fits.
     const yielded: u32 = if (across) a.view.chrome.yielded else 0;
+    const count = s.panes.items.len;
     for (s.panes.items, s.shares.items, 0..) |chat, share, ix| {
         ui.key(c, c.print("pane-{d}", .{ix}));
         // While panes yield, the shares stay as the person left them: no
@@ -811,8 +825,10 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
             defer pane.end();
             @import("view_attachment_drop.zig").target(c, a, pane.index, ix);
             @import("view_attachment_drop.zig").shade(c, a, k, pane.index);
-            if (c.input.pressed and pane.interaction().hovered) a.view.strip.focused = .{ .chat = ix };
             if (ix == s.focus) {
+                const hit = pane.interaction();
+                if (c.hot == hit.id) c.cursor_hand = false;
+                if (c.input.pressed and hit.hovered) a.view.strip.focused = .{ .chat = ix };
                 focused(c, a, k);
             } else {
                 // Capture the whole subtree before focus moves the transcript.
@@ -822,13 +838,17 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
                     if (p.tab == @import("pane_gesture.zig").context(a, c) and p.pane == ix) focus = ix;
                 };
                 const neighbor_w = @max(0, slot_w - a.view.seam_inset);
-                if (neighbor(c, a, k, ix, chat, neighbor_w)) return;
+                if (neighbor(c, a, k, ix, chat, neighbor_w)) focus = ix;
             }
         }
         if (owns_child) {
             ui.div(c).w(ws_gutter).hFull().end();
             hostPanel(c, a, k);
         }
+        // A press in there can open another workspace, and a new one may
+        // move the list `s` is in. The frame is built again after a press.
+        const shown = a.tabs.layout() orelse return;
+        if (shown != s or shown.panes.items.len != count) return;
     }
     if (focus) |ix| {
         if (s.panes.items[ix]) |id| {
@@ -968,15 +988,32 @@ fn divider(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, across: bool, to
 }
 
 /// A pane other than the focused one (`render_peer_chat_pane`): its title
-/// and a ✕ that closes it, over its chat's transcript, dimmed; or, empty,
-/// where a click starts a chat. True when the ✕ closed it.
+/// over its chat's transcript, dimmed; or, empty, where a click starts a
+/// chat. True when its approval was answered from here, which brings it
+/// forward as a click does: only the open chat hears how an answer went.
 fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]const u8, w: f32) bool {
-    _ = ix;
     if (chat_id) |id| {
         const header_view = @import("view_chat_header.zig");
         header_view.draw(c, a, k, id, w, false);
         const peer_top: f32 = if (header_view.shownInMode(a)) 16 else 8;
         if (a.peer(id)) |p| _ = transcript_view.entries(c, a, k, &p.transcript, w, p.watch != null, peer_top);
+        // Looked up again: a press in there can bring this pane forward,
+        // and its transcript moves to the open chat's place at once.
+        if (a.peer(id)) |p| {
+            // Its own approval can be answered from here too.
+            ui.key(c, "pane-approval");
+            const dock = ui.div(c).column().wFull().px(16).itemsCenter();
+            defer dock.end();
+            return @import("view_approval.zig").card(c, a, k, .{
+                .chat = id,
+                .transcript = &p.transcript,
+                .pane = ix,
+                .width = @import("view_composer.zig").dockedWidth(w, transcript_view.column_w),
+                .dock = dock.index,
+                .bars = header_view.height(a),
+                .gap = 16,
+            });
+        }
         return false;
     }
     const body = ui.div(c).column().grow().wFull();
@@ -1125,6 +1162,14 @@ fn keys(c: *ui.Context, a: *App) void {
     // Configured commands win over fixed aliases: on Linux/Windows both
     // mod-1 (session jump) and Ctrl+1 (tab focus) use the native Control key.
     if (sessionNavigationKeys(c, a)) {
+        strip.finishNavigation(c, a);
+        return;
+    }
+    const next_active = c.shortcut(@import("shortcuts.zig").next_active_chat);
+    if (next_active or c.shortcut(@import("shortcuts.zig").previous_active_chat)) {
+        const id = sidebar.adjacentActiveChat(c, a, next_active) orelse return;
+        a.openChatInTab(id);
+        strip.focus(a, .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 });
         strip.finishNavigation(c, a);
         return;
     }
@@ -1285,6 +1330,7 @@ fn keys(c: *ui.Context, a: *App) void {
         a.redraw();
         return;
     }
+    if (transcriptKeys(c, a)) return;
     // A session menu or its dialog, over everything, takes Escape first.
     // An unobscured question owns Escape (Back); the no-menu fallback
     // must not consume it before the question's surface can see it.
@@ -1344,6 +1390,39 @@ fn keys(c: *ui.Context, a: *App) void {
             },
         }
     }
+}
+
+/// Page Up and Page Down read the open chat a screenful at a time, and ⌘↑ and
+/// ⌘↓ go to its first and newest message. Only while the message box or
+/// nothing has the keyboard, and ⌘'s only while the box is empty: in text
+/// they move the caret.
+fn transcriptKeys(c: *ui.Context, a: *App) bool {
+    const S = ui.Shortcut;
+    if (menuKeepsKeys(a) or popupOpen(a) or !@import("app_question.zig").ownsActivePane(a)) return false;
+    if (c.focus != 0 and c.focus != a.view.composer_id) return false;
+    const box = a.view.jump_box;
+    const shown = c.rects.get(box) orelse return false;
+    const at = c.scroll.get(box) orelse return false;
+    const max = c.scroll_max.get(box) orelse return false;
+    const empty = a.composer.text().len == 0;
+    // Some of what was read stays in sight, clear of the fade at the end.
+    const page = @max(40, shown.h * 0.85);
+    const to: f32 = if (c.shortcut(.{ .key = S.page_up }))
+        @max(0, at - page)
+    else if (c.shortcut(.{ .key = S.page_down }))
+        @min(max, at + page)
+    else if (empty and c.shortcut(.{ .key = S.up, .cmd = true }))
+        0
+    else if (empty and c.shortcut(.{ .key = S.down, .cmd = true })) {
+        // As "Scroll to bottom" does.
+        a.view.rail.glide = null;
+        c.scroll.put(c.gpa, box, std.math.floatMax(f32)) catch {};
+        c.scroll_follow.put(c.gpa, box, true) catch {};
+        return true;
+    } else return false;
+    a.view.rail.glide = null;
+    c.scroll.put(c.gpa, box, to) catch {};
+    return true;
 }
 
 /// Session navigation is shared by the normal workspace and a focused strip
@@ -1436,10 +1515,12 @@ fn closeChoice(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer card.end();
     {
         ui.key(c, "archive-choice-dismiss");
-        const x = ui.div(c).row().absolute().offset(360 - 2 - 8 - 20, 8).size(20, 20).center().rounded(5).hover(k.ink(0.08));
+        // 4 inside the card's edges. The offset counts from inside its 21
+        // of padding, so that comes off both ways.
+        const x = ui.div(c).row().absolute().offset(360 - 21 - 4 - 32, 4 - 21).size(32, 32).center().rounded(8).hover(k.ink(0.08)).control();
         defer x.end();
         icons.icon(c, .close, 12, k.muted, 0);
-        if (x.clicked()) {
+        if (@import("control_behavior.zig").activate(c, x, k, "Cancel", true, false)) {
             a.view.close_choice = false;
             return a.redraw();
         }
@@ -1520,12 +1601,17 @@ fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.key(c, "workspace-sidebar-toggle");
     var badge_buf: [64]u8 = undefined;
     const badge = tip.boundBadge(&badge_buf, &a.settings, "toggleSidebar");
-    const text = tip.sidebarToggleTip(c.alloc().alloc(u8, 96) catch &.{}, a.view.sidebar_open, badge);
+    // Closed, it stands for the chats it hides: it says when one waits.
+    const hidden: @import("session_state.zig").State = if (a.view.sidebar_open) .idle else strip.rendering.sidebarState(c.alloc(), a).state;
+    const name = strip.rendering.attentionName(c, tip.sidebarToggleTip(&.{}, a.view.sidebar_open, ""), hidden);
+    const box = ui.div(c).row().size(24, 24);
+    defer box.end();
     if (kit.iconButton(c, k, .@"sidebar-minimalistic-left", .{
         .size = 24,
-        .label = tip.sidebarToggleTip(&.{}, a.view.sidebar_open, ""),
-        .tip = .{ .text = text, .delay = tip.delayFor(.title_bar) },
+        .label = name,
+        .tip = .{ .text = tip.labelWithBadge(c.alloc().alloc(u8, 96) catch &.{}, name, badge), .delay = tip.delayFor(.title_bar) },
     })) toggleSidebar(c, a, true);
+    strip.rendering.attentionDot(c, k, hidden, 17, 1);
 }
 
 fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) void {
@@ -1655,6 +1741,13 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
     }
 
+    if (strip.rendering.usesWindowedChatCaption(a)) {
+        const controls = ui.div(c).row().h(28).itemsCenter().gap(6);
+        if (a.view.sidebar_width <= 1) historyAndMode(c, a, k, false);
+        sidebarToggle(c, a, k);
+        controls.end();
+    }
+    // Last, so its spot stays its own as the panel opens and closes.
     if (strip.rendering.showSidePanelToggle(a)) {
         ui.key(c, "topbar-right-panel-toggle");
         if (kit.iconButton(c, k, .@"sidebar-minimalistic", .{
@@ -1663,12 +1756,6 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
             .label = "Toggle side panel",
             .tip = .{ .text = tip.withKey(c, &a.settings, "Toggle side panel", "toggleChanges"), .delay = glyph_delay },
         })) @import("app_panels.zig").toggleHost(a);
-    }
-    if (strip.rendering.usesWindowedChatCaption(a)) {
-        const controls = ui.div(c).row().h(28).itemsCenter().gap(6);
-        if (a.view.sidebar_width <= 1) historyAndMode(c, a, k, false);
-        sidebarToggle(c, a, k);
-        controls.end();
     }
 }
 
@@ -1692,7 +1779,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors) void {
     const title_w = @min(c.text.width(title, title_st), room * 0.6);
     kit.fadeText(c, title, title_st, title_w);
     const space = a.findSpace(chat.space_id);
-    const where = c.print("{s} @ {s}", .{ if (space) |s| s.name else "~", a.deviceName(chat.device_id) });
+    const where = c.print("{s} @ {s}", .{ if (space) |s| s.name else @import("rules.zig").projectLabel(chat.cwd), a.deviceName(chat.device_id) });
     kit.fadeText(c, where, .{ .size = 12, .color = k.muted.alpha(0.5) }, room - title_w - 20 - 12);
 }
 

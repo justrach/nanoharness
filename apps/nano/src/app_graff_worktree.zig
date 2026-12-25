@@ -23,6 +23,8 @@ pub const State = struct {
     /// The chat an action runs for, and its tree's path (owned).
     busy: ?[]u8 = null,
     busy_tree: []u8 = &.{},
+    /// The action it runs is Merge back.
+    merging: bool = false,
     status: ?Status = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
@@ -45,6 +47,12 @@ pub const State = struct {
         s.status = null;
     }
 
+    /// The chat's agent works again: that its copy was merged says nothing
+    /// about what it changes now.
+    pub fn turnRuns(s: *State, gpa: std.mem.Allocator, chat_id: []const u8) void {
+        if (s.statusFor(chat_id)) |st| if (st.outcome == .done) s.clearStatus(gpa);
+    }
+
     /// The verdict shown for `chat_id`, if it's that chat's.
     pub fn statusFor(s: *const State, chat_id: []const u8) ?Status {
         const st = s.status orelse return null;
@@ -62,6 +70,9 @@ pub fn run(a: *App, chat_id: []const u8, action: []const u8) void {
     s.clearStatus(a.gpa);
     s.busy = a.gpa.dupe(u8, chat_id) catch return;
     s.busy_tree = a.gpa.dupe(u8, chat.cwd orelse "") catch &.{};
+    s.merging = std.mem.eql(u8, action, "merge");
+    // The answer takes this notice's place, so nothing moves when it comes.
+    if (isOpen(a, chat_id)) a.setCalmNotice(if (std.mem.eql(u8, action, "merge")) "Merging back…" else if (std.mem.eql(u8, action, "archive")) "Archiving this copy…" else "Removing this copy…");
     a.request(requests.graffWorktreeAction(chat_id, action, host), .of(App, a, onReply));
     a.redraw();
 }
@@ -87,11 +98,13 @@ fn onReply(a: *App, _: u64, reply: rpc.Reply) void {
     apply(a, chat_id, outcome, message);
 }
 
-/// Records Graff's verdict for the busy chat's tree and ends the wait.
+/// Records Graff's verdict for the busy chat's tree, ends the wait and says
+/// it over the message box, where every mode and width shows it.
 pub fn apply(a: *App, chat_id: []const u8, outcome: Outcome, message: []const u8) void {
     const s = &a.graff_worktree;
-    var buf: [400]u8 = undefined;
-    const line = graff_worktree.statusLine(&buf, message, s.busy_tree);
+    var buf: [200]u8 = undefined;
+    const line = graff_worktree.answer(&buf, message, s.busy_tree);
+    say(a, chat_id, outcome, line);
     const id = a.gpa.dupe(u8, chat_id) catch return;
     const text = a.gpa.dupe(u8, line) catch {
         a.gpa.free(id);
@@ -106,4 +119,18 @@ pub fn apply(a: *App, chat_id: []const u8, outcome: Outcome, message: []const u8
         .message = text,
     };
     a.redraw();
+}
+
+fn isOpen(a: *const App, chat_id: []const u8) bool {
+    return if (a.selected) |id| std.mem.eql(u8, id, chat_id) else false;
+}
+
+/// The answer as a notice: calm once it's done, the ordinary one when
+/// there's something to do. An answer for a chat that isn't open names it.
+fn say(a: *App, chat_id: []const u8, outcome: Outcome, line: []const u8) void {
+    const title: ?[]const u8 = if (isOpen(a, chat_id)) null else if (a.findChat(chat_id)) |ch| ch.title else null;
+    var buf: [200]u8 = undefined;
+    // Without room for both, the answer matters more than the name.
+    const text = if (title) |t| std.fmt.bufPrint(&buf, "{s}: {s}", .{ graff_worktree.clip(t, 40), line }) catch line else line;
+    if (outcome == .done) a.setCalmNotice(text) else a.setNotice(text);
 }

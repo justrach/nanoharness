@@ -391,3 +391,27 @@ test "turn changes line in an unfocused pane focuses it on Enter too" {
     try testing.expect(h.a.panels.host_open);
     try testing.expectEqual(panels.TabKind.diffs, h.a.panels.activeTab().?.kind);
 }
+
+test "ux run: an older turn's changes line in an unfocused pane that still works focuses it" {
+    // The press moves the pane's transcript to the open chat's place while
+    // the rest of the pane is still being drawn, its working line included.
+    var h: Harness = undefined;
+    try h.init(true, two_turns);
+    defer h.deinit();
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"synthetic","status":"working","startedAt":"2026-01-01T00:00:00Z","updatedAt":"2099-01-01T00:00:00Z"}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    h.a.splitPane(.horizontal);
+    h.t.settle(1);
+    if (h.a.peer("synthetic").?.transcript.entries.items.len == 0) try Harness.load(&h.a.peer("synthetic").?.transcript, two_turns);
+    h.t.settle(1);
+    try testing.expect(h.a.tabs.layout().?.focus != 0);
+    const r = h.t.ctx.node(try h.line("1 file changed +5 · Review")).rect;
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), h.a.tabs.layout().?.focus);
+    try testing.expectEqualStrings("synthetic", h.a.selected.?);
+    try testing.expect(h.a.panels.host_open);
+}

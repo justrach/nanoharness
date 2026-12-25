@@ -15,6 +15,7 @@ const file_icons = @import("file_icons.zig");
 const kit = @import("view_kit.zig");
 const tools = @import("tools.zig");
 const compact = @import("compact.zig");
+const state = @import("tool_ui_state.zig");
 const tr = @import("transcript.zig");
 const steer_order = @import("steer_order.zig");
 const attachment_refs = @import("attachment_refs.zig");
@@ -197,13 +198,186 @@ fn topFade(c: *ui.Context, a: *const App, k: theme.Colors, scroll_box: u64) void
     }
 }
 
+const bottom_pad: f32 = 24 + 24 + 8;
+/// Between a reply's parts, and what a compact answer's own divider adds
+/// above its words (`answerHeading` without a label).
+const part_gap: f32 = 12;
+const answer_rule: f32 = 12 + 1;
+/// A detailed answer's heading (`answerHeading` with its label).
+const answer_heading: f32 = 8 + 18 + 12 + answer_rule;
+
 /// The live reply's glide to its end, under the scroll box's id: the
 /// `scroll_cap` a following box may scroll to this frame.
 const glide_salt: u32 = 0x7363_6361;
 
 /// A live turn is positioned once, not chased as its content grows. Only an
 /// explicit send starts another anchor; manual scrolling always remains free.
-pub const TurnAnchor = struct { turn: u64, pending: bool = true };
+pub const TurnAnchor = struct {
+    turn: u64,
+    pending: bool = true,
+    /// A message sent from here that the document doesn't hold yet: its turn
+    /// is kept at the top until it does, or until the person scrolls.
+    held: bool = false,
+    /// The person sent a waiting message on, or steered this turn: the turn
+    /// that starts with it goes to the top as a sent message's does.
+    next: bool = false,
+    /// The tallest its box has been at this window height. A card over the
+    /// message box shortens the box for a while; the blank space under a
+    /// short turn keeps this height, so that when the card goes the box can
+    /// grow without pulling the text down with it.
+    tallest: f32 = 0,
+    window_h: f32 = 0,
+    /// Which of the transcript's entries the turn starts at, and the frame
+    /// more of them came in over it.
+    index: usize = 0,
+    pushed_in: u64 = std.math.maxInt(u64),
+    /// How far past the turn's own place its reader scrolled to read its
+    /// end. The blank space covers that too, for the same reason.
+    past: f32 = 0,
+    /// How much of `past` stands though the turn's end needs less of it: a
+    /// card went and the box grew, or a heading came over the answer.
+    keep: f32 = 0,
+    box_h: f32 = 0,
+    /// The scroll offset, the one that puts the turn at the top, and the
+    /// frame they were last measured in.
+    at: f32 = 0,
+    start: ?f32 = null,
+    frame: u64 = 0,
+    /// How far that frame's `measure` moved the offset back.
+    back: f32 = 0,
+    /// The frame that put the turn at the top.
+    placed_in: u64 = std.math.maxInt(u64),
+
+    pub const Layout = struct {
+        window_h: f32,
+        /// The box's height in the last layout; null when it had none.
+        box_h: ?f32,
+        at: f32,
+        /// The offset that puts the turn at the top, and the one that puts
+        /// its last row at the bottom.
+        start: ?f32,
+        end: ?f32,
+        /// The person scrolled since that layout.
+        scrolled: bool = false,
+    };
+
+    /// Takes in the last layout, once a frame. Returns the offset to go back
+    /// to when that layout, sized while a card was open, pulled the text down.
+    pub fn measure(x: *TurnAnchor, l: Layout) ?f32 {
+        // Rows over the turn that broke into other lines took the offset
+        // along with it: the text is where it was.
+        const along = if (l.start) |now| (if (x.start) |was| now - was else 0) else 0;
+        if (l.start != null) x.start = l.start;
+        x.back = 0;
+        if (x.window_h > 0 and x.window_h != l.window_h) {
+            // `box_h` is still the old window's.
+            x.tallest = @max(0, x.tallest + l.window_h - x.window_h);
+            x.window_h = l.window_h;
+            x.at = l.at;
+            return null;
+        }
+        x.window_h = l.window_h;
+        const before = x.tallest;
+        if (l.box_h) |h| x.tallest = @max(h, before);
+        const grew = if (before > 0) x.tallest - before else 0;
+        const pulled = if (l.scrolled) 0 else x.at + along - l.at;
+        x.at = if (grew > 0.5 and pulled > 0.5) l.at + @min(grew, pulled) else l.at;
+        if (l.box_h) |h| {
+            if (x.box_h > 0 and h > x.box_h + 0.5) x.keep = x.past;
+            x.box_h = h;
+        }
+        if (l.start) |start| if (l.end) |end| {
+            // Its end stays in the upper part of the box at least: text that
+            // goes away leaves no blank box behind.
+            const most = @max(0, end - start, @min(x.keep, end - start + 0.75 * x.box_h));
+            x.past = std.math.clamp(x.at - start, 0, most);
+            x.keep = @min(x.keep, x.past);
+        };
+        x.back = x.at - l.at;
+        return if (x.back != 0) x.at else null;
+    }
+
+    /// The offset a transcript that follows its end goes to: where its last
+    /// row shows, short of the blank space under it.
+    pub fn followEnd(x: *const TurnAnchor, l: Layout) ?f32 {
+        const start = l.start orelse return null;
+        return @max(0, start + x.past, l.end orelse start);
+    }
+};
+
+test "a card that opens and closes leaves a short turn's text where it is" {
+    const eq = std.testing.expectEqual;
+    var x: TurnAnchor = .{ .turn = 1 };
+    // A turn 300 pt down the page, ending above the bottom of the box.
+    try eq(@as(?f32, null), x.measure(.{ .window_h = 900, .box_h = 700, .at = 300, .start = 300, .end = 100 }));
+    try eq(@as(f32, 700), x.tallest);
+    // The card opens: the box is shorter and the turn's end is under it.
+    const open: TurnAnchor.Layout = .{ .window_h = 900, .box_h = 450, .at = 380, .start = 300, .end = 350, .scrolled = true };
+    try eq(@as(?f32, null), x.measure(open));
+    try eq(@as(f32, 700), x.tallest);
+    // Only as far as the end is reading; the rest is blank space.
+    try eq(@as(f32, 50), x.past);
+    try eq(@as(?f32, 350), x.followEnd(open));
+    // It closes: what was scrolled past stays covered until scrolled back.
+    try eq(@as(?f32, null), x.measure(.{ .window_h = 900, .box_h = 700, .at = 350, .start = 300, .end = 100 }));
+    try eq(@as(f32, 50), x.past);
+    try eq(@as(?f32, null), x.measure(.{ .window_h = 900, .box_h = 700, .at = 290, .start = 300, .end = 100, .scrolled = true }));
+    try eq(@as(f32, 0), x.past);
+    // Read to the end of a long reply that then shrinks: no blank box.
+    _ = x.measure(.{ .window_h = 900, .box_h = 700, .at = 2300, .start = 300, .end = 2300 });
+    try eq(@as(f32, 2000), x.past);
+    _ = x.measure(.{ .window_h = 900, .box_h = 700, .at = 2300, .start = 300, .end = 100 });
+    try eq(@as(f32, 0), x.past);
+}
+
+test "a chat opened with its card up gets its text back when the card goes, and a window resize keeps its own height" {
+    const eq = std.testing.expectEqual;
+    var x: TurnAnchor = .{ .turn = 1 };
+    _ = x.measure(.{ .window_h = 900, .box_h = 450, .at = 300, .start = 300, .end = 100 });
+    // The box grew by 250 and the layout pulled the text down by as much.
+    try eq(@as(?f32, 300), x.measure(.{ .window_h = 900, .box_h = 700, .at = 50, .start = 300, .end = 100 }));
+    // 200 pt less window is 200 pt less box, though the last layout was the old window's.
+    _ = x.measure(.{ .window_h = 700, .box_h = 700, .at = 300, .start = 300, .end = 100 });
+    try eq(@as(f32, 500), x.tallest);
+    // Settings hides the chat for a while: nothing was laid out, and the height stands.
+    _ = x.measure(.{ .window_h = 700, .box_h = null, .at = 300, .start = null, .end = null });
+    try eq(@as(f32, 500), x.tallest);
+}
+
+test "rows over a turn that got shorter as its box grew pull nothing down" {
+    const eq = std.testing.expectEqual;
+    var x: TurnAnchor = .{ .turn = 1 };
+    _ = x.measure(.{ .window_h = 900, .box_h = 660, .at = 1300, .start = 1300, .end = 1000 });
+    // A panel beside the chat closed: the message box takes one line again,
+    // and the rows over the turn 800 pt less.
+    try eq(@as(?f32, null), x.measure(.{ .window_h = 900, .box_h = 700, .at = 500, .start = 500, .end = 160 }));
+    try eq(@as(f32, 0), x.back);
+    // The same, sized for the shorter box: the text came down by the 40.
+    x = .{ .turn = 1 };
+    _ = x.measure(.{ .window_h = 900, .box_h = 660, .at = 1300, .start = 1300, .end = 1000 });
+    try eq(@as(?f32, 500), x.measure(.{ .window_h = 900, .box_h = 700, .at = 460, .start = 500, .end = 160 }));
+    try eq(@as(f32, 40), x.back);
+}
+
+/// The last row of a live turn, in `c.rects`: where what is written ends
+/// and the blank space under it starts.
+const turn_end_salt: u64 = 0x7475_726e_5f65_6e64;
+
+/// How far below the box what is written goes on. `below` is the scroll
+/// left under it, blank space included; `end` is where the last row ended.
+pub fn unreadBelow(below: f32, end: ?f32, box_bottom: f32) f32 {
+    const y = end orelse return @max(0, below);
+    return std.math.clamp(y - box_bottom, 0, @max(0, below));
+}
+
+test "blank space under a short turn is not something left to read" {
+    const eq = std.testing.expectEqual;
+    try eq(@as(f32, 0), unreadBelow(124, 430, 700));
+    try eq(@as(f32, 40), unreadBelow(124, 740, 700));
+    try eq(@as(f32, 124), unreadBelow(124, 2000, 700));
+    try eq(@as(f32, 300), unreadBelow(300, null, 700));
+    try eq(@as(f32, 0), unreadBelow(-3, null, 700));
+}
 
 fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f32, loading: bool, top: f32) Drawn {
     const tweening = a.view.sidebar_tween != null or a.view.split_reveal != null;
@@ -219,7 +393,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // band above it (`bottom_clearance + TRANSCRIPT_FADE_BAND + 8`); the
     // composer itself is under the scroll, not over it. Its bar shows
     // while it scrolls, as GPUI's overlay rail.
-    var st: ui.Style = .{ .grow = 1, .width = .fill, .padding = .{ .top = top, .bottom = 24 + 24 + 8 }, .align_items = .center, .justify = .end, .follow_end = true };
+    var st: ui.Style = .{ .grow = 1, .width = .fill, .padding = .{ .top = top, .bottom = bottom_pad }, .align_items = .center, .justify = .end, .follow_end = true };
     if (@hasField(ui.Style, "scrollbar")) st.scrollbar = .{ .overlay = k.faint.alpha(0.5) };
     if (subagent != null) st.justify = .start;
     st.scroll = true;
@@ -254,18 +428,25 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const viewport_chat = if (subagent == null) chat_id else null;
     const restored_position = if (viewport_chat) |id| a.transcriptPosition(id) else null;
     const just_stuck = subagent == null and t == &a.transcript and a.view.stick_end;
-    if (just_stuck) if (restored_position) |position| {
+    const sent_on = subagent == null and t == &a.transcript and a.view.next_turn;
+    if (just_stuck or sent_on) if (restored_position) |position| {
         // An explicit new send wins over the startup viewport restoration.
         position.pending = false;
         position.restored = false;
     };
     const restored_viewport = if (restored_position) |position| position.restored else false;
     const entries_ = t.entries.items;
+    const complete = t.complete;
     const streaming = entries_.len > 0 and entries_[entries_.len - 1].status == .streaming;
+    if (subagent == null) if (a.view.tool_ui.settles.getPtr(drawn.box)) |s| s.tick(c.time);
     // Keep the prompt and current reply near the top, with enough runway
     // below a short turn to position it there. Completed history retains its
     // normal end position until a live turn has established an anchor.
+    // A message just sent starts a turn of its own before its row arrives:
+    // it is at the top from its first frame on, and nothing moves then.
+    const own = if (subagent == null) (if (chat_id) |id| @import("app_send_feedback.zig").own(a, id, t) else null) else null;
     const turn_start: ?usize = blk: {
+        if (own != null) break :blk entries_.len;
         if (subagent != null or entries_.len == 0) break :blk null;
         var i = entries_.len;
         while (i > 0) {
@@ -276,19 +457,30 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     };
     var anchor: ?*TurnAnchor = null;
     if (turn_start) |i| {
-        const turn = std.hash.Wyhash.hash(drawn.box, entries_[i].id);
+        const turn = turnId(drawn.box, if (own) |p| p.message else entries_[i].id);
         const previous = a.view.reply_anchors.get(drawn.box);
         const session = if (chat_id) |id| @import("workspace.zig").sessionOf(a.sessions.items, id) else null;
         const pending = if (chat_id) |id| @import("app_send_feedback.zig").active(a, id, t) != null else false;
-        const live = streaming or (entries_[entries_.len - 1].role == .user and (pending or (session != null and session.?.status == .working)));
-        if (!restored_viewport and (live or (previous != null and previous.?.turn == turn))) {
+        const live = own != null or streaming or (entries_[entries_.len - 1].role == .user and (pending or (session != null and session.?.status == .working)));
+        // A later turn can also come whole, from another computer or after a
+        // sleep: the page someone has in front of them is held for it too.
+        const held = if (previous) |x| x.turn == turn or c.rects.contains(x.turn) else false;
+        // The message sent on can be here in the frame that notices it was.
+        const landed = sent_on and !c.rects.contains(turn);
+        if (!restored_viewport and (live or held)) {
             const slot = a.view.reply_anchors.getOrPut(a.gpa, drawn.box) catch null;
             if (slot) |s| {
                 if (!s.found_existing or s.value_ptr.turn != turn) s.value_ptr.* = .{
                     .turn = turn,
-                    .pending = !c.scroll.contains(drawn.box) or (c.scroll_follow.get(drawn.box) orelse true),
+                    .index = i,
+                    .pending = own == null and (!c.scroll.contains(drawn.box) or followsEnd(c, a, drawn.box) or landed or (s.found_existing and s.value_ptr.next)),
+                    .held = own != null,
+                    .tallest = if (s.found_existing) s.value_ptr.tallest else 0,
+                    .window_h = if (s.found_existing) s.value_ptr.window_h else 0,
                 };
                 anchor = s.value_ptr;
+                if (i > anchor.?.index) anchor.?.pushed_in = c.frame;
+                anchor.?.index = i;
                 c.node(scroll).style.justify = .start;
             }
         }
@@ -302,10 +494,15 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     }
     // Just sent: past the end, which layout clamps to it, and moving the
     // offset there makes the box follow its end again (`follow_end`).
+    if (sent_on) a.view.next_turn = false;
+    // Unless it is here already.
+    if (sent_on) if (anchor) |x| if (!x.pending) {
+        x.next = true;
+    };
     if (just_stuck and anchor != null) {
         a.view.stick_end = false;
-        anchor.?.pending = true;
-    } else if (just_stuck) {
+        if (own == null) anchor.?.pending = true else anchor.?.held = true;
+    } else if (just_stuck or (sent_on and anchor == null)) {
         a.view.stick_end = false;
         const sync = @import("motion_rules.zig").stickEndScroll(c.scroll_max.get(drawn.box));
         c.scroll_follow.put(c.gpa, drawn.box, sync.follow) catch {};
@@ -313,27 +510,82 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         c.scroll_seen.put(c.gpa, drawn.box, sync.seen) catch {};
     }
     drawn.turn_anchored = anchor != null;
+    const turn_end = turnEnd(drawn.box);
+    // Where a followed live turn's end is, when the blank space under the
+    // turn makes the box scroll further than that.
+    var follow_to: ?f32 = null;
+    if (anchor) |x| {
+        // A card over the message box changes the box's height: the frame
+        // after lays the blank space out for it.
+        c.node(scroll).layout_dependent = true;
+        const seen = c.scroll_seen.get(drawn.box) orelse 0;
+        const at = c.scroll.get(drawn.box) orelse seen;
+        const view = c.rects.get(drawn.box);
+        var l: TurnAnchor.Layout = .{ .window_h = c.size.h, .box_h = null, .at = at, .start = null, .end = null, .scrolled = at != seen };
+        if (view) |v| {
+            l.box_h = v.h;
+            if (c.rects.get(x.turn)) |r| l.start = @max(0, r.y - v.y + seen - top);
+            if (c.rects.get(turn_end)) |r| l.end = r.y - v.y + seen + st.padding.bottom - v.h;
+        }
+        if (x.frame != c.frame) {
+            x.frame = c.frame;
+            if (x.measure(l)) |back| if (!x.pending) {
+                c.scroll.put(c.gpa, drawn.box, back) catch {};
+                c.scroll_seen.put(c.gpa, drawn.box, back) catch {};
+            };
+        }
+        if (x.followEnd(l)) |to| {
+            const max = c.scroll_max.get(drawn.box) orelse 0;
+            if (to < max - 0.5 or (l.end orelse to) < to - 0.5) follow_to = to;
+        }
+    }
+    if (anchor) |x| if (x.held) {
+        const at = c.scroll.get(drawn.box) orelse 0;
+        const scrolled = !just_stuck and at != (c.scroll_seen.get(drawn.box) orelse at);
+        if (own == null or scrolled) x.held = false else c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
+    };
     if (anchor) |target| if (target.pending) {
         const offset = c.scroll.get(drawn.box) orelse 0;
         c.scroll.put(c.gpa, drawn.box, offset) catch {};
         c.scroll_seen.put(c.gpa, drawn.box, offset) catch {};
         c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
     };
-    // A new column re-breaks the rows: what the reader looked at stays.
+    // A new column re-breaks the rows, and the rest of a chat's history can
+    // arrive over the turn: what the reader looked at stays.
     const hold = blk: {
-        const was = a.view.wrap_cols.get(drawn.box) orelse 0;
-        a.view.wrap_cols.put(a.gpa, drawn.box, col) catch {};
+        const rules = @import("motion_rules.zig");
+        const wrap = a.view.wrap_cols.getOrPutValue(a.gpa, drawn.box, .{}) catch null;
+        const was = if (wrap) |x| x.value_ptr.was(c.frame, col, if (resizing) .resizing else if (tweening) .sliding else .still) else 0;
         const viewport = c.rects.get(drawn.box);
         const turn_rect = if (anchor) |x| (if (x.pending) null else c.rects.get(x.turn)) else null;
-        const in_view = if (viewport) |v| (if (turn_rect) |r| r.y < v.y + v.h and r.y + r.h > v.y else false) else false;
+        const placed = if (anchor) |x| x.placed_in == c.frame else false;
+        // Its first line: further down a long answer, what is read there is
+        // held instead.
+        const in_view = if (viewport) |v| (if (turn_rect) |r| placed or (r.y >= v.y - 1 and r.y < v.y + v.h) else false) else false;
         const following = c.scroll_follow.get(drawn.box) orelse true;
-        const h = @import("motion_rules.zig").rewrapHold(was, col, following, in_view);
-        if (h == .turn) {
-            // Where the last layout showed it, with this frame's wheel.
-            const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0);
-            c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = turn_rect.?.y - viewport.?.y - moved };
-        }
+        const pushed = if (anchor) |x| x.pushed_in == c.frame and viewport != null and turn_rect != null else false;
+        // Even with a fixed column during a slide, the viewport changes
+        // height as the composer moves. Follow the end of this layout.
+        const h: rules.RewrapHold = if (following and (pushed or tweening or resizing)) .end else if (pushed) .turn else rules.rewrapHold(was, col, following, in_view);
+        // Where the last layout showed it, with what moved the page since.
+        const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0) + (if (anchor) |x| x.back else 0);
+        const v = viewport orelse break :blk h;
+        c.node(scroll).style.scroll_anchor = switch (h) {
+            .none, .end => null,
+            .turn => .{ .id = anchor.?.turn, .y = if (placed) top else turn_rect.?.y - v.y - moved },
+            // Not a page on its way to a turn, or back to where it was read.
+            .place => if ((anchor != null and anchor.?.pending) or (restored_position != null and restored_position.?.pending)) null else .{ .y = -moved },
+        };
         break :blk h;
+    };
+    if (hold == .end) if (anchor) |x| {
+        // The previous column's spare height and cap would leave blank
+        // space below a shorter answer. Let layout follow its actual end;
+        // scroll_tail still brings a short turn to the top.
+        x.tallest = 0;
+        x.past = 0;
+        x.keep = 0;
+        follow_to = null;
     };
     if (subagent == null and t == &a.transcript) {
         if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
@@ -352,7 +604,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 a.view.stream_repin = true;
                 c.animationFrame();
             } else if (follow) {
-                const max_s = c.scroll_max.get(drawn.box) orelse 0;
+                const max_s = follow_to orelse c.scroll_max.get(drawn.box) orelse 0;
                 if (a.view.stream_repin) ui.jump(c, drawn.box, glide_salt, max_s);
                 a.view.stream_repin = false;
                 const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.20, .damping = 1.0 });
@@ -366,13 +618,18 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             }
         } else {
             a.view.stream_sig = 0;
-            ui.jump(c, drawn.box, glide_salt, c.scroll_max.get(drawn.box) orelse 0);
-            _ = c.scroll_cap.remove(drawn.box);
+            ui.jump(c, drawn.box, glide_salt, follow_to orelse c.scroll_max.get(drawn.box) orelse 0);
+            if (follow_to) |to| c.scroll_cap.put(c.gpa, drawn.box, to) catch {} else _ = c.scroll_cap.remove(drawn.box);
         }
-    }
+    } else if (follow_to) |to| {
+        c.scroll_cap.put(c.gpa, drawn.box, to) catch {};
+    } else _ = c.scroll_cap.remove(drawn.box);
     if (c.scroll_max.get(drawn.box)) |max| {
         const at = c.scroll.get(drawn.box) orelse 0;
-        drawn.from_end = @max(0, max - at);
+        const end = if (anchor != null) c.rects.get(turn_end) else null;
+        // Back from Settings the turn has no layout yet: nothing is known to
+        // be below it.
+        drawn.from_end = if (c.rects.get(drawn.box)) |v| unreadBelow(max - at, if (end) |r| r.y else null, v.y + v.h) else if (anchor != null) 0 else @max(0, max - at);
     }
     drawn.following = c.scroll_follow.get(drawn.box) orelse true;
     var ticks: std.ArrayList(@import("view_rail.zig").Tick) = .empty;
@@ -447,19 +704,21 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // What of the open chat's replies can be quoted into its draft.
     var quotable: quote_view.Rows = .{};
     const quote_rows: ?*quote_view.Rows = if (subagent == null and t == &a.transcript) &quotable else null;
+    if (streaming) if (chat_id) |id| a.graff_worktree.turnRuns(a.gpa, id);
+    const settle = if (subagent == null) settleTurn(c, a, drawn.box, entries_, own != null, turn_end, anchor) else null;
+    var place: ?Place = if (settle) |x| (if (replyIn(entries_, x.reply)) |e| .{ .settle = x, .entry = e, .view = scroll_rect } else null) else null;
     var restore_entry_exists = false;
     var restore_entry_rect: ?ui.Rect = null;
     var captured_visible = false;
     const capture_ready = viewport_chat != null and !loading and (if (restored_position) |position| !position.pending else true);
     var turn_node: ?u32 = null;
-    defer if (turn_node != null) c.end();
+    defer if (turn_node) |index| {
+        if (anchor) |x| c.node(scroll).style.scroll_tail = .{ .index = index, .past = x.past };
+        c.end();
+    };
     for (entries_, 0..) |*e, i| {
         if (turn_start != null and i == turn_start.?) {
-            const height = if (anchor != null and scroll_rect != null) @max(0, scroll_rect.?.h - top - st.padding.bottom) else 0;
-            turn_node = c.open(.{ .direction = .column, .width = .fill, .min_height = height }, null);
-            // The wrapper remains after completion so tool/detail identities
-            // do not change when streaming stops or resumes.
-            c.node(turn_node.?).id = std.hash.Wyhash.hash(drawn.box, e.id);
+            turn_node = openTurn(c, drawn.box, e.id, anchor, top + st.padding.bottom);
             if (anchor != null and anchor.?.pending) {
                 if (scroll_rect) |viewport| if (c.rects.get(anchor.?.turn)) |r| {
                     const anchored_offset = @max(0, (c.scroll.get(drawn.box) orelse 0) + r.y - viewport.y - top);
@@ -467,6 +726,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                     c.scroll_seen.put(c.gpa, drawn.box, anchored_offset) catch {};
                     c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
                     anchor.?.pending = false;
+                    anchor.?.placed_in = c.frame;
                     c.changed = true;
                 };
                 if (anchor.?.pending) c.frameIn(0);
@@ -474,7 +734,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         }
         const tail = if (steered and e.role == .user) steer_order.tailAfter(steer, steer_chat.?, entries_, i) else null;
         // After its message, whether that was drawn or is off screen.
-        defer if (tail) |x| steerTail(c, a, k, x, entries_, i, chat_id, cull, &remeasure, just_stuck, &sel_pin, quote_rows);
+        defer if (tail) |x| steerTail(c, a, k, x, entries_, i, chat_id, cull, &remeasure, just_stuck, &sel_pin, quote_rows, settle, if (place) |*p| p else null);
         const parts_len = e.parts.items.len;
         const head_end = if (steered and e.role == .assistant) steer_order.headEnd(steer, steer_chat.?, entries_, i) else parts_len;
         // Everything it has came after the message: nothing in its place.
@@ -493,7 +753,10 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         }
         const row_pinned = sel_pin.isPinned(row_id);
         const quoted = quote_rows != null and quote_view.wants(a, e.id);
-        const can_cull = !row_pinned and !quoted and !restore_target and (!just_stuck or i + 1 < entries_.len) and !(anchor != null and i == turn_start.?) and e.status != .streaming;
+        // Steps that close with this message are drawn once more, so the
+        // reply's kept height is the one without them.
+        const closing = if (settle) |x| x.closes(e.id) else false;
+        const can_cull = !row_pinned and !quoted and !restore_target and !closing and (!just_stuck or i + 1 < entries_.len) and !(anchor != null and i == turn_start.?) and e.status != .streaming;
         if (can_cull and i < cold_cutoff and e.cached_h == 0 and c.rects.get(row_id) == null) {
             const est = estimateEntryHeight(e, col);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = est } }, .none, null);
@@ -525,7 +788,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         const focusable = if (probing) openProbe(c, row_id, col) else 0;
         defer if (probing) closeProbe(c, focusable);
         const row_start = c.nodes.items.len;
-        var at: At = .{ .chat_id = chat_id, .entries = entries_, .index = i, .col = col, .scroll = scroll_rect, .quotes = if (probing) null else quote_rows };
+        const keeps_open = if (settle) |x| x.keeps(e.id) else false;
+        var at: At = .{ .chat_id = chat_id, .entries = entries_, .index = i, .col = col, .scroll = scroll_rect, .quotes = if (probing) null else quote_rows, .settle = if (probing and !keeps_open) null else settle, .place = if (place) |*x| (if (!probing and x.entry == e) x else null) else null };
         switch (e.role) {
             .user => {
                 // Its row starts where the turn's gap does (`top_gap_for`).
@@ -545,7 +809,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // A frame can rebuild the tree more than once before layout. Its rects
     // must be combined with the offset from that layout, not a correction
     // made earlier in the same frame.
-    if (restored_position) |position| if (position.pending and !loading and t.complete and position.alignment_frame != c.frame) {
+    if (restored_position) |position| if (position.pending and !loading and complete and position.alignment_frame != c.frame) {
         if (c.scroll_max.get(drawn.box)) |max_offset| {
             var next_offset: ?f32 = null;
             var follow_end = false;
@@ -588,18 +852,37 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         }
     };
     remeasure.apply(c, drawn.box);
+    if (anchor != null and anchor.?.held) {
+        c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = top };
+    } else if (settle) |x| if (c.time < x.until and !just_stuck and a.view.rail.glide == null and !(anchor != null and anchor.?.pending)) {
+        const reading: ?u64 = if (if (place) |l| l.found else null) |ix| c.node(ix).id else null;
+        if (reading) |id| x.box = id;
+        if (if (x.at_end) turn_end else reading) |id| {
+            c.node(scroll).style.scroll_anchor = .{ .id = id, .y = x.y };
+            c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
+        }
+        c.animationFrame();
+    };
     const trailer_start = c.nodes.items.len;
+    // A press above may have brought this pane forward: its transcript is
+    // the open chat's from then on, and `t` holds it no more.
+    const here = holds(a, t, chat_id);
     if (subagent == null) {
         var pending_count: usize = 0;
-        if (chat_id) |id| for (a.pending_sends.items) |pending| {
+        if (chat_id) |id| if (here) for (a.pending_sends.items) |pending| {
             if (!@import("app_send_feedback.zig").visible(pending, id, t)) continue;
+            if (pending == own) turn_node = openTurn(c, drawn.box, pending.message, anchor, top + st.padding.bottom);
             if (entries_.len > 0 or pending_count > 0) _ = c.leaf(.{ .height = .{ .px = 16 } }, .none, null);
             ui.key(c, c.print("pending-{s}-{s}", .{ pending.chat, pending.message }));
             const entry = pending.entry();
             _ = user(c, a, k, &entry, col, chat_id);
             pending_count += 1;
         };
-        @import("view_working.zig").trailer(c, a, k, chat_id, t, col);
+        if (here) @import("view_working.zig").trailer(c, a, k, chat_id, t, col);
+        if (anchor != null) {
+            const end = c.leaf(.{ .width = .fill, .height = .{ .px = 0 } }, .none, null);
+            c.node(end).id = turn_end;
+        }
     }
     if (sel_pin.scanning) {
         var trailer_hit = false;
@@ -670,6 +953,218 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     if (quote_rows) |q| quote_view.settle(c, a, k, q, t, drawn.box);
     drawn.ticks = ticks.items;
     return drawn;
+}
+
+/// The last turn's box, by the message that starts it: the same before and
+/// after that message's row arrives.
+fn turnId(box: u64, message: []const u8) u64 {
+    return std.hash.Wyhash.hash(box, message);
+}
+
+/// Opens the last turn's box, from its message to the end. With an anchor it
+/// is as tall as the page less `pad`, so its message can be at the top. It
+/// remains after the turn ends, so tool and detail identities do not change
+/// when streaming stops or resumes.
+fn openTurn(c: *ui.Context, box: u64, message: []const u8, anchor: ?*const TurnAnchor, pad: f32) u32 {
+    const height = if (anchor) |x| @max(0, x.tallest + x.past - pad) else 0;
+    const node = c.open(.{ .direction = .column, .width = .fill, .min_height = height }, null);
+    c.node(node).id = turnId(box, message);
+    return node;
+}
+
+/// Where a reply's words are, noted while it is drawn: which block of it is
+/// the first in view while it is written, and that block's box after.
+const Place = struct {
+    settle: *state.Settle,
+    entry: *const tr.Entry,
+    view: ?ui.Rect = null,
+    found: ?u32 = null,
+    picked: bool = false,
+    /// Its first steps were met: a message sent meanwhile splits them.
+    topped: bool = false,
+
+    /// Steps of it are drawn in the box `id`: its answer is written under
+    /// the last of them.
+    fn steps(l: *Place, id: u64) void {
+        if (!l.topped) l.settle.top = id;
+        l.topped = true;
+        l.settle.steps = id;
+    }
+
+    /// `p`'s words are the nodes from `start` on, their first the column of
+    /// its blocks.
+    fn note(l: *Place, c: *ui.Context, p: *const tr.Part, start: usize) void {
+        if (start >= c.nodes.items.len) return;
+        const writing = l.entry.status == .streaming;
+        const s = l.settle;
+        const part_key = std.hash.Wyhash.hash(0, p.id);
+        if (writing) {
+            const parts = l.entry.parts.items;
+            const first = compact.replyStart(parts, false) orelse return;
+            const at = for (parts[first..], first..) |*q, i| {
+                if (std.mem.eql(u8, q.id, p.id)) break i;
+            } else return;
+            if (at == first) {
+                s.words = c.nodes.items[start].id;
+                s.first = part_key;
+            }
+        } else if (part_key != s.part) return;
+        var child = c.nodes.items[start].first_child;
+        var ix: usize = 0;
+        while (child != std.math.maxInt(u32)) : (child = c.node(child).next) {
+            defer ix += 1;
+            if (!writing) {
+                if (ix != s.block) continue;
+                l.found = child;
+                return;
+            }
+            if (l.picked) return;
+            const id = c.node(child).id;
+            const rect = c.rects.get(id) orelse continue;
+            const view = l.view orelse return;
+            if (rect.h <= 0 or rect.y + rect.h <= view.y + 1) continue;
+            l.picked = true;
+            s.part = part_key;
+            s.block = ix;
+            s.box = id;
+        }
+    }
+};
+
+/// Whether `t` is still the transcript of `chat`, a split pane's or the open
+/// chat's.
+fn holds(a: *const App, t: *const tr.Transcript, chat: ?[]const u8) bool {
+    for (a.peers.items) |*p| if (&p.transcript == t) return chat != null and std.mem.eql(u8, p.id, chat.?);
+    return t == &a.transcript;
+}
+
+/// The reply `Settle` calls `reply`, looked for from the end.
+fn replyIn(entries_: []const tr.Entry, reply: u64) ?*const tr.Entry {
+    if (reply == 0) return null;
+    var i = entries_.len;
+    while (i > 0) {
+        i -= 1;
+        if (entries_[i].role == .assistant and state.Settle.replyKey(entries_[i].id) == reply) return &entries_[i];
+    }
+    return null;
+}
+
+fn newestReply(entries_: []const tr.Entry) ?*const tr.Entry {
+    var i = entries_.len;
+    while (i > 0) {
+        i -= 1;
+        if (entries_[i].role == .assistant) return &entries_[i];
+    }
+    return null;
+}
+
+/// Whether the box follows its end. For a moment after a turn ends that end
+/// is held in place instead (`state.Settle`), which is following it too.
+fn followsEnd(c: *ui.Context, a: *const App, box: u64) bool {
+    if (c.scroll_follow.get(box) orelse true) return true;
+    const s = a.view.tool_ui.settles.getPtr(box) orelse return false;
+    if (!s.follow or c.time >= s.until) return false;
+    // Not by `scroll_max`, which is a layout behind while the steps fold.
+    const view = c.rects.get(box) orelse return false;
+    const end = c.rects.get(turnEnd(box)) orelse return false;
+    return end.y + bottom_pad <= view.y + view.h + 2;
+}
+
+/// The box that ends an anchored turn.
+fn turnEnd(box: u64) u64 {
+    return std.hash.Wyhash.hash(turn_end_salt, std.mem.asBytes(&box));
+}
+
+/// Follows the newest reply across the end of its turn (`state.Settle`): in
+/// the frame it ends, whether its steps fold or stay open, and which words
+/// keep their place while they do. `sent`: this window just sent a message,
+/// which the page goes to.
+fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sent: bool, turn_end: u64, anchor: ?*TurnAnchor) ?*state.Settle {
+    const map = &a.view.tool_ui.settles;
+    const last = newestReply(entries_);
+    const newest: u64 = if (last) |e| state.Settle.replyKey(e.id) else 0;
+    const s = map.getPtr(box) orelse blk: {
+        if (last == null or last.?.status != .streaming) return null;
+        map.put(a.gpa, box, .{ .reply = newest }) catch return null;
+        break :blk map.getPtr(box).?;
+    };
+    const moves = sent or (anchor != null and anchor.?.pending);
+    // A waiting message can go out as the turn ends, or while its steps
+    // fold. If the page stays, that turn is seen to its end first.
+    const ending = if (!moves and s.reply != newest and (s.live or c.time < s.until)) replyIn(entries_, s.reply) else null;
+    const now = if (ending != null and ending.?.status != .streaming) ending else last;
+    s.next(if (now) |e| state.Settle.replyKey(e.id) else 0, moves, c.frame);
+    const e = now orelse return s;
+    if (e.status == .streaming) {
+        s.live = true;
+        s.kept = false;
+        s.until = 0;
+        return s;
+    }
+    const at = c.scroll.get(box) orelse 0;
+    const moved = at - (c.scroll_seen.get(box) orelse at);
+    if (s.live) {
+        s.live = false;
+        s.frame = c.frame;
+        if (moves) {
+            // Its reader goes to a message as it ends.
+            s.kept = true;
+            s.next(s.reply, true, c.frame);
+            return s;
+        }
+        const view = c.rects.get(box) orelse return s;
+        // Drawn while it ran, in the layout before this frame: someone may
+        // be reading it.
+        if (s.box == 0) return s;
+        const reading: ?ui.Rect = if (c.rects.get(s.box)) |r| (if (r.y < view.y + view.h and r.y + r.h > view.y) r else null) else null;
+        const compact_mode = a.settings.get(.transcript_compact_mode);
+        if (compact_mode and !compact.defaultWorkOpen(e.parts.items, false)) {
+            // What was read is not the reply but text before more steps: it
+            // folds away with them.
+            const parts = e.parts.items;
+            const start = compact.replyStart(parts, false) orelse return s;
+            if (std.hash.Wyhash.hash(0, parts[start].id) != s.first) return s;
+            if (c.rects.get(s.top)) |steps| if (c.rects.get(s.words)) |first| {
+                // With no word of the reply in view there is nothing to hold
+                // while they fold: they stay, unless all are under the page.
+                s.kept = if (reading != null) !state.roomToFold(at, first.y - steps.y) else steps.y < view.y + view.h;
+                s.folds_in = c.frame;
+                s.steps_h = if (c.rects.get(s.steps)) |own| @max(0, first.y - own.y - part_gap - answer_rule) else 0;
+            };
+        }
+        const words_at = reading orelse return s;
+        s.follow = c.scroll_follow.get(box) orelse true;
+        const end = c.rects.get(turn_end);
+        // At the very end the end stays, as it does for any chat that
+        // follows it; without an end to hold, following it is enough.
+        s.at_end = s.follow and (if (end) |r| r.y + bottom_pad >= view.y + view.h - 2 else true);
+        if (s.at_end and end == null) return s;
+        // Room to scroll by the heading that can come over the answer.
+        if (anchor) |x| {
+            x.past += answer_heading;
+            x.keep = x.past;
+        }
+        s.y = (if (s.at_end) end.?.y else words_at.y) - view.y - moved;
+        s.until = c.time + state.Settle.hold;
+        s.late = false;
+        return s;
+    }
+    if (s.until == 0) return s;
+    if (c.time >= s.until) {
+        s.until = 0;
+        // Still at the end: it follows it again.
+        if (s.follow and at >= (c.scroll_max.get(box) orelse 0) - 1) c.scroll_follow.put(c.gpa, box, true) catch {};
+    } else if (s.frame != c.frame) {
+        s.frame = c.frame;
+        // Scrolled: from here the words are held, not the end, since a
+        // message that lands now has an end of its own.
+        if (s.at_end and moved != 0) if (c.rects.get(box)) |view| if (c.rects.get(s.box)) |r| {
+            s.at_end = false;
+            s.y = r.y - view.y;
+        };
+        s.y -= moved;
+    }
+    return s;
 }
 
 const SelectionPin = struct {
@@ -880,7 +1375,7 @@ fn steerPiece(c: *ui.Context, e: *const tr.Entry, id: []const u8, start: usize, 
 
 /// Under a message sent while its turn worked: what the reply gained
 /// after it, a row of its own with the gap of one.
-fn steerTail(c: *ui.Context, a: *App, k: theme.Colors, t: steer_order.Tail, entries_: []tr.Entry, user_ix: usize, chat_id: ?[]const u8, cull: Cull, remeasure: *Remeasure, just_stuck: bool, sel_pin: *SelectionPin, quote_rows: ?*quote_view.Rows) void {
+fn steerTail(c: *ui.Context, a: *App, k: theme.Colors, t: steer_order.Tail, entries_: []tr.Entry, user_ix: usize, chat_id: ?[]const u8, cull: Cull, remeasure: *Remeasure, just_stuck: bool, sel_pin: *SelectionPin, quote_rows: ?*quote_view.Rows, settle: ?*state.Settle, place: ?*Place) void {
     if (t.start >= t.end) return;
     const owner = &entries_[t.owner];
     const message = entries_[user_ix].id;
@@ -890,7 +1385,8 @@ fn steerTail(c: *ui.Context, a: *App, k: theme.Colors, t: steer_order.Tail, entr
     const row_pinned = sel_pin.isPinned(row_id);
     const at_end = user_ix + 1 == entries_.len;
     const quoted = quote_rows != null and quote_view.wants(a, owner.id);
-    const stand = spacer(c, cull, remeasure, !row_pinned and !quoted and (!just_stuck or !at_end) and owner.status != .streaming, owner, &t.cut.cached_h, &t.cut.cached_w, &t.cut.measured_w);
+    const closing = if (settle) |x| x.closes(owner.id) else false;
+    const stand = spacer(c, cull, remeasure, !row_pinned and !quoted and !closing and (!just_stuck or !at_end) and owner.status != .streaming, owner, &t.cut.cached_h, &t.cut.cached_w, &t.cut.measured_w);
     if (stand) |st| {
         sel_pin.noteCulled();
         if (!st.probe) return;
@@ -901,7 +1397,8 @@ fn steerTail(c: *ui.Context, a: *App, k: theme.Colors, t: steer_order.Tail, entr
     const row_start = c.nodes.items.len;
     const piece = steerPiece(c, owner, c.print("{s}~{s}", .{ owner.id, message }), t.start, t.end) orelse return;
     const closes = t.end == owner.parts.items.len;
-    assistant(c, a, k, piece, .{ .chat_id = chat_id, .entries = entries_, .index = t.owner, .col = cull.col, .scroll = cull.view, .closes = closes, .last = closes and at_end, .quotes = if (probing) null else quote_rows });
+    const keeps_open = if (settle) |x| x.keeps(owner.id) else false;
+    assistant(c, a, k, piece, .{ .chat_id = chat_id, .entries = entries_, .index = t.owner, .col = cull.col, .scroll = cull.view, .closes = closes, .last = closes and at_end, .quotes = if (probing) null else quote_rows, .settle = if (probing and !keeps_open) null else settle, .place = if (place) |x| (if (!probing and x.entry == owner) x else null) else null });
     if (!probing) sel_pin.observe(c, row_id, row_start);
 }
 
@@ -1162,6 +1659,15 @@ const At = struct {
     /// Where its replies' text is noted, to be quoted from. Null for a row
     /// drawn out of sight for its height (`openProbe`): it is nowhere to go.
     quotes: ?*quote_view.Rows = null,
+    /// The chat's last reply around the end of its turn, and where that
+    /// reply's words are noted.
+    settle: ?*state.Settle = null,
+    place: ?*Place = null,
+
+    /// The reply the row is of, or a piece of.
+    fn reply(at: At) []const u8 {
+        return at.entries[at.index].id;
+    }
 };
 
 fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: At) void {
@@ -1173,7 +1679,7 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
     if (c.hot == c.node(col.index).id) c.cursor_hand = false;
     // Its parts 12 apart; the lane right under the last (the row's
     // `strip`, with no gap of its own).
-    const parts_box = ui.div(c).column().wFull().gap(12);
+    const parts_box = ui.div(c).column().wFull().gap(part_gap);
     const start = if (at.closes) completedAnswer(e) else null;
     const answer: Answer = .{ .part = if (start) |i| &e.parts.items[i] else null };
     if (a.settings.get(.transcript_compact_mode))
@@ -1314,7 +1820,6 @@ fn holdOut(parts: []tr.Part, id: ?[]const u8) struct { rest: []tr.Part, held: ?t
 }
 
 pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, chat_id: ?[]const u8) void {
-    const state = @import("tool_ui_state.zig");
     const part_id = state.key(chat_id, e.id, p.id);
     const live = e.status == .streaming;
     const use_veil = !a.offscreen and !c.reduced_motion and (live or a.view.tool_ui.veils.isFading(part_id));
@@ -1342,8 +1847,8 @@ fn part(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const 
                 const box = ui.div(c).column().wFull();
                 defer box.end();
                 answerHeading(c, k, e, answer.label);
-                streamMarkdown(c, a, k, e, p, at.chat_id);
-            } else streamMarkdown(c, a, k, e, p, at.chat_id);
+                words(c, a, k, e, p, at);
+            } else words(c, a, k, e, p, at);
         },
         .tool => treeRow(c, a, k, e, p, true, at.chat_id),
         .@"error" => errorPart(c, a, k, e, p, at),
@@ -1355,12 +1860,20 @@ fn part(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const 
             // The stored part still records the request for history and sync;
             // a resolved question is no longer an actionable transcript chip.
             if (p.resolved) return;
+            // The card above the box already says it.
+            if (@import("app_question.zig").isApproval(p.questions)) return;
             const q = if (p.questions.len > 0) p.questions[0] else null;
             const label = if (q) |x| x.label() else "Question";
             @import("view_question.zig").chip(c, k, label, p.resolved, at.col);
         },
         else => {},
     }
+}
+
+fn words(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, at: At) void {
+    const start = c.nodes.items.len;
+    streamMarkdown(c, a, k, e, p, at.chat_id);
+    if (at.place) |place| place.note(c, p, start);
 }
 
 /// Above a finished reply's answer (GPUI's `final_answer` heading): a thin
@@ -1408,6 +1921,9 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
     };
     var answer = answer_in;
     answer.label = work.items.len == 0;
+    // Steps left open under a finished turn: all of it stays as it was.
+    const kept = work.items.len > 0 and if (at.settle) |s| s.keeps(at.reply()) else false;
+    if (kept) answer.part = null;
     const chat = if (at.chat_id) |cid| a.findChat(cid) else null;
     const cwd = if (chat) |ch| ch.cwd else null;
     const ba_on = a.settings.get(.design_before_after_enabled);
@@ -1426,11 +1942,7 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
                 ui.key(c, c.print("work-{s}", .{e.id}));
                 workLine(c, a, k, e, work.items, at);
             }
-            if (views.items.len > 0) partRows(c, a, k, e, views.items, at, false, answer);
-            if (plan) |todo| {
-                ui.key(c, c.print("checklist-row-{s}-{s}", .{ e.id, todo.id }));
-                @import("view_tool_tree.zig").checklistCard(c, a, k, e, todo, at.chat_id);
-            }
+            if (!kept) afterWork(c, a, k, e, views.items, plan, at, answer);
             continue;
         }
         ui.key(c, c.print("part-{s}-{s}", .{ e.id, p.id }));
@@ -1480,6 +1992,17 @@ fn compactParts(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at
         }
         part(c, a, k, e, p, at, answer);
     }
+    if (kept) afterWork(c, a, k, e, views.items, plan, at, answer);
+}
+
+/// What stays in sight under a turn's folded steps: its saved views and its
+/// checklist.
+fn afterWork(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, views: []const tr.Part, plan: ?*const tr.Part, at: At, answer: Answer) void {
+    if (views.len > 0) partRows(c, a, k, e, views, at, false, answer);
+    if (plan) |todo| {
+        ui.key(c, c.print("checklist-row-{s}-{s}", .{ e.id, todo.id }));
+        @import("view_tool_tree.zig").checklistCard(c, a, k, e, todo, at.chat_id);
+    }
 }
 
 /// The compact work line: a group's header that says what's running while
@@ -1501,7 +2024,11 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
         if (a.view.groups.fetchRemove(live_key)) |kv| a.gpa.free(kv.key);
     }
     const override = if (live) live_key else settled_key;
-    const default_open = compact.defaultWorkOpen(e.parts.items, live);
+    const settle: ?*const state.Settle = at.settle;
+    const kept = if (settle) |s| s.keeps(at.reply()) else false;
+    const default_open = kept or (compact.defaultWorkOpen(e.parts.items, live) and
+        // Steps a message came after have their answer under it.
+        (at.closes or compact.defaultWorkOpen(at.entries[at.index].parts.items, live)));
     var open = a.view.groups.get(override) orelse if (live) true else (a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse default_open);
     if (!open and at.quotes != null and quote_view.opens(a, at.entries[at.index].id, work)) {
         a.view.toggleGroup(a.gpa, override, open);
@@ -1509,7 +2036,17 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     }
     const box = ui.div(c).column().wFull();
     defer box.end();
-    {
+    const settled = if (live) null else compact.workedSecs(e);
+    const lb = c.alloc().alloc(u8, 160) catch return;
+    const label = if (settled) |s| compact.workedFor(lb, s) else workLabel(c, lb, work, live);
+    // Only words so far: there is nothing to say of them and nothing to
+    // fold, so the line and the divider under it keep their room, empty,
+    // until the first step.
+    const bare = live and label.len == 0;
+    if (bare) {
+        open = true;
+        _ = c.leaf(.{ .height = .{ .px = 26 } }, .none, null);
+    } else {
         const h = kit.pressFeedback(ui.div(c).row().wFull().h(26).gap(6).pr(4).itemsCenter().rounded(4).clip().control().hover(k.wash(0.04)));
         defer h.end();
         if (h.clicked()) a.view.toggleGroup(a.gpa, override, open);
@@ -1521,21 +2058,29 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
         defer title_slot.end();
         const ink = workedForInk(k, h.hovered());
         const st = kit.style(c, ink.size, ink.line, .{ .color = ink.color });
-        const settled = if (e.status != .streaming) compact.workedSecs(e) else null;
-        if (settled) |s| {
-            const lb = c.alloc().alloc(u8, 48) catch return;
-            kit.fadeText(c, compact.workedFor(lb, s), st, max_title_w);
+        if (settled != null) {
+            kit.fadeText(c, label, st, max_title_w);
         } else {
-            const lb = c.alloc().alloc(u8, 160) catch return;
             // Thinking belongs to the piece the reply is still writing.
-            const active = e.status == .streaming and for (work) |p| {
+            const active = live and for (work) |p| {
                 if ((p.kind == .reasoning and at.closes) or (p.kind == .tool and !p.resolved)) break true;
             } else false;
-            @import("view_tool_rows.zig").title(c, k, workLabel(c, lb, work), work, active, h.hovered(), max_title_w);
+            @import("view_tool_rows.zig").title(c, k, label, work, active, h.hovered(), max_title_w);
         }
     }
-    const state = @import("tool_ui_state.zig");
     const fold_id = state.key(at.chat_id, key, "compact-fold");
+    if (settle) |s| if (!open) {
+        // A later message closes them at once: it is what moves the page.
+        if (s.closes(at.reply())) _ = a.view.tool_ui.folds.remove(fold_id);
+        // Close from the steps' own height: the reply that was written under
+        // them is a row of its own now.
+        if (at.closes and s.folds_in == c.frame and s.reply == state.Settle.replyKey(at.reply())) if (a.view.tool_ui.folds.getPtr(fold_id)) |f| if (f.open) {
+            f.natural = s.steps_h;
+            f.from = s.steps_h;
+            f.target = s.steps_h;
+            f.started = c.time - 1;
+        };
+    };
     const estimate = 12 + @as(f32, @floatFromInt(work.len)) * 32;
     const fold = a.view.tool_ui.fold(a.gpa, fold_id, open, if (a.view.tool_ui.folds.contains(fold_id)) 0 else estimate, c.time, c.reduced_motion);
     const is_animating = fold.animating(c.time, c.reduced_motion);
@@ -1545,10 +2090,11 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     defer viewport.end();
     const body = ui.div(c).column().wFull().pt(8).gap(12);
     defer body.end();
+    if (live) if (at.place) |place| place.steps(c.node(body.index).id);
     @import("view_tool_tree.zig").rememberHeight(c, a, fold_id, body.index);
     if (is_animating) c.animationFrame();
-    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
-    workRows(c, a, k, e, work, at);
+    _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = if (bare) null else k.border }, .none, null);
+    workRows(c, a, k, e, work, at, live or (if (settle) |s| s.asLive(at.reply(), c.time) else false));
 }
 
 /// The settled work line, "Worked for 17m 31s": it closes the work above a
@@ -1569,21 +2115,22 @@ test "the settled work line sits under the reply's size, muted until pointed at"
     try std.testing.expect(std.meta.eql(workedForInk(k, true).color, k.text));
 }
 
-fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part) []const u8 {
+fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part, live: bool) []const u8 {
     var has_tools = false;
     for (work) |p| if (p.kind == .tool) {
         has_tools = true;
         break;
     };
-    if (!has_tools) return tools.desktopLabel(lb, work);
+    if (!has_tools) return tools.desktopLabel(lb, work, live);
     var filtered = std.ArrayList(tr.Part).empty;
     for (work) |p| if (p.kind == .tool) {
-        filtered.append(c.alloc(), p) catch return tools.desktopLabel(lb, work);
+        filtered.append(c.alloc(), p) catch return tools.desktopLabel(lb, work, live);
     };
-    return tools.desktopLabel(lb, filtered.items);
+    return tools.desktopLabel(lb, filtered.items, live);
 }
 
-fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At) void {
+/// `live`: its steps look as they do while the turn runs, one card of rows.
+fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, live: bool) void {
     const buf = c.alloc().alloc(tools.Run, work.len) catch {
         ui.text(c, "Unable to render reply: out of memory", .{ .size = 12, .color = k.danger });
         return;
@@ -1626,7 +2173,7 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             }
             continue;
         }
-        if (e.status == .streaming and tool_run_count == 1) {
+        if (live and tool_run_count == 1) {
             // One card for the live steps, newest last as they arrive.
             ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, tool_parts.items[0].id }));
             @import("view_tool_tree.zig").rows(c, a, k, e, tool_parts.items, at.chat_id);

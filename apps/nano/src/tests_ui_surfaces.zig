@@ -292,13 +292,13 @@ test "generated-page chips open only their local host's validated page and lock 
         \\ "call":{"kind":"unknown","name":"render_html"},"view":{"kind":"html","id":"0123456789abcdef0123456789abcdef"}}]}]}
     );
     try testing.expect(!h.t.hasText("ordinary background step"));
-    try h.t.clickText("render_html");
+    try h.t.clickText("Made a page");
     h.t.settle(0.1);
     try testing.expect(h.a.panels.pending_browser == null);
     try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
     testing.allocator.free(h.a.device_id.?);
     h.a.device_id = try testing.allocator.dupe(u8, "synthetic-local");
-    try h.t.clickText("render_html");
+    try h.t.clickText("Made a page");
     h.t.settle(0.1);
     try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
     const b = h.a.panels.tabs.items[0].browser.?;
@@ -332,7 +332,7 @@ test "only a saved MCP App shows the offline browser notice" {
         \\ {"id":"page","kind":"tool","resolved":true,"call":{"kind":"unknown","name":"render_html"},"view":{"kind":"html","id":"0123456789abcdef0123456789abcdef"}},
         \\ {"id":"app","kind":"tool","resolved":true,"call":{"kind":"unknown","name":"synthetic_app"},"view":{"kind":"mcpApp","id":"0123456789abcdef0123456789abcdef"}}]}]}
     );
-    try h.t.clickText("render_html");
+    try h.t.clickText("Made a page");
     h.t.settle(0.1);
     // The generated page is open (in the chat's Artifacts tab, which says it
     // is a page on this computer), and it shows no offline notice.

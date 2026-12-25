@@ -75,7 +75,7 @@ fn open(a: *App, t: *ui.Tester, comptime status: []const u8, comptime scene: []c
     const st = try std.json.parseFromSlice(std.json.Value, testing.allocator, status, .{});
     defer st.deinit();
     agents_view.setFlintStatus(a, st.value);
-    try t.init(testing.allocator, .init(a, @import("view.zig").view), .{ .width = 1120, .height = 920, .dark = false });
+    try t.init(testing.allocator, .init(a, @import("view.zig").view), .{ .width = 1120, .height = 1200, .dark = false });
     settle(a, t);
 }
 

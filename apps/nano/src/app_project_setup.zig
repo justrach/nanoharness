@@ -308,6 +308,19 @@ pub fn ready(s: *const State) ?Listing {
     return if (s.listing) |l| l.value else null;
 }
 
+/// A folder's own name, whichever system its computer runs.
+fn folderName(path: []const u8) []const u8 {
+    const bare = std.mem.trimEnd(u8, path, "/\\");
+    const at = std.mem.lastIndexOfAny(u8, bare, "/\\") orelse return bare;
+    return bare[at + 1 ..];
+}
+
+test "ux start: a folder's name is its last part on either kind of path" {
+    try std.testing.expectEqualStrings("harbor-app", folderName("/work/code/harbor-app/"));
+    try std.testing.expectEqualStrings("harbor-app", folderName("C:\\code\\harbor-app"));
+    try std.testing.expectEqualStrings("", folderName("/"));
+}
+
 pub fn useFolder(a: *App) void {
     const s = &a.view.project_setup;
     if (s.busy or s.step != .folders) return;
@@ -323,7 +336,11 @@ pub fn useFolder(a: *App) void {
         a.redraw();
         return;
     }
+    const name = std.mem.trim(u8, s.name.text(), " \t\r\n");
+    const typed = name.len != 0 and (s.folder == null or !std.mem.eql(u8, name, folderName(s.folder.?.path)));
     s.folder = .{ .device = s.keep(s.device orelse return), .device_name = s.keep(s.device_name), .path = s.keep(l.path), .git = s.git };
+    // The folder names a new project until a person types a name.
+    if (!typed and existing(a) == null) s.name.set(folderName(l.path));
     details(a);
 }
 

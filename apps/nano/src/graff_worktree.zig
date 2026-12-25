@@ -69,6 +69,87 @@ pub fn statusLine(buf: []u8, message: []const u8, tree_path: []const u8) []const
     return buf[0..n];
 }
 
+/// Graff's known answers, by words only that answer has, as a person reads
+/// them: what happened, then what to do about it.
+const known = [_]struct { says: []const u8, text: []const u8 }{
+    .{ .says = "your working tree has uncommitted changes", .text = "Your project has uncommitted changes. Commit or stash them, then merge back." },
+    .{ .says = "workspace has uncommitted files", .text = "This copy has uncommitted changes. Ask the agent to commit them, then merge back." },
+    .{ .says = "couldn't auto-land", .text = "These changes overlap newer ones in your project, so nothing was merged. Ask the agent to bring this copy up to date, then merge back." },
+    .{ .says = "workspace branch changed", .text = "This copy is no longer on its own branch. Ask the agent to switch it back, then merge back." },
+    .{ .says = "nothing to land from", .text = "There is nothing to merge back. This copy has no changes that your project doesn't have." },
+    .{ .says = "landed committed changes", .text = "Merged into your project's current branch. This copy couldn't be removed, so its folder is still there." },
+    .{ .says = "current branch as one commit, removed the worktree", .text = "Merged into your project's current branch as one commit. This copy was removed." },
+    .{ .says = "git commit failed", .text = "Git couldn't commit the changes to your project, so nothing was merged. This copy was kept." },
+    .{ .says = "could not run git merge", .text = "Git couldn't merge in your project's folder. Check that it is a git repository, then merge back." },
+    .{ .says = "no such task workspace", .text = "This copy no longer exists." },
+    // It refuses before it looks: this copy may hold nothing at all.
+    .{ .says = "removal may discard unique work", .text = "This copy was kept. Discard anyway deletes it, with any work that isn't merged back." },
+    .{ .says = "ONLY on this branch", .text = only_here },
+    .{ .says = " — has changes", .text = "This copy was kept because it has uncommitted changes. Ask the agent to commit them, then try again." },
+    .{ .says = "could not verify it is safe to remove", .text = "This copy was kept because its changes couldn't be checked. Merge it back first, then try again." },
+    .{ .says = "✓ archived ", .text = "Archived this copy. Its folder and branch were removed." },
+    .{ .says = "✓ removed ", .text = "Removed this copy and its branch." },
+};
+
+const only_here = "This copy was kept because it has work found nowhere else. Merge it back to keep that work, or choose Discard anyway to delete it.";
+
+/// What Graff answered, for the notice over the message box: a known answer
+/// in full sentences, any other in Graff's words without the mark that
+/// leads it. In `buf`, cut to fit.
+pub fn answer(buf: []u8, message: []const u8, tree_path: []const u8) []const u8 {
+    for (known) |x| if (std.mem.indexOf(u8, message, x.says) != null) return clip(x.text, buf.len);
+    const from = "workspace targets ";
+    if (std.mem.indexOf(u8, message, from)) |at| {
+        const rest = message[at + from.len ..];
+        const branch = rest[0 .. std.mem.indexOfAny(u8, rest, " \n") orelse rest.len];
+        return std.fmt.bufPrint(buf, "This copy belongs to another branch. Switch your project to {s}, then merge back.", .{branch}) catch "This copy belongs to another branch. Switch your project to it, then merge back.";
+    }
+    var line = statusLine(buf, message, tree_path);
+    for ([_][]const u8{ "✓", "✗", "⚠" }) |mark| if (std.mem.startsWith(u8, line, mark)) {
+        line = std.mem.trimStart(u8, line[mark.len..], " ");
+        break;
+    };
+    // `statusLine` cuts at a byte.
+    return clip(line, if (line.len > 0 and !std.unicode.utf8ValidateSlice(line)) line.len - 1 else line.len);
+}
+
+/// `text` cut to at most `max` bytes, never inside a character.
+pub fn clip(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var end = max;
+    while (end > 0 and text[end] & 0xC0 == 0x80) end -= 1;
+    return text[0..end];
+}
+
+test "Graff's answers become sentences that say what to do; an unknown one is shown as it wrote it" {
+    var buf: [200]u8 = undefined;
+    const tree = "/w/app/.graff/worktrees/3f9c2a7be01d84c6";
+    const Case = struct { []const u8, []const u8 };
+    for ([_]Case{
+        .{ "✗ your working tree has uncommitted changes — commit or stash them first, then `graff worktree merge 3f9c2a7be01d84c6`", "Your project has uncommitted changes. Commit or stash them, then merge back." },
+        .{ "✗ workspace has uncommitted files or could not be verified — commit or stash its changes before landing", "This copy has uncommitted changes. Ask the agent to commit them, then merge back." },
+        .{ "✓ landed 3f9c2a7be01d84c6 → current branch as one commit, removed the worktree", "Merged into your project's current branch as one commit. This copy was removed." },
+        .{ "✗ workspace targets release/2 — land from that branch's checkout", "This copy belongs to another branch. Switch your project to release/2, then merge back." },
+        .{ "kept /w/app/.graff/worktrees/3f9c2a7be01d84c6 — has changes", "This copy was kept because it has uncommitted changes. Ask the agent to commit them, then try again." },
+        .{ "✓ archived /w/app/.graff/worktrees/3f9c2a7be01d84c6 (removed checkout and branch graff/3f9c2a7be01d84c6)", "Archived this copy. Its folder and branch were removed." },
+        // Refused without looking, then after a look.
+        .{ "✗ removal may discard unique work — confirm with `graff worktree remove 3f9c2a7be01d84c6 --discard`, or use archive to keep unmerged changes", "This copy was kept. Discard anyway deletes it, with any work that isn't merged back." },
+        .{ "kept /w/app/.graff/worktrees/3f9c2a7be01d84c6 — 2 commits ONLY on this branch", "This copy was kept because it has work found nowhere else. Merge it back to keep that work, or choose Discard anyway to delete it." },
+        .{ "✗ something new about /w/app/.graff/worktrees/3f9c2a7be01d84c6\nmore", "something new about 3f9c2a7be01d84c6" },
+        .{ "not connected", "not connected" },
+        .{ "", "Graff didn't say" },
+    }) |x| try testing.expectEqualStrings(x[1], answer(&buf, x[0], tree));
+    // Every sentence fits a notice, and none is graff's shorthand.
+    for (known) |x| {
+        try testing.expect(x.text.len <= buf.len);
+        try testing.expect(std.mem.indexOfScalar(u8, x.text, '`') == null);
+        try testing.expect(std.mem.endsWith(u8, x.text, "."));
+    }
+    // Cut to fit, never inside a character.
+    var small: [8]u8 = undefined;
+    try testing.expect(std.unicode.utf8ValidateSlice(answer(&small, "abcdef — kept", "")));
+}
+
 const testing = std.testing;
 
 test "parses Graff worktree paths (parses_graff_worktree_paths)" {

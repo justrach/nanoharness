@@ -4,6 +4,8 @@
   "dark": false,
   "surface": "opaque",
   "setupStep": 3,
+  "devices": [{"id": "d", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "d", "path": "/work/fieldnotes", "gitDetected": true}],
   "harnesses": [
     {"id": "graff", "name": "Graff", "installed": true, "enabled": true}
   ],
@@ -11,7 +13,7 @@
     {"expect": "Ping you when it needs you?"},
     {"expectNot": "Command palette"},
     {"press": "enter"},
-    {"expect": "Your first agent is ready"},
+    {"expect": "Your first session"},
     {"expect": "Tour this project"},
     {"expect": "Fix a small bug"},
     {"snap": "ready"},
@@ -20,7 +22,7 @@
     {"expect": "Split chat right"},
     {"click": "Tour this project"},
     {"press": "enter"},
-    {"expectNot": "Your first agent is ready"},
+    {"expectNot": "Your first session"},
     {"expect": "Tour this project and tell me how it fits together"}
   ]
 }

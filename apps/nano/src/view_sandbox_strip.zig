@@ -108,10 +108,13 @@ pub fn friendlyName(
     return if (is_dedicated) "Cloud computer" else "Cloud sandbox";
 }
 
-/// Settings › Accounts (`open_settings(SettingsSection::Agents)`).
+/// Settings › Accounts, at its cloud sandboxes.
 fn openCard(a: *App) void {
     @import("view_settings.zig").open(a);
     a.settings.setSection(.agents);
+    // Their card comes after the sign-ins: bring it into view.
+    a.view.settings_reveal = "Cloud sandboxes";
+    a.view.settings_reveal_at = null;
     a.redraw();
 }
 

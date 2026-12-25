@@ -192,3 +192,102 @@ test "split divider drag displays live ratio pill and snaps magnetically to 1/3 
     h.t.up();
     try testing.expectApproxEqAbs(@as(f32, 0.5), s.shares.items[0], 1e-4);
 }
+
+fn countText(h: *Harness, s: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |t| if (std.mem.eql(u8, t.str, s)) {
+            n += 1;
+        },
+        else => {},
+    };
+    return n;
+}
+
+fn countContaining(h: *Harness, s: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |t| if (std.mem.indexOf(u8, t.str, s) != null) {
+            n += 1;
+        },
+        else => {},
+    };
+    return n;
+}
+
+test "ux palette: the tab overview tells a chat that needs you from one at work" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.openChatInTab("rowan");
+    h.a.openChatInTab("note");
+    h.a.showTab(0);
+    try replace(&h.a.sessions,
+        \\[{"chatId":"rowan","status":"awaitingInput"},{"chatId":"note","status":"working"}]
+    );
+    for (h.a.sessions.items) |*s| s.updated_ms = h.a.nowMs();
+    h.t.settle(1);
+    const needs = countText(&h, "Needs you");
+    const working = countText(&h, "Working");
+    @import("view_tab_overview.zig").open(&h.a);
+    h.t.settle(1);
+    try testing.expectEqual(needs + 1, countText(&h, "Needs you"));
+    try testing.expectEqual(working + 1, countText(&h, "Working"));
+}
+
+test "ux palette: replies carry the chat's own agent in ⌘K's preview and the tab overview" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.harnesses,
+        \\[{"id":"graff","name":"Graff","installed":true,"enabled":true},{"id":"codex","name":"Codex","installed":true,"enabled":true}]
+    );
+    try replace(&h.a.chats,
+        \\[{"id":"cedar","deviceId":"studio","title":"Cedar layout audit","spaceId":"fieldnotes","archived":false,"lastMessageAt":"2026-11-24T06:00:00Z","config":{"harness":"codex"}}]
+    );
+    try seedTranscript(&h);
+    h.t.settle(1);
+    const graff = countText(&h, "Graff");
+    const codex = countText(&h, "Codex");
+    h.press(S.native(.{ .cmd = true, .key = 'k' }));
+    // Both words: one alone also finds a background, and commands come first.
+    h.t.typeText("cedar layout");
+    h.t.settle(1);
+    try testing.expectEqual(graff, countText(&h, "Graff"));
+    try testing.expectEqual(codex + 1, countText(&h, "Codex"));
+    h.press(.{ .key = S.escape });
+    @import("view_tab_overview.zig").open(&h.a);
+    h.t.settle(1);
+    try testing.expectEqual(graff, countText(&h, "Graff"));
+    try testing.expectEqual(codex + 1, countText(&h, "Codex"));
+}
+
+test "ux palette: ⌘K and the tab overview call this computer what the title bar does, and its own name still finds it" {
+    const view_palette = @import("view_palette.zig");
+    const overview = @import("view_tab_overview.zig");
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try replace(&h.a.devices,
+        \\[{"id":"studio","name":"Ada Workstation"},{"id":"builder","name":"Build box"}]
+    );
+    h.t.settle(1);
+    const before = countContaining(&h, "Workstation");
+    h.press(S.native(.{ .cmd = true, .key = 'k' }));
+    h.t.typeText("plain");
+    h.t.settle(1);
+    var buf: [64]u8 = undefined;
+    try testing.expect(h.t.containsText(try std.fmt.bufPrint(&buf, "sketches @ {s}", .{@import("strip_device.zig").localLabel()})));
+    try testing.expectEqual(before, countContaining(&h, "Workstation"));
+    const found = try view_palette.entries(&h.a, testing.allocator, "workstation plain");
+    defer testing.allocator.free(found);
+    try testing.expectEqual(@as(usize, 1), found.len);
+    try testing.expectEqualStrings("note", found[0].chat);
+    h.press(.{ .key = S.escape });
+    overview.open(&h.a);
+    h.t.settle(1);
+    try testing.expectEqual(before, countContaining(&h, "Workstation"));
+    const cards = try overview.items(&h.a, testing.allocator, "workstation");
+    defer testing.allocator.free(cards);
+    try testing.expectEqual(@as(usize, 1), cards.len);
+}

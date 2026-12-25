@@ -197,3 +197,66 @@ test "native github surface scopes and deduplicates session PRs and keeps merge 
         try testing.expect(!h.t.hasText("#42"));
     }
 }
+
+/// "notes" is another session of this repository with a pull request of its
+/// own. Its project, "field-notes", has no workspace yet.
+fn withNotes(h: *Harness, comptime project: []const u8) !void {
+    const list = comptime chats[0 .. chats.len - 1] ++ ",{\"id\":\"notes\",\"deviceId\":\"local\",\"title\":\"Release notes\",\"spaceId\":\"" ++ project ++
+        "\",\"cwd\":\"/synthetic/fieldnotes-notes\",\"branch\":\"feature/notes\",\"archived\":false," ++
+        "\"sourceContext\":{\"checkoutId\":\"co-notes\",\"repoRoot\":\"/synthetic/fieldnotes\",\"cwd\":\"/synthetic/fieldnotes-notes\",\"branch\":\"feature/notes\"}}]";
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, list, .{});
+    defer parsed.deinit();
+    try h.a.chats.replace(parsed.value);
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"local-project","deviceId":"local","path":"/synthetic/fieldnotes"},
+        \\ {"id":"field-notes","deviceId":"local","path":"/synthetic/fieldnotes-notes"},
+        \\ {"id":"remote-project","deviceId":"remote","path":"/synthetic/remote-project"}]
+    , .{});
+    defer spaces.deinit();
+    try h.a.spaces.replace(spaces.value);
+    try storePR(h, "notes", 7);
+    h.t.resize(1600, 900);
+}
+
+/// A split of "a", which has the keys and the GitHub panel, and "b".
+fn splitWithGithub(h: *Harness) !void {
+    h.a.openChat("a", null);
+    h.a.splitPane(.horizontal);
+    h.a.openChat("b", null);
+    h.a.focusPane(0);
+    git.open(&h.a, .github);
+    h.t.settle(1);
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+}
+
+test "ux tabs: Open session leaves a split for a chat that is alone in its workspace" {
+    // The strip was drawn from the split's panes after the press had shown a
+    // workspace with one.
+    var h: Harness = undefined;
+    try setup(&h, true);
+    defer h.deinit();
+    try withNotes(&h, "local-project");
+    h.a.openChat("notes", null);
+    h.a.newWorkspaceSession();
+    try splitWithGithub(&h);
+    try h.t.clickText("Open session");
+    h.t.settle(1);
+    try testing.expectEqualStrings("notes", h.a.selected.?);
+    try testing.expectEqual(@as(usize, 1), h.a.tabs.layout().?.panes.items.len);
+}
+
+test "ux tabs: Open session starts a workspace for a chat of another project while a split is drawn" {
+    // The new workspace moves the list the split is in.
+    var h: Harness = undefined;
+    try setup(&h, true);
+    defer h.deinit();
+    try withNotes(&h, "field-notes");
+    try splitWithGithub(&h);
+    const had = h.a.tabs.items.items.len;
+    h.a.tabs.splits.shrinkAndFree(testing.allocator, had);
+    try h.t.clickText("Open session");
+    h.t.settle(1);
+    try testing.expectEqualStrings("notes", h.a.selected.?);
+    try testing.expectEqual(had + 1, h.a.tabs.items.items.len);
+}

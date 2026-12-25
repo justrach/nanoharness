@@ -236,7 +236,7 @@ test "release folder menu: no matches retains both actions and never selects pro
     h.t.typeText("no such synthetic folder");
     h.t.settle(1);
     try testing.expect(h.t.hasText("No folders match"));
-    try testing.expect(h.t.hasText("Don't work in a project"));
+    try testing.expect(h.t.hasText("Home folder"));
     try testing.expect(h.t.hasText("New project…"));
     try testing.expectEqual(@as(usize, 2), h.a.view.strip.rows);
     try testing.expectEqual(@as(usize, 1), h.a.view.strip.cursor);
@@ -269,7 +269,7 @@ test "release footer project menu: shared search is 280px wide above its trigger
     try testing.expect(h.a.view.strip.footer_folder);
     try testing.expect(h.t.hasText("Search projects…"));
     const create = h.t.findText("New project…") orelse return error.MissingCreate;
-    const none = h.t.findText("Don't work in a project") orelse return error.MissingProjectless;
+    const none = h.t.findText("Home folder") orelse return error.MissingProjectless;
     try testing.expect(create.y < none.y and none.y + none.h < chip.y);
     const card = try pickerCard(&h);
     try testing.expectEqual(@as(f32, 280), card.w);
@@ -300,6 +300,10 @@ test "release folder menu: only seven folders scroll while search and actions st
     defer arena.deinit();
     const alloc = arena.allocator();
     var rows: std.json.Array = .init(alloc);
+    // The split inherits the open chat's project, which stays in the list.
+    try rows.append(try std.json.parseFromSliceLeaky(std.json.Value, alloc,
+        \\{"id":"local-project","deviceId":"local","path":"/synthetic/fieldnotes"}
+    , .{}));
     for (0..20) |ix| {
         const text = try std.fmt.allocPrint(alloc,
             \\{{"id":"p{d}","deviceId":"local","path":"/synthetic/folder-{d}"}}
@@ -311,7 +315,7 @@ test "release folder menu: only seven folders scroll while search and actions st
     try openFolderMenu(&h);
     const list = h.t.ctx.rects.get(h.a.view.strip.search_scroll) orelse return error.MissingFolderScroller;
     try testing.expectApproxEqAbs(@as(f32, 224), list.h, 0.1);
-    const actions = h.t.findText("Don't work in a project") orelse return error.MissingPersistentAction;
+    const actions = h.t.findText("Home folder") orelse return error.MissingPersistentAction;
     try testing.expect(actions.y >= list.y + list.h);
     h.t.typeText("folder-17");
     h.t.settle(1);

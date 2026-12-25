@@ -183,6 +183,14 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (!p.deleting and b.clicked()) requestDeleteAll(a);
         }
     }
+    {
+        // What the first ⌘W's question says can be changed here.
+        const cd = set.card(c, k);
+        defer cd.end();
+        const ac = @import("archive_close.zig");
+        const keys = @import("view.zig").closeBadges(c, a);
+        set.switchRow(c, a, k, .archive_sessions_on_close, .@"archive-minimalistic", ac.settings_title, ac.settingsCopy(c.alloc().alloc(u8, 200) catch &.{}, keys[0], keys[1]), true, true);
+    }
     if (p.failure.items.len > 0) {
         if (@import("view_settings_accounts_rows.zig").errorStrip(c, k, p.failure.items, false)) p.failure.clearRetainingCapacity();
     }

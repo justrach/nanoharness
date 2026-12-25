@@ -171,8 +171,9 @@ struct DiffSyncInner {
     orphan_grace: Duration,
     diffs_tx: watch::Sender<Vec<CheckoutDiff>>,
     statuses_tx: watch::Sender<Vec<harness_proto::CheckoutGitStatus>>,
-    /// chat_id → turn-start tree (see [`TurnSnapshot`]).
-    turn_trees: Mutex<HashMap<String, TurnSnapshot>>,
+    /// Replace the slot synchronously at each turn or checkout change. A slow
+    /// capture can finish only into its own slot, never over a newer base.
+    turn_trees: Mutex<HashMap<String, Arc<OnceLock<TurnSnapshot>>>>,
     /// The tasks hold `Weak` refs, but an in-flight iteration holds an
     /// upgraded Arc — the token cuts it so no sidecar HTTP outlives shutdown.
     cancel: CancellationToken,
@@ -295,38 +296,55 @@ impl CheckoutDiffSync {
     /// in the background so "Latest turn" has a base. Best-effort — failures
     /// only log; a chat outside a checkout simply records nothing.
     pub fn note_turn_start(&self, chat_id: &str, cwd: &str) {
-        let inner = Arc::downgrade(&self.inner);
+        drop(self.start_turn_capture(chat_id, Some(cwd)));
+    }
+
+    /// Ordinary sends detach the task. A session changing checkouts waits for
+    /// it before publishing the new cwd. `None` invalidates the previous base
+    /// while Graff creates a worktree, without hashing its launch directory.
+    pub(crate) fn start_turn_capture(
+        &self,
+        chat_id: &str,
+        cwd: Option<&str>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let Some(cwd) = cwd else {
+            lock(&self.inner.turn_trees).remove(chat_id);
+            return None;
+        };
+        let slot = Arc::new(OnceLock::new());
+        let pending = Arc::downgrade(&slot);
         let chat_id = chat_id.to_string();
+        lock(&self.inner.turn_trees).insert(chat_id.clone(), slot);
+        let inner = Arc::downgrade(&self.inner);
         let cwd = PathBuf::from(cwd);
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let Some(inner) = inner.upgrade() else { return };
-            let identity = match inner.repos.checkout_identity(&cwd).await {
-                Ok(identity) => identity,
-                Err(_) => return, // not a checkout
+            let Ok(identity) = inner.repos.checkout_identity(&cwd).await else {
+                return; // not a checkout
+            };
+            let Some(slot) = pending.upgrade() else {
+                return;
             };
             match snapshot_tree(&identity.root).await {
                 Ok(tree) => {
-                    lock(&inner.turn_trees).insert(
-                        chat_id,
-                        TurnSnapshot {
-                            root: identity.root,
-                            tree,
-                            at: chrono::Utc::now(),
-                        },
-                    );
+                    let _ = slot.set(TurnSnapshot {
+                        root: identity.root,
+                        tree,
+                        at: chrono::Utc::now(),
+                    });
                 }
                 Err(err) => {
                     tracing::debug!(chat = %chat_id, error = %err,
                         "diff-sync: turn snapshot failed");
                 }
             }
-        });
+        }))
     }
 
     /// The recorded turn-start snapshot for a chat, if any turn dispatched
     /// since boot.
     pub fn turn_snapshot(&self, chat_id: &str) -> Option<TurnSnapshot> {
-        lock(&self.inner.turn_trees).get(chat_id).cloned()
+        lock(&self.inner.turn_trees).get(chat_id)?.get().cloned()
     }
 
     /// Discard the complete uncommitted state for a tracked checkout after

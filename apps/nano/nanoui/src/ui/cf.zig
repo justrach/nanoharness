@@ -33,6 +33,10 @@ pub extern "c" fn CTLineCreateWithAttributedString(s: CFAttributedStringRef) ?CT
 pub extern "c" fn CTLineGetTypographicBounds(line: CTLineRef, ascent: ?*f64, descent: ?*f64, leading: ?*f64) f64;
 pub extern "c" fn CTLineDraw(line: CTLineRef, ctx: CGContextRef) void;
 pub extern "c" fn CTLineGetOffsetForStringIndex(line: CTLineRef, index: CFIndex, secondary: ?*f64) f64;
+/// Calls `visit`, an `objc.Block` of the offset, the string index, whether it
+/// is the character's leading edge and a flag that ends the pass, for every
+/// caret of the line.
+pub extern "c" fn CTLineEnumerateCaretOffsets(line: CTLineRef, visit: *const anyopaque) void;
 pub extern "c" fn CTLineGetStringIndexForPosition(line: CTLineRef, pos: objc.CGPoint) CFIndex;
 pub extern "c" fn CTTypesetterCreateWithAttributedString(s: CFAttributedStringRef) ?CTTypesetterRef;
 pub extern "c" fn CTTypesetterSuggestLineBreak(ts: CTTypesetterRef, start: CFIndex, width: f64) CFIndex;

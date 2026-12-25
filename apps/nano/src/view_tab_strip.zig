@@ -11,6 +11,7 @@ const tabs = @import("tabs.zig");
 const workspace = @import("workspace.zig");
 const panels = @import("app_panels.zig");
 const tip = @import("view_tooltip.zig");
+const rules = @import("rules.zig");
 
 pub const Panel = union(enum) { chat: usize, host, files };
 pub const DevicePick = struct { panel: Panel, id: [256]u8 = undefined, len: u16 = 0 };
@@ -39,7 +40,7 @@ pub const State = struct {
     target: Panel = .{ .chat = 0 },
     menu: ?Menu = null,
     /// Composer project picker shares search state, but uses desktop's
-    /// wider card and New project → No project action ordering.
+    /// wider card and New project → Home folder action ordering.
     footer_folder: bool = false,
     /// A narrow draft's footer has two project chips: the second row's
     /// opened this one, so that is the one it stays above.
@@ -454,14 +455,14 @@ pub fn navigationKeys(c: *ui.Context, a: *App) bool {
     if (!handled) {
         for (0..8) |slot| {
             if (c.shortcut(.{ .key = @as(u21, @intCast('1' + slot)), .ctrl = true })) {
-                if (slot < a.tabs.items.items.len) a.showTab(slot);
+                showTabAt(a, slot);
                 state.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
                 handled = true;
                 break;
             }
         }
         if (!handled and c.shortcut(.{ .key = '9', .ctrl = true })) {
-            if (a.tabs.items.items.len > 0) a.showTab(a.tabs.items.items.len - 1);
+            showTabAt(a, null);
             state.focused = .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 };
             handled = true;
         }
@@ -480,28 +481,71 @@ pub fn navigationKeys(c: *ui.Context, a: *App) bool {
     return true;
 }
 
-/// Unified flat tab cycling (`Nano.TabNavModel.stepFlatTab`): steps across
-/// all visible flat tabs when unsplit, or workspace tabs in a split view.
+/// ⌃1…⌃8: the tab at `slot` of the top row as it is drawn; null (⌃9) the
+/// last one.
+fn showTabAt(a: *App, slot: ?usize) void {
+    const spec = @import("view_tab_strip_render.zig").rowSpec(a);
+    const ix = slot orelse spec.n -| 1;
+    if (ix >= spec.n) return;
+    switch (spec.itemAt(ix)) {
+        .global => |ws| a.showTab(ws),
+        .panel => |pt| {
+            focus(a, .{ .chat = pt.pane });
+            a.showPaneTab(pt.tab);
+        },
+    }
+}
+
+/// How many tabs workspace tab `ws` has once it is on screen: a split is
+/// one, else each of its chats has its own.
+pub fn tabsIn(a: *const App, ws: usize) usize {
+    if (ws >= a.tabs.splits.items.len) return 1;
+    const s = a.tabs.splits.items[ws] orelse return 1;
+    return if (s.panes.items.len > 1) 1 else s.groups[s.focus].count();
+}
+
+/// ⇧⌘] and ⇧⌘[ step round every tab (`Nano.TabNavModel.stepFlatTab`),
+/// those a project folds away while another is on screen included: entering
+/// it lands on its first chat going forward, its last going back.
 fn cycleFlatTab(a: *App, forward: bool) void {
-    const ux_tab = @import("ux_rules.zig").TabNavModel;
-    const render = @import("view_tab_strip_render.zig");
-    const is_split = if (a.tabs.layout()) |s| s.panes.items.len > 1 else false;
-    if (!is_split) {
-        const spec = render.singleSpec(a);
-        if (spec.n > 1) {
-            const next = ux_tab.stepFlatTab(@intCast(spec.n), @intCast(spec.selected), forward);
-            switch (spec.itemAt(next)) {
-                .global => |ws| queue(a, .{ .global_tab = ws }),
-                .panel => |pt| queue(a, .{ .panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),
-            }
-            return;
+    const active_ws = a.tabs.active;
+    var total: usize = 0;
+    var cur: usize = 0;
+    for (0..a.tabs.items.items.len) |ws| {
+        const n = tabsIn(a, ws);
+        if (ws == active_ws) cur = total + (if (n > 1) a.tabs.layout().?.groups[a.tabs.layout().?.focus].active else 0);
+        total += n;
+    }
+    if (total < 2) return;
+    var left: usize = @import("ux_rules.zig").TabNavModel.stepFlatTab(@intCast(total), @intCast(cur), forward);
+    for (0..a.tabs.items.items.len) |ws| {
+        const n = tabsIn(a, ws);
+        if (left >= n) {
+            left -= n;
+            continue;
         }
+        if (n > 1) return showTabIn(a, ws, left);
+        return a.showTab(ws);
     }
-    const n = a.tabs.items.items.len;
-    if (n > 1) {
-        const next = ux_tab.stepFlatTab(@intCast(n), @intCast(a.tabs.active), forward);
-        a.showTab(next);
+}
+
+/// Shows tab `ix` of the unsplit workspace tab `ws`.
+fn showTabIn(a: *App, ws: usize, ix: usize) void {
+    if (ws != a.tabs.active) {
+        const s = a.tabs.splits.items[ws] orelse return a.showTab(ws);
+        const group = s.groups[s.focus];
+        const own = ix == group.active;
+        const chat = if (own) a.tabs.items.items[ws] else group.items.items[ix].chat;
+        // Opened by its chat, the way there is one step of the history.
+        if (chat) |id| if (a.tabs.find(id)) |at| if (at.tab == ws and (if (at.panel_tab) |tab| tab == ix else own)) {
+            const target = a.gpa.dupe(u8, id) catch return;
+            defer a.gpa.free(target);
+            return a.openChatInTab(target);
+        };
+        a.showTab(ws);
     }
+    if (a.tabs.layout()) |s| focus(a, .{ .chat = s.focus });
+    a.showPaneTab(ix);
 }
 
 /// A menu's field must release keyboard ownership before another workspace
@@ -682,16 +726,15 @@ pub fn folder(a: *const App, panel: Panel) ?Folder {
     };
     if (chatId(a, pane)) |id| {
         const ch = a.findChat(id) orelse return null;
-        const space = a.findSpace(ch.space_id) orelse return .{ .name = "No project", .changeable = true };
+        const space = a.findSpace(ch.space_id) orelse return .{ .name = rules.projectLabel(ch.cwd), .changeable = true };
         return .{ .name = space.name, .changeable = true };
     }
-    if (a.tabs.layout()) |s| if (pane != s.focus) {
-        const draft = s.drafts.items[pane] orelse return .{ .name = "No project", .changeable = true };
+    if (a.tabs.layout()) |s| if (pane != s.focus and pane < s.drafts.items.len) {
+        const draft = s.drafts.items[pane] orelse return .{ .name = rules.home_folder, .changeable = true };
         const space = parkedSpace(a, draft);
-        return .{ .name = if (space) |sp| sp.name else "No project", .changeable = true };
+        return .{ .name = if (space) |sp| sp.name else rules.home_folder, .changeable = true };
     };
-    const space = a.newChatSpace();
-    return .{ .name = if (space) |sp| sp.name else "No project", .changeable = true };
+    return .{ .name = @import("app_agent.zig").draftFolder(a), .changeable = true };
 }
 fn parkedSpace(a: *const App, draft: tabs.Draft) ?workspace.Space {
     if (draft.no_project) return null;

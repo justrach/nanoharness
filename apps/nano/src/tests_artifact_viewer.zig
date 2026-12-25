@@ -862,6 +862,37 @@ test "artifact viewer: the switcher lists the chat's items newest first, and pic
     try testing.expect(!h.a.artifact_viewer.switcher_open);
 }
 
+test "artifact viewer: picking a newer item than the one shown shows it" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{ .{ .art = .{ .id = art1, .title = "First draft" } }, .{ .art = .{ .id = art2, .title = "Second draft" } } }, true);
+    try open(&h);
+    fx.showKey(&h.a, art1);
+    h.t.settle(1);
+    try clickRight(&h, "First draft");
+    h.t.settle(1);
+    // The rows under the picked one are still to be drawn when it is pressed.
+    try clickRight(&h, "Second draft");
+    h.t.settle(1);
+    try testing.expectEqualStrings(art2, fx.currentKey(&h.a).?);
+    try testing.expect(!h.a.artifact_viewer.switcher_open);
+}
+
+test "artifact viewer: Share pressed again on a card that couldn't reach the engine keeps one answer" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try push(&h.a, &.{.{ .art = .{ .id = art1, .title = "Quarterly board" } }}, true);
+    h.t.settle(1);
+    for (0..2) |_| {
+        try h.t.clickText("Share");
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Engine not connected"));
+        try testing.expect(h.t.hasText("Share"));
+    }
+}
+
 test "artifact viewer: the chat card's Open lands in the Artifacts tab" {
     var h: Harness = undefined;
     try h.init(true);

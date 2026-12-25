@@ -116,6 +116,17 @@ fn setText(gpa: Allocator, l: *std.ArrayList(u8), text: []const u8) void {
     l.appendSlice(gpa, text) catch {};
 }
 
+/// An error over the page; a click clears it.
+pub fn setNotice(a: *App, text: []const u8) void {
+    setText(a.gpa, &a.view.github_ci.notice, text);
+}
+
+/// A CodeGraff sign-in finished in the browser: a page already read is read
+/// again.
+pub fn codegraffSignedIn(a: *App) void {
+    if (a.view.github_ci.phase != .idle) load(a);
+}
+
 fn replace(gpa: Allocator, slot: *?[]u8, text: ?[]const u8) void {
     if (slot.*) |old| gpa.free(old);
     slot.* = if (text) |t| gpa.dupe(u8, t) catch null else null;
@@ -347,9 +358,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .signed_out => {
                     const cd = card(c, k, 16);
                     defer cd.end();
-                    const r = set.row(c, k, true, false);
-                    defer r.end();
-                    quiet(c, k, "Sign in with Codegraff from the account menu to run GitHub Actions on Codegraff.", rowInner());
+                    @import("view_settings_accounts.zig").codegraffSignedOut(c, a, k, "Sign in to run GitHub Actions");
                 },
                 .unavailable, .coming_soon, .not_connected => |which| intro(c, a, k, rs.?, which),
                 .connected => connected(c, a, k, rs.?),

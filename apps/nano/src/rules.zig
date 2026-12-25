@@ -62,11 +62,15 @@ test "a ladder's default level is High, else Medium, else its first" {
     try std.testing.expect(defaultReasoning(&.{}) == null);
 }
 
+/// Where a chat without a project works: its agent starts in the home
+/// folder, so that is what every surface calls it.
+pub const home_folder = "Home folder";
+
 /// A chat's folder as a session row names it (`project_label`): its last
-/// part, or "No project" for none or the home folder.
+/// part, or "Home folder" for none or the home folder.
 pub fn projectLabel(cwd: ?[]const u8) []const u8 {
     const t = std.mem.trim(u8, cwd orelse "", " \t\n\r");
-    if (t.len == 0 or std.mem.eql(u8, t, "~") or std.mem.eql(u8, t, "~/")) return "No project";
+    if (t.len == 0 or std.mem.eql(u8, t, "~") or std.mem.eql(u8, t, "~/")) return home_folder;
     const bare = std.mem.trimEnd(u8, t, "/\\");
     const at = std.mem.lastIndexOfAny(u8, bare, "/\\");
     const name = if (at) |i| bare[i + 1 ..] else bare;
@@ -94,7 +98,8 @@ test "a chat's location joins project and branch" {
     try std.testing.expectEqualStrings("main", chatLocation(&buf, null, "main").?);
     try std.testing.expect(chatLocation(&buf, null, "   ") == null);
     try std.testing.expect(chatLocation(&buf, null, null) == null);
-    try std.testing.expectEqualStrings("No project", projectLabel("~/"));
+    try std.testing.expectEqualStrings("Home folder", projectLabel("~/"));
+    try std.testing.expectEqualStrings("Home folder", projectLabel(null));
     try std.testing.expectEqualStrings("app", projectLabel("/work/app/"));
 }
 

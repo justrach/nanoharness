@@ -1,7 +1,7 @@
 //! The agent's question, in the composer's place (crates/ui/src/composer.rs
 //! `render_wizard`): its header and "1/2", the question, numbered options
 //! (1–9 pick them while the answer box is empty), the answer box, and
-//! "Cancel question", "Back", "Next" or "Submit". A question carrying an
+//! "Stop turn", "Back", "Next" or "Submit". A question carrying an
 //! agent's MCP server proposal (`mcpProposal`) is drawn as its own card
 //! instead (`proposal`).
 //!
@@ -58,7 +58,7 @@ pub const Room = struct {
 
 /// A box's height as last laid out (`fallback` before it has been). Layout
 /// runs again when this frame changes it.
-fn laidHeight(c: *ui.Context, index: u32, fallback: f32) f32 {
+pub fn laidHeight(c: *ui.Context, index: u32, fallback: f32) f32 {
     c.node(index).layout_dependent = true;
     return if (c.rects.get(c.node(index).id)) |r| r.h else fallback;
 }
@@ -66,7 +66,7 @@ fn laidHeight(c: *ui.Context, index: u32, fallback: f32) f32 {
 /// A box that is its content's height up to a limit set once the panel is
 /// built, and scrolls past it under an overlay bar (the content keeps its
 /// width, so its height doesn't depend on the limit).
-fn scrolls(c: *ui.Context, k: theme.Colors) ui.Div {
+pub fn scrolls(c: *ui.Context, k: theme.Colors) ui.Div {
     return ui.div(c).column().wFull().maxH(0).scrollY().scrollbar(.{ .overlay = k.faint.alpha(0.5) });
 }
 
@@ -75,7 +75,7 @@ fn scrolls(c: *ui.Context, k: theme.Colors) ui.Div {
 /// below, the transcript's `TRANSCRIPT_FADE_BAND` upside down. Drawn after
 /// the box, in the frame that holds it. The panel is its own opaque
 /// surface on glass too, so the tint is its colour.
-fn fadeFoot(c: *ui.Context, k: theme.Colors, view: u32, content_h: f32) void {
+pub fn fadeFoot(c: *ui.Context, k: theme.Colors, view: u32, content_h: f32) void {
     if (!std.math.isFinite(content_h)) return;
     const id = c.node(view).id;
     const r = c.rects.get(id) orelse return;
@@ -256,7 +256,7 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
         const foot = ui.div(c).row().wFull().px(16).pb(16).pt(4).itemsCenter().control();
         defer foot.end();
         pinned += laidHeight(c, foot.index, 50);
-        if (button(c, k, "Cancel question", false, true)) act = .dismiss;
+        if (button(c, k, "Stop turn", false, true)) act = .dismiss;
         ui.spacer(c);
         if (wz.page > 0 and button(c, k, "Back", false, true)) act = .back;
         if (button(c, k, if (wz.last()) "Submit" else "Next", true, wz.canAdvance() or !typed_empty)) act = .advance;
@@ -280,7 +280,7 @@ pub const worktree_note = "This chat works in its own worktree; the server is sa
 /// mcp-propose-tool.md "The card"): Settings' own preview of what would be
 /// added, the agent's reason in its own block as plain text, and exactly
 /// two actions, Add <name> (Add N servers) and Don't add. No answer field,
-/// no Cancel question: Escape is Don't add, digits and Return do nothing,
+/// no Stop turn: Escape is Don't add, digits and Return do nothing,
 /// and nothing answers by itself.
 fn proposal(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room, text: []const u8) void {
     const preview = @import("view_mcp_preview.zig");
@@ -359,7 +359,7 @@ fn proposalEscape(c: *ui.Context, a: *App) bool {
 }
 
 /// 1–9 pick while the answer box is empty; Escape cancels pending auto-advance,
-/// steps back/clears picks, or dismisses an untouched first-page question.
+/// steps back or clears picks, and never ends the turn.
 fn keys(c: *ui.Context, a: *App, options: usize, typed_empty: bool) PanelAction {
     if (!@import("app_question.zig").ownsActivePane(a) or c.focus == 0 or c.focus != a.view.composer_id) return .none;
     if (@import("view.zig").menuKeepsKeys(a) or a.view.account_menu or a.view.close_choice) return .none;
@@ -384,7 +384,8 @@ fn keys(c: *ui.Context, a: *App, options: usize, typed_empty: bool) PanelAction 
                     a.redraw();
                     return .none;
                 }
-                return .dismiss;
+                // Nothing left to clear: only Stop turn ends the turn.
+                return .none;
             }
         }
     }

@@ -70,11 +70,15 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const item_gap: f32 = if (narrow) 2 else 4;
     const has_ctx = ctx_view.hasWindow(a);
     const compact_ctx = has_ctx and w < 220;
-    const has_follow = composer_view.followUpShown(a);
-    const follow_glyph_only = w < 240;
-    const show_follow = has_follow and w >= 120;
+    const in_tree = treeShown(a);
+    const follow_glyph_only = w < 240 or (in_tree and w < 400);
+    // Its place is kept while nothing runs, so the rest of the footer
+    // doesn't move as a turn starts and ends.
+    const keep_follow = w >= 120;
     const has_jump_slot = w >= 96;
     const show_jump = jumpShown(a) and has_jump_slot;
+    // Asked for here: the ring can't, since it isn't drawn until it is known.
+    if (w >= 200) acct_view.maybeProbe(c, a);
     const show_acct = acct_view.hasRing(a) and w >= 200;
     const show_agent_work = w >= 200;
     const av = @import("app_artifact_viewer.zig");
@@ -89,9 +93,9 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const pill_w: f32 = if (!show_pill) 0 else if (pill_labeled) pill_pad + 13 + 4 + pill_text_w + pill_pad else pill_glyph_w;
 
     const ctx_w: f32 = if (!has_ctx) 0 else if (compact_ctx) 24 else 60;
-    const follow_w: f32 = if (!show_follow) 0 else if (follow_glyph_only) 20 else 68;
+    const follow_w: f32 = if (!keep_follow) 0 else if (follow_glyph_only) 20 else 68;
     const acct_w: f32 = if (show_acct) 64 else 0;
-    const follow_space: f32 = if (show_follow) follow_w + item_gap else 0;
+    const follow_space: f32 = if (keep_follow) follow_w + item_gap else 0;
     const trailing_base: f32 = ctx_w + acct_w + (if (show_acct and has_ctx) item_gap else 0);
     const pill_space: f32 = if (show_pill) pill_w + (if (trailing_base > 0) item_gap else 0) else 0;
     const trailing_total: f32 = trailing_base + pill_space;
@@ -101,11 +105,17 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const labeled_jump_w = @ceil(c.text.width(jump_label, jump_style)) + 13 + 4 + 12;
     // Reserve the slot even at the end of the chat. Giving its space back to
     // the animated model chip makes the neighboring follow-up action move
-    // under the pointer when the jump hides.
-    const jump_w: f32 = if (leading_budget >= labeled_jump_w + item_gap + 88) labeled_jump_w else jump_size;
+    // under the pointer when the jump hides. Beside a worktree's actions it
+    // is its glyph, so they keep their words when it shows.
+    const jump_w: f32 = if (!in_tree and leading_budget >= labeled_jump_w + item_gap + 88) labeled_jump_w else jump_size;
     const jump_space: f32 = if (has_jump_slot) jump_w + item_gap else 0;
     const visible_jump_space: f32 = if (show_jump) jump_w + item_gap else 0;
-    const chip_budget: f32 = @max(28, @min(248, leading_budget - jump_space));
+    // A worktree's actions come before a long model name, where there is
+    // room for them at all.
+    const agent_w: f32 = if (show_agent_work) (if (a.view.agent_work.anchor) |ar| ar.w + 6 else 26) else 0;
+    const tree_min: f32 = if (in_tree) 20 + treeMinWidth(a) + agent_w else 0;
+    const tree_space: f32 = if (leading_budget - jump_space - 28 >= tree_min) tree_min else 0;
+    const chip_budget: f32 = @max(28, @min(248, leading_budget - jump_space - tree_space));
 
     const row = ui.div(c).row().w(w).h(height).px(pad_x).itemsCenter().clip();
     defer row.end();
@@ -114,17 +124,18 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         const leading = ui.div(c).row().hFull().gap(item_gap).itemsCenter();
         defer leading.end();
         model_w = composer_view.chipWithMax(c, a, k, chip_budget);
-        if (show_follow) composer_view.followUpChip(c, a, k, follow_glyph_only);
     }
     {
-        const agent_w: f32 = if (show_agent_work) (if (a.view.agent_work.anchor) |ar| ar.w + 6 else 26) else 0;
         const rings_w: f32 = (if (show_acct) @as(f32, 128) else if (has_ctx) ctx_w else 0) + agent_w + pill_space;
         const slot = ui.div(c).row().grow().w(0).hFull().itemsCenter().clip();
         defer slot.end();
-        if (w >= 220) {
-            const slot_w = if (c.rects.get(c.node(slot.index).id)) |sr| sr.w else @max(0, w - pad_x * 2 - model_w - follow_space - visible_jump_space - rings_w);
-            session(c, a, k, slot_w);
-        }
+        const slot_w = if (c.rects.get(c.node(slot.index).id)) |sr| sr.w else @max(0, w - pad_x * 2 - model_w - visible_jump_space - rings_w);
+        session(c, a, k, if (w >= 220) slot_w else 0, .{
+            .on = keep_follow and composer_view.followUpShown(a),
+            .glyph_only = follow_glyph_only,
+            .space = follow_space,
+            .gap = item_gap,
+        });
     }
     // Mount the jump target only while `show_jump` is active so hidden jump
     // capacity never pushes trailing PR badges left (`tests_ui_change_requests`).
@@ -202,39 +213,70 @@ fn jumpButton(c: *ui.Context, a: *App, k: theme.Colors, w: f32, style: ui.TextSt
     c.changed = true;
 }
 
-fn session(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32) void {
-    if (!a.settings.hierarchyProfile().shows_git_checkout_chrome) {
-        zenSessionLocation(c, a, k, slot_w);
-        return;
+/// The Queue/Steer chip and the room kept for it. It stands after the
+/// slot's labels, so they stay where they are as it comes and goes.
+const Follow = struct {
+    on: bool,
+    glyph_only: bool,
+    space: f32,
+    gap: f32,
+
+    fn draw(f: Follow, c: *ui.Context, a: *App, k: theme.Colors) void {
+        if (f.on) @import("view_composer.zig").followUpChip(c, a, k, f.glyph_only);
     }
-    const id = a.selected orelse return;
-    const chat = a.findChat(id) orelse return;
-    const space = a.findSpace(chat.space_id) orelse return;
-    if (!space.git) return;
+};
+
+fn session(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32, follow: Follow) void {
+    const room = @max(0, slot_w - follow.space);
+    const labelled = if (a.settings.hierarchyProfile().shows_git_checkout_chrome)
+        checkoutLocation(c, a, k, room, follow)
+    else
+        zenSessionLocation(c, a, k, room, follow);
+    if (labelled or !follow.on) return;
+    const row = ui.div(c).row().pl(follow.gap).hFull().itemsCenter();
+    defer row.end();
+    follow.draw(c, a, k);
+}
+
+/// Whether the chat's checkout had room to be named.
+fn checkoutLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32, follow: Follow) bool {
+    const id = a.selected orelse return false;
+    const chat = a.findChat(id) orelse return false;
+    const space = a.findSpace(chat.space_id) orelse return false;
+    if (!space.git) return false;
     const fl = @import("motion_rules.zig").sessionFooterLayout(slot_w);
-    if (!fl.show_checkout and !fl.show_branch) return;
+    if (!fl.show_checkout and !fl.show_branch) return false;
     const kind = checkoutOf(chat, space);
+    const pr = if (slot_w >= @as(f32, if (kind == .graff) 260 else 240)) @import("app_change_requests.zig").forChat(a, chat) else null;
     // The slot's `workspace_footer_row().px(10)`.
     const row = ui.div(c).row().grow().w(0).hFull().px(10).gap(4).itemsCenter().clip();
     defer row.end();
-    if (fl.show_checkout) label(c, k, kind.icon(), kind.label(), fl.checkout_words, fl.label_cap);
-    if (fl.show_branch) label(c, k, .@"git-branch", chat.row_branch orelse "No ref", fl.branch_words, fl.label_cap);
-    if (kind == .graff and slot_w >= 340) if (chat.cwd) |cwd| if (graff_worktree.GraffWorktree.fromPath(cwd)) |tree| card(c, a, k, chat.id, tree);
+    if (kind == .graff) {
+        // Its branch is the copy's own name, letters and digits that say
+        // nothing "Graff worktree" doesn't.
+        const pr_w: f32 = if (pr) |p| (if (p[0].state == .open) 110 else 60) else 0;
+        tree(c, a, k, chat.id, slot_w - 20 - pr_w);
+    } else {
+        if (fl.show_checkout) label(c, k, kind.icon(), kind.label(), fl.checkout_words, fl.label_cap);
+        if (fl.show_branch) label(c, k, .@"git-branch", chat.row_branch orelse "No ref", fl.branch_words, fl.label_cap);
+    }
+    follow.draw(c, a, k);
     // PR and merge are the trailing group, whatever the branch's length.
     const spring = ui.div(c).grow().w(0);
     spring.end();
-    if (slot_w < 240) return;
-    const pr = @import("app_change_requests.zig").forChat(a, chat) orelse return;
-    prs.mergeControls(c, a, k, chat, pr[0]);
-    prs.badge(c, k, pr[0], pr[1], .composer, true);
+    if (pr) |p| {
+        prs.mergeControls(c, a, k, chat, p[0]);
+        prs.badge(c, k, p[0], p[1], .composer, true);
+    }
+    return true;
 }
 
-fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32) void {
-    if (slot_w < 56) return;
-    const id = a.selected orelse return;
-    const chat = a.findChat(id) orelse return;
+/// Whether the project's name had room.
+fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32, follow: Follow) bool {
+    if (slot_w < 56) return false;
+    const id = a.selected orelse return false;
+    const chat = a.findChat(id) orelse return false;
     const space = a.findSpace(chat.space_id);
-    const header = @import("view_chat_header.zig");
 
     var proj_icon: icons.Name = .folder;
     var proj_name: ?[]const u8 = null;
@@ -242,11 +284,11 @@ fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32) voi
         if (sp.git and checkoutOf(chat, sp) != .local) proj_icon = .@"folder-with-files";
         proj_name = sp.name;
     } else if (chat.cwd) |cwd| {
-        if (cwd.len > 0) proj_name = header.pathBasename(cwd);
+        if (cwd.len > 0) proj_name = @import("rules.zig").projectLabel(cwd);
     }
 
     const branch: ?[]const u8 = if (space) |sp| (if (sp.git) (chat.row_branch orelse chat.branch) else null) else null;
-    if (proj_name == null and branch == null) return;
+    if (proj_name == null and branch == null) return false;
 
     const show_branch = branch != null and slot_w >= 170;
     const usable = @max(0, slot_w - 20);
@@ -259,6 +301,7 @@ fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32) voi
     if (show_branch) if (branch) |br| {
         label(c, k, .@"git-branch", br, branch_cap >= 24, branch_cap);
     };
+    follow.draw(c, a, k);
     const spring = ui.div(c).grow().w(0);
     spring.end();
     if (space != null and space.?.git and slot_w >= 260) {
@@ -266,6 +309,7 @@ fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32) voi
             prs.badge(c, k, pr[0], pr[1], .composer, true);
         }
     }
+    return true;
 }
 
 /// `footer_label`: a 12-point glyph and words (or 28px icon-only when tight), quiet, 20 tall.
@@ -283,57 +327,153 @@ fn label(c: *ui.Context, k: theme.Colors, icon: icons.Name, text: []const u8, sh
     kit.ellipsisText(c, text, .{ .size = 12, .line_height = 12 * phi, .weight = theme.ui_medium_weight, .color = color }, @min(label_max_w - label_min_w, word_cap));
 }
 
-/// `render_graff_worktree_actions`: after a hairline, Merge back, Archive
-/// and Remove (and "Discard anyway" once Graff said the tree's work is
-/// nowhere else), then Graff's last verdict.
-fn card(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, tree: graff_worktree.GraffWorktree) void {
-    const s = &a.graff_worktree;
-    const busy = if (s.busy) |b| std.mem.eql(u8, b, chat_id) else false;
-    const status = s.statusFor(chat_id);
-    // `ml(4)`, then the card's left border and `pl(6)`.
-    const outer = ui.div(c).row().pl(4).itemsCenter();
-    defer outer.end();
-    _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = 20 }, .background = k.border.alpha(0.6) }, .none, null);
-    const box = ui.div(c).row().pl(6).gap(2).itemsCenter();
-    defer box.end();
-    if (button(c, k, "Merge back", false, busy)) actions.run(a, chat_id, "merge");
-    if (button(c, k, "Archive", false, busy)) actions.run(a, chat_id, "archive");
-    if (button(c, k, "Remove", false, busy)) actions.run(a, chat_id, "remove");
-    if (status) |st| if (st.can_discard) {
-        if (button(c, k, "Discard anyway", true, busy)) actions.run(a, chat_id, "discard");
-    };
-    const st: ui.TextStyle = .{ .size = 11.5, .line_height = 11.5 * phi };
-    if (busy) {
-        verdict(c, c.print("Asking Graff about {s}…", .{tree.name}), k.muted.alpha(0.7), st);
-    } else if (status) |v| {
-        const color = switch (v.outcome) {
-            .done => k.success,
-            .kept => k.warning,
-            .failed => k.danger,
+const TreeAction = struct { name: []const u8, action: []const u8, icon: icons.Name };
+const tree_actions = [_]TreeAction{
+    .{ .name = "Merge back", .action = "merge", .icon = .@"git-branch" },
+    .{ .name = "Archive", .action = "archive", .icon = .@"archive-minimalistic" },
+    .{ .name = "Remove", .action = "remove", .icon = .@"trash-bin-minimalistic" },
+    .{ .name = "Discard anyway", .action = "discard", .icon = .@"trash-bin-minimalistic" },
+};
+const tree_glyph_w: f32 = 32;
+const tree_gap: f32 = 2;
+/// `ml(4)`, the hairline and `pl(6)` before the first action.
+const tree_lead: f32 = 11;
+
+/// Whether the footer names the open chat's Graff worktree.
+fn treeShown(a: *const App) bool {
+    if (!a.settings.hierarchyProfile().shows_git_checkout_chrome) return false;
+    const chat = a.findChat(a.selected orelse return false) orelse return false;
+    const space = a.findSpace(chat.space_id) orelse return false;
+    return space.git and checkoutOf(chat, space) == .graff;
+}
+
+/// "Discard anyway" joins once Graff said the tree's work is nowhere else.
+fn treeActions(a: *const App, chat_id: []const u8) []const TreeAction {
+    const discard = if (a.graff_worktree.statusFor(chat_id)) |s| s.can_discard else false;
+    return if (discard) &tree_actions else tree_actions[0..3];
+}
+
+/// The actions as glyphs alone, the least they need.
+fn treeMinWidth(a: *const App) f32 {
+    const n: f32 = @floatFromInt(treeActions(a, a.selected orelse "").len);
+    return tree_lead + n * tree_glyph_w + (n - 1) * tree_gap;
+}
+
+/// The chat whose Merge back the footer's card last drew, and when
+/// (`View.tree_merge`).
+pub const MergeBack = struct { chat: u64 = 0, frame: u64 = 0 };
+
+/// Whether the card under the message box has Merge back for `chat_id`, so
+/// the line under the reply (view_turn_work.zig) leaves it to that one.
+pub fn holdsMergeBack(c: *const ui.Context, a: *const App, chat_id: []const u8) bool {
+    const last = a.view.tree_merge;
+    return last.chat == std.hash.Wyhash.hash(0, chat_id) and last.frame + 1 >= c.frame;
+}
+
+/// What of a Graff worktree's label and actions is in words.
+pub const TreeFit = struct {
+    label: Label,
+    /// How many of the actions, from the first, have words. "Discard
+    /// anyway" keeps its own as long as any does.
+    words: usize,
+
+    pub const Label = enum { words, glyph, none };
+
+    /// Whether action `i` is in words.
+    pub fn worded(f: TreeFit, i: usize) bool {
+        return i < f.words or (i == 3 and f.words > 0);
+    }
+};
+
+/// The most words that fit in `room`. The last action's go first, then the
+/// label's, so what stands before them stays where it is.
+pub fn treeFit(room: f32, label_w: f32, action_w: []const f32) TreeFit {
+    var fit: TreeFit = .{ .label = .words, .words = action_w.len };
+    while (true) {
+        var w: f32 = tree_lead + switch (fit.label) {
+            .words => label_w + 4,
+            .glyph => 28 + 4,
+            .none => 0,
         };
-        verdict(c, v.message, color, st);
+        for (action_w, 0..) |aw, i| w += (if (fit.worded(i)) aw else tree_glyph_w) + (if (i > 0) tree_gap else 0);
+        if (w <= room) return fit;
+        if (fit.words > 1) {
+            fit.words -= 1;
+        } else if (fit.label == .words) {
+            fit.label = .glyph;
+        } else if (fit.label == .glyph) {
+            fit.label = .none;
+        } else if (fit.words > 0) {
+            fit.words = 0;
+        } else return fit;
     }
 }
 
-fn verdict(c: *ui.Context, text: []const u8, color: ui.Color, base: ui.TextStyle) void {
-    var st = base;
-    st.color = color;
-    const v = ui.div(c).row().px(6);
-    defer v.end();
-    kit.ellipsisText(c, text, st, 320 - 12);
+test "a worktree's actions lose their words from the last, never one of the three" {
+    const words = [_]f32{ 76, 57, 58 };
+    try testing.expectEqual(TreeFit{ .label = .words, .words = 3 }, treeFit(360, 114, &words));
+    try testing.expectEqual(TreeFit{ .label = .words, .words = 2 }, treeFit(310, 114, &words));
+    try testing.expectEqual(TreeFit{ .label = .words, .words = 1 }, treeFit(280, 114, &words));
+    try testing.expectEqual(TreeFit{ .label = .glyph, .words = 1 }, treeFit(200, 114, &words));
+    try testing.expectEqual(TreeFit{ .label = .none, .words = 1 }, treeFit(160, 114, &words));
+    try testing.expectEqual(TreeFit{ .label = .none, .words = 0 }, treeFit(111, 114, &words));
+    // The one that deletes work for good says so for as long as any does.
+    const four = words ++ [_]f32{102};
+    const f = treeFit(300, 114, &four);
+    try testing.expect(f.words > 0 and f.worded(3) and !f.worded(2));
 }
 
-/// A worktree action: 20 tall, 12-point medium words, quiet until hovered.
-fn button(c: *ui.Context, k: theme.Colors, text: []const u8, danger: bool, busy: bool) bool {
-    var b = ui.div(c).row().h(20).px(7).itemsCenter().rounded(6);
+/// `render_graff_worktree_actions`: the label and, after a hairline, Merge
+/// back, Archive and Remove, in words or as glyphs, whole and in `room`.
+/// Graff's answer is a notice over the message box (app_graff_worktree.zig).
+fn tree(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, room: f32) void {
+    const s = &a.graff_worktree;
+    const busy = if (s.busy) |b| std.mem.eql(u8, b, chat_id) else false;
+    const shown = treeActions(a, chat_id);
+    const st: ui.TextStyle = .{ .size = 12, .line_height = 12 * phi, .weight = theme.ui_medium_weight };
+    var widths: [tree_actions.len]f32 = undefined;
+    for (shown, 0..) |x, i| widths[i] = 14 + @ceil(c.text.width(x.name, st));
+    const kind: Checkout = .graff;
+    const fit = treeFit(room, label_min_w + @ceil(c.text.width(kind.label(), st)), widths[0..shown.len]);
+    if (fit.label != .none) label(c, k, kind.icon(), kind.label(), fit.label == .words, label_max_w - label_min_w);
+    const outer = ui.div(c).row().pl(4).itemsCenter();
+    defer outer.end();
+    _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = 20 }, .background = k.border.alpha(0.6) }, .none, null);
+    const box = ui.div(c).row().pl(6).gap(tree_gap).itemsCenter();
+    defer box.end();
+    var used: f32 = tree_lead;
+    for (shown, 0..) |x, i| {
+        const words = fit.worded(i);
+        used += (if (words) widths[i] else tree_glyph_w) + (if (i > 0) tree_gap else 0);
+        // Never one that is cut off.
+        if (used > room) break;
+        if (i == 0) {
+            if (!holdsMergeBack(c, a, chat_id)) c.frameIn(0);
+            a.view.tree_merge = .{ .chat = std.hash.Wyhash.hash(0, chat_id), .frame = c.frame };
+        }
+        if (treeButton(c, a, k, x, st, words, busy)) actions.run(a, chat_id, x.action);
+    }
+}
+
+/// A worktree action: quiet until hovered, its name in a tooltip where it
+/// is a glyph.
+fn treeButton(c: *ui.Context, a: *App, k: theme.Colors, x: TreeAction, base: ui.TextStyle, words: bool, busy: bool) bool {
+    ui.key(c, c.print("worktree-{s}", .{x.action}));
+    var b = ui.div(c).row().h(height).itemsCenter().rounded(6).control();
+    b = if (words) b.px(7) else @import("view_tooltip.zig").on(b.w(tree_glyph_w).justifyCenter(), k, .{ .text = x.name });
     if (busy) b = b.opacity(0.45) else b = b.hover(k.hover);
     defer b.end();
     const hot = !busy and b.hovered();
-    const color = if (danger)
+    const danger = std.mem.eql(u8, x.action, "discard");
+    var st = base;
+    st.color = if (danger)
         (if (hot) k.danger else k.danger.alpha(0.7))
     else if (hot) k.text.alpha(0.85) else k.muted.alpha(0.7);
-    ui.text(c, text, .{ .size = 12, .line_height = 12 * phi, .weight = theme.ui_medium_weight, .color = color });
-    return !busy and b.clicked();
+    const clicked = @import("control_behavior.zig").activate(c, b, k, x.name, !busy, false);
+    if (words) ui.text(c, x.name, st) else icons.icon(c, x.icon, 13, st.color.?, 0);
+    // A press must not leave the message box without the keys.
+    if (clicked and !c.keyboard_modality) a.view.focus_composer = true;
+    return clicked;
 }
 
 const testing = std.testing;

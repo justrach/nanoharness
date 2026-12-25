@@ -413,11 +413,8 @@ impl EngineCore {
         let dictation = Arc::new(dictation::DictationManager::new(data_dir.to_path_buf()));
         sessions.set_titles(TitleGenerator::new(workspace.clone(), registry.clone()));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
-        // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
-        let turn_diff = diff_sync.clone();
-        sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
-            turn_diff.note_turn_start(chat_id, cwd);
-        }));
+        // Rehomes await their new "Latest turn" base; regular sends detach it.
+        sessions.set_turn_diff(diff_sync.clone());
         sessions.set_browse_link(browse_link::BrowseLink::shared(data_dir));
         sessions.set_mcp_agents(Arc::new(mcp_agents::HandedSets::new(
             agent_accounts.graff_home(),

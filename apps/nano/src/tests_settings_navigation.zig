@@ -21,7 +21,7 @@ test "settings navigation finds GitHub links and toggles the saved preference fr
         h.t.settle(0.2);
         h.t.typeText("GitHub links");
         h.t.settle(0.1);
-        try testing.expect(h.t.hasText("1 section"));
+        try testing.expect(h.t.hasText("2 results"));
         try testing.expect(h.t.hasText("Where GitHub PR and issue links open"));
         for (h.t.ctx.nodes.items) |node| switch (node.content) {
             .text => |tx| if (std.mem.eql(u8, tx.str, "Where GitHub PR and issue links open")) {

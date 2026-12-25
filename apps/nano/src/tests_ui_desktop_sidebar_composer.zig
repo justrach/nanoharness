@@ -135,6 +135,8 @@ test "retention 194 open workspace rows use each chat harness mark" {
     , .{});
     defer sessions.deinit();
     try h.a.sessions.replace(sessions.value);
+    // One pane's tabs are listed only when asked for.
+    @import("tests_ui_tab_strip.zig").optInWorkspaceTree(&h.a);
     h.t.settle(1);
     h.snap("retention-194-mixed-harness");
     const tree = try @import("tests_ui_tab_strip.zig").workspaceTreeBounds(&h.t, sidebar.widthOf(&h.a));
@@ -516,7 +518,7 @@ test "account session sync: signed-out and local workspaces cannot sync manually
         try h.init(false);
         defer h.deinit();
         try openSyncAccount(&h, signed_in, if (signed_in) .local else .synced, "{}");
-        try testing.expect(h.t.hasText(if (signed_in) "Sign out" else "Sign in"));
+        try testing.expect(h.t.hasText(if (signed_in) "Sign out of sync" else "Sign in"));
         try testing.expect(!h.t.hasText("Sync now"));
         try expectSyncCalls(&h, "SyncStatus", "{\"workspaceOnly\":true}", 0);
         try expectSyncCalls(&h, "SyncWorkspaceNow", "{}", 0);
@@ -929,7 +931,7 @@ test "desktop parity projectless drafts retain a footer computer picker" {
     h.t.settle(1);
     try testing.expect(h.a.view.strip.menu == .device);
     try testing.expect(h.a.view.strip.device_anchor.?.y > 38);
-    try testing.expect(h.t.hasText("No project"));
+    try testing.expect(h.t.hasText("Home folder"));
 }
 
 /// A draft in a project with git: the footer's full set of controls.
@@ -1814,7 +1816,7 @@ test "desktop 3-pane horizontal split contains tool rows, question chips, and se
     const center_right = sidebar.widthOf(&h.a) + h.a.view.chrome.leading + pane_each * 2;
     try testing.expect(q_label.x + q_label.w < center_right);
     try testing.expect(@import("view_question.zig").expanded(&h.t.ctx, &h.a));
-    try testing.expect(h.t.hasText("Cancel question"));
+    try testing.expect(h.t.hasText("Stop turn"));
     var question_text_found = false;
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| if (std.mem.startsWith(u8, tx.str, "This worktree is now")) {

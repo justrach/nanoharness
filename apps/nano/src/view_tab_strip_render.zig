@@ -73,6 +73,9 @@ fn applyTabBox(div: ui.Div, k: theme.Colors, vis: TabVisual, active: bool) ui.Di
 }
 
 pub const Layout = struct {
+    /// The workspace it is for, and that workspace's panes.
+    workspace: usize = 0,
+    panes: usize = 0,
     targets: [tabs.max_panes + 2]strip.Panel = undefined,
     widths: [tabs.max_panes + 2]f32 = undefined,
     count: usize = 0,
@@ -259,7 +262,7 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band
     if (w < 20) return;
     const x = if (band) |b| b.switcher_x else begin;
     const label = if (open) "Hide workspace tabs" else "Show workspace tabs";
-    const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, 0, 0).state;
+    const state = if (open) session_state.State.idle else hiddenWorkspacesState(a, a.tabs.active, a.tabs.active + 1).state;
     const needs_attention = session_state.wantsYou(state);
     const name = if (needs_attention) c.print("{s} · {s}", .{ label, session_state.look(state).label.? }) else label;
     ui.key(c, "windowed-workspace-peek-handle");
@@ -282,13 +285,78 @@ fn windowedPeekHandle(c: *ui.Context, a: *App, k: theme.Colors, open: bool, band
         ui.text(c, text, style);
         icons.icon(c, if (open) .@"alt-arrow-up" else .@"alt-arrow-down", 10, k.muted, 0);
     }
-    if (needs_attention) ui.div(c).absolute().offset(w - 8, 3).size(6, 6).rounded(3)
+    attentionDot(c, k, state, w - 8, 3);
+}
+
+/// The dot on a button that hides chats, while one of them wants the
+/// person. The button's name says it in words.
+pub fn attentionDot(c: *ui.Context, k: theme.Colors, state: session_state.State, x: f32, y: f32) void {
+    if (!session_state.wantsYou(state)) return;
+    ui.div(c).absolute().offset(x, y).size(6, 6).rounded(3)
         .bg(status_view.color(k, session_state.look(state).role)).end();
+}
+
+/// A button's name while a chat it hides wants the person, else `base`.
+pub fn attentionName(c: *ui.Context, base: []const u8, state: session_state.State) []const u8 {
+    return switch (state) {
+        .needs_you => c.print("{s}, a chat needs you", .{base}),
+        .failed => c.print("{s}, a chat failed", .{base}),
+        else => base,
+    };
+}
+
+/// The chat the closed sidebar's button points at: of those it would list,
+/// in any project, and that aren't on screen, one that needs the person,
+/// else one that failed. Drawn on every frame, so it goes through the
+/// session rows and the chats once each, and looks closely only at chats
+/// whose run stopped for the person or whose transcript holds a question.
+/// `frame` lasts until the frame is drawn.
+pub fn sidebarState(frame: std.mem.Allocator, a: *const App) status_view.Loudest {
+    var stopped: std.StringHashMapUnmanaged(workspace.Session) = .empty;
+    for (a.sessions.items) |s| switch (s.status) {
+        .awaiting_input, .errored => stopped.put(frame, s.chat_id, s) catch {},
+        else => {},
+    };
+    var out: status_view.Loudest = .{};
+    const now = a.nowMs();
+    for (a.chats.items) |ch| {
+        if (ch.archived or ch.parent_chat_id != null) continue;
+        const row = stopped.get(ch.id);
+        const question = @import("app_question.zig").needsInput(a, ch.id);
+        if ((row == null and !question) or chatOnScreen(a, ch.id)) continue;
+        const state = session_state.of(ch, row, a.sessions.outcomes.evidence(ch.id), question, a.optimistic.isStopping(ch.id), now);
+        if (!session_state.wantsYou(state)) continue;
+        if (session_state.rank(state) > session_state.rank(out.state)) out = .{ .state = state, .chat = ch.id };
+        if (state == .needs_you) break;
+    }
+    return out;
+}
+
+fn chatOnScreen(a: *const App, id: []const u8) bool {
+    if (a.selected) |open| if (std.mem.eql(u8, open, id)) return true;
+    const s = a.tabs.layout() orelse return false;
+    if (s.zoomed) return false;
+    for (s.panes.items) |pane| if (pane) |shown| if (std.mem.eql(u8, shown, id)) return true;
+    return false;
+}
+
+/// The loudest state among the open tabs' chats that aren't on screen:
+/// other workspaces', a pane's other tabs', and the panes a zoomed one covers.
+pub fn offScreenState(a: *const App) status_view.Loudest {
+    var out = hiddenWorkspacesState(a, a.tabs.active, a.tabs.active + 1);
+    if (a.tabs.active < a.tabs.splits.items.len) if (a.tabs.splits.items[a.tabs.active]) |s| {
+        for (s.panes.items, 0..) |id, pane| {
+            if (s.zoomed and pane != s.focus) out.take(a, id);
+            const g = &s.groups[pane];
+            for (g.items.items, 0..) |tab, ix| if (ix != g.active) out.take(a, tab.chat);
+        }
+    };
+    return out;
 }
 
 pub fn layout(c: *ui.Context, a: *const App) Layout {
     const left = @max(strip.leftInset(a), a.view.chrome.leading);
-    if (a.view.settings_open or strip.count(a) <= 1) return .{ .left = left };
+    if (a.view.settings_open or strip.count(a) <= 1) return .{ .workspace = a.tabs.active, .panes = strip.chatCount(a), .left = left };
     const ws_gutter = chrome.zen_gutter;
     var targets: [tabs.max_panes + 2]strip.Panel = undefined;
     var widths: [tabs.max_panes + 2]f32 = undefined;
@@ -325,6 +393,8 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
     const columns = in_row and a.view.chrome.width <= c.size.w - a.view.chrome.x + 0.5 and
         chrome.columns(widths[0..n], a.view.chrome.leading, left, 8 + right, &aligned);
     return .{
+        .workspace = a.tabs.active,
+        .panes = strip.chatCount(a),
         .targets = targets,
         .widths = widths,
         .count = n,
@@ -336,11 +406,13 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
     };
 }
 
-pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, lane: Layout, pane_widths: *const [tabs.max_panes]?f32) void {
+pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, planned: Layout, pane_widths: *const [tabs.max_panes]?f32) void {
     // Settings takes over the workspace. Back to chats restores all tabs.
     if (a.view.settings_open) return;
     if (!strip.hasHost(a)) a.view.strip.host_tab_rect = null;
     a.view.strip.glide = null;
+    // The body is drawn first, and a press in it can open another workspace.
+    const lane = if (planned.workspace == a.tabs.active and planned.panes == strip.chatCount(a)) planned else layout(c, a);
     if (lane.count == 0) return single(c, a, k, lane.left);
     const n = lane.count;
     const columns = lane.columns and !lane.pane_row;
@@ -543,7 +615,7 @@ fn paneMenuOpen(a: *const App, target: strip.Panel) bool {
 
 /// The loudest state among a workspace tab's chats: its own, its panes'
 /// and their tab groups'.
-fn workspaceState(a: *const App, ws: usize) status_view.Loudest {
+pub fn workspaceState(a: *const App, ws: usize) status_view.Loudest {
     var out: status_view.Loudest = .one(a, workspaceChatId(a, ws));
     if (ws < a.tabs.splits.items.len) if (a.tabs.splits.items[ws]) |s| {
         for (s.panes.items) |id| out.take(a, id);
@@ -631,8 +703,8 @@ fn stateChord(c: *ui.Context, s: session_state.State, place: ?ui.Shortcut) []con
 }
 
 /// ⌃1…⌃8 show the first eight top-row tabs (`navigationKeys`).
-fn tabChord(ws: usize) ?ui.Shortcut {
-    return if (ws < 8) .{ .key = @as(u21, @intCast('1' + ws)), .ctrl = true } else null;
+fn tabChord(ix: usize) ?ui.Shortcut {
+    return if (ix < 8) .{ .key = @as(u21, @intCast('1' + ix)), .ctrl = true } else null;
 }
 
 fn markTip(c: *ui.Context, k: theme.Colors, mark: ui.Div, state: session_state.State, title: []const u8, place: ?ui.Shortcut) ui.Div {
@@ -769,8 +841,33 @@ const Lead = struct {
     /// tooltip names the chat that supplies the state.
     marks: ?WorkspaceAgentMarks = null,
     count: ?usize = null,
+    /// How many chats the tab stands for, each a tab of its own once it is
+    /// on screen (`strip.tabsIn`): drawn after the title (`foldedCount`).
+    folded: usize = 1,
     ground: ui.Color,
 };
+
+/// The room a folded tab's count takes after the title, its gap included.
+fn foldedRoom(c: *ui.Context, folded: usize) f32 {
+    return if (folded > 1) countWidth(c, folded) + tab_parts.title_space else 0;
+}
+
+/// How many chats a tab stands for, after its title.
+fn foldedCount(c: *ui.Context, k: theme.Colors, folded: usize) void {
+    if (folded < 2) return;
+    const box = tip.on(ui.div(c).row().size(countWidth(c, folded), 14).itemsCenter(), k, .{ .text = c.print("{d} chats", .{folded}), .look = .tab });
+    defer box.end();
+    var st = count_st;
+    st.color = k.muted;
+    ui.text(c, c.print("{d}", .{folded}), st);
+}
+
+/// Over the title of a tab that stands for several chats, a tooltip naming
+/// the one that waits; no tooltip while none does.
+fn waitingTip(c: *ui.Context, a: *const App, k: theme.Colors, box: ui.Div, l: Lead) ui.Div {
+    if (l.folded < 2 or !session_state.wantsYou(l.state.state)) return box;
+    return markTip(c, k, box, l.state.state, chatTitle(chatOf(a, l.state.chat)) orelse l.title, l.place);
+}
 
 fn leadAgents(l: Lead) usize {
     if (l.chat == null) return 1;
@@ -833,7 +930,8 @@ fn tabLead(c: *ui.Context, a: *const App, k: theme.Colors, l: Lead, p: tab_parts
     {
         const front = p.marks[0].?;
         const marks_end = (p.marks[1] orelse front).right();
-        const name = if (l.marks != null or l.chat == null) l.title else source_title;
+        const folded_wait = l.folded > 1 and session_state.wantsYou(l.state.state);
+        const name = if ((l.marks != null or l.chat == null) and !folded_wait) l.title else source_title;
         const hit = markTip(c, k, ui.div(c).absolute().offset(0, 0).size(marks_end - origin.x, origin.h), l.state.state, name, l.place);
         defer hit.end();
         if (l.chat) |ch| {
@@ -890,11 +988,15 @@ fn tabAgentLogo(c: *ui.Context, k: theme.Colors, name: icons.Name, size: f32, fo
 
 /// A tab's second line in the single row (branch and model): also drawn,
 /// fading out, while the first ⌘D turns that tab into a split pill.
-fn subline(c: *ui.Context, k: theme.Colors, ch: workspace.Chat, label_w: f32) void {
+fn subline(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, label_w: f32) void {
     const meta = ui.div(c).row().gap(6).h(12).itemsCenter();
     defer meta.end();
     if (ch.branch) |branch| kit.ellipsisText(c, branch, .{ .size = 10, .line_height = 12, .color = k.muted }, @max(0, label_w * 0.45));
-    kit.ellipsisText(c, ch.model orelse ch.harness orelse "Graff", .{ .size = 10, .line_height = 12, .color = k.muted }, label_w * 0.5);
+    const agent = @import("app_agent.zig");
+    const words = if (ch.model) |id|
+        (if (agent.modelOfFor(a, ch.harness orelse "graff", id)) |m| m.label else id)
+    else if (ch.harness) |id| agent.harnessName(a, id) else "Graff";
+    kit.ellipsisText(c, words, .{ .size = 10, .line_height = 12, .color = k.muted }, label_w * 0.5);
 }
 
 /// A top-row tab's size, shared by the single row and the split row (one key
@@ -953,20 +1055,21 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
         .title = p.title,
         .fallback = if (p.badge != null) .widget else .@"chat-round-line",
         .tint = vis.icon,
-        .place = tabChord(ws),
+        .place = tabChord(rowSpec(a).indexOf(.{ .global = ws })),
         .marks = workspaceAgentMarks(a, ws, chat),
         .count = p.badge,
+        .folded = if (active) 1 else strip.tabsIn(a, ws),
         .ground = tabGround(a.view.full_screen, k, in_track, tabFill(k, vis, active, pill_hot)),
     };
     // Cut to the width the tab is headed for, not each width on the way.
     const parts = leadParts(c, lead, .{ .width = size.target_w, .height = size.h, .agents = 1, .close_w = @floatFromInt(reserve_close) });
-    const label_budget = parts.title.w;
+    const label_budget = @max(0, parts.title.w - foldedRoom(c, lead.folded));
     tabLead(c, a, k, lead, parts);
     // The single row's second line, fading out as this tab becomes a pill.
     const sub = tbm.toward(c, .subline_fade, c.print("top-pill-sub-{d}", .{ws}), false);
     const sub_h = tbm.value(c, .subline_size, c.print("top-pill-sub-{d}", .{ws}), 0);
     {
-        const text = ui.div(c).column().w(label_budget).clip();
+        const text = waitingTip(c, a, k, ui.div(c).column().w(label_budget).clip(), lead);
         defer text.end();
         {
             const title_box = ui.div(c).row().w(label_budget).h(14).clip();
@@ -981,22 +1084,38 @@ fn topWorkspacePill(c: *ui.Context, a: *App, k: theme.Colors, ws: usize, size: P
             defer line.end();
             // The line the single tab showed: its chat's, which a new pane
             // doesn't replace (`bar.splitTabTitle`).
-            subline(c, k, chat.?, label_budget);
+            subline(c, a, k, chat.?, label_budget);
         }
     }
+    foldedCount(c, k, lead.folded);
     var closed = false;
     if (reserve_close > 0) {
-        const spacer = ui.div(c).row().grow();
-        spacer.end();
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
-        const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
-        defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
+        if (tabClose(c, k, pill_w, size.h, 8, 10, op)) {
             closed = true;
             strip.queue(a, .{ .close_global_tab = ws });
         }
     }
     if (!active and !closed and pill.clicked()) strip.queue(a, .{ .global_tab = ws });
+}
+
+/// A tab's close: the mark at its right end, pressed anywhere in the last
+/// `kit.hit_target` of the tab, top to bottom. It lies over the tab, whose
+/// title keeps the room beside the mark. A faded one shows while it has the
+/// keys' focus. `pad` is the tab's own.
+fn tabClose(c: *ui.Context, k: theme.Colors, tab_w: f32, tab_h: f32, pad: f32, icon: f32, opacity: f32) bool {
+    ui.key(c, "tab-close");
+    var hit = ui.div(c).absolute().offset(tab_w - kit.hit_target - pad, 0).row().size(kit.hit_target, tab_h)
+        .pr(pad).itemsCenter().justifyEnd().rounded(tab_h / 2).control();
+    const focused = c.focus != 0 and c.focus == c.node(hit.index).id;
+    hit = tip.on(hit.opacity(if (focused) 1 else opacity), k, .{ .text = if (opacity > 0) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" });
+    defer hit.end();
+    const clicked = @import("control_behavior.zig").activate(c, hit, k, "Close tab", true, false);
+    var mark = ui.div(c).row().size(16, 16).center().rounded(4);
+    if (hit.hovered()) mark = mark.bg(k.hover);
+    defer mark.end();
+    icons.icon(c, .close, icon, k.muted, 0);
+    return clicked;
 }
 
 /// The window, the sidebar or a new split moving every tab at once: tabs
@@ -1166,6 +1285,8 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
         .title = t_name,
         .fallback = .@"chat-round-line",
         .tint = vis.icon,
+        // In a split only the top row's tabs are numbered.
+        .place = if (strip.chatCount(a) > 1) null else tabChord(rowSpec(a).indexOf(.{ .panel = .{ .pane = pane, .tab = tab_ix } })),
         .ground = tabGround(a.view.full_screen, k, false, tabFill(k, vis, false, pill_hot)),
     };
     const parts = leadParts(c, lead, .{ .width = pill_w, .height = chrome.tab_height, .pad_l = 7, .pad_r = 7, .title_gap = 5, .agents = 1, .close_w = @floatFromInt(reserve_close) });
@@ -1173,12 +1294,8 @@ fn inactiveTabPill(c: *ui.Context, a: *App, k: theme.Colors, slot_ix: usize, pan
     kit.ellipsisText(c, t_name, .{ .size = 11.5, .line_height = 14, .weight = vis.weight, .color = vis.fg }, parts.title.w);
     var pill_closed = false;
     if (reserve_close > 0) {
-        const spacer = ui.div(c).row().grow();
-        spacer.end();
         const op: f32 = @as(f32, @floatFromInt(hover_rules.tabCloseGlyphOpacityPct(false, pill_hot, true))) / 100.0;
-        const close_wrap = ui.div(c).row().size(16, 16).center().opacity(op);
-        defer close_wrap.end();
-        if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 10, .label = "Close tab", .tip = .{ .text = if (pill_hot) tip.withChord(c, "Close tab", shortcuts.close_pane) else "" } }) and pill_hot) {
+        if (tabClose(c, k, pill_w, chrome.tab_height, 7, 10, op)) {
             pill_closed = true;
             strip.queue(a, .{ .close_panel_tab = .{ .pane = pane, .tab = tab_ix } });
         }
@@ -1228,7 +1345,10 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const pane_row = paneRowShown(a);
     const name = strip.title(a, target);
     const github_child = target == .host and @import("app_github_repository.zig").surface(a);
-    const computer = if (github_child) c.print("↳ {s}", .{@import("app_github_repository.zig").ownerTitle(a)}) else strip.deviceLabel(a, strip.device(a, target));
+    // Changes and Git history show the focused chat's project, so that is
+    // what their second line says; the other surfaces name the computer.
+    const checkout = if (target == .host and !github_child) checkoutName(a) else null;
+    const computer = if (github_child) c.print("↳ {s}", .{@import("app_github_repository.zig").ownerTitle(a)}) else checkout orelse strip.deviceLabel(a, strip.device(a, target));
     const project = strip.folder(a, target);
     const menu_count = strip.tabCount(a, target);
     // A side panel's chevron counts its tabs: that count has room of its own.
@@ -1412,7 +1532,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             if (device_editable and a.view.strip.menu == .device and strip.same(a.view.strip.target, target)) {
                 if (dev_rect) |r| a.view.strip.device_anchor = r;
             }
-            if (!condensed) icons.icon(c, if (github_child) .@"split-columns" else .monitor, 10, k.muted, 0);
+            if (!condensed) icons.icon(c, if (github_child) .@"split-columns" else if (checkout != null) .folder else .monitor, 10, k.muted, 0);
             kit.ellipsisText(c, computer, chip_st, @max(0, dev_w - dev_chrome));
             if (device_editable) {
                 icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
@@ -1516,6 +1636,16 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     finish(c, a, target, box, handled);
 }
 
+/// The project the side panel's Changes or Git history tab shows; null for
+/// its other tabs.
+fn checkoutName(a: *const App) ?[]const u8 {
+    const tab = a.panels.activeTab() orelse return null;
+    return switch (tab.kind) {
+        .diffs, .git => (strip.folder(a, strip.pickerPanel(a)) orelse return null).name,
+        else => null,
+    };
+}
+
 /// A click on the slot itself focuses it; a secondary click opens its menu.
 fn finish(c: *ui.Context, a: *App, target: strip.Panel, box: ui.Div, handled: bool) void {
     if (!handled and box.clicked()) strip.queue(a, .{ .focus = target });
@@ -1606,7 +1736,30 @@ pub const SingleSpec = struct {
         }
         return .{ .global = ix - (spec.group_len - 1) };
     }
+
+    /// Where `item` is in the row: `itemAt`'s inverse.
+    pub fn indexOf(spec: SingleSpec, item: SingleItem) usize {
+        return switch (item) {
+            .global => |ws| if (spec.group_len <= 1 or ws < spec.active_ws) ws else if (ws == spec.active_ws) spec.selected else ws + spec.group_len - 1,
+            .panel => |pt| spec.active_ws + pt.tab,
+        };
+    }
 };
+
+test "a top-row tab's number and the tab at that number agree" {
+    const spec: SingleSpec = .{ .n = 5, .selected = 2, .active_ws = 1, .pane = 0, .group_len = 3, .group_active = 1 };
+    for (0..spec.n) |ix| try std.testing.expectEqual(ix, spec.indexOf(spec.itemAt(ix)));
+    const plain: SingleSpec = .{ .n = 3, .selected = 1, .active_ws = 1, .pane = 0, .group_len = 0, .group_active = 0 };
+    for (0..plain.n) |ix| try std.testing.expectEqual(ix, plain.indexOf(plain.itemAt(ix)));
+}
+
+/// The tabs the top row numbers: in a split its workspaces, whose panes keep
+/// their own tabs; else every tab of the single row.
+pub fn rowSpec(a: *const App) SingleSpec {
+    if (strip.chatCount(a) <= 1) return singleSpec(a);
+    const n = a.tabs.items.items.len;
+    return .{ .n = n, .selected = a.tabs.active, .active_ws = a.tabs.active, .pane = 0, .group_len = 0, .group_active = 0 };
+}
 
 pub fn singleSpec(a: *const App) SingleSpec {
     const ws_n = a.tabs.items.items.len;
@@ -1866,10 +2019,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         const show_close = !blank_caption and !settings_open and (hot or (n > 1 and active));
         const show_spacer = !blank_caption and !show_close and (!zen or lone_caption);
         const has_trailing = show_close or show_spacer;
-        const chord = switch (item) {
-            .global => |ws| tabChord(ws),
-            .panel => null,
-        };
+        const chord = tabChord(ix);
         const mark_key = c.print("panel-tab-mark-{d}", .{ix});
         // A split tab counts its panes, after its marks, in every mode.
         const lead: Lead = .{
@@ -1885,6 +2035,10 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
                 .panel => null,
             },
             .count = if (panes_n > 1) panes_n else null,
+            .folded = switch (item) {
+                .global => |ws| if (active) 1 else strip.tabsIn(a, ws),
+                .panel => 1,
+            },
             .ground = tabGround(a.view.full_screen, k, track != null, tabFill(k, vis, active, hot)),
         };
         // Cut to the width the tab is headed for, not each width on the way.
@@ -1892,7 +2046,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         const label_w: f32 = if (lone_caption)
             @max(0, size.target_w - (16 + caption_dot_w + 6 + 14 + 6 + (if (has_trailing) @as(f32, 22) else 0)))
         else
-            parts.title.w;
+            @max(0, parts.title.w - foldedRoom(c, lead.folded));
         if (lone_caption) {
             ui.div(c).size(caption_dot_w, caption_dot_w).rounded(caption_dot_w / 2).bg(k.accent.alpha(0.92)).end();
             if (state.state == .idle) {
@@ -1904,7 +2058,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             tabLead(c, a, k, lead, parts);
         }
         {
-            const labels = ui.div(c).column().grow().w(0).clip();
+            const labels = waitingTip(c, a, k, ui.div(c).column().grow().w(0).clip(), lead);
             defer labels.end();
             if (lone_caption) {
                 kit.ellipsisText(c, label, caption_text, label_w);
@@ -1923,13 +2077,15 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
                 if (ch != null and sub > 0.001 and sub_h > 0.5) {
                     const line = ui.div(c).column().h(sub_h).clip().opacity(sub);
                     defer line.end();
-                    subline(c, k, ch.?, label_w);
+                    subline(c, a, k, ch.?, label_w);
                 }
             }
         }
+        foldedCount(c, k, lead.folded);
         var handled = false;
         if (show_close) {
-            if (kit.iconButton(c, k, .close, .{ .size = 16, .radius = 4, .icon = 11, .label = "Close tab", .tip = .{ .text = tip.withChord(c, "Close tab", shortcuts.close_pane) } })) {
+            ui.div(c).size(16, 16).end();
+            if (tabClose(c, k, pill_w, size.h, 8, 11, 1)) {
                 handled = true;
                 switch (item) {
                     .panel => |pt| strip.queue(a, .{ .close_panel_tab = .{ .pane = pt.pane, .tab = pt.tab } }),

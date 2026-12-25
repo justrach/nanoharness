@@ -51,7 +51,8 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
         const p = &parts[parts.len - 1 - i];
         // First in reading order. A blocked command or an empty grep may
         // carry the same wire error bit, but neither is a failure.
-        if (failure == null and p.tool == .exec and @import("tool_outcome.zig").of(p) == .failed) failure = i;
+        // One that left no output has nothing to show.
+        if (failure == null and p.tool == .exec and rules.hasResult(p) and @import("tool_outcome.zig").of(p) == .failed) failure = i;
         const id = state.key(parent, e.id, p.id);
         const r = a.view.tool_ui.observe(a.gpa, id, e.status != .streaming or (p.kind != .reasoning and p.resolved), e.status == .streaming, c.time, 0.090 + @as(f64, @floatFromInt(@min(i, 12))) * 0.065);
         arrival.* = .{ .row = r, .progress = rules.rowProgress(r.reveal, c.time, c.reduced_motion) };
@@ -60,7 +61,7 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
         const height: f32 = if (failure != null) card.hit_target else 26;
         const line = ui.div(c).row().wFull().h(height).itemsCenter().clip();
         defer line.end();
-        const label = tools.desktopLabel(c.alloc().alloc(u8, 320) catch return, parts);
+        const label = tools.desktopLabel(c.alloc().alloc(u8, 320) catch return, parts, e.status == .streaming);
         const width = if (c.rects.get(c.node(line.index).id)) |r| r.w else @import("view_composer.zig").dockedWidth(transcript_view.paneWidth(c, a), transcript_view.column_w);
         const action_st = kit.style(c, 12, 18, .{ .color = k.muted, .weight = .medium });
         const action = "Show failure";
@@ -488,14 +489,22 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
             defer outer.end();
             const slot_chev = ui.div(c).row().size(chevron_slot, chevron_slot).center();
             defer slot_chev.end();
-            if (linked) icons.icon(c, .@"arrow-up-right", 11, k.muted.alpha(0.8), 0) else chrome.chevron(c, k, open, 12);
+            // A page opens beside the chat: the arrow would say "on the web".
+            const page = view_linked and p.saved_view.?.kind == .html;
+            if (linked and !page) icons.icon(c, .@"arrow-up-right", 11, k.muted.alpha(0.8), 0) else chrome.chevron(c, k, open, 12);
         }
     }
     if (p.mcp_app != null) if (parent) |chat_id| readOnlyRuns(c, a, k, chat_id, p.id);
     if (!has_detail) return;
+    // The whole command, path or query, when the header shows less of it.
+    const call: ?[]const u8 = if (p.kind != .tool or p.agent or is_todo_list or has_preview) null else blk: {
+        const full = rules.fullCall(c.alloc(), p) orelse break :blk if (header_fits) null else words.object;
+        const shown = if (p.path.len > 0) file_icons.basename(p.path) else p.text.items;
+        break :blk if (header_fits and rules.hasResult(p) and std.mem.eql(u8, full, shown)) null else full;
+    };
     const fold_id = state.key(parent, detail_key, "detail-fold");
     const plan = if (has_preview) previewPlan(c, image, inner) else null;
-    const initial_height = if (plan) |pl| pl.height + detail_pad_bottom else if (is_todo_list) 8 + @as(f32, @floatFromInt(p.todo_items.len)) * card.checklist_row_height else 8 + @as(f32, @floatFromInt(@min(24, std.mem.count(u8, p.invocation, "\n") + @intFromBool(p.invocation.len > 0)) + @min(24, std.mem.count(u8, p.output, "\n") + @intFromBool(p.output.len > 0)) + p.stats.len)) * 18;
+    const initial_height = if (plan) |pl| pl.height + detail_pad_bottom else if (is_todo_list) 8 + @as(f32, @floatFromInt(p.todo_items.len)) * card.checklist_row_height else 8 + @as(f32, @floatFromInt(@as(usize, if (call != null) 1 else 0) + @min(24, std.mem.count(u8, p.output, "\n") + @intFromBool(p.output.len > 0)) + p.stats.len)) * 18;
     const fold = a.view.tool_ui.fold(a.gpa, fold_id, open, if (a.view.tool_ui.folds.contains(fold_id)) 0 else initial_height, c.time, c.reduced_motion);
     const is_animating = fold.animating(c.time, c.reduced_motion);
     if (!open and !is_animating) return;
@@ -516,7 +525,7 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
     if (plan) |pl| return inlinePreview(c, a, k, parent, p, image, picture_group, inner, pl);
     if (is_todo_list) return checklistItems(c, k, p.todo_items, false);
     if (p.agent) return agentInlineDetail(c, a, parent, k, p, live_prog);
-    if (p.invocation.len > 0) textDetailLinked(c, a, parent, k, p.invocation, false, 24);
+    if (call) |text| callText(c, a, parent, k, text);
     if (p.diff_new) |new| return transcript_view.editDiff(c, k, p, new);
     if (p.stats.len > 0) return transcript_view.statRows(c, k, p.stats);
     const blob = a.tool_blobs.get(p.output_ref);
@@ -531,6 +540,16 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
         ui.text(c, if (loading) "Loading full output…" else if (blob != null and blob.?.status == .failed) "Retry full output" else "Show full output", .{ .size = 12, .color = k.muted });
         if (!loading and action.clicked()) a.fetchToolBlob(p.output_ref);
     }
+}
+
+/// What a call was made with, whole: it wraps where the header cut it. An
+/// address keeps its link.
+fn callText(c: *ui.Context, a: *App, parent: ?[]const u8, k: theme.Colors, text: []const u8) void {
+    if (@import("browser_url.zig").findBareUrl(text, 0) != null) return textDetailLinked(c, a, parent, k, text, false, 24);
+    const box = ui.div(c).column().wFull().py(4);
+    c.node(box.index).style.selectable = true;
+    defer box.end();
+    ui.text(c, text, kit.style(c, 12, 18, .{ .mono = true, .wrap = true, .color = k.muted }));
 }
 
 /// Only the explicit jump scrolls. Wait for both folds to lay out, then

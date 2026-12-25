@@ -17,6 +17,8 @@ const rpc = @import("rpc.zig");
 const pal = @import("palette.zig");
 const sidebar = @import("view_sidebar.zig");
 const shortcuts = @import("shortcuts.zig");
+const status_view = @import("view_status.zig");
+const session_state = @import("session_state.zig");
 const App = @import("app.zig").App;
 const Entry = pal.Entry;
 const S = ui.Shortcut;
@@ -111,17 +113,43 @@ fn isDark(a: *const App) bool {
     return a.dark orelse nanoui.isDark();
 }
 
+/// The results, and where the groups an entry alone can't tell are.
+const Listing = struct {
+    items: []Entry,
+    /// The chats and open tabs that need the person: `[from, to)`.
+    needs: [2]usize = .{ 0, 0 },
+    /// Chats from here on are the ones after the commands.
+    rest: usize = std.math.maxInt(usize),
+
+    /// The heading over result `ix`'s group.
+    fn heading(l: Listing, ix: usize) []const u8 {
+        if (ix >= l.needs[0] and ix < l.needs[1]) return "Needs you";
+        if (ix >= l.rest and l.items[ix] == .chat) return "More chats";
+        return sectionTitle(l.items[ix]);
+    }
+};
+
+/// How many recent chats come before the commands when nothing is typed.
+const recent_limit = 5;
+
 /// The results for the query typed, in their groups' order
 /// (`command_entries`): the split's other panes, the actions, Import
 /// while other tools have conversations, the chats (archived ones too, the
 /// project filter and folded groups aside) newest first, then other
-/// tools' conversations.
+/// tools' conversations. With nothing typed the chats a person most likely
+/// wants come before the actions: the ones that need them, then the most
+/// recent; the chat on screen isn't among them.
 pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entry {
+    return (try listing(a, gpa, query)).items;
+}
+
+fn listing(a: *const App, gpa: std.mem.Allocator, query: []const u8) !Listing {
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(gpa);
     var in_panes: std.ArrayList([]const u8) = .empty;
     defer in_panes.deinit(gpa);
     const history = a.view.palette.navigation == .chat_history;
+    const idle = !history and query.len == 0;
     if (a.view.palette.navigation == .preserve_tabs and !a.view.settings_open) if (a.tabs.layout()) |s| for (s.panes.items, 0..) |pane, ix| {
         if (ix == s.focus) continue;
         if (pane) |id| try in_panes.append(gpa, id);
@@ -130,6 +158,7 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
         const text = std.fmt.bufPrint(&buf, "{s} {s}", .{ l.title, l.project }) catch l.title;
         if (pal.matchesQuery(query, text)) try out.append(gpa, .{ .pane = ix });
     };
+    const tabs_from = out.items.len;
     if (a.view.palette.navigation == .preserve_tabs and !a.view.settings_open) {
         if (a.tabs.layout()) |s| {
             const group = &s.groups[s.focus];
@@ -161,6 +190,8 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
             if (cid) |id| try appendUniqueId(gpa, &in_panes, id);
         }
     }
+    var commands: std.ArrayList(Entry) = .empty;
+    defer commands.deinit(gpa);
     if (!history) {
         const sel_chat = if (a.selected) |cid| a.findChat(cid) else null;
         const chat_menu = @import("view_chat_menu.zig");
@@ -179,11 +210,11 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
         const mode = a.settings.uiMode();
         for (actions.slice()) |e| {
             if (e == .toggle_part and !pal.partTogglesIn(e.toggle_part, mode)) continue;
-            try out.append(gpa, e);
+            try commands.append(gpa, e);
         }
     }
     const p = &a.view.palette;
-    if (!history and p.external.items.len > 0 and pal.matchesQuery(query, "import conversations from other tools")) try out.append(gpa, .import_all);
+    if (!history and p.external.items.len > 0 and pal.matchesQuery(query, "import conversations from other tools")) try commands.append(gpa, .import_all);
     var chats: std.ArrayList(@import("workspace.zig").Chat) = .empty;
     defer chats.deinit(gpa);
     for (a.chats.items) |ch| {
@@ -191,20 +222,57 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
             if (std.mem.eql(u8, id, ch.id)) break true;
         } else false;
         if (in_pane) continue;
-        const project = if (a.findSpace(ch.space_id)) |sp| sp.name else "~";
-        const device = deviceOrEmpty(a, ch.device_id);
+        // The chat already on screen is no place to go.
+        if (idle and !a.view.settings_open and !a.view.write_open) if (a.selected) |id| if (std.mem.eql(u8, id, ch.id)) continue;
+        const project = if (a.findSpace(ch.space_id)) |sp| sp.name else rules.projectLabel(ch.cwd);
         var pr_buf: [512]u8 = undefined;
         const pr: []const u8 = if (@import("app_change_requests.zig").forChat(a, ch)) |x|
             std.fmt.bufPrint(&pr_buf, "#{d} {s} {s} {s}", .{ x[0].number, x[0].title, x[0].head_ref, x[0].base_ref }) catch ""
         else
             "";
         var buf: [2048]u8 = undefined;
-        const text = std.fmt.bufPrint(&buf, "{s} {s} {s} {s} {s}", .{ ch.title orelse "New session", project, device, ch.branch orelse "", pr }) catch ch.title orelse "";
+        // This computer is found by its own name too, not only as shown.
+        const text = std.fmt.bufPrint(&buf, "{s} {s} {s} {s} {s} {s}", .{ ch.title orelse "New session", project, deviceName(a, ch.device_id), deviceOrEmpty(a, ch.device_id), ch.branch orelse "", pr }) catch ch.title orelse "";
         if (pal.matchesQuery(query, text)) try chats.append(gpa, ch);
     }
     @import("workspace.zig").sortChatsBy(chats.items, a.settings.sort() == .created);
-    for (chats.items[0..@min(chats.items.len, pal.history_limit)]) |ch| try out.append(gpa, .{ .chat = ch.id });
-    if (history) return out.toOwnedSlice(gpa);
+    var needs: [2]usize = .{ 0, 0 };
+    var rest: usize = std.math.maxInt(usize);
+    if (idle) {
+        const waits = try gpa.alloc(u8, chats.items.len);
+        defer gpa.free(waits);
+        try waitRanks(a, gpa, chats.items, waits);
+        const tabs_ = out.items[tabs_from..];
+        std.sort.insertion(Entry, tabs_, a, tabBefore);
+        needs = .{ tabs_from, tabs_from };
+        for (tabs_) |e| {
+            if (tabWait(a, e) == 0) break;
+            needs[1] += 1;
+        }
+        // A question before a failure, each newest first.
+        for ([_]session_state.State{ .needs_you, .failed }) |s| for (chats.items, waits) |ch, wait| {
+            if (wait != session_state.rank(s)) continue;
+            try out.insert(gpa, needs[1], .{ .chat = ch.id });
+            needs[1] += 1;
+        };
+        var later: std.ArrayList(Entry) = .empty;
+        defer later.deinit(gpa);
+        var recent: usize = 0;
+        for (chats.items, waits) |ch, wait| {
+            if (wait != 0) continue;
+            if (recent < recent_limit and !ch.archived and ch.parent_chat_id == null) {
+                try out.append(gpa, .{ .chat = ch.id });
+                recent += 1;
+            } else if (later.items.len < pal.history_limit - recent_limit) try later.append(gpa, .{ .chat = ch.id });
+        }
+        try out.appendSlice(gpa, commands.items);
+        rest = out.items.len;
+        try out.appendSlice(gpa, later.items);
+    } else {
+        try out.appendSlice(gpa, commands.items);
+        for (chats.items[0..@min(chats.items.len, pal.history_limit)]) |ch| try out.append(gpa, .{ .chat = ch.id });
+    }
+    if (history) return .{ .items = try out.toOwnedSlice(gpa) };
     const limit: usize = if (query.len == 0) pal.external_idle_limit else pal.history_limit;
     var shown: usize = 0;
     for (p.external.items, 0..) |x, i| {
@@ -215,7 +283,49 @@ pub fn entries(a: *const App, gpa: std.mem.Allocator, query: []const u8) ![]Entr
         try out.append(gpa, .{ .external = i });
         shown += 1;
     }
-    return out.toOwnedSlice(gpa);
+    return .{ .items = try out.toOwnedSlice(gpa), .needs = needs, .rest = rest };
+}
+
+/// How loudly each chat waits on the person (`session_state.rank`), 0 for
+/// one that doesn't. Only a chat whose run stopped for them, or whose
+/// transcript still holds a question, is looked at closely: this runs over
+/// every chat on every frame of the palette.
+fn waitRanks(a: *const App, gpa: std.mem.Allocator, chats: []const @import("workspace.zig").Chat, out: []u8) !void {
+    var stopped: std.ArrayList([]const u8) = .empty;
+    defer stopped.deinit(gpa);
+    for (a.sessions.items) |s| {
+        if (s.status == .awaiting_input or s.status == .errored) try stopped.append(gpa, s.chat_id);
+    }
+    for (chats, out) |ch, *rank| {
+        rank.* = 0;
+        if (ch.archived) continue;
+        const candidate = for (stopped.items) |id| {
+            if (std.mem.eql(u8, id, ch.id)) break true;
+        } else @import("app_question.zig").needsInput(a, ch.id);
+        if (candidate) rank.* = waitRank(status_view.of(a, ch));
+    }
+}
+
+fn waitRank(s: session_state.State) u8 {
+    return if (session_state.wantsYou(s)) session_state.rank(s) else 0;
+}
+
+fn tabWait(a: *const App, e: Entry) u8 {
+    return waitRank(status_view.ofId(a, entryChatId(a, e)));
+}
+
+/// The open tabs' order when nothing is typed: the ones that need the
+/// person, then the one last used, so Return goes back to it.
+fn tabBefore(a: *const App, x: Entry, y: Entry) bool {
+    const wx = tabWait(a, x);
+    const wy = tabWait(a, y);
+    if (wx != wy) return wx > wy;
+    return tabTime(a, x) > tabTime(a, y);
+}
+
+fn tabTime(a: *const App, e: Entry) i64 {
+    const ch = a.findChat(entryChatId(a, e) orelse return 0) orelse return 0;
+    return ch.calledMs();
 }
 
 fn appendUniqueId(gpa: std.mem.Allocator, list: *std.ArrayList([]const u8), id: []const u8) !void {
@@ -227,6 +337,19 @@ pub fn deviceOrEmpty(a: *const App, id: ?[]const u8) []const u8 {
     const want = id orelse return "";
     for (a.devices.items) |d| if (std.mem.eql(u8, d.id, want)) return d.name;
     return "";
+}
+
+/// A chat's computer as the title bar calls it ("This Mac"); empty when it
+/// isn't known.
+pub fn deviceName(a: *const App, id: ?[]const u8) []const u8 {
+    if (deviceOrEmpty(a, id).len == 0) return "";
+    return @import("view_tab_strip.zig").deviceLabel(a, id);
+}
+
+/// Who wrote a chat's replies: its agent's name.
+pub fn agentName(a: *const App, ch: ?@import("workspace.zig").Chat) []const u8 {
+    const id = (if (ch) |x| x.harness else null) orelse "graff";
+    return @import("app_agent.zig").harnessName(a, id);
 }
 
 /// What picking `e` does (`activate_command`): the theme switches with the
@@ -376,10 +499,10 @@ fn openViewCount(a: *const App) usize {
 
 fn sectionTitle(e: Entry) []const u8 {
     return switch (e) {
-        .pane => "Open Panes",
-        .open_tab => "Open Tabs",
-        .chat => "Recent Sessions",
-        .external, .import_all => "Other Tools",
+        .pane => "Open panes",
+        .open_tab => "Open tabs",
+        .chat => "Recent chats",
+        .external, .import_all => "Other tools",
         else => "Commands",
     };
 }
@@ -468,6 +591,16 @@ pub fn splitEntry(a: *App, e: Entry) void {
         },
         else => activate(a, e),
     }
+}
+
+/// What `closeEntry` does to `e`, in the footer's words; null when nothing.
+fn closeWord(a: *const App, e: Entry) ?[]const u8 {
+    return switch (e) {
+        .open_tab => "Close tab",
+        .pane => "Close pane",
+        .chat => |id| if (a.findChat(id)) |ch| (if (ch.archived) null else "Archive") else null,
+        else => null,
+    };
 }
 
 /// Closes an open tab/pane or archives a recent session (`⌘⌫` or preview button) while keeping the switcher open.
@@ -569,9 +702,12 @@ fn hairline(k: theme.Colors) ui.Color {
 pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.view.palette;
     if (!p.open) return;
-    const query_text = p.query.text();
+    // The header's clear button empties the field while this frame is drawn:
+    // the rows keep reading the words as they were.
+    const query_text = c.alloc().dupe(u8, p.query.text()) catch return;
     const query = queryOf(c, a);
-    const list = entries(a, c.alloc(), query) catch return;
+    const groups = listing(a, c.alloc(), query) catch return;
+    const list = groups.items;
     p.active = @min(p.active, list.len -| 1);
     const history = p.navigation == .chat_history;
     const two_pane = !history and c.size.w >= 680;
@@ -615,6 +751,12 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (dismiss.clicked()) close(a);
     }
     header(c, a, k, w, list.len);
+    // Return or the overview button in the header may have closed the
+    // palette, or a pane these rows name, or turned to Chat history.
+    if (!p.open or (p.navigation == .chat_history) != history) {
+        c.changed = true;
+        return;
+    }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = hairline(k) }, .none, null);
     var picked: ?Entry = null;
     var closed_entry: ?Entry = null;
@@ -651,15 +793,16 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                     defer section.end();
                     ui.text(c, "All chats", .{ .size = 11, .line_height = 11 * phi, .color = k.muted });
                 }
-                if (ix > 0 and list[ix - 1].section() != e.section()) {
+                const new_group = ix == 0 or !std.mem.eql(u8, groups.heading(ix - 1), groups.heading(ix));
+                if (ix > 0 and new_group and list[ix - 1].section() != e.section()) {
                     const sep = ui.div(c).column().wFull().py(6);
                     defer sep.end();
                     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border.alpha(0.6) }, .none, null);
                 }
-                if (!history and (ix == 0 or !std.mem.eql(u8, sectionTitle(list[ix - 1]), sectionTitle(e)))) {
+                if (!history and new_group) {
                     const sec = ui.div(c).row().wFull().px(16).pt(4).pb(2);
                     defer sec.end();
-                    ui.text(c, sectionTitle(e), .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = k.muted.alpha(0.8) });
+                    ui.text(c, groups.heading(ix), .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = k.muted.alpha(0.8) });
                 }
                 const content = ui.div(c).column().wFull().px(8);
                 defer content.end();
@@ -697,9 +840,10 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             keyHint(c, k, "⌘D", "Split");
             keyHint(c, k, "⌘R", "Rename");
             keyHint(c, k, "⇧⌘D", "New tab");
-            keyHint(c, k, "⌘Del", "Close");
         }
         keyHint(c, k, "Esc", "Close");
+        // Last, so the others stay put as the lit row changes.
+        if (two_pane) if (active_entry) |ae| if (closeWord(a, ae)) |word| keyHint(c, k, "⌘Del", word);
     }
     if (closed_entry) |ce| {
         closeEntry(a, ce);
@@ -773,7 +917,7 @@ fn historyRow(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, selected: bool
         const text = ui.div(c).column().grow().w(0).gap(2);
         defer text.end();
         kit.highlightText(c, k, firstLine(ch.title orelse "New session"), .{ .size = 13, .line_height = 13 * phi, .color = if (selected or row_.hovered()) k.text else k.text.alpha(0.9) }, width - 112, query);
-        const project = if (a.findSpace(ch.space_id)) |sp| sp.name else "No project";
+        const project = if (a.findSpace(ch.space_id)) |sp| sp.name else rules.projectLabel(ch.cwd);
         var time_buf: [32]u8 = undefined;
         const when = rules.relativeTime(&time_buf, a.nowMs(), ch.timeMs());
         kit.ellipsisText(c, c.print("{s} · {s}", .{ project, when }), .{ .size = 11, .line_height = 11 * phi, .color = k.muted }, width - 112);
@@ -872,7 +1016,7 @@ fn header(c: *ui.Context, a: *App, k: theme.Colors, w: f32, result_count: usize)
             }
         }
         const badge_text = if (p.query.text().len > 0)
-            c.print("{d} results", .{result_count})
+            c.print("{d} {s}", .{ result_count, if (result_count == 1) "result" else "results" })
         else
             c.print("{d} open", .{openViewCount(a)});
         {
@@ -912,12 +1056,12 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
     switch (e) {
         .chat => |id| {
             const ch = a.findChat(id) orelse return false;
-            const project = if (a.findSpace(ch.space_id)) |sp| sp.name else if (ch.space_id == null) "~" else "?";
-            const device = deviceOrEmpty(a, ch.device_id);
+            const project = if (a.findSpace(ch.space_id)) |sp| sp.name else if (ch.space_id == null) rules.projectLabel(ch.cwd) else "?";
+            const device = deviceName(a, ch.device_id);
             const folder = if (device.len > 0) c.print("{s} @ {s}", .{ project, device }) else project;
             const branch: ?[]const u8 = if (a.settings.get(.sidebar_show_branch)) if (ch.branch) |b| (if (std.mem.trim(u8, b, " ").len > 0) std.mem.trim(u8, b, " ") else null) else null else null;
             const pr = @import("app_change_requests.zig").forChat(a, ch);
-            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null, .hover_fill = false });
+            const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null, .hover_fill = false, .say_archived = true });
             return hit.clicked;
         },
         else => {},
@@ -940,7 +1084,8 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             const s = a.tabs.layout();
             const glyph = if (s) |x| pal.paneGlyph(x.axis == .horizontal, ix, x.panes.items.len) else "▣";
             slot(c, k, glyph);
-            const tail_label = "Go to pane";
+            const look = session_state.look(status_view.ofId(a, entryChatId(a, e)));
+            const tail_label = look.label orelse "Go to pane";
             const tail = c.text.width(tail_label, .{ .size = 11 }) + 8;
             const proj_w = if (l.project.len > 0 and room >= 240) @min(80, c.text.width(l.project, .{ .size = 12 })) + 8 else 0;
             {
@@ -949,7 +1094,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
                 kit.highlightText(c, k, l.title, st, @max(32, room - tail - proj_w), query);
             }
             if (l.project.len > 0 and room >= 240) kit.ellipsisText(c, l.project, .{ .size = 12, .line_height = 12 * phi, .color = k.muted }, 80);
-            ui.text(c, tail_label, .{ .size = 11, .line_height = 11 * phi, .color = k.muted.alpha(0.7) });
+            ui.text(c, tail_label, .{ .size = 11, .line_height = 11 * phi, .color = if (look.label != null) status_view.color(k, look.role) else k.muted.alpha(0.7) });
         },
         .open_tab => |ot| {
             const render = @import("view_tab_strip_render.zig");
@@ -965,8 +1110,11 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
                 1;
             const proj_id: ?[]const u8 = if (ch) |chat| chat.space_id else if (ot.pane_tab == null) a.workspaceProject(ot.ws) else null;
             const proj: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else "";
-            icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 16, k.muted, 0);
-            const badge = if (panes_n > 1) c.print("Split · {d} panes", .{panes_n}) else "Open tab";
+            const state = status_view.ofId(a, chat_id);
+            const look = session_state.look(state);
+            if (!status_view.glyph(c, k, state, .{ .box = 16, .surface = .sidebar, .chat = chat_id }))
+                icons.icon(c, if (panes_n > 1) .widget else .@"chat-round-line", 16, k.muted, 0);
+            const badge = look.label orelse if (panes_n > 1) c.print("Split · {d} panes", .{panes_n}) else "Open tab";
             const tail = c.text.width(badge, .{ .size = 11 }) + 8;
             const proj_w = if (proj.len > 0 and room >= 240) @min(80, c.text.width(proj, .{ .size = 12 })) + 8 else 0;
             {
@@ -975,7 +1123,7 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
                 kit.highlightText(c, k, title, st, @max(32, room - tail - proj_w), query);
             }
             if (proj.len > 0 and room >= 240) kit.ellipsisText(c, proj, .{ .size = 12, .line_height = 12 * phi, .color = k.muted }, 80);
-            ui.text(c, badge, .{ .size = 11, .line_height = 11 * phi, .color = k.muted.alpha(0.75) });
+            ui.text(c, badge, .{ .size = 11, .line_height = 11 * phi, .color = if (look.label != null) status_view.color(k, look.role) else k.muted.alpha(0.75) });
         },
         .import_all => {
             slot(c, k, "↓");
@@ -1140,8 +1288,6 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
 
     switch (e) {
         .pane, .open_tab, .chat => {
-            const workspace = @import("workspace.zig");
-            const render = @import("view_tab_strip_render.zig");
             var chat_id: ?[]const u8 = null;
             var kind_label: []const u8 = "Saved Session";
             var action_label: []const u8 = "Open Session ↩";
@@ -1175,14 +1321,15 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
             const ch = if (chat_id) |cid| a.findChat(cid) else null;
             const title = if (ch) |chat| firstLine(chat.title orelse "Untitled session") else "Draft session";
             const proj_id: ?[]const u8 = if (ch) |chat| chat.space_id else if (ws_ix) |wi| a.workspaceProject(wi) else null;
-            const project: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else if (proj_id == null and ch != null) "No project" else "";
-            const device: []const u8 = if (ch) |chat| deviceOrEmpty(a, chat.device_id) else "";
+            const project: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else if (proj_id == null and ch != null) rules.projectLabel(ch.?.cwd) else "";
+            const device: []const u8 = if (ch) |chat| deviceName(a, chat.device_id) else "";
             const branch: ?[]const u8 = if (ch) |chat| if (chat.branch) |b| blk: {
                 const tr_b = std.mem.trim(u8, b, " ");
                 break :blk if (tr_b.len > 0) tr_b else null;
             } else null else null;
-            const st_val = if (chat_id) |cid| workspace.statusOf(a.sessions.items, cid) else .idle;
-            const running = st_val == .working or st_val == .awaiting_input;
+            const archived = if (ch) |chat| chat.archived else false;
+            if (archived and e == .chat) kind_label = "Archived";
+            const state: session_state.State = if (archived) .idle else status_view.ofId(a, chat_id);
 
             {
                 const card = ui.div(c).column().wFull().grow().h(0).p(14).gap(10).rounded(12).bg(k.ink(if (k.dark) 0.04 else 0.025)).border(k.border.alpha(0.7)).borderW(1).clip();
@@ -1193,16 +1340,20 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
                     {
                         const pill = ui.div(c).row().h(20).px(8).gap(6).itemsCenter().rounded(10).bg(k.ink(if (k.dark) 0.07 else 0.05));
                         defer pill.end();
-                        const dot_c = if (running) k.accent else if (e == .open_tab or e == .pane) k.text.alpha(0.75) else k.muted.alpha(0.6);
-                        _ = c.leaf(.{ .width = .{ .px = 6 }, .height = .{ .px = 6 }, .radius = 3, .background = dot_c }, .none, null);
-                        ui.text(c, if (running) c.print("{s} · Running", .{kind_label}) else kind_label, .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = k.text.alpha(0.85) });
+                        ui.text(c, kind_label, .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = k.text.alpha(0.85) });
+                    }
+                    const look = session_state.look(state);
+                    if (look.label) |word| {
+                        const said = ui.div(c).row().gap(5).itemsCenter();
+                        defer said.end();
+                        _ = status_view.glyph(c, k, state, .{ .box = 11, .surface = .sidebar, .chat = chat_id });
+                        ui.text(c, word, .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = status_view.color(k, look.role) });
                     }
                     ui.spacer(c);
                     if (ch) |chat| {
                         var tb: [32]u8 = undefined;
                         ui.text(c, rules.relativeTime(&tb, a.nowMs(), chat.timeMs()), .{ .size = 11, .line_height = 11 * phi, .color = k.muted });
                     }
-                    _ = render;
                 }
                 kit.ellipsisText(c, title, .{ .size = 15, .line_height = 15 * 1.4, .weight = .semibold, .color = k.text }, inner_w - 28);
                 {
@@ -1228,9 +1379,10 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
                                 shown_any = true;
                                 const line_row = ui.div(c).row().wFull().gap(6).itemsStart();
                                 defer line_row.end();
-                                const who = if (te.role == .user) "You" else "Graff";
-                                ui.text(c, who, .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = if (te.role == .user) k.accent else k.muted });
-                                kit.ellipsisText(c, firstLine(snippet), .{ .size = 12, .line_height = 12 * phi, .color = k.text.alpha(0.88) }, @max(40, inner_w - 72));
+                                const who = if (te.role == .user) "You" else agentName(a, ch);
+                                const who_st: ui.TextStyle = .{ .size = 11, .line_height = 11 * phi, .weight = theme.ui_medium_weight, .color = if (te.role == .user) k.accent else k.muted };
+                                ui.text(c, who, who_st);
+                                kit.ellipsisText(c, firstLine(snippet), .{ .size = 12, .line_height = 12 * phi, .color = k.text.alpha(0.88) }, @max(40, inner_w - 28 - 2 - 6 - @ceil(c.text.width(who, who_st))));
                             }
                             if (!shown_any) {
                                 ui.text(c, if (ch != null and ch.?.preview != null) ch.?.preview.? else "Session active in background.", .{ .size = 12, .line_height = 12 * phi, .color = k.muted });
@@ -1254,7 +1406,7 @@ fn previewPane(c: *ui.Context, a: *const App, k: theme.Colors, maybe_entry: ?Ent
                 }
             }
             const can_rename = ch != null;
-            const close_tip: ?[]const u8 = if (closable) "Close (\u{2318}Del)" else if (ch != null and !ch.?.archived) "Archive session (\u{2318}Del)" else null;
+            const close_tip: ?[]const u8 = if (closable) c.print("{s} (\u{2318}Del)", .{closeWord(a, e) orelse "Close"}) else if (ch != null and !ch.?.archived) "Archive session (\u{2318}Del)" else null;
             previewActionsBar(c, k, action_label, e == .chat or e == .open_tab, can_rename, true, close_tip, !closable, action);
         },
         .external => |i| {
@@ -1357,7 +1509,7 @@ fn previewActionsBar(
         ui.key(c, "palette-preview-close");
         const b = @import("view_tooltip.zig").on(ui.div(c).size(28, 28).center().rounded(14).bg(k.ink(if (k.dark) 0.07 else 0.05)).border(k.border.alpha(0.7)).borderW(1).hover(k.hover).control(), k, .{ .text = tip_text });
         defer b.end();
-        icons.icon(c, if (close_is_archive) .@"archive-minimalistic" else .@"trash-bin-minimalistic", 13, k.muted, 0);
+        icons.icon(c, if (close_is_archive) .@"archive-minimalistic" else .close, 13, k.muted, 0);
         if (b.clicked()) action.* = .close;
     }
 }

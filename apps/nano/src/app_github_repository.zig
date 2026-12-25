@@ -249,6 +249,11 @@ pub fn reset(a: *App) void {
 }
 pub fn reconcile(a: *App) void {
     const s = &a.panels.github_repository;
+    // Opened with no chat, it belongs to the first chat opened after it.
+    if (s.owner == null and s.open and a.selected != null and a.panels.host_open and surface(a)) {
+        bind(a);
+        return show(a);
+    }
     const t = s.target orelse return;
     const ch = if (s.owner) |id| a.findChat(id) else null;
     if (ch) |chat| if (std.mem.eql(u8, t.chat, chat.id) and std.mem.eql(u8, t.cwd, chat.cwd orelse "") and
@@ -299,8 +304,13 @@ fn makeLinked(gpa: std.mem.Allocator, target: @import("github_link.zig").Target)
 /// Explicit opening may reparent the one GitHub surface. Ordinary focus,
 /// hide/reopen and repository navigation must not.
 pub fn bind(a: *App) void {
-    const id = a.selected orelse return;
     const s = &a.panels.github_repository;
+    const id = a.selected orelse {
+        // With no chat open there is no checkout to show, least of all the
+        // last chat's.
+        if (s.owner != null) reset(a);
+        return;
+    };
     if (s.owner) |owner| if (std.mem.eql(u8, owner, id)) return;
     const owned = a.gpa.dupe(u8, id) catch return;
     reset(a);
@@ -315,7 +325,11 @@ pub fn surface(a: *const App) bool {
 /// Only attach to a visible instance of the owning chat. A different global
 /// workspace, parked panel tab or zoomed neighbor must not inherit its child.
 pub fn parentPane(a: *const App) ?usize {
-    const id = a.panels.github_repository.owner orelse return null;
+    const id = a.panels.github_repository.owner orelse {
+        // Opened with no chat, it sits beside the empty page.
+        if (a.selected != null or !a.panels.github_repository.open) return null;
+        return if (a.tabs.layout()) |s| s.focus else 0;
+    };
     if (a.tabs.layout()) |s| {
         for (s.panes.items, 0..) |parked, ix| {
             if (s.zoomed and ix != s.focus) continue;
@@ -328,9 +342,18 @@ pub fn parentPane(a: *const App) ?usize {
 }
 
 pub fn ownerTitle(a: *const App) []const u8 {
-    const id = a.panels.github_repository.owner orelse return "Conversation";
+    const id = a.panels.github_repository.owner orelse return "New tab";
     const chat = a.findChat(id) orelse return "Conversation";
     return @import("view_sidebar.zig").chatLabel(chat);
+}
+
+/// The sidebar's Pull requests row. With no chat open the panel says what
+/// it needs, and the message box keeps the keys.
+pub fn browse(a: *App) void {
+    bind(a);
+    @import("app_git.zig").open(a, .github);
+    show(a);
+    if (a.selected == null) a.view.focus_composer = true;
 }
 
 pub fn show(a: *App) void {

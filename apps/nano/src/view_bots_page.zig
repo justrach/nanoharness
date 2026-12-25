@@ -260,7 +260,7 @@ fn botPage(c: *ui.Context, a: *App, k: theme.Colors, bot: bots.Bot) void {
         const chips = ui.div(c).row().gap(6).itemsCenter();
         defer chips.end();
         // The main bot is for every project; a helper has one, or none.
-        if (bot.primary) chip(c, k, "Main bot · every project") else chip(c, k, if (bot.project.len > 0) c.print("Works in {s}", .{folder(bot.project)}) else "No project");
+        if (bot.primary) chip(c, k, "Main bot · every project") else chip(c, k, if (bot.project.len > 0) c.print("Works in {s}", .{folder(bot.project)}) else "Works in your home folder");
         if (bot.model.len > 0) chip(c, k, bot.model);
     }
     noticeStrip(c, a, k);

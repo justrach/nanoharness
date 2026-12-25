@@ -230,8 +230,8 @@ test "mcp propose card: Add and Don't add are 32 point targets, the card's type 
             return error.TestUnexpectedResult;
         }
     }
-    // One action, one control: no Cancel question, Submit or a separate close.
-    for ([_][]const u8{ "Cancel question", "Submit", "Close" }) |label| try testing.expect(h.control(label) == null);
+    // One action, one control: no Stop turn, Submit or a separate close.
+    for ([_][]const u8{ "Stop turn", "Submit", "Close" }) |label| try testing.expect(h.control(label) == null);
 }
 
 test "mcp propose card: only a click on Add answers Add, for that question and nothing else; it never answers by itself" {
@@ -360,11 +360,11 @@ test "mcp propose card: every other question keeps its ordinary panel, whatever 
     _ = q.object.orderedRemove("mcpProposal");
     try h.init(q, "{}");
     defer h.deinit();
-    try testing.expect(h.drawn("Cancel question"));
+    try testing.expect(h.drawn("Stop turn"));
     try testing.expect(h.anywhere("Type your own answer"));
     try testing.expect(h.control("Add notes-mcp") == null);
     try testing.expect(!h.drawn("In the agent's words"));
-    // And Cancel question still dismisses an ordinary question.
+    // And Stop turn still dismisses an ordinary question.
     h.a.wizardDismiss();
     h.t.advance(0.3);
     const cmds = try h.commands();
@@ -415,7 +415,7 @@ test "mcp propose card: a card field that isn't an object, or inWorktree false, 
         try q.object.put(va, "mcpProposal", odd);
         try h.init(q, "{}");
         defer h.deinit();
-        try testing.expect(h.drawn("Cancel question"));
+        try testing.expect(h.drawn("Stop turn"));
         try testing.expect(h.control("Add notes-mcp") == null);
         try testing.expect(h.control("Add") == null);
     }

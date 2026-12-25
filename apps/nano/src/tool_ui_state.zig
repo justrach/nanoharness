@@ -65,9 +65,170 @@ pub const Fold = struct {
     }
 };
 
+/// A chat's last reply around the end of its turn: what keeps the words
+/// being read where they are while the steps above them fold.
+pub const Settle = struct {
+    /// How long the words are held: the fold's 140 ms and the frame after.
+    pub const hold: f64 = 0.2;
+
+    /// The reply (`replyKey`), 0 when the last message isn't one.
+    reply: u64 = 0,
+    /// Its turn still ran in the last frame drawn.
+    live: bool = false,
+    /// The first block of the reply in view: its part, its place in it, and
+    /// its box in the last layout.
+    part: u64 = 0,
+    block: usize = 0,
+    box: u64 = 0,
+    /// The reply's first part, and the boxes it and the steps start at:
+    /// the first steps, and those it is written under.
+    first: u64 = 0,
+    words: u64 = 0,
+    top: u64 = 0,
+    steps: u64 = 0,
+    /// The chat has less above than the steps are tall: they stay open until
+    /// the page moves on to a later message, since folding them would move
+    /// the words.
+    kept: bool = false,
+    /// Replies before the last whose steps stay open for the same reason:
+    /// the message after them came from elsewhere, and the page stayed.
+    earlier: [16]u64 = @splat(0),
+    /// This frame closes those, without motion.
+    closing: bool = false,
+    closed_in: u64 = 0,
+    /// Until when the box is held `y` below the transcript's top.
+    until: f64 = 0,
+    /// The first frame after that is held too (`tick`).
+    late: bool = false,
+    y: f32 = 0,
+    /// The reader was at the end: the end is held rather than a block.
+    at_end: bool = false,
+    /// It followed the end, and does again after.
+    follow: bool = false,
+    /// The frame `y` last took the wheel in.
+    frame: u64 = 0,
+    /// The frame the steps start to fold in, and their own height then.
+    folds_in: u64 = 0,
+    steps_h: f32 = 0,
+
+    pub fn replyKey(entry: []const u8) u64 {
+        return std.hash.Wyhash.hash(0x5345_5454, entry) | 1;
+    }
+
+    /// Before each frame's rows. The steps reach their last height in the
+    /// first frame after the hold, which can come long after the one before
+    /// it on a busy computer: the words are held in that one too.
+    pub fn tick(s: *Settle, now: f64) void {
+        if (s.until == 0 or now < s.until or s.late) return;
+        s.late = true;
+        s.until = now + 0.001;
+    }
+
+    /// Goes on to `reply`. `moves`: the page goes to a message, so nobody
+    /// reads what is above it. Steps left open there close, and so do those
+    /// that still fold or would now: they would take the message along.
+    pub fn next(s: *Settle, reply: u64, moves: bool, frame: u64) void {
+        if (s.closed_in != frame) {
+            if (s.closing) s.earlier = @splat(0);
+            s.closing = false;
+        }
+        if (if (moves) s.kept or s.until != 0 or (s.live and s.reply != reply) else s.kept and s.reply != reply) {
+            s.kept = false;
+            s.until = 0;
+            std.mem.copyBackwards(u64, s.earlier[1..], s.earlier[0 .. s.earlier.len - 1]);
+            s.earlier[0] = s.reply;
+        }
+        if (moves and !std.mem.allEqual(u64, &s.earlier, 0)) {
+            s.closing = true;
+            s.closed_in = frame;
+        }
+        if (s.reply != reply) s.* = .{ .reply = reply, .earlier = s.earlier, .closing = s.closing, .closed_in = s.closed_in };
+    }
+
+    /// Whether `entry`'s steps stay open under its finished turn.
+    pub fn keeps(s: *const Settle, entry: []const u8) bool {
+        const reply = replyKey(entry);
+        return (s.kept and s.reply == reply) or (!s.closing and std.mem.indexOfScalar(u64, &s.earlier, reply) != null);
+    }
+
+    /// Whether they close in this frame.
+    pub fn closes(s: *const Settle, entry: []const u8) bool {
+        return s.closing and std.mem.indexOfScalar(u64, &s.earlier, replyKey(entry)) != null;
+    }
+
+    /// Whether `entry`'s steps look as they did while it ran.
+    pub fn asLive(s: *const Settle, entry: []const u8, now: f64) bool {
+        return s.keeps(entry) or (s.reply == replyKey(entry) and now < s.until);
+    }
+};
+
+/// Whether steps `steps` tall above the words being read may fold: the page
+/// must be scrolled at least that far, or the words would move up.
+pub fn roomToFold(scrolled: f32, steps: f32) bool {
+    return scrolled >= steps;
+}
+
+test "steps kept open stay so until the page moves on to a later message" {
+    const of = Settle.replyKey;
+    var s: Settle = .{ .reply = of("one"), .kept = true };
+    // A message from elsewhere and its answer: the page stays.
+    s.next(0, false, 1);
+    s.next(of("two"), false, 2);
+    try std.testing.expect(s.keeps("one") and !s.keeps("two") and !s.closes("one"));
+    try std.testing.expect(s.asLive("one", 0));
+    s.kept = true;
+    s.next(0, false, 3);
+    try std.testing.expect(s.keeps("one") and s.keeps("two"));
+    // One that moves it: both close, for all of one frame.
+    for (0..2) |_| {
+        s.next(0, true, 4);
+        try std.testing.expect(s.closes("one") and s.closes("two"));
+        try std.testing.expect(!s.keeps("one") and !s.keeps("two"));
+    }
+    s.next(of("three"), true, 5);
+    try std.testing.expect(!s.closes("one") and !s.keeps("one"));
+    // Sent under a reply that is still the last one.
+    s.kept = true;
+    s.next(of("three"), true, 6);
+    try std.testing.expect(s.closes("three") and !s.keeps("three"));
+}
+
+test "steps still folding close at once when the page moves on, and nothing is held" {
+    const of = Settle.replyKey;
+    var s: Settle = .{ .reply = of("one"), .until = 10.2 };
+    s.next(of("one"), false, 1);
+    try std.testing.expect(s.asLive("one", 10.1) and !s.closes("one"));
+    s.next(of("one"), true, 2);
+    try std.testing.expect(s.closes("one") and !s.asLive("one", 10.1) and s.until == 0);
+    // The turn ended with the message that moves the page, and its answer.
+    s = .{ .reply = of("one"), .live = true };
+    s.next(of("two"), true, 3);
+    try std.testing.expect(s.closes("one") and !s.closes("two"));
+}
+
+test "words are held through the first frame after the hold, however late" {
+    var s: Settle = .{ .until = 10.2 };
+    s.tick(10.1);
+    try std.testing.expect(!s.late and s.until == 10.2);
+    s.tick(13);
+    try std.testing.expect(13 < s.until);
+    // The one after that lets them go.
+    s.tick(13.008);
+    try std.testing.expect(13.008 >= s.until);
+}
+
+test "steps fold only when the page can scroll back by their height" {
+    try std.testing.expect(roomToFold(300, 240));
+    try std.testing.expect(roomToFold(240, 240));
+    try std.testing.expect(!roomToFold(239, 240));
+    try std.testing.expect(!roomToFold(0, 40));
+}
+
 pub const State = struct {
     rows: std.AutoHashMapUnmanaged(u64, Row) = .empty,
     folds: std.AutoHashMapUnmanaged(u64, Fold) = .empty,
+    /// By transcript (its scroll box), one each.
+    settles: std.AutoHashMapUnmanaged(u64, Settle) = .empty,
     veils: @import("veil.zig").Store = .{},
     access_chat: ?[]u8 = null,
     selected_agent: usize = 0,
@@ -80,6 +241,7 @@ pub const State = struct {
     pub fn deinit(s: *State, a: Allocator) void {
         s.rows.deinit(a);
         s.folds.deinit(a);
+        s.settles.deinit(a);
         s.veils.deinit(a);
         var maps = s.maps.valueIterator();
         while (maps.next()) |map| map.deinit();

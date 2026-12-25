@@ -90,6 +90,29 @@ pub const Row = struct {
     kind: ObjectKind = .none,
 };
 
+/// Whether the call made a page to look at, or is making one: its saved view
+/// comes with its result.
+fn isPage(p: *const tr.Part) bool {
+    if (p.saved_view) |v| return v.kind == .html;
+    return !p.resolved and std.mem.endsWith(u8, p.text.items, "render_html");
+}
+
+test "ux run: a generated page's row says it made a page, and which" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var p: tr.Part = .{ .id = @constCast("synthetic"), .kind = .tool, .tool = .unknown, .chip = @constCast("Tool"), .invocation = @constCast("{\"kind\":\"unknown\",\"name\":\"render_html\",\"input\":{\"html\":\"<title>Synthetic plan</title>\"}}") };
+    p.text.items = @constCast("render_html");
+    try std.testing.expectEqualStrings("Making a page", row(arena.allocator(), &p, true).verb);
+    p.resolved = true;
+    p.saved_view = .{ .kind = .html, .id = @splat('a') };
+    const made = row(arena.allocator(), &p, false);
+    try std.testing.expectEqualStrings("Made a page", made.verb);
+    try std.testing.expectEqualStrings("Synthetic plan", made.object);
+    // One that failed made none.
+    p.saved_view = null;
+    try std.testing.expectEqualStrings("Called", row(arena.allocator(), &p, false).verb);
+}
+
 /// The row for tool or reasoning part `p`. `live` is whether its turn is
 /// still running: an unresolved call in a live turn reads in the present
 /// tense ("Running", "Reading"), any other in the past ("Ran", "Read").
@@ -109,6 +132,11 @@ pub fn row(arena: std.mem.Allocator, p: *const tr.Part, live: bool) Row {
         fn tense(present: bool, a: []const u8, b: []const u8) []const u8 {
             return if (present) a else b;
         }
+    };
+    if (isPage(p)) return .{
+        .verb = S.tense(now, "Making a page", "Made a page"),
+        .object = if (now) "" else (@import("artifact_viewer.zig").extractTitle(arena, p.invocation) catch null) orelse "",
+        .kind = .prose,
     };
     const file: []const u8 = if (p.path.len > 0) @import("file_icons.zig").basename(p.path) else text;
     return switch (p.tool) {

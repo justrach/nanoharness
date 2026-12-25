@@ -271,7 +271,7 @@ test "interface font picker renders accessible Nanosans, Geist, and System choic
 
     const header = h.t.findText("Interface font") orelse return error.MissingInterfaceFontHeading;
     try testing.expect(h.t.hasText("Menus, sidebars, and conversation text."));
-    try testing.expect(h.t.hasText("Interface scale"));
+    try testing.expect(h.t.hasText("Text size"));
     try testing.expect(h.t.hasText("100%"));
     try testing.expect(h.t.hasText("Message preview · 15 px"));
     try testing.expect(h.t.hasText("Code and terminal use Nanosans Mono."));

@@ -182,7 +182,7 @@ test "draft footer shows real project selection and hides it in plain chat" {
     try testing.expect(h.a.view.strip.menu == .folder);
     try testing.expect(h.a.view.strip.footer_folder);
     try testing.expect(h.t.hasText("Search projects…"));
-    try testing.expect(h.t.hasText("Don't work in a project"));
+    try testing.expect(h.t.hasText("Home folder"));
     h.press(.{ .key = ui.Shortcut.escape });
     h.a.new_chat_mode = true;
     h.a.view.space_anchor = null;

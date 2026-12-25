@@ -439,6 +439,17 @@ pub fn providerHead(c: *ui.Context, k: theme.Colors, p: accounts.Provider, add: 
     return ghost(c, k, .{ .label = "Add account", .icon = .@"add-circle" });
 }
 
+/// A group with no login yet: that, and the button that adds the first.
+/// True when it was pressed.
+pub fn signInRow(c: *ui.Context, k: theme.Colors, p: accounts.Provider) bool {
+    const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsCenter();
+    defer r.end();
+    ui.text(c, "Not signed in", st(c, 13, .{ .color = k.muted }));
+    ui.spacer(c);
+    ui.key(c, c.print("sign-in-{s}", .{p.harness.wire()}));
+    return word(c, k, "Sign in", c.print("Sign in to {s}", .{p.name}), true, false);
+}
+
 /// A card's centred empty line (`px(20) py(32)` at 14).
 pub fn emptyLine(c: *ui.Context, k: theme.Colors, text: []const u8) void {
     const e = ui.div(c).column().wFull().px(20).py(32).itemsCenter();

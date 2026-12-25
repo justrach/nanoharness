@@ -106,7 +106,10 @@ test "retention 309 a clipped header retains its invocation until the pane has r
     h.t.resize(360, 1000);
     h.t.settle(1);
     try h.click("Ran");
-    try testing.expect(h.t.containsText("\"command\""));
+    // Opened, the whole command stands under the header that cut it, as it
+    // was run and not as the call's JSON.
+    try testing.expect(h.t.hasText("echo synthetic"));
+    try testing.expect(!h.t.containsText("\"command\""));
     h.t.resize(1440, 1000);
     h.t.settle(1);
     try testing.expect(!h.t.containsText("\"command\""));
@@ -135,7 +138,9 @@ test "retention 309 useful bodies preserve long and multiline arguments sidecars
         h.t.settle(1);
         try h.click("Ran 1 command");
         try h.click("Ran");
-        try testing.expect(h.t.containsText("\"command\""));
+        try testing.expect(!h.t.containsText("\"command\""));
+        if (i == 0) try testing.expect(h.t.hasText("echo synthetic\nsecond line"));
+        if (i == 1) try testing.expect(h.t.containsText("in its original invocation body for inspection"));
         try testing.expect(h.a.view.groupOpen("detail/synthetic/reply/body", false));
         if (i == 2) {
             // Text stays native, including HTML-looking text. URL spans retain
@@ -421,7 +426,8 @@ test "opening an edit preserves its structured result and actual arguments" {
     try h.click(summary);
     try h.click("Edited");
     try testing.expect(h.t.hasText("src/parser.zig"));
-    try testing.expect(h.t.containsText("editFile"));
+    // Its path and its counts, not the call's own JSON (Tool access has that).
+    try testing.expect(!h.t.containsText("editFile"));
     try testing.expect(h.t.hasText("+8"));
 }
 

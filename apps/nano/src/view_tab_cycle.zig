@@ -51,7 +51,7 @@ fn buildCard(a: *const App, index: usize, active: bool, chat_id: ?[]const u8, ws
     const ch = if (chat_id) |cid| a.findChat(cid) else null;
     const title = if (ch) |chat| view_palette.firstLine(chat.title orelse "Untitled session") else "New tab";
     const proj_id: ?[]const u8 = if (ch) |chat| chat.space_id else if (ws_ix) |wi| a.workspaceProject(wi) else null;
-    const project: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else if (proj_id == null and ch != null) "No project" else "";
+    const project: []const u8 = if (a.findSpace(proj_id)) |sp| sp.name else if (proj_id == null and ch != null) @import("rules.zig").projectLabel(ch.?.cwd) else "";
     const branch: ?[]const u8 = if (ch) |chat| if (chat.branch) |b| blk: {
         const trimmed = std.mem.trim(u8, b, " ");
         break :blk if (trimmed.len > 0) trimmed else null;
@@ -95,7 +95,9 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         active_ix = @min(group.active, group.items.items.len - 1);
         for (group.items.items, 0..) |pt, pt_ix| {
-            cards_list.append(c.alloc(), buildCard(a, pt_ix, pt_ix == active_ix, pt.chat, null, 1)) catch break;
+            // The tab on screen lends its chat to the pane: its own slot is empty.
+            const chat_id = if (pt_ix == active_ix) a.selected else pt.chat;
+            cards_list.append(c.alloc(), buildCard(a, pt_ix, pt_ix == active_ix, chat_id, null, 1)) catch break;
         }
     } else {
         const total = a.tabs.items.items.len;
