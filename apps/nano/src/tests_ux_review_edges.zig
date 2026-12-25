@@ -810,12 +810,19 @@ test "ux review: a letter pressed with a menu open does nothing to the review be
     }
 }
 
+fn coverChanges(h: *Harness) !void {
+    const browser = @import("app_browser.zig");
+    browser.openBlank(&h.a);
+    browser.settleFrame(&h.a);
+    try testing.expectEqual(panels.TabKind.browser, h.a.panels.activeTab().?.kind);
+}
+
 test "ux review: with another tab over Changes its keys do nothing" {
     var h: Harness = undefined;
     try h.init(1440, two_files);
     defer h.deinit();
     try h.press("Mark reviewed src/one.zig", 0);
-    panels.openDesignCanvas(&h.a);
+    try coverChanges(&h);
     h.rest();
     h.t.ctx.focus = 0;
     h.t.frame();
@@ -1837,7 +1844,7 @@ test "ux review: a turn's end asks for a diff only for the open chat's Latest tu
     n += 1;
     try testing.expectEqual(n, h.asked());
     try h.sessions(runs);
-    panels.openDesignCanvas(&h.a);
+    try coverChanges(&h);
     try h.sessions(ended);
     try testing.expectEqual(n, h.asked());
 }
@@ -3061,7 +3068,7 @@ test "ux review: a chat list listens to no folder while Changes isn't in front, 
         defer h.deinit();
         try h.readIn(.workingTree);
         const changes = h.a.panels.active;
-        if (closed) panels.toggleHost(&h.a) else panels.openDesignCanvas(&h.a);
+        if (closed) panels.toggleHost(&h.a) else try coverChanges(&h);
         h.rest();
         h.offline();
         h.a.engine.hold = true;

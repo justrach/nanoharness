@@ -2,7 +2,7 @@
   Nano/UiMode3.lean — 3-mode UX contract:
     - `.zen` (Dia-esque calm chat focus)
     - `.developer` (full workspace actions, filters, git, prompt rail)
-    - `.design` (Paper-inspired canvas & design inspector)
+    - `.design` (chat preview with Zen chrome)
 -/
 
 namespace Nano.UiMode3
@@ -22,7 +22,6 @@ structure ModePolicy where
   showsActionToolbar     : Bool
   showsGroupedSections   : Bool
   showsDevTrailingToggles : Bool
-  showsDesignCanvasToggle : Bool
   showsZenNewSessionBox  : Bool
   suppressesPromos       : Bool
   composerCornerRadius   : Nat
@@ -30,7 +29,7 @@ structure ModePolicy where
 deriving DecidableEq, Repr, BEq, Inhabited
 
 def profileOf : UiMode → ModePolicy
-  | .zen =>
+  | .zen | .design =>
     { showsWorkspaceTree := false
       showsMultiAxisFilters := false
       showsRowTechBadges := false
@@ -39,7 +38,6 @@ def profileOf : UiMode → ModePolicy
       showsActionToolbar := false
       showsGroupedSections := false
       showsDevTrailingToggles := false
-      showsDesignCanvasToggle := false
       showsZenNewSessionBox := true
       suppressesPromos := true
       composerCornerRadius := 16
@@ -53,25 +51,10 @@ def profileOf : UiMode → ModePolicy
       showsActionToolbar := true
       showsGroupedSections := true
       showsDevTrailingToggles := true
-      showsDesignCanvasToggle := false
       showsZenNewSessionBox := false
       suppressesPromos := false
       composerCornerRadius := 16
       trailingButtonCount := 3 }
-  | .design =>
-    { showsWorkspaceTree := false
-      showsMultiAxisFilters := false
-      showsRowTechBadges := false
-      showsGitCheckoutChrome := false
-      showsPromptRail := false
-      showsActionToolbar := false
-      showsGroupedSections := false
-      showsDevTrailingToggles := false
-      showsDesignCanvasToggle := true
-      showsZenNewSessionBox := true
-      suppressesPromos := true
-      composerCornerRadius := 16
-      trailingButtonCount := 2 }
 
 def nextMode : UiMode → UiMode
   | .zen => .developer
@@ -91,9 +74,7 @@ def trailingReservePx (m : UiMode) (settingsOpen : Bool) : Nat :=
     and 3-column splits never clip tab labels or overflow pills. -/
 def effectiveTrailingCount (m : UiMode) (settingsOpen : Bool) (availPx lastSlotPx : Nat) : Nat :=
   if settingsOpen then 0
-  else match m with
-    | .zen => 1
-    | _ => if availPx >= 420 && lastSlotPx >= 240 then (profileOf m).trailingButtonCount else 1
+  else if availPx >= 420 && lastSlotPx >= 240 then (profileOf m).trailingButtonCount else 1
 
 def effectiveTrailingReservePx (m : UiMode) (settingsOpen : Bool) (availPx lastSlotPx : Nat) : Nat :=
   let cnt := effectiveTrailingCount m settingsOpen availPx lastSlotPx
@@ -103,13 +84,8 @@ def effectiveTrailingReservePx (m : UiMode) (settingsOpen : Bool) (availPx lastS
 theorem cramped_slot_preserves_tab_budget (m : UiMode) (availPx lastSlotPx : Nat)
     (h : availPx < 420 ∨ lastSlotPx < 240) :
     effectiveTrailingReservePx m false availPx lastSlotPx = 36 := by
-  unfold effectiveTrailingReservePx effectiveTrailingCount
-  cases m
-  · simp
-  · have hnot : ¬(420 ≤ availPx ∧ 240 ≤ lastSlotPx) := by omega
-    simp [Bool.and_eq_true, decide_eq_true_eq, hnot]
-  · have hnot : ¬(420 ≤ availPx ∧ 240 ≤ lastSlotPx) := by omega
-    simp [Bool.and_eq_true, decide_eq_true_eq, hnot]
+  have hnot : ¬(420 ≤ availPx ∧ 240 ≤ lastSlotPx) := by omega
+  simp [effectiveTrailingReservePx, effectiveTrailingCount, Bool.and_eq_true, decide_eq_true_eq, hnot]
 
 theorem zen_has_zero_dev_chrome :
     let p := profileOf .zen
@@ -136,12 +112,9 @@ theorem developer_enables_all_dev_chrome :
     p.showsDevTrailingToggles = true := by
   decide
 
-theorem design_mode_enables_canvas_and_hides_dev_noise :
-    let p := profileOf .design
-    p.showsDesignCanvasToggle = true ∧
-    p.showsWorkspaceTree = false ∧
-    p.showsActionToolbar = false ∧
-    p.suppressesPromos = true := by
+theorem design_shares_zen_chrome :
+    profileOf .design = profileOf .zen ∧
+    (profileOf .design).trailingButtonCount = 1 := by
   decide
 
 theorem settings_open_hides_trailing (m : UiMode) :

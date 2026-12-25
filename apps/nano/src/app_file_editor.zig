@@ -64,6 +64,11 @@ pub const Editor = struct {
     field: u64 = 0,
     focus: bool = false,
     focused: bool = false,
+    /// One-shot destination; a workspace read may still be in flight.
+    reveal_line: ?u32 = null,
+    /// The preview visit that opened this editor. A closed or revisited
+    /// tab cannot be confused with another tab occupying the same slot.
+    from_preview: ?u64 = null,
     preview: bool = false,
     /// What the pane shows (`file_preview.route`): the editor only for text.
     surface: preview.Route = .text,
@@ -128,6 +133,26 @@ pub const Editor = struct {
     }
     pub fn matchesCurrent(e: *const Editor, a: *const App) bool {
         return same(e.target.chatId, a.selected) and (e.target.chatId != null or e.originIsCurrent());
+    }
+    pub fn previewTab(e: *const Editor) ?usize {
+        const shown = e.from_preview orelse return null;
+        if (!e.matchesCurrent(e.app)) return null;
+        for (e.app.panels.tabs.items, 0..) |tab, i| {
+            if (tab.shown != shown) continue;
+            const b = tab.browser orelse return null;
+            if (b.isLocalPreview() and same(e.target.chatId, b.parent)) return i;
+        }
+        return null;
+    }
+    pub fn revealSourceLine(e: *Editor) void {
+        const line = e.reveal_line orelse return;
+        e.reveal_line = null;
+        if (!e.editable or e.composing) return;
+        const range = @import("preview_source.zig").lineRange(e.buffer.text(), line) orelse {
+            e.app.setNotice("That line is no longer in the file. Inspect the element again.");
+            return;
+        };
+        e.buffer.want_selection = range;
     }
     pub fn dirty(e: *const Editor) bool {
         return e.pending != null or e.revision != e.saved_revision or !std.mem.eql(u8, e.baseline, e.buffer.text());

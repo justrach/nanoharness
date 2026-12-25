@@ -126,7 +126,6 @@ pub fn trailingModeButtonsWidth(a: *const App) f32 {
     const tm = vu.trailingMetrics(a);
     const eff_cnt = ux_m.effectiveTrailingCount(mode, false, tm.avail, tm.last_slot);
     if (policy.shows_dev_trailing_toggles and eff_cnt >= 3) return 28 + 6 + 28;
-    if (policy.shows_design_canvas_toggle and eff_cnt >= 2) return 28;
     return 0;
 }
 
@@ -135,7 +134,7 @@ pub fn utilityWidth(a: *const App) f32 {
     const collapsed = a.view.sidebar_width <= 1;
     const widths = [_]f32{
         if (@import("view_sandbox_strip.zig").toolbarVisible(a)) @import("view_sandbox_strip.zig").toolbar_width else 0,
-        if (@import("app_previews.zig").topbarVisible(a)) @import("app_previews.zig").topbar_width else 0,
+        if (@import("builtin").os.tag == .macos) @import("view_browser.zig").switchPreviewWidth(a) else if (@import("app_previews.zig").topbarVisible(a)) @import("app_previews.zig").topbar_width else 0,
         @import("view_updates.zig").topbarUpdatesWidth(a),
         trailingModeButtonsWidth(a),
         if (showSidePanelToggle(a)) 28 else 0,
@@ -1940,9 +1939,20 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         if (only_chat == null or (lone_caption and !a.view.write_open and a.bots.page == .none and a.findChat(only_chat.?) != null)) {
             if (chatTitleSlot(a)) |area| {
                 const header = @import("view_chat_header.zig");
-                const title_area = ui.div(c).fixed().offset(area.x, area.y).size(area.w, area.h).column().justifyCenter().clip().layer(2);
-                header.drawTitlebar(c, a, k, a.selected.?, area.w);
+                // A preview belongs to the chat, not the global strip. Use
+                // spare caption space without displacing tabs or devices.
+                const preview = @import("view_browser.zig");
+                const launch_w = preview.launcherWidth(a);
+                const show = launch_w > 0 and area.w >= 240 + launch_w + 6;
+                const title_w = if (show) area.w - launch_w - 6 else area.w;
+                const title_area = ui.div(c).fixed().offset(area.x, area.y).size(title_w, area.h).column().justifyCenter().clip().layer(2);
+                header.drawTitlebar(c, a, k, a.selected.?, title_w);
                 title_area.end();
+                if (show) {
+                    const launch = ui.div(c).fixed().offset(area.x + title_w + 6, area.y).size(launch_w, area.h).center().layer(2);
+                    preview.launcher(c, a, k);
+                    launch.end();
+                }
                 if (a.view.chrome.leading == 0) {
                     ui.div(c).fixed().offset(area.x, area.h - 1).size(a.view.chrome.width, 1).bg(k.border.alpha(0.45)).end();
                 }
@@ -1950,6 +1960,16 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
             if (show_dev) devicePicker(c, a, k);
             return;
         }
+    }
+    // A tab run may leave room to its right. Never shrink its tabs to
+    // make the preview button fit, or duplicate the fullscreen launcher.
+    const preview = @import("view_browser.zig");
+    const launch_w = if (a.view.full_screen) 0 else preview.launcherWidth(a);
+    const tabs_w = slot_w * @as(f32, @floatFromInt(n)) + tab_gap * @as(f32, @floatFromInt(n -| 1)) + add_room;
+    if (launch_w > 0 and hidden_count == 0 and available >= tabs_w + launch_w + 12) {
+        const launch = ui.div(c).fixed().offset(lane_x + available - launch_w, 0).size(launch_w, chrome.header_height).center().layer(3);
+        preview.launcher(c, a, k);
+        launch.end();
     }
     ui.key(c, "panel-tabs");
     const lane = ui.div(c).fixed().offset(lane_x, chrome.tab_top).size(available, chrome.tab_height + chrome.tab_top).clip().layer(2);

@@ -2,13 +2,13 @@
 //! - Dia-esque Zen composer focus, overlay mutual exclusion, and ranked Escape
 //! - 0px hover label reflow on top workspace pills and grouped pane tabs
 //! - Developer trailing shortcut tooltips & panel menu branch/diff badges
-//! - Paper Design Canvas DOM style inspection & PNG attachment critique staging
+//! - Design mode keyboard entry, chat preview ownership and exit
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const panels = @import("app_panels.zig");
-const attachments = @import("app_attachments.zig");
+const UiMode = @import("motion_rules.zig").UiMode;
 const testing = std.testing;
 
 const Harness = struct {
@@ -142,73 +142,70 @@ test "ux e2e: developer trailing tooltips include shortcuts and split panel menu
     try testing.expectEqual(panels.TabKind.diffs, h.a.panels.activeTab().?.kind);
 }
 
-test "ux e2e: design canvas DOM style overlay and Send critique stages annotated PNG attachment" {
-    var h: Harness = undefined;
-    try h.init(true);
-    defer h.deinit();
+const design_key: ui.Shortcut = .{ .key = 'd', .cmd = true, .alt = true };
 
-    h.a.settings.applyUiMode(.design);
-    panels.openDesignCanvas(&h.a);
-    h.a.view.design.source = .browse_snapshot;
-    const bc = h.a.ensureBrowseClient();
-    const mcp_nodes = "{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"[{\\\"tag\\\":\\\"button\\\",\\\"fontSize\\\":14,\\\"borderRadius\\\":8,\\\"w\\\":120,\\\"h\\\":36},{\\\"tag\\\":\\\"a\\\",\\\"fontSize\\\":12,\\\"borderRadius\\\":4,\\\"w\\\":40,\\\"h\\\":20}]\"}]}}";
-    bc.acquire();
-    bc.inspect_count = @import("browse_connect.zig").parseStyleNodesJson(testing.allocator, mcp_nodes, &bc.inspect_nodes);
-    bc.release();
-
-    const p0 = h.a.view.design.addPinNorm(0.25, 0.30).?;
-    h.a.view.design.pins[p0].note.set("Tighten radius");
+fn designCommand(h: *Harness) void {
+    // The preview's address field can own focus after entering Design.
+    h.a.view.focus_composer = true;
     h.t.settle(0.2);
-
-    try testing.expect(h.t.hasText("Live DOM styles"));
-    try testing.expect(h.t.hasText("Sync DOM"));
-    try testing.expect(h.t.hasText("Send critique to chat"));
-
-    try h.t.clickText("Send critique to chat");
-    h.t.settle(0.2);
-    try testing.expectEqual(@as(usize, 1), attachments.count(&h.a));
-    const item = h.a.attachments.items.items[0];
-    try testing.expectEqualStrings("design-canvas-critique.png", item.name);
-    try testing.expectEqualStrings("\x89PNG", item.bytes[0..4]);
-    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Pin #1 (25%, 30%): Tighten radius") != null or
-        std.mem.indexOf(u8, h.a.composer.text(), "Pin #1 at (25%, 30%): Tighten radius") != null);
+    h.t.typeText("/design");
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.enter });
 }
 
-test "ux e2e: Design Canvas Exit button, /design toggle, and Cmd+Shift+M cleanly exit Design mode" {
+fn expectMode(h: *Harness, mode: UiMode, chat: ?[]const u8) !void {
+    h.t.settle(0.2);
+    try testing.expectEqual(mode, h.a.settings.uiMode());
+    try testing.expectEqualStrings("", h.a.composer.text());
+    try testing.expectEqualDeep(chat, h.a.selected);
+    const show = mode == .design and chat != null and @import("builtin").os.tag == .macos;
+    try testing.expectEqual(show, h.a.panels.host_open);
+    if (!show) return;
+    const tab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+    try testing.expectEqual(panels.TabKind.browser, tab.kind);
+    const b = tab.browser orelse return error.MissingPreviewBrowser;
+    try testing.expect(b.web_preview and b.usesEmbeddedWebView());
+    try testing.expectEqualStrings(chat.?, b.parent);
+}
+
+test "ux e2e: /design and Cmd+Opt+D toggle the chat preview and Cmd+Shift+M hides it" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
 
-    // 1. Entering Design mode opens Design Canvas; clicking toolbar `Exit` returns to Zen and closes canvas.
-    @import("composer_completion.zig").activate(&h.a, .design_mode);
-    h.t.settle(0.2);
-    try testing.expectEqual(@import("motion_rules.zig").UiMode.design, h.a.settings.uiMode());
-    try testing.expect(h.a.panels.host_open);
-    try testing.expect(h.t.hasText("Exit"));
+    designCommand(&h);
+    try expectMode(&h, .design, "c1");
+    const tabs = h.a.panels.tabs.items.len;
+    designCommand(&h);
+    try expectMode(&h, .zen, "c1");
+    try testing.expectEqual(tabs, h.a.panels.tabs.items.len);
 
-    try h.t.clickText("Exit");
-    h.t.settle(0.2);
-    try testing.expectEqual(@import("motion_rules.zig").UiMode.zen, h.a.settings.uiMode());
-    try testing.expect(!h.a.panels.host_open);
+    _ = h.t.shortcut(design_key);
+    try expectMode(&h, .design, "c1");
+    try testing.expectEqual(tabs, h.a.panels.tabs.items.len);
+    _ = h.t.shortcut(design_key);
+    try expectMode(&h, .zen, "c1");
 
-    // 2. `/design` toggles Design mode both on and off.
-    @import("composer_completion.zig").activate(&h.a, .design_mode);
-    h.t.settle(0.2);
-    try testing.expectEqual(@import("motion_rules.zig").UiMode.design, h.a.settings.uiMode());
-    try testing.expect(h.a.panels.host_open);
-
-    @import("composer_completion.zig").activate(&h.a, .design_mode);
-    h.t.settle(0.2);
-    try testing.expectEqual(@import("motion_rules.zig").UiMode.zen, h.a.settings.uiMode());
-    try testing.expect(!h.a.panels.host_open);
-
-    // 3. `Cmd+Shift+M` from Design mode exits back to Zen and closes the canvas.
-    @import("composer_completion.zig").activate(&h.a, .design_mode);
-    h.t.settle(0.2);
+    designCommand(&h);
+    try expectMode(&h, .design, "c1");
     _ = h.t.shortcut(.{ .key = 'm', .cmd = true, .shift = true });
+    try expectMode(&h, .zen, "c1");
+}
+
+test "ux e2e: Design mode without a selected chat opens no preview" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.newTab();
     h.t.settle(0.2);
-    try testing.expectEqual(@import("motion_rules.zig").UiMode.zen, h.a.settings.uiMode());
-    try testing.expect(!h.a.panels.host_open);
+    try testing.expect(h.a.selected == null);
+    designCommand(&h);
+    try expectMode(&h, .design, null);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+    _ = h.t.shortcut(design_key);
+    try expectMode(&h, .zen, null);
+    _ = h.t.shortcut(design_key);
+    try expectMode(&h, .design, null);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
 }
 
 test "ux e2e: Windows caption lane collapses extra Developer trailing toggles on narrow windows" {

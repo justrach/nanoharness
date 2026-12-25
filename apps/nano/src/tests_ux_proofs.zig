@@ -136,7 +136,6 @@ test "ux_proof_vectors CSV matches every Lean 4 UX kernel 100%" {
             try testing.expectEqual(try parseBool01(it.next().?), got.shows_action_toolbar);
             try testing.expectEqual(try parseBool01(it.next().?), got.shows_grouped_sections);
             try testing.expectEqual(try parseBool01(it.next().?), got.shows_dev_trailing_toggles);
-            try testing.expectEqual(try parseBool01(it.next().?), got.shows_design_canvas_toggle);
             try testing.expectEqual(try parseBool01(it.next().?), got.shows_zen_new_session_box);
             try testing.expectEqual(try parseBool01(it.next().?), got.suppresses_promos);
             try testing.expectEqual(try parseU32(it.next().?), got.composer_corner_radius);
@@ -292,6 +291,11 @@ fn expectShed(it: anytype, s: bar.Shed) !void {
     try testing.expectEqual(try parseU32(it.next().?), s.inner_hidden);
     try testing.expectEqual(try parseBool01(it.next().?), s.project);
     try testing.expectEqual(try parseBool01(it.next().?), s.computer);
+}
+
+test "Design mode reserves only the same trailing panel slot as Zen on a wide strip" {
+    try testing.expectEqual(@as(u32, 1), ux.UiMode3.effectiveTrailingCount(.design, false, 936, 468));
+    try testing.expectEqual(ux.UiMode3.profileOf(.zen), ux.UiMode3.profileOf(.design));
 }
 
 test "KeymapPartition default bindings are pairwise disjoint and avoid fixed/reserved chords" {

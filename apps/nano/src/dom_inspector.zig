@@ -4,7 +4,7 @@
 //! (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`). Never injected into
 //! ordinary websites, `graff-view://` snapshots, or ephemeral artifacts.
 //! Captures one clicked element's CSS selector, dimensions, computed styles,
-//! and optional React/Vue component name, and formats a concise Markdown note
+//! and optional component name and source, and formats a concise Markdown note
 //! into the composer draft (never auto-sent).
 const std = @import("std");
 const builtin = @import("builtin");
@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const App = @import("app.zig").App;
 const Browser = @import("app_browser.zig").Browser;
+const sources = @import("preview_source.zig");
 
 pub const max_payload_bytes: usize = 8192;
 pub const handler_name = "cgInspect";
@@ -88,11 +89,10 @@ pub const enable_js =
     \\    } catch (_) {}
     \\    return '';
     \\  };
-    \\  let lastEl = null;
+++ "\n" ++ sources.source_js ++ "\n" ++
     \\  const onMove = (ev) => {
     \\    const el = document.elementFromPoint(ev.clientX, ev.clientY);
     \\    if (!el || el === box || el === tip) return;
-    \\    lastEl = el;
     \\    const r = el.getBoundingClientRect();
     \\    box.style.display = 'block';
     \\    box.style.left = r.left + 'px'; box.style.top = r.top + 'px';
@@ -115,7 +115,7 @@ pub const enable_js =
     \\  };
     \\  const onClick = (ev) => {
     \\    ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
-    \\    const el = lastEl || document.elementFromPoint(ev.clientX, ev.clientY) || (ev.target && ev.target.nodeType === 1 ? ev.target : null);
+    \\    const el = ev.target?.nodeType === 1 ? ev.target : document.elementFromPoint(ev.clientX, ev.clientY);
     \\    stop();
     \\    if (!el) { post({ cancelled: true }); return; }
     \\    const cs = getComputedStyle(el);
@@ -124,8 +124,10 @@ pub const enable_js =
     \\      selector: selectorFor(el),
     \\      tag: (el.tagName || '').toLowerCase(),
     \\      component: componentFor(el),
+    \\      source: sourceFor(el),
     \\      text: (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 120),
-    \\      path: location.pathname + location.search,
+    \\      path: location.pathname,
+    \\      viewport: { width: window.innerWidth, height: window.innerHeight },
     \\      rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
     \\      styles: {
     \\        display: cs.display, position: cs.position,
@@ -148,8 +150,10 @@ pub const ElementInfo = struct {
     selector: []const u8 = "",
     tag: []const u8 = "",
     component: []const u8 = "",
+    source: Value = .null,
     text: []const u8 = "",
     path: []const u8 = "",
+    viewport: ?struct { width: u16, height: u16 } = null,
     x: i64 = 0,
     y: i64 = 0,
     w: i64 = 0,
@@ -187,8 +191,14 @@ pub fn parsePayload(a: Allocator, raw: []const u8) ?Parsed {
         .selector = if (selector.len > 0) selector else tag,
         .tag = tag,
         .component = cleanField(a, val.object, "component", 64),
+        .source = val.object.get("source") orelse .null,
         .text = cleanField(a, val.object, "text", 120),
         .path = cleanField(a, val.object, "path", 200),
+    };
+    if (val.object.get("viewport")) |v| if (v == .object) {
+        const width = viewportDimension(v.object, "width");
+        const height = viewportDimension(v.object, "height");
+        if (width > 0 and height > 0) info.viewport = .{ .width = width, .height = height };
     };
     if (val.object.get("rect")) |r| if (r == .object) {
         info.x = intField(r.object, "x");
@@ -219,9 +229,12 @@ pub fn formatForComposer(a: Allocator, info: ElementInfo, page_url: []const u8) 
     const w = &aw.writer;
 
     try w.print("Inspecting `{s}`", .{info.selector});
-    if (page_url.len > 0) try w.print(" on `{s}`", .{page_url}) else if (info.path.len > 0) try w.print(" on `{s}`", .{info.path});
+    const url = if (page_url.len > 0) page_url else info.path;
+    const path = url[0 .. std.mem.indexOfAny(u8, url, "?#") orelse url.len];
+    if (path.len > 0) try w.print(" on `{s}`", .{path});
     if (info.component.len > 0) try w.print(" (Component: `{s}`)", .{info.component});
     try w.print(" — {d}×{d}px at ({d}, {d}):", .{ info.w, info.h, info.x, info.y });
+    if (info.viewport) |vp| try w.print("\n- Viewport: {d}×{d} CSS px", .{ vp.width, vp.height });
     if (info.text.len > 0) try w.print("\n- Text: \"{s}\"", .{info.text});
 
     // Layout line
@@ -256,7 +269,15 @@ pub fn toggle(a: *App, b: *Browser) void {
         a.redraw();
         return;
     }
+    if (b.annotating) {
+        @import("preview_feedback.zig").setAnnotating(a, b, false);
+        return;
+    }
     const want = !b.inspecting;
+    if (want) {
+        b.clearSource();
+        b.inspect_origin = if (workspace(b)) |ws| ws.origin else null;
+    }
     if (comptime builtin.os.tag == .macos) {
         if (b.native) |n| {
             if (want) {
@@ -279,37 +300,88 @@ fn nativePicked(ctx: *anyopaque, payload: []const u8) void {
     onPicked(b.app, b, payload);
 }
 
+const Workspace = struct { root: []const u8, origin: u64 };
+
+pub fn workspace(b: *const Browser) ?Workspace {
+    const a = b.app;
+    const chat = a.findChat(b.parent) orelse return null;
+    const device = chat.device_id orelse return null;
+    if (chat.archived or !std.mem.eql(u8, device, a.device_id orelse return null)) return null;
+    const root = chat.cwd orelse blk: {
+        const space = a.findSpace(chat.space_id orelse return null) orelse return null;
+        if (!std.mem.eql(u8, space.device_id orelse return null, device)) return null;
+        break :blk space.path;
+    };
+    if (!std.fs.path.isAbsolute(root)) return null;
+    return .{ .root = root, .origin = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, device), root) };
+}
+
+fn current(b: *const Browser) bool {
+    const a = b.app;
+    return b.isLocalPreview() and !b.choosing_site and a.panels.host_open and
+        std.mem.eql(u8, b.parent, a.selected orelse return false) and
+        (a.panels.activeTab() orelse return false).browser == b;
+}
+
+pub fn sourceTarget(b: *const Browser) ?sources.Location {
+    const loc = b.inspected_source orelse return null;
+    if (!current(b) or (workspace(b) orelse return null).origin != b.inspect_origin) return null;
+    return loc;
+}
+
+/// Only an explicit click may ask the workspace editor to read the file.
+pub fn openSource(b: *Browser) void {
+    const loc = sourceTarget(b) orelse return;
+    const a = b.app;
+    if (!a.engine.up()) return a.setNotice("Can't open source while disconnected. Reconnect and try again.");
+    const from = (a.panels.activeTab() orelse return).shown;
+    @import("app_files.zig").openFile(a, loc.path);
+    const tab = a.panels.activeTab() orelse return;
+    const editor = tab.editor orelse return;
+    if (!editor.matchesCurrent(a) or !std.mem.eql(u8, editor.path, loc.path)) return;
+    editor.preview = false;
+    editor.from_preview = from;
+    editor.reveal_line = loc.line;
+}
+
 /// Handle a JSON element payload captured from the loopback DOM inspector.
 /// Appends a formatted element note to the composer draft and focuses it — never auto-sends.
 pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
+    if (!b.inspecting) return;
     b.inspecting = false;
+    defer a.redraw();
+    if (!current(b) or a.queue_edit != null or a.wizard != null) return;
+    if (a.findChat(b.parent)) |chat| {
+        if (chat.archived) return;
+    } else if (a.chats_synced) return;
+    const ws = workspace(b);
+    if (b.inspect_origin != (if (ws) |w| w.origin else @as(?u64, null))) return;
     var arena = std.heap.ArenaAllocator.init(a.gpa);
     defer arena.deinit();
-    const parsed = parsePayload(arena.allocator(), payload) orelse {
-        a.redraw();
-        return;
-    };
+    const alloc = arena.allocator();
+    const parsed = parsePayload(alloc, payload) orelse return;
     const info = switch (parsed) {
-        .cancelled => {
-            a.redraw();
-            return;
-        },
+        .cancelled => return,
         .element => |el| el,
     };
-    const note = formatForComposer(arena.allocator(), info, b.url) catch {
-        a.redraw();
-        return;
-    };
-    const joined = appendDraft(a.gpa, a.composer.text(), note) catch {
-        a.redraw();
-        return;
-    };
-    defer a.gpa.free(joined);
+    const location = if (ws) |w| sources.resolve(alloc, w.root, info.source) else null;
+    var note = formatForComposer(alloc, info, b.url) catch return;
+    if (location) |loc| {
+        const label = loc.label(alloc) catch return;
+        note = std.fmt.allocPrint(alloc, "{s}\n- Source: `{s}`", .{ note, label }) catch return;
+    }
+    const joined = appendDraft(alloc, a.composer.text(), note) catch return;
+    if (!@import("text_buffer.zig").reserveInline(&a.composer, joined.len -| a.composer.text().len))
+        return a.setNotice("The draft is too long. Shorten it and inspect again.");
+    if (location) |loc| {
+        var owned = loc;
+        owned.path = a.gpa.dupe(u8, loc.path) catch return;
+        b.inspected_source = owned;
+    }
     a.composer.set(joined);
-    a.composer.want_caret = a.composer.text().len;
+    a.composer.want_caret = joined.len;
     a.view.focus_composer = true;
-    a.setNotice("Added inspected element to draft.");
-    a.redraw();
+    a.setCalmNotice(if (location != null) "Element and source added to draft." else "Element added to draft. No project source was available.");
 }
 
 fn cleanField(a: Allocator, obj: std.json.ObjectMap, key: []const u8, cap: usize) []const u8 {
@@ -331,6 +403,12 @@ fn cleanField(a: Allocator, obj: std.json.ObjectMap, key: []const u8, cap: usize
     return std.mem.trim(u8, out[0..n], " ");
 }
 
+fn viewportDimension(obj: std.json.ObjectMap, key: []const u8) u16 {
+    const value = obj.get(key) orelse return 0;
+    if (value != .integer) return 0;
+    return std.math.cast(u16, value.integer) orelse 0;
+}
+
 fn intField(obj: std.json.ObjectMap, key: []const u8) i64 {
     return switch (obj.get(key) orelse .null) {
         .integer => |i| i,
@@ -340,6 +418,26 @@ fn intField(obj: std.json.ObjectMap, key: []const u8) i64 {
 }
 
 const testing = std.testing;
+
+test "design handoff: separate live CSS viewport from element size and omit URL suffixes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fields =
+        \\{"selector":"#cta","tag":"button","rect":{"x":24,"y":128,"w":144,"h":36}
+    ;
+    const live = parsePayload(a, fields ++ ",\"viewport\":{\"width\":390,\"height\":704}}").?;
+    const note = try formatForComposer(a, live.element, "http://localhost:3000/pricing?plan=demo#buy");
+    try testing.expect(std.mem.indexOf(u8, note, "\n- Viewport: 390×704 CSS px\n") != null);
+    try testing.expect(std.mem.indexOf(u8, note, "on `http://localhost:3000/pricing` — 144×36px at (24, 128):\n") != null);
+    try testing.expect(std.mem.indexOfAny(u8, note, "?") == null);
+    try testing.expect(std.mem.indexOf(u8, note, "#buy") == null);
+
+    const legacy = parsePayload(a, fields ++ "}").?;
+    const old_note = try formatForComposer(a, legacy.element, "http://localhost:3000/pricing#buy");
+    try testing.expect(std.mem.indexOf(u8, old_note, "Viewport:") == null);
+    try testing.expect(std.mem.indexOf(u8, old_note, "on `http://localhost:3000/pricing` — 144×36px at (24, 128):") != null);
+}
 
 test "dom_inspector: parses element payload, formats composer snippet, handles cancel and rejects oversized/malformed input" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

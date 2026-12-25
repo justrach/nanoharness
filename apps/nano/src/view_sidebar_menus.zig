@@ -623,17 +623,9 @@ fn runStop(a: *App, stop: Stop) void {
     }
 }
 
-/// Zen, Developer or Design, with Design's canvas opened or closed.
 fn applyMode(a: *App, mode: @import("motion_rules.zig").UiMode) void {
     a.view.menus.open = null;
-    const was_design = a.settings.uiMode() == .design;
-    a.settings.applyUiMode(mode);
-    if (mode == .design) {
-        @import("app_panels.zig").openDesignCanvas(a);
-    } else if (was_design) {
-        @import("app_panels.zig").closeDesignCanvas(a);
-    }
-    a.redraw();
+    a.applyUiMode(mode);
 }
 
 pub fn activityCounts(gpa: std.mem.Allocator, a: *const App) [5]usize {

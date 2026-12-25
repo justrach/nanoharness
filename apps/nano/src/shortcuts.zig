@@ -117,7 +117,7 @@ pub const fixed = [_]Fixed{
     .{ .title = "Visual tab overview", .combo = "mod-shift-\\" },
     .{ .title = "Enter or exit full screen", .chord = full_screen },
     .{ .title = "Toggle Zen / Developer mode", .chord = cycle_ui_mode },
-    .{ .title = "Toggle Design Canvas", .chord = toggle_design_canvas },
+    .{ .title = "Toggle Design mode", .chord = toggle_design_mode },
     .{ .title = "Search sessions", .combo = "mod-f" },
     .{ .title = "Next session that needs you", .chord = next_needing_you },
     .{ .title = "Next active chat", .chord = next_active_chat },
@@ -286,7 +286,7 @@ test "key-caps as the GPUI app's badges on the Mac (`badge_combos_use_mac_glyphs
     try testing.expectEqualStrings("⌘K", badge(&buf, "mod-k"));
     try testing.expectEqualStrings("⌘J", platformBadgeFor(.macos, &buf, "mod-j"));
     try testing.expectEqualStrings("Ctrl+J", platformBadgeFor(.linux, &buf, "mod-j"));
-    try testing.expectEqualStrings("Ctrl+Alt+D", chordBadgeFor(.windows, &buf, toggle_design_canvas));
+    try testing.expectEqualStrings("Ctrl+Alt+D", chordBadgeFor(.windows, &buf, toggle_design_mode));
     try testing.expectEqualStrings("Ctrl+Shift+M", chordBadgeFor(.linux, &buf, cycle_ui_mode));
     try testing.expectEqualStrings("⇧⌘M", chordBadgeFor(.macos, &buf, cycle_ui_mode));
 }
@@ -317,7 +317,7 @@ pub fn resizePane(key: u21) ui.Shortcut {
 
 const keymap_partition = @import("ux_rules.zig").KeymapPartition;
 pub const cycle_ui_mode = windowShortcut(keymap_partition.cycle_ui_mode);
-pub const toggle_design_canvas = windowShortcut(keymap_partition.toggle_design_canvas);
+pub const toggle_design_mode = windowShortcut(keymap_partition.toggle_design_mode);
 
 fn windowShortcut(chord: keymap_partition.Chord) ui.Shortcut {
     return .{ .key = chord.code, .cmd = chord.cmd, .ctrl = chord.ctrl, .alt = chord.alt, .shift = chord.shift };
@@ -368,6 +368,6 @@ pub fn chordBadge(buf: []u8, chord: ui.Shortcut) []const u8 {
 /// Keep fixed workspace mode and active-chat keys out of both recorded and
 /// previously saved overrides, including native Control aliases.
 pub fn isWorkspaceModeBinding(combo: []const u8) bool {
-    return matches(combo, cycle_ui_mode) or matches(combo, toggle_design_canvas) or
+    return matches(combo, cycle_ui_mode) or matches(combo, toggle_design_mode) or
         matches(combo, next_active_chat) or matches(combo, previous_active_chat);
 }

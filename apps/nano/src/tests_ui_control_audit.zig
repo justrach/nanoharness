@@ -167,23 +167,19 @@ test "control audit: Move panel up points up" {
     try testing.expectEqual(@as(usize, 0), iconsUnder(&h, r, "alt-arrow-down"));
 }
 
-test "control audit: the mode pill and Design Canvas button describe what a click does now" {
+test "control audit: the mode pill describes what a click does now" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
     h.a.view.sidebar_open = false;
     h.a.settings.applyUiMode(.design);
-    @import("app_panels.zig").openDesignCanvas(&h.a);
     h.t.settle(1);
     for (h.t.ctx.a11y_items.items) |item| try testing.expect(std.mem.indexOf(u8, item.label, "Zen / Developer") == null);
-    _ = button(&h, "Switch to Zen mode") orelse return error.MissingModePill;
-    _ = button(&h, "Close Design Canvas") orelse return error.MissingCanvasClose;
-    try testing.expect(button(&h, "Open Design Canvas") == null);
-    @import("app_panels.zig").closeDesignCanvas(&h.a);
+    const pill = button(&h, "Switch to Zen mode") orelse return error.MissingModePill;
+    const p = center(rectOf(&h, pill));
+    h.t.click(p[0], p[1]);
     h.t.settle(1);
-    _ = button(&h, "Open Design Canvas") orelse return error.MissingCanvasOpen;
-    h.a.settings.applyUiMode(.zen);
-    h.t.settle(1);
+    try testing.expectEqual(@import("motion_rules.zig").UiMode.zen, h.a.settings.uiMode());
     _ = button(&h, "Switch to Developer mode") orelse return error.MissingModePill;
 }
 
@@ -591,20 +587,6 @@ test "control audit: the diffs toolbar's discard and fold icons are named" {
     try testing.expectEqualStrings("Discard all changes", tipAt(&h, rectOf(&h, trash)) orelse return error.MissingDiscardTooltip);
     const fold = button(&h, "Collapse all files") orelse return error.MissingFoldName;
     try testing.expectEqualStrings("Collapse all files", tipAt(&h, rectOf(&h, fold)) orelse return error.MissingFoldTooltip);
-}
-
-test "control audit: Design canvas zoom buttons are not arrows" {
-    var h: Harness = undefined;
-    try h.init(true);
-    defer h.deinit();
-    h.a.settings.applyUiMode(.design);
-    @import("app_panels.zig").openDesignCanvas(&h.a);
-    h.t.settle(1);
-    const out = button(&h, "Zoom out") orelse return error.MissingZoomOut;
-    const in = button(&h, "Zoom in") orelse return error.MissingZoomIn;
-    try testing.expectEqual(@as(usize, 0), iconsUnder(&h, out.node_index, "alt-arrow-left"));
-    try testing.expectEqual(@as(usize, 0), iconsUnder(&h, in.node_index, "alt-arrow-right"));
-    try testing.expectEqual(@as(usize, 1), iconsUnder(&h, in.node_index, "plus"));
 }
 
 test "control audit: a generated visual button with no handler is not drawn as a live button" {

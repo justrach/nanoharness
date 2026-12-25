@@ -74,6 +74,56 @@ fn fixtureBrowser(a: *App, home: []const u8, parent: nanoui.objc.Object, probe: 
     return b;
 }
 
+test "design browser: reset zoom keeps the selected CSS width in a narrow WebKit pane" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    prepareAppKit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, ".graff/views");
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = ".graff/views/0123456789abcdef0123456789abcdef.html",
+        .data = "<!doctype html><title>Layout ready</title><style>body{margin:0}</style><main>Sample layout</main>",
+    });
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    const parent = objc.msg(objc.Object, objc.alloc("NSView"), "initWithFrame:", .{objc.CGRect{ .size = .{ .width = 640, .height = 800 } }});
+    defer objc.release(parent);
+    var probe: Probe = .{};
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.openChat("zoom-fixture", null);
+    const b = try fixtureBrowser(&a, home, parent, &probe);
+    const n = b.native.?;
+    try waitForTitle(n, "Layout ready");
+    try testing.expect(b.isLocalPreview());
+    for ([_]bool{ false, true }) |web_preview| {
+        b.web_preview = web_preview;
+        for ([_]struct { app_browser.Viewport, f32, []const u8 }{
+            .{ .desktop, 630, "1440" },
+            .{ .tablet, 480, "768" },
+            .{ .desktop, 315, "1440" },
+            .{ app_browser.Viewport.parse("1024").?, 512, "1024" },
+            .{ .mobile, 630, "390" },
+            .{ .fill, 630, "630" },
+        }) |case| {
+            const preset, const width, const css_width = case;
+            b.viewport = preset;
+            const rect = app_browser.viewportRect(.{ .x = 0, .y = 0, .w = width, .h = 760 }, preset);
+            n.mount(parent, rect);
+            b.applyZoom(.in);
+            b.applyZoom(.reset);
+            try testing.expectApproxEqAbs(@as(f64, b.zoom), 1.0, 0.0001);
+            try testing.expectApproxEqAbs(@as(f64, rect.w) / (preset.widthPx() orelse rect.w), n.pageZoom(), 0.0001);
+            objc.msg(void, n.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString("document.title = String(window.innerWidth)"), @as(?*anyopaque, null) });
+            try waitForTitle(n, css_width);
+        }
+    }
+}
+
 test "browser zoom shortcuts route native menu and UI keys to the focused visible WebKit page" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const objc = nanoui.objc;
@@ -737,7 +787,7 @@ test "artifact viewer: the hidden pane shows generated pages in real WebKit, fol
     try testing.expect(!objc.msg(objc.BOOL, window.nswindow, "isKeyWindow", .{}));
 }
 
-test "the native DOM inspector rejects saved views and captures a clicked element on loopback" {
+test "preview source: the native DOM inspector rejects saved views and captures a clicked element on loopback" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const objc = nanoui.objc;
     const dom_inspector = @import("dom_inspector.zig");
@@ -768,7 +818,10 @@ test "the native DOM inspector rejects saved views and captures a clicked elemen
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n" ++
         "<!doctype html><title>Loopback Inspector Fixture</title>" ++
         "<style>#cta{display:inline-flex;padding:8px 16px;color:rgb(255,255,255);background:rgb(232,163,61);border-radius:8px;font:600 14px/20px sans-serif}</style>" ++
-        "<button id=\"cta\" type=\"button\">Ship it</button>";
+        "<button id=\"cta\" type=\"button\">Ship it</button>" ++
+        "<script>document.getElementById('cta').__reactFiber$fixture = {type:'button'," ++
+        "_debugSource:{fileName:'/synthetic/fieldnotes/src/Hero.tsx',lineNumber:3,columnNumber:5}," ++
+        "return:{type:function Hero(){},_debugSource:{fileName:'src/App.tsx',lineNumber:21}}}</script>";
 
     const ServerCtx = struct {
         srv: *std.Io.net.Server,
@@ -794,7 +847,9 @@ test "the native DOM inspector rejects saved views and captures a clicked elemen
     defer {
         // Wake the accept loop cleanly if fewer than 2 connections arrived.
         const wake_addr = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch unreachable;
-        if (wake_addr.connect(testing.io, .{ .mode = .stream })) |c| c.close(testing.io) else |_| {}
+        for (0..2) |_| {
+            if (wake_addr.connect(testing.io, .{ .mode = .stream })) |c| c.close(testing.io) else |_| {}
+        }
         thread.join();
     }
 
@@ -807,24 +862,30 @@ test "the native DOM inspector rejects saved views and captures a clicked elemen
     defer testing.allocator.free(home);
 
     var probe: Probe = .{};
-    const native = try @import("browser_native.zig").Native.create(testing.allocator, testing.io, home, .{ .ctx = &probe, .changed = Probe.changed });
-    defer native.destroy();
+    const saved = try @import("browser_native.zig").Native.create(testing.allocator, testing.io, home, .{ .ctx = &probe, .changed = Probe.changed });
+    defer saved.destroy();
 
     // 1. Saved view must reject DOM inspector activation and keep zero userScripts.
-    native.navigate("graff-view://html/" ++ id);
-    try waitForTitle(native, "Saved page");
+    saved.navigate("graff-view://html/" ++ id);
+    try waitForTitle(saved, "Saved page");
     var cap: Capture = .{};
-    try testing.expect(!native.setInspectMode(true, &cap, Capture.onPick));
-    try testing.expect(!native.inspecting);
-    try testing.expect(!native.inspect_handler_registered);
+    try testing.expect(!saved.setInspectMode(true, &cap, Capture.onPick));
+    try testing.expect(!saved.inspecting);
+    try testing.expect(!saved.inspect_handler_registered);
 
     // 2. Loopback preview accepts one-shot inspection, captures click, and cleans up handler.
+    const native = try @import("browser_native.zig").Native.createWithProfile(testing.allocator, testing.io, home, .{ .ctx = &probe, .changed = Probe.changed }, .preview);
+    defer native.destroy();
     var url_buf: [64]u8 = undefined;
     const local_url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{port});
+    objc.msg(void, native.view, "setFrame:", .{objc.CGRect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 390, .height = 704 } }});
     native.navigate(local_url);
     try waitForTitle(native, "Loopback Inspector Fixture");
 
     const config = objc.msg(objc.Object, native.view, "configuration", .{});
+    const store = objc.msg(objc.Object, config, "websiteDataStore", .{});
+    try testing.expect(!objc.msg(objc.BOOL, store, "isPersistent", .{}));
+    try testing.expect(objc.msg(?objc.Object, config, "urlSchemeHandlerForURLScheme:", .{objc.nsString("graff-view")}) == null);
     const controller = objc.msg(objc.Object, config, "userContentController", .{});
     const scripts = objc.msg(objc.Object, controller, "userScripts", .{});
     try testing.expectEqual(@as(objc.NSUInteger, 0), objc.msg(objc.NSUInteger, scripts, "count", .{}));
@@ -835,7 +896,15 @@ test "the native DOM inspector rejects saved views and captures a clicked elemen
 
     // Let enable_js install listeners, then dispatch a click on #cta.
     nanoui.runFor(0.15);
-    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString("document.getElementById('cta').click();"), @as(?*anyopaque, null) });
+    // The inspector hit-tests the pointer. HTMLElement.click() reports (0, 0).
+    const click_cta =
+        \\const button = document.getElementById('cta');
+        \\button.scrollIntoView({block: 'center'});
+        \\const rect = button.getBoundingClientRect();
+        \\button.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true,
+        \\  clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2}));
+    ;
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(click_cta), @as(?*anyopaque, null) });
 
     const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(5));
     while (cap.count == 0) {
@@ -856,4 +925,196 @@ test "the native DOM inspector rejects saved views and captures a clicked elemen
     try testing.expectEqualStrings("#cta", parsed.element.selector);
     try testing.expectEqualStrings("Ship it", parsed.element.text);
     try testing.expectEqualStrings("inline-flex", parsed.element.display);
+    try testing.expectEqualStrings("Hero", parsed.element.component);
+    const raw = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), cap.payload[0..cap.len], .{});
+    const source = raw.object.get("source") orelse return error.MissingElementSource;
+    try testing.expectEqualStrings("/synthetic/fieldnotes/src/Hero.tsx", source.object.get("file").?.string);
+    try testing.expectEqual(@as(i64, 3), source.object.get("line").?.integer);
+    try testing.expectEqual(@as(i64, 5), source.object.get("column").?.integer);
+}
+
+test "native preview annotations keep marks when hidden, capture the marked viewport, and append them to the draft" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    prepareAppKit();
+    const preview_feedback = @import("preview_feedback.zig");
+
+    const addr = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch unreachable;
+    var server = try addr.listen(testing.io, .{ .reuse_address = true });
+    defer server.deinit(testing.io);
+    const port = server.socket.address.getPort();
+    const html =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n" ++
+        "<!doctype html><title>Loopback Annotation Fixture</title>" ++
+        "<style>body{margin:16px}#cta{display:inline-flex;padding:8px 16px;color:rgb(255,255,255);background:rgb(232,163,61);border-radius:8px;font:600 14px/20px sans-serif}</style>" ++
+        "<button id=\"cta\" type=\"button\" data-source-file=\"/synthetic/cedar/src/Hero.tsx\" data-source-line=\"6\">Ship it</button>";
+
+    const ServerCtx = struct {
+        srv: *std.Io.net.Server,
+        io: std.Io,
+        body: []const u8,
+        fn run(ctx: *@This()) void {
+            var served: usize = 0;
+            while (served < 2) : (served += 1) {
+                var stream = ctx.srv.accept(ctx.io) catch return;
+                defer stream.close(ctx.io);
+                var rbuf: [1024]u8 = undefined;
+                var reader = stream.reader(ctx.io, &rbuf);
+                _ = reader.interface.peekGreedy(1) catch {};
+                var wbuf: [1024]u8 = undefined;
+                var writer = stream.writer(ctx.io, &wbuf);
+                writer.interface.writeAll(ctx.body) catch {};
+                writer.interface.flush() catch {};
+            }
+        }
+    };
+    var sctx: ServerCtx = .{ .srv = &server, .io = testing.io, .body = html };
+    const thread = try std.Thread.spawn(.{}, ServerCtx.run, .{&sctx});
+    defer {
+        const wake_addr = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch unreachable;
+        for (0..2) |_| {
+            if (wake_addr.connect(testing.io, .{ .mode = .stream })) |c| c.close(testing.io) else |_| {}
+        }
+        thread.join();
+    }
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    var probe: Probe = .{};
+    const native = try @import("browser_native.zig").Native.createWithProfile(testing.allocator, testing.io, home, .{ .ctx = &probe, .changed = Probe.changed }, .preview);
+    var owned = false;
+    defer if (!owned) native.destroy();
+    var url_buf: [64]u8 = undefined;
+    const local_url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{port});
+    objc.msg(void, native.view, "setFrame:", .{objc.CGRect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 390, .height = 704 } }});
+    native.navigate(local_url);
+    try waitForTitle(native, "Loopback Annotation Fixture");
+
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    const owners = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"owner","deviceId":"local","cwd":"/synthetic/cedar","archived":false}]
+    , .{});
+    defer owners.deinit();
+    try a.chats.replace(owners.value);
+    a.device_id = try testing.allocator.dupe(u8, "local");
+    a.select("owner", null);
+    const b = try Browser.create(&a, "owner");
+    defer b.destroy();
+    b.web_preview = true;
+    b.url = try a.gpa.dupe(u8, local_url);
+    b.native = native;
+    owned = true;
+
+    preview_feedback.setAnnotating(&a, b, true);
+    try testing.expect(b.annotating and native.annotating);
+
+    const annotate =
+        \\const button = document.getElementById('cta');
+        \\button.scrollIntoView({block: 'center'});
+        \\const r = button.getBoundingClientRect();
+        \\let clicks = 0;
+        \\button.addEventListener('click', () => clicks++);
+        \\const pressButton = () => {
+        \\  for (const type of ['pointermove', 'pointerdown', 'pointerup', 'click']) {
+        \\    button.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, composed: true,
+        \\      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, pointerId: 1}));
+        \\  }
+        \\};
+        \\pressButton();
+        \\const host = document.getElementById('__cg-annotations');
+        \\const note = host.shadowRoot.getElementById('note');
+        \\const markEditor = host.shadowRoot.getElementById('editor');
+        \\const card = markEditor?.getBoundingClientRect();
+        \\const inline = card && !markEditor.hidden && markEditor.contains(note) && card.top > r.bottom &&
+        \\  card.top < r.bottom + 50 && card.left >= 0 && card.right <= innerWidth && card.bottom <= innerHeight;
+        \\note.value = 'Tighten padding';
+        \\note.dispatchEvent(new Event('input'));
+        \\const key = key => note.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, composed:true, cancelable:true}));
+        \\key('Enter');
+        \\const finished = markEditor?.hidden && window.__cgAnnotations.marks[0].note === 'Tighten padding';
+        \\host.shadowRoot.querySelector('[data-tool="comment"]').click();
+        \\pressButton();
+        \\note.value = 'More contrast';
+        \\note.dispatchEvent(new Event('input'));
+        \\host.shadowRoot.getElementById('resolve').click();
+        \\host.shadowRoot.querySelector('[data-tool="rectangle"]').click();
+        \\document.dispatchEvent(new MouseEvent('pointerdown', {bubbles: true, cancelable: true, clientX: 12, clientY: 120, button: 0}));
+        \\document.dispatchEvent(new MouseEvent('pointermove', {bubbles: true, cancelable: true, clientX: 130, clientY: 190, button: 0}));
+        \\document.dispatchEvent(new MouseEvent('pointerup', {bubbles: true, cancelable: true, clientX: 130, clientY: 190, button: 0}));
+        \\host.shadowRoot.querySelector('[data-tool="comment"]').click();
+        \\document.title = `Annotating: ${clicks} clicks`;
+    ;
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(annotate), @as(?*anyopaque, null) });
+    try waitForTitle(native, "Annotating: 0 clicks");
+    const dismiss =
+        \\const total = window.__cgAnnotations.marks.length;
+        \\pressButton();
+        \\key('Escape');
+        \\const cancelled = markEditor?.hidden && window.__cgAnnotations.marks.length === total;
+        \\host.shadowRoot.querySelector('[data-tool="comment"]').click();
+        \\document.title = `Inline: ${!!inline}, saved: ${!!finished}, cancelled: ${!!cancelled}`;
+    ;
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(dismiss), @as(?*anyopaque, null) });
+    try waitForTitle(native, "Inline: true, saved: true, cancelled: true");
+
+    // Hiding and reopening the tools keeps the marks in the page.
+    preview_feedback.setAnnotating(&a, b, false);
+    try testing.expect(!b.annotating and !native.annotating);
+    const hidden =
+        \\const before = window.__cgAnnotations.marks.length;
+        \\pressButton();
+        \\const hover = host.shadowRoot.getElementById('hover').style.display;
+        \\document.title = `Hidden: ${clicks} click, ${window.__cgAnnotations.marks.length - before} new marks, hover ${hover}`;
+    ;
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(hidden), @as(?*anyopaque, null) });
+    try waitForTitle(native, "Hidden: 1 click, 0 new marks, hover none");
+    preview_feedback.setAnnotating(&a, b, true);
+    try testing.expect(b.annotating and native.annotating);
+    nanoui.runFor(0.1);
+
+    // Change the pinned target after reopening. Only a fresh computed style yields pixels.
+    const restyle = "document.getElementById('cta').style.padding = '0.5em 1.5em'";
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(restyle), @as(?*anyopaque, null) });
+    preview_feedback.capture(&a, b);
+    const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(5));
+    while (a.attachments.items.items.len == 0 and std.Io.Clock.awake.now(testing.io).compare(.lt, deadline)) {
+        const inner = objc.Pool.push();
+        defer inner.pop();
+        nanoui.runFor(0.02);
+    }
+
+    try testing.expectEqual(@as(usize, 1), a.attachments.items.items.len);
+    try testing.expectEqual(@as(usize, 0), a.engine.sent.items.len);
+    const draft = a.composer.text();
+    try testing.expect(std.mem.indexOf(u8, draft, "Web preview annotations on `http://127.0.0.1:") != null);
+    try testing.expect(std.mem.indexOf(u8, draft, "Tighten padding") != null);
+    try testing.expect(std.mem.indexOf(u8, draft, "`src/Hero.tsx:6`") != null);
+    try testing.expect(std.mem.indexOf(u8, draft, "/synthetic/cedar") == null);
+    try testing.expect(std.mem.indexOf(u8, draft, "More contrast") == null);
+    try testing.expect(std.mem.indexOf(u8, draft, "`#cta`") != null);
+    try testing.expect(std.mem.indexOf(u8, draft, "Ship it") != null);
+    try testing.expect(std.mem.indexOf(u8, draft, "padding: 7px 21px") != null);
+    try testing.expect(std.mem.indexOf(u8, draft, "padding: 8px 16px") == null);
+    try testing.expect(std.mem.indexOf(u8, draft, "rectangle") != null);
+    const image = a.attachments.items.items[0];
+    try testing.expect(image.active(&a));
+    try testing.expect(image.bytes.len > 8 and std.mem.eql(u8, image.bytes[0..8], "\x89PNG\r\n\x1a\n"));
+    if (std.c.getenv("NANO_ANNOTATION_SNAP")) |dir| {
+        var name_buf: [1024]u8 = undefined;
+        const path = try std.fmt.bufPrint(&name_buf, "{s}/preview-annotated-viewport.png", .{std.mem.span(dir)});
+        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = image.bytes });
+    }
+    try testing.expect(!b.preview_capture.active);
+    const restored =
+        \\const bar = host.shadowRoot.getElementById('bar');
+        \\document.title = 'Tools restored: ' + getComputedStyle(bar).visibility;
+    ;
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(restored), @as(?*anyopaque, null) });
+    try waitForTitle(native, "Tools restored: visible");
 }

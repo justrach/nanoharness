@@ -1,0 +1,25 @@
+{
+  "width": 1480, "height": 860, "scale": 2, "dark": false, "surface": "opaque",
+  "workspaceScope": "local", "uiMode": "zen",
+  "devices": [{"id":"d","name":"Synthetic"}],
+  "spaces": [{"id":"s","deviceId":"d","path":"/synthetic/cedar"}],
+  "chats": [{"id":"a","deviceId":"d","spaceId":"s","title":"Cedar landing page","archived":false}],
+  "open":"a",
+  "transcripts":{"a":[
+    {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Can we check the mobile layout?"}]},
+    {"id":"a1","role":"assistant","status":"complete","parts":[{"id":"q","kind":"text","text":"The illustration now sits below the button on phones. Select the button with **Inspect** to see where it’s defined."}]}
+  ]},
+  "replies":{
+    "WatchPreviews":{"$items":[{"remote":false,"services":[{"id":"v","name":"vite","port":5173}]}]},
+    "ReadWorkspaceFile":{"path":"src/components/Hero.tsx","checkoutId":"cedar","text":"export function Hero() {\n  return (\n    <section>\n      <h1>Walk a little further.</h1>\n      <p>Slow routes, quiet camps and a field guide to the Pacific Northwest.</p>\n      <button id=\"explore\">Explore the trails →</button>\n      <Landscape />\n    </section>\n  );\n}\n","contentHash":"initial","size":255,"encoding":"utf8","lineEnding":"lf","truncated":false}
+  },
+  "steps":[
+    {"click":"Web preview"}, {"click":"390"}, {"composer":"Give this button a little more breathing room."},
+    {"expectNotExact":"Open source"}, {"snap":"before"},
+    {"click":"Inspect"},
+    {"inspectPick":{"selector":"#explore","component":"Hero","text":"Explore the trails →","source":{"file":"/synthetic/cedar/src/components/Hero.tsx","line":6,"column":7},"viewport":{"width":390,"height":700},"rect":{"x":23,"y":378,"w":187,"h":46},"styles":{"display":"inline-block","padding":"14px 21px","fontSize":"15px","lineHeight":"18px","fontWeight":"600","fontFamily":"system-ui","borderRadius":"60px"}}},
+    {"expectExact":"Open source"}, {"expect":"Hero.tsx:6:7"}, {"snap":"source"},
+    {"click":"Open source"}, {"expect":"Save file"}, {"expect":"Hero.tsx"}, {"snap":"editor"},
+    {"click":"Web preview"}, {"expectExact":"Open source"}, {"expect":"Give this button"}, {"snap":"return"}
+  ]
+}

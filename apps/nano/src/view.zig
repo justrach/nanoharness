@@ -1283,7 +1283,7 @@ fn keys(c: *ui.Context, a: *App) void {
     if (c.shortcut(@import("shortcuts.zig").cycle_ui_mode)) {
         const was_design = a.settings.uiMode() == .design;
         a.settings.toggleUiMode();
-        if (was_design and a.settings.uiMode() != .design) @import("app_panels.zig").closeDesignCanvas(a);
+        if (was_design and a.settings.uiMode() != .design) @import("app_browser.zig").hideWebPreview(a);
         a.redraw();
     }
     for (0..@min(strip.count(a), 6)) |ix| {
@@ -1319,15 +1319,8 @@ fn keys(c: *ui.Context, a: *App) void {
             a.rememberTabs();
         }
     }
-    if (c.shortcut(@import("shortcuts.zig").toggle_design_canvas)) {
-        if (a.settings.uiMode() == .design) {
-            a.settings.applyUiMode(.zen);
-            @import("app_panels.zig").closeDesignCanvas(a);
-        } else {
-            a.settings.applyUiMode(.design);
-            @import("app_panels.zig").openDesignCanvas(a);
-        }
-        a.redraw();
+    if (c.shortcut(@import("shortcuts.zig").toggle_design_mode)) {
+        a.applyUiMode(if (a.settings.uiMode() == .design) .zen else .design);
         return;
     }
     if (transcriptKeys(c, a)) return;
@@ -1638,7 +1631,7 @@ fn historyAndMode(c: *ui.Context, a: *App, k: theme.Colors, left_cluster: bool) 
     })) {
         const was_design = a.settings.uiMode() == .design;
         a.settings.toggleUiMode();
-        if (was_design and a.settings.uiMode() != .design) @import("app_panels.zig").closeDesignCanvas(a);
+        if (was_design and a.settings.uiMode() != .design) @import("app_browser.zig").hideWebPreview(a);
         a.redraw();
     }
 }
@@ -1651,11 +1644,6 @@ pub fn modePillTip(mode: @import("motion_rules.zig").UiMode) []const u8 {
         .developer => "Switch to Developer mode",
         .design => "Switch to Design mode",
     };
-}
-
-/// The Design canvas button says what a click does now.
-pub fn designCanvasTip(open: bool) []const u8 {
-    return if (open) "Close Design Canvas" else "Open Design Canvas";
 }
 
 /// The reserved right end of the title bar: live utilities and mode toggles (`Nano.UiMode3`).
@@ -1682,7 +1670,9 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
     const sandbox = @import("view_sandbox_strip.zig");
     if (sandbox.toolbarVisible(a)) sandbox.toolbar(c, a, k);
     const previews = @import("app_previews.zig");
-    if (previews.topbarVisible(a)) {
+    if (@import("view_browser.zig").switchPreviewWidth(a) > 0) {
+        @import("view_browser.zig").launcher(c, a, k);
+    } else if (previews.topbarVisible(a) and @import("builtin").os.tag != .macos) {
         const svc = a.previews.services[0];
         var lbl_buf: [160]u8 = undefined;
         const tip_lbl = c.print("Open live preview ({s})", .{previews.formatLabel(&lbl_buf, svc)});
@@ -1723,21 +1713,6 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .label = "Toggle files panel",
                 .tip = .{ .text = tip.withKey(c, &a.settings, "Toggle files panel", "toggleFiles"), .delay = glyph_delay },
             })) @import("app_panels.zig").toggleFiles(a);
-        } else if (policy.shows_design_canvas_toggle and eff_cnt >= 2) {
-            ui.key(c, "topbar-design-canvas-toggle");
-            const canvas_on = strip.hasHost(a) and if (a.panels.activeTab()) |t| t.kind == .design_canvas else false;
-            // ⌘⌥D leaves Design mode altogether, so it is not this button's key.
-            if (kit.iconButton(c, k, .@"palette-search", .{
-                .size = 28,
-                .on = canvas_on,
-                .tip = .{ .text = designCanvasTip(canvas_on), .delay = glyph_delay },
-            })) {
-                if (canvas_on) {
-                    @import("app_panels.zig").closeDesignCanvas(a);
-                } else {
-                    @import("app_panels.zig").openDesignCanvas(a);
-                }
-            }
         }
     }
 
