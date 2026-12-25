@@ -160,7 +160,7 @@ pub const View = struct {
     reply_anchors: std.AutoHashMapUnmanaged(u64, @import("view_transcript.zig").TurnAnchor) = .empty,
     /// The column each transcript's scroll box last laid out in: a new one
     /// re-breaks its text (`motion_rules.rewrapHold`).
-    wrap_cols: std.AutoHashMapUnmanaged(u64, f32) = .empty,
+    wrap_cols: std.AutoHashMapUnmanaged(u64, @import("motion_rules.zig").WrapCol) = .empty,
     /// Captured and pending durable viewport state, keyed by the chat's scroll box.
     transcript_positions: std.AutoHashMapUnmanaged(u64, TranscriptPosition) = .empty,
     /// The jump pill is up. It stays until the reader is near the end.
@@ -1413,6 +1413,9 @@ pub const App = struct {
     }
 
     pub fn flushRememberedTabs(a: *App) void {
+        // Review edits don't dirty the tab layout. A launch that never got
+        // WatchChats must leave the previous session's reviews untouched.
+        if (a.chats_synced) @import("app_review_store.zig").save(a);
         a.rememberTabs();
         if (!a.tabs_dirty) return;
         a.tabs_dirty = false;
@@ -2135,6 +2138,8 @@ pub const App = struct {
             .item => |v| {
                 a.chats.replace(v) catch return;
                 @import("app_optimistic.zig").reconcileChats(a);
+                // Seed the parked reviews before restoring tabs selects a chat.
+                if (!a.chats_synced) @import("app_review_store.zig").restore(a);
                 a.chats_synced = true;
                 a.awaiting_chat_snapshot = false;
                 a.resort();
@@ -2631,7 +2636,8 @@ pub const App = struct {
         if (@import("app_agent.zig").chatSendBlocked(a)) return;
         if (a.queues()) {
             const blocker = queue_mod.steerBlocker(a, message.len > 0, attachments.count(a) > 0);
-            const action = explicit orelse queue_mod.followUpHere(a);
+            // A deferred shortcut may have chosen Steer before the file arrived.
+            const action: queue_mod.FollowUp = if (attached != null) .queue else explicit orelse queue_mod.followUpHere(a);
             if (action == .steer) {
                 if (blocker) |why| {
                     a.setNotice(why);

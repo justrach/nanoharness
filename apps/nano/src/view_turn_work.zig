@@ -88,7 +88,8 @@ fn place(c: *ui.Context, a: *App, k: theme.Colors, words: ui.TextStyle, chat_id:
     const footer = @import("view_session_footer.zig");
     const work = &a.graff_worktree;
     const busy = if (work.busy) |b| std.mem.eql(u8, b, chat_id) else false;
-    const at = placeOf(footer.checkoutOf(chat, space), busy, work.merging, work.statusFor(chat_id));
+    const kind = footer.checkoutOf(chat, space);
+    const at = placeOf(kind, busy, work.merging, work.statusFor(chat_id));
     // The card under the message box has its own: one action, one control.
     const merge = at.can_merge and !footer.holdsMergeBack(c, a, chat_id);
     if (at.text.len == 0 and !merge) return;
@@ -97,6 +98,16 @@ fn place(c: *ui.Context, a: *App, k: theme.Colors, words: ui.TextStyle, chat_id:
     defer row.end();
     // Beside the counts a narrow line has room for the control alone.
     if (at.text.len > 0 and (!merge or width == 0 or width >= place_w)) ui.text(c, at.text, words);
+    // `branch` is the run's current source, unlike the row's potentially
+    // stale launch branch. Never let a long ref displace Review or Merge.
+    if (at.can_merge or kind == .worktree) if (chat.branch) |branch| {
+        if (width >= place_w + 30 + c.text.width(branch, words)) {
+            const ref = ui.div(c).row().gap(4).itemsCenter();
+            defer ref.end();
+            @import("icons.zig").icon(c, .@"git-branch", 12, k.muted, 0);
+            ui.text(c, branch, words);
+        }
+    };
     if (!merge) return;
     // A 32 pt target centred on the line: it reaches past it evenly.
     const b = ui.div(c).row().h(32).itemsCenter().rounded(4).control();

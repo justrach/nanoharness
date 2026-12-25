@@ -1702,6 +1702,78 @@ fn mergeBacks(h: *Harness) usize {
     return n;
 }
 
+// A branch name a person chose, not the name of the folder Graff made.
+const named_copy =
+    \\[ {"id":"copy","deviceId":"d","title":"Tidy a copy","archived":false,"spaceId":"g",
+    \\   "cwd":"/work/fieldnotes/.graff/worktrees/harness-ab12","branch":"fix/photo-retry",
+    \\   "sourceContext":{"checkoutId":"copy","repoRoot":"/work/fieldnotes/.graff/worktrees/harness-ab12",
+    \\                    "cwd":"/work/fieldnotes/.graff/worktrees/harness-ab12","branch":"fix/photo-retry"}} ]
+;
+
+/// A label elsewhere, such as in the composer, doesn't name the turn's copy.
+fn branchBeside(h: *Harness, line: ui.Rect) !?ui.Rect {
+    for (h.t.ctx.nodes.items) |node| {
+        const r = node.rect;
+        if (node.content != .text or @abs(r.y + r.h / 2 - line.y - line.h / 2) >= 4) continue;
+        const tx = node.content.text;
+        if (std.mem.indexOf(u8, tx.str, "fix/photo-retry") == null) continue;
+        try testing.expect(r.w + 1 >= h.t.ctx.text.width(tx.str, tx.style));
+        try testing.expect(r.x >= 0 and r.x + r.w <= h.t.size.w and r.y >= 0 and r.y + r.h <= h.t.size.h);
+        return r;
+    }
+    return null;
+}
+
+test "ux next: Zen names the branch on the last turn that changed the copy" {
+    var h: Harness = undefined;
+    try h.init(.{ .width = 1440 });
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    try h.list(&h.a.chats, named_copy);
+    h.a.openChat("copy", null);
+    for ([_][]const u8{ edited, askedSince("complete") }, 0..) |turn, i| {
+        try h.apply(turn);
+        h.t.settle(1);
+        try testing.expectEqual(@as(usize, 1), drawn(&h, "In a separate copy"));
+        const place = h.t.findText("In a separate copy").?;
+        const name = (try branchBeside(&h, place)) orelse return error.BranchMissingFromTurn;
+        const review = h.button("1 file changed +12 −3 · Review") orelse return error.ReviewMissing;
+        const merge = mergeBack(&h) orelse return error.MergeBackMissing;
+        try testing.expectEqual(@as(usize, 1), mergeBacks(&h));
+        try testing.expectApproxEqAbs(place.y + place.h / 2, review.y + review.h / 2, 4);
+        try testing.expect(name.x >= review.x + review.w and name.x + name.w <= merge.x);
+        try testing.expect(name.x >= place.x + place.w or name.x + name.w <= place.x);
+        if (i == 1) try testing.expect(name.y + name.h < try h.y("Why two headings?"));
+        var buttons: usize = 0;
+        for (h.t.ctx.a11y_items.items) |item| {
+            const r = h.t.ctx.node(item.node_index).rect;
+            if (item.role == .button and @abs(r.y + r.h / 2 - place.y - place.h / 2) < 4) buttons += 1;
+        }
+        try testing.expectEqual(@as(usize, 2), buttons);
+    }
+}
+
+test "ux next: Zen stops naming the copy's branch as soon as it is merged" {
+    var h: Harness = undefined;
+    try h.init(.{ .width = 1440 });
+    defer h.deinit();
+    try h.list(&h.a.chats, named_copy);
+    try pressMergeBack(&h);
+    try release(&h);
+    for ([_]bool{ false, true }) |list_caught_up| {
+        if (list_caught_up) {
+            try h.list(&h.a.chats,
+                \\[{"id":"copy","deviceId":"d","title":"Tidy a copy","spaceId":"g","cwd":"/work/fieldnotes","branch":"main"}]
+            );
+            h.t.settle(0.3);
+        }
+        const merged = h.t.findText("Merged back") orelse return error.MergedLineMissing;
+        try testing.expect(try branchBeside(&h, merged) == null);
+        try testing.expect(!h.t.containsText("In a separate copy"));
+        try testing.expectEqual(@as(usize, 0), mergeBacks(&h));
+    }
+}
+
 test "ux run: a question asked after the work leaves Merge back under the turn that did it" {
     var h: Harness = undefined;
     try h.init(.{});
@@ -1942,4 +2014,152 @@ test "ux run: a message for a computer that is off names it, and its time counts
     h.a.devices.items[0].last_seen_ms = h.a.nowMs();
     h.t.settle(0.2);
     try testing.expect(h.t.hasText("Waiting for host"));
+}
+
+const newest = "What does the short cut add?";
+const sentence = "The trail list reads its lengths from one table, so a distance is the same on the map, in the search results and on the page of each hike. ";
+const prose = sentence ++ sentence ++ sentence;
+
+/// Eight old questions with long answers, which break into other lines at
+/// every width, then the newest question and its answer of `points`.
+fn longAnswers(h: *Harness, now: []const u8, points: usize) !void {
+    const ar = h.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(ar, "{\"reset\":[");
+    for (0..8) |i| {
+        try out.print(ar, "{{\"id\":\"asked-{d}\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Old question {d}\"}}]}},{{\"id\":\"old-{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"", .{ i, i, i });
+        for (0..6) |p| try out.print(ar, "Reply {d}.{d}: " ++ prose ++ "\\n\\n", .{ i, p });
+        try out.appendSlice(ar, "\"}]},");
+    }
+    try out.print(ar, "{{\"id\":\"ask\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"{s}\"}}]}},{{\"id\":\"say\",\"role\":\"assistant\",\"status\":\"{s}\",\"durationMs\":4000,\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"", .{ newest, now });
+    for (0..points) |p| try out.print(ar, "Point {d}: " ++ prose ++ "\\n\\n", .{p});
+    try out.appendSlice(ar, "\"}]}]}");
+    try h.apply(out.items);
+}
+
+/// Where a reader is on the page, and what has to stay there: the newest
+/// question at the top, a point in the middle of its long answer, a
+/// paragraph of an older one, or the end of the page.
+const Reader = struct {
+    h: *Harness,
+    text: []const u8,
+    end: bool = false,
+    at: f32 = 0,
+
+    /// From the top of the page, or from its end.
+    fn place(r: *const Reader) ?f32 {
+        const page = r.h.t.ctx.rects.get(r.h.a.view.jump_box) orelse return null;
+        for (r.h.t.ctx.nodes.items) |n| switch (n.content) {
+            // One measured out of sight is not on the page.
+            .text => |tx| if (std.mem.startsWith(u8, tx.str, r.text) and n.rect.y > -1000) {
+                return if (r.end) page.y + page.h - n.rect.y - n.rect.h else n.rect.y - page.y;
+            },
+            else => {},
+        };
+        return null;
+    }
+
+    /// Scrolls there, a part of the page at a time: what is far off is not
+    /// drawn.
+    fn go(r: *Reader, earlier: bool) !void {
+        for (0..80) |_| {
+            if (r.end) {
+                r.h.t.scroll(500, 400, -9000);
+            } else {
+                // Start at the newest question. A culled older reply is
+                // above it, whereas a point in the current answer is below.
+                const by: f32 = if (r.place()) |at| 8 - at else if (earlier) 400 else -400;
+                if (@abs(by) < 1) break;
+                r.h.t.scroll(500, 400, std.math.clamp(by, -400, 400));
+            }
+            r.h.t.settle(0.2);
+        }
+        r.h.t.advance(0.3);
+        r.at = r.place() orelse return error.NotOnThePage;
+    }
+
+    /// It is there now, and in every frame of the next half second.
+    fn stays(r: *Reader, what: []const u8) !void {
+        for (0..60) |f| {
+            const now = r.place();
+            if (now == null or @abs(now.? - r.at) > 1) {
+                std.debug.print("{s}: \"{s}\" was at {d}, and at {?d} {d} frames later\n", .{ what, r.text, r.at, now, f });
+                return error.PageMoved;
+            }
+            r.h.t.frame();
+        }
+        r.at = r.place().?;
+    }
+};
+
+test "ux run: what a reader is at stays there while a panel, the window or the sidebar changes how wide the chat is" {
+    const Case = struct { text: []const u8, points: usize = 14, end: bool = false, live: bool = false, earlier: bool = false };
+    for ([_]Case{
+        // The newest question at the top of the page, its answer under it.
+        .{ .text = newest, .points = 1 },
+        .{ .text = newest, .points = 1, .live = true },
+        .{ .text = newest },
+        // The middle of a long answer, an older one, and the page's end.
+        .{ .text = "Point 5:" },
+        .{ .text = "Point 5:", .live = true },
+        .{ .text = "Reply 5.2:", .earlier = true },
+        .{ .text = "Point 13:", .end = true },
+        .{ .text = "Point 13:", .end = true, .live = true },
+    }) |case| {
+        var h: Harness = undefined;
+        try h.init(.{ .width = 1000 });
+        defer h.deinit();
+        // Rows out of sight are stood in for, as in a window.
+        h.a.offscreen = false;
+        h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+            \\{"ListCommands":[],"ListSkills":[]}
+        , .{});
+        h.a.engine.state = .connected;
+        try h.status("chat", "working");
+        try longAnswers(&h, "streaming", case.points);
+        h.t.advance(0.5);
+        if (!case.live) {
+            try longAnswers(&h, "complete", case.points);
+            try h.status("chat", "idle");
+            h.t.advance(1);
+        }
+        var r: Reader = .{ .h = &h, .text = case.text, .end = case.end };
+        errdefer std.debug.print("{s}, {d} points, {s}\n", .{ case.text, case.points, if (case.live) "while it runs" else "finished" });
+        if (!std.mem.eql(u8, case.text, newest)) try r.go(case.earlier) else r.at = r.place() orelse return error.NotOnThePage;
+        try testing.expect(r.at > -1 and r.at < 100);
+        const wide = h.t.ctx.rects.get(h.a.view.jump_box).?.w;
+
+        // Changes, opened from the message box: the key is read after the
+        // page was built, so that frame builds it again.
+        h.a.view.focus_composer = true;
+        h.t.settle(0.2);
+        h.t.typeText("/diff");
+        _ = h.a.engine.pump();
+        h.t.settle(0.2);
+        try r.stays("typing /diff");
+        _ = h.t.shortcut(.{ .key = ui.Shortcut.enter });
+        try testing.expect(h.a.panels.host_open);
+        try r.stays("Changes opened");
+        try testing.expect(h.t.ctx.rects.get(h.a.view.jump_box).?.w < wide - 200);
+        @import("app_panels.zig").toggleHost(&h.a);
+        h.t.frame();
+        try testing.expect(!h.a.panels.host_open);
+        try r.stays("Changes closed");
+        // The window's edge, dragged in and out again.
+        for ([_]f32{ -20, 20 }) |step| {
+            for (0..14) |_| {
+                h.t.resize(h.t.size.w + step, h.t.size.h);
+                const now = r.place();
+                if (now == null or @abs(now.? - r.at) > 1) {
+                    std.debug.print("a window {d} wide: \"{s}\" was at {d}, now {?d}\n", .{ h.t.size.w, r.text, r.at, now });
+                    return error.PageMoved;
+                }
+            }
+            try r.stays(if (step < 0) "a narrower window" else "a wider window");
+        }
+        for ([_][]const u8{ "the sidebar opened", "the sidebar closed" }) |what| {
+            _ = h.t.shortcut(.{ .key = 'b', .cmd = true });
+            try r.stays(what);
+        }
+    }
 }

@@ -103,12 +103,16 @@ const Harness = struct {
     truncated: bool = false,
     buf: [300]u8 = undefined,
 
-    fn init(h: *Harness, width: f32, patch: []const u8) !void {
+    fn initApp(h: *Harness) void {
         @import("theme.zig").registerFonts();
         h.truncated = false;
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.offscreen = true;
         h.a.dark = true;
+    }
+
+    fn init(h: *Harness, width: f32, patch: []const u8) !void {
+        h.initApp();
         const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
             \\[{"id":"a","deviceId":"made-up","cwd":"/synthetic/project","title":"First notes","archived":false,"createdAt":"2026-10-05T00:00:00Z"},
             \\ {"id":"b","deviceId":"made-up","cwd":"/synthetic/project","title":"Second notes","archived":false,"createdAt":"2026-10-04T00:00:00Z"},
@@ -119,7 +123,45 @@ const Harness = struct {
         h.a.openChat("a", null);
         try h.serve(patch);
         h.a.engine.state = .connected;
+        try h.showChanges(width);
+    }
+
+    /// Only the data directory survives a restart. Deliver the first WatchChats
+    /// snapshot through the app, including its normal tab restoration.
+    fn launch(h: *Harness, tmp: *testing.TmpDir, host_a: []const u8) !void {
+        const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        defer testing.allocator.free(dir);
+        var env = std.process.Environ.Map.init(testing.allocator);
+        defer env.deinit();
+        try env.put("HARNESS_DATA_DIR", dir);
+        h.initApp();
+        errdefer h.a.deinit();
+        h.a.settings = .open(testing.allocator, testing.io, &env);
+        h.a.account.scope = .synced;
+        try h.serve(two_files);
+        h.a.engine.state = .connected;
+        h.a.engine.hold = true;
+        App.stateChanged(&h.a, .connected);
+        h.a.engine.hold = false;
+        try h.chatSnapshot(host_a, "/synthetic/project");
+        if (h.a.selected == null) h.a.openChat("a", null);
+        try h.showChanges(1440);
+    }
+
+    fn chatSnapshot(h: *Harness, host_a: []const u8, cwd_b: []const u8) !void {
+        const watch = h.a.w_chats.id orelse return error.MissingChatWatch;
+        var buf: [512]u8 = undefined;
+        try h.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf,
+            \\{{"id":{d},"item":[
+            \\ {{"id":"a","deviceId":"{s}","cwd":"/synthetic/project","title":"First notes"}},
+            \\ {{"id":"b","deviceId":"made-up","cwd":"{s}","title":"Second notes"}}
+            \\]}}
+        , .{ watch, host_a, cwd_b }));
+    }
+
+    fn showChanges(h: *Harness, width: f32) !void {
         try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = width, .height = 900, .dark = true });
+        errdefer h.t.deinit();
         h.rest();
         panels.addDiffsTab(&h.a);
         h.rest();
@@ -383,6 +425,17 @@ const Harness = struct {
         return n;
     }
 
+    /// How often a folder was listened to, on the chat's own computer each
+    /// time.
+    fn watches(h: *Harness) !usize {
+        var n: usize = 0;
+        for (h.a.engine.sent.items) |frame| if (std.mem.indexOf(u8, frame, "\"WatchCheckoutDiffs\"") != null) {
+            n += 1;
+            if (std.mem.indexOf(u8, frame, "\"targetDeviceId\":\"made-up\"") == null) return error.AnotherComputer;
+        };
+        return n;
+    }
+
     /// The connection is gone: a call fails at once from here on.
     fn offline(h: *Harness) void {
         h.a.engine.mux.failAll("disconnected");
@@ -415,6 +468,142 @@ const Harness = struct {
         try testing.expectEqual(there, h.inPanel("Say why it moved") != null);
     }
 };
+
+// ---- Restart recovery (docs/test-plans/review-recovery.md) ----
+
+const WorkInProgress = struct {
+    path: []const u8,
+    note: []const u8,
+    draft: []const u8,
+
+    fn write(comptime work: WorkInProgress, h: *Harness) !void {
+        try h.press("Mark reviewed " ++ work.path, 0);
+        try h.comment("new_tail_one();", work.note);
+        try h.startComment("const new_one = 2;");
+        h.write(work.draft);
+        try work.expectBack(h);
+    }
+
+    fn expectBack(work: WorkInProgress, h: *Harness) !void {
+        try testing.expect(h.t.hasText("1/2 reviewed"));
+        try testing.expect(try h.ticked(work.path));
+        try testing.expectEqual(@as(usize, 1), h.a.panels.diff_comments.items.len);
+        try h.expectBetween(work.note, "new_tail_one();", "end_one();");
+        const draft = &(h.a.panels.comment_draft orelse return error.MissingDraft);
+        try testing.expectEqualStrings(work.draft, draft.text.text());
+        try h.expectBetween(work.draft, "const new_one = 2;", "const more_one = 3;");
+        try testing.expectEqualStrings("", h.a.composer.text());
+    }
+};
+
+const first_review: WorkInProgress = .{ .path = "src/one.zig", .note = "Check the tail", .draft = "First thought" };
+const second_review: WorkInProgress = .{ .path = "src/two.zig", .note = "Explain the call", .draft = "Second thought" };
+
+fn expectEmptyReview(h: *Harness) !void {
+    try testing.expect(h.t.hasText("0/2 reviewed"));
+    try testing.expectEqual(@as(usize, 0), h.a.panels.diff_comments.items.len);
+    try testing.expect(h.a.panels.comment_draft == null);
+    try testing.expectEqualStrings("", h.a.composer.text());
+}
+
+fn leaveTwoReviews(tmp: *testing.TmpDir) !void {
+    var h: Harness = undefined;
+    try h.launch(tmp, "made-up");
+    defer h.deinit();
+    try first_review.write(&h);
+    try h.goTo("b");
+    try expectEmptyReview(&h);
+    try second_review.write(&h);
+    for (h.a.engine.sent.items) |frame| {
+        for ([_]WorkInProgress{ first_review, second_review }) |work| {
+            try testing.expect(std.mem.indexOf(u8, frame, work.note) == null);
+            try testing.expect(std.mem.indexOf(u8, frame, work.draft) == null);
+        }
+    }
+}
+
+test "ux next: Changes restores local reviews by chat and host" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try leaveTwoReviews(&tmp);
+    {
+        var h: Harness = undefined;
+        try h.launch(&tmp, "made-up");
+        defer h.deinit();
+        try testing.expectEqualStrings("b", h.a.selected.?);
+        try second_review.expectBack(&h);
+        try h.goTo("a");
+        try first_review.expectBack(&h);
+        try h.changeDiff(file_one_changed ++ file_two);
+        try testing.expect(!try h.ticked("src/one.zig"));
+    }
+    var other: Harness = undefined;
+    try other.launch(&tmp, "another-host");
+    defer other.deinit();
+    try other.goTo("a");
+    try expectEmptyReview(&other);
+    try other.goTo("b");
+    try second_review.expectBack(&other);
+}
+
+test "ux next: Changes never relabels open or parked reviews when chats move" {
+    for ([_]bool{ false, true }) |open_a| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        {
+            var h: Harness = undefined;
+            try h.launch(&tmp, "made-up");
+            defer h.deinit();
+            try h.chatSnapshot("made-up", "/synthetic/other");
+            h.rest();
+            try first_review.write(&h);
+            try h.goTo("b");
+            try second_review.write(&h);
+            if (open_a) try h.goTo("a");
+
+            // Same IDs and identical diffs. Only a's device and b's folder change.
+            try h.chatSnapshot("another-host", "/synthetic/project");
+            h.rest();
+            try expectEmptyReview(&h);
+            // Leave the parked review unopened until after shutdown.
+        }
+        var back: Harness = undefined;
+        try back.launch(&tmp, "another-host");
+        defer back.deinit();
+        try testing.expectEqualStrings(if (open_a) "a" else "b", back.a.selected.?);
+        try expectEmptyReview(&back);
+        try back.goTo(if (open_a) "b" else "a");
+        try expectEmptyReview(&back);
+    }
+}
+
+test "ux next: Changes never revives a cleared or deleted review" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try leaveTwoReviews(&tmp);
+    {
+        var h: Harness = undefined;
+        try h.launch(&tmp, "made-up");
+        defer h.deinit();
+        try second_review.expectBack(&h);
+        try h.goTo("a");
+        try first_review.expectBack(&h);
+        try h.press("Cancel", 0);
+        try h.press("Delete comment", 0);
+        try h.press("Reviewed src/one.zig", 0);
+        try expectEmptyReview(&h);
+        h.delete("b");
+        try testing.expect(h.a.findChat("b") == null);
+    }
+    // Even a fresh chat list containing the deleted id must start clean.
+    var back: Harness = undefined;
+    try back.launch(&tmp, "made-up");
+    defer back.deinit();
+    try back.goTo("a");
+    try expectEmptyReview(&back);
+    try back.goTo("b");
+    try expectEmptyReview(&back);
+}
 
 // ---- Surviving mutants ----
 
@@ -2814,6 +3003,84 @@ test "ux review: a diff that couldn't be read is asked for again once its comput
     try h.list(&.{ "a", "b" });
     try testing.expect(h.inPanel("the device can't be reached") == null);
     try testing.expect(h.inPanel("src/two.zig") != null);
+}
+
+test "ux review: while the folder is listened to, a chat list asks for no diff again, neither one on its way nor one that couldn't be read" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    try h.readIn(.branch);
+    const watch = h.a.panels.w_diffs.?;
+    const watches = try h.watches();
+    try h.refuseDiff("no branch to compare with");
+    panels.setScope(&h.a, .branch);
+    h.rest();
+    try testing.expect(h.inPanel("no branch to compare with") != null);
+    var n = h.asked();
+    for (0..3) |_| try h.list(&.{ "a", "b" });
+    try testing.expectEqual(n, h.asked());
+    try testing.expect(h.inPanel("no branch to compare with") != null);
+    try testing.expectEqual(watch, h.a.panels.w_diffs.?);
+    try testing.expectEqual(watches, try h.watches());
+    // Another chat, whose diff takes its time.
+    h.a.engine.hold = true;
+    try h.serve(file_two);
+    try h.goTo("b");
+    try testing.expect(h.a.panels.diff == null and h.a.panels.diff_loading);
+    n = h.asked();
+    for (0..3) |_| try h.list(&.{ "a", "b" });
+    try testing.expectEqual(n, h.asked());
+    try h.release("src/two.zig");
+    try testing.expect(h.inPanel("src/two.zig") != null);
+}
+
+test "ux review: a chat list doesn't retry a refused first diff while the folder watch is live" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    h.a.panels.scope = .branch;
+    try h.refuseDiff("no branch to compare with");
+    try h.goTo("b");
+    try h.release("no branch to compare with");
+    try testing.expect(h.a.panels.diff == null);
+    try testing.expect(h.inPanel("no branch to compare with") != null);
+    const watch = h.a.panels.w_diffs.?;
+    const n = h.asked();
+    for (0..3) |_| try h.list(&.{ "a", "b" });
+    try testing.expectEqual(n, h.asked());
+    try testing.expectEqual(watch, h.a.panels.w_diffs.?);
+    try testing.expect(h.inPanel("no branch to compare with") != null);
+}
+
+test "ux review: a chat list listens to no folder while Changes isn't in front, and it listens again once it is" {
+    for ([_]bool{ true, false }) |closed| {
+        errdefer std.debug.print("{s}\n", .{if (closed) "the panel closed" else "another tab in front"});
+        var h: Harness = undefined;
+        try h.init(1440, file_one);
+        defer h.deinit();
+        try h.readIn(.workingTree);
+        const changes = h.a.panels.active;
+        if (closed) panels.toggleHost(&h.a) else panels.openDesignCanvas(&h.a);
+        h.rest();
+        h.offline();
+        h.a.engine.hold = true;
+        try h.serve(file_two);
+        h.a.engine.state = .connected;
+        App.stateChanged(&h.a, .connected);
+        const n = h.asked();
+        const watches = try h.watches();
+        for (0..3) |_| try h.list(&.{ "a", "b" });
+        try testing.expect(h.a.panels.w_diffs == null);
+        try testing.expectEqual(watches, try h.watches());
+        try testing.expectEqual(n, h.asked());
+        if (closed) panels.toggleHost(&h.a) else panels.showTab(&h.a, changes);
+        h.rest();
+        try testing.expect(h.a.panels.w_diffs != null);
+        try testing.expectEqual(watches + 1, try h.watches());
+        try h.release("src/two.zig");
+        try testing.expect(h.inPanel("src/two.zig") != null);
+    }
 }
 
 test "ux review: Review shows nothing of the last scope while its own diff is on its way" {

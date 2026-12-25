@@ -171,6 +171,9 @@ struct RunHandle {
     /// The harness delivers a steer's image attachments to the live run.
     steers_attachments: bool,
     runtime_config: RuntimeConfig,
+    /// Snapshot steers in the live checkout, not the immutable launch config.
+    /// None while Graff chooses a worktree or a rehome capture is in flight.
+    turn_cwd: Option<String>,
     steer_tx: mpsc::Sender<SteerMessage>,
     /// Harness-level cancellation (protocol interrupt + child teardown).
     interrupt_token: CancellationToken,
@@ -446,10 +449,9 @@ struct Inner {
     /// Auto-titler for untitled chats (wired at engine assembly; absent in bare tests).
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
-    /// Fired with `(chat_id, cwd)` when a user prompt starts a turn (fresh
-    /// dispatch or accepted steer) — the diff sync snapshots the checkout tree
-    /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
+    /// Optional prompt-start observer and the Changes pane's checkout snapshots.
     turn_listener: OnceLock<TurnListener>,
+    turn_diff: OnceLock<crate::CheckoutDiffSync>,
     /// browse Connected apps: gives runs a `browse` MCP server while browse
     /// is paired and running (wired at engine assembly; absent in bare tests).
     browse_link: OnceLock<Arc<crate::browse_link::BrowseLink>>,
@@ -524,6 +526,7 @@ impl SessionsEngine {
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
                 turn_listener: OnceLock::new(),
+                turn_diff: OnceLock::new(),
                 browse_link: OnceLock::new(),
                 ipc_mcp_token: OnceLock::new(),
                 agent_terminals_enabled: OnceLock::new(),
@@ -591,9 +594,13 @@ impl SessionsEngine {
         let _ = self.inner.titles.set(titles);
     }
 
-    /// Wire the turn-start listener (called once at engine assembly).
+    /// Register an optional observer for resolved turn checkouts.
     pub fn set_turn_listener(&self, listener: TurnListener) {
         let _ = self.inner.turn_listener.set(listener);
+    }
+
+    pub(crate) fn set_turn_diff(&self, diff: crate::CheckoutDiffSync) {
+        let _ = self.inner.turn_diff.set(diff);
     }
 
     /// Wire browse Connected apps (called once at engine assembly).
@@ -601,9 +608,25 @@ impl SessionsEngine {
         let _ = self.inner.browse_link.set(link);
     }
 
-    fn note_turn_start(&self, chat_id: &str, cwd: &str) {
+    /// Both dispatch-routed and explicit steers follow the actual run cwd.
+    /// Reserve the snapshot under the same lock as a concurrent rehome; never
+    /// let a late steer from a retired run replace the new run's snapshot.
+    fn note_steer_start(&self, chat_id: &str, run_id: &str) {
+        let runs = lock(&self.inner.runs);
+        let Some(cwd) = runs
+            .get(chat_id)
+            .filter(|run| run.run_id == run_id)
+            .and_then(|run| run.turn_cwd.as_deref())
+        else {
+            return;
+        };
+        if let Some(diff) = self.inner.turn_diff.get() {
+            diff.note_turn_start(chat_id, cwd);
+        }
         if let Some(listener) = self.inner.turn_listener.get() {
-            listener(chat_id, cwd);
+            let cwd = cwd.to_owned();
+            drop(runs);
+            listener(chat_id, &cwd);
         }
     }
 
@@ -846,8 +869,6 @@ impl SessionsEngine {
         // cross-harness delivery before recording or routing the user turn.
         harness_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
-        // Every dispatched prompt is a turn — routed steer or fresh run alike.
-        self.note_turn_start(chat_id, &request.cwd);
         // Preserve legacy envelope senders while preferring structural origin.
         if request.turn_origin == TurnOrigin::Human
             && harness_proto::peer_mail::is_peer_mail(&request.prompt)
@@ -939,6 +960,7 @@ impl SessionsEngine {
                 false
             };
             if accepted {
+                self.note_steer_start(chat_id, &run_id);
                 if self.is_live(chat_id, &run_id) {
                     // A prompt into a run parked between turns opens its next
                     // turn; one into a turn still running joins that turn.
@@ -990,6 +1012,16 @@ impl SessionsEngine {
 
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
+        // `graff acp -w` launches in the project, not the checkout it edits.
+        // Only the session can tell us where the new worktree actually is.
+        let turn_cwd = (harness_id != HarnessId::Graff || request.worktree.is_none())
+            .then(|| request.cwd.clone());
+        if let Some(diff) = self.inner.turn_diff.get() {
+            drop(diff.start_turn_capture(chat_id, turn_cwd.as_deref()));
+        }
+        if let (Some(listener), Some(cwd)) = (self.inner.turn_listener.get(), &turn_cwd) {
+            listener(chat_id, cwd);
+        }
         // A different checkout cannot resume the old native session. Carry
         // the transcript read-only rather than silently dropping its context.
         let moved_checkout = self
@@ -1143,6 +1175,7 @@ impl SessionsEngine {
                 steers_attachments: harness.steers_attachments(),
                 runtime_config: RuntimeConfig::from_request(harness_id, &request)
                     .with_mcp(handed_mcp, handed_generation),
+                turn_cwd,
                 steer_tx,
                 interrupt_token,
                 cancel: cancel_tx,
@@ -1317,11 +1350,8 @@ impl SessionsEngine {
                 prompt_quotes,
             )?;
         }
-        // A routed steer is a turn too. Fired here (not only on the confirmed
-        // path) — a reclaim falls back to dispatch, which just re-snapshots.
-        if let Some(request) = self.last_request(chat_id) {
-            self.note_turn_start(chat_id, &request.cwd);
-        }
+        // A reclaim falls back to dispatch, which takes its own snapshot.
+        self.note_steer_start(chat_id, &run_id);
         if self.is_live(chat_id, &run_id) {
             self.set_status(chat_id, SessionStatus::Working, false);
             self.inner.note_prompt(chat_id, prompt);
@@ -2733,7 +2763,41 @@ impl Inner {
         }
     }
 
-    async fn rehome_chat_cwd(&self, chat_id: &str, cwd: &str) {
+    async fn rehome_chat_cwd(&self, chat_id: &str, run_id: &str, cwd: &str) {
+        // Resolving an alias must not take a second snapshot after edits have
+        // started. Keep filesystem access outside the shared runs lock.
+        let previous = lock(&self.runs)
+            .get(chat_id)
+            .filter(|run| run.run_id == run_id)
+            .and_then(|run| run.turn_cwd.clone());
+        if previous.is_some_and(|from| same_dir(&from, cwd)) {
+            return;
+        }
+        let capture = {
+            let mut runs = lock(&self.runs);
+            let Some(run) = runs.get_mut(chat_id).filter(|run| run.run_id == run_id) else {
+                return;
+            };
+            run.turn_cwd = None;
+            self.turn_diff
+                .get()
+                .and_then(|diff| diff.start_turn_capture(chat_id, Some(cwd)))
+        };
+        // Once the chat points at this checkout the UI can immediately read
+        // Latest turn. Wait here only, never on an ordinary dispatch or steer.
+        if let Some(capture) = capture {
+            let _ = capture.await;
+        }
+        {
+            let mut runs = lock(&self.runs);
+            let Some(run) = runs.get_mut(chat_id).filter(|run| run.run_id == run_id) else {
+                return;
+            };
+            run.turn_cwd = Some(cwd.to_owned());
+        }
+        if let Some(listener) = self.turn_listener.get() {
+            listener(chat_id, cwd);
+        }
         let Some(ws) = self.workspace() else {
             return;
         };
@@ -4803,12 +4867,7 @@ async fn drive_run(
                 if let Some(sid) = last_session_id.as_deref() {
                     inner.remember_harness_session(&chat_id, sid, &run_cwd);
                 }
-                let current_run = lock(&inner.runs)
-                    .get(&chat_id)
-                    .is_some_and(|run| run.run_id == run_id);
-                if current_run {
-                    inner.rehome_chat_cwd(&chat_id, &run_cwd).await;
-                }
+                inner.rehome_chat_cwd(&chat_id, &run_id, &run_cwd).await;
             }
             continue;
         }
@@ -5205,16 +5264,9 @@ async fn drive_run(
                         (harness_id == HarnessId::Graff && std::path::Path::new(cwd).is_absolute())
                             .then(|| cwd.clone())
                     });
-                if let Some(target_cwd) = target_cwd
-                    && target_cwd != run_cwd
-                {
+                if let Some(target_cwd) = target_cwd {
                     run_cwd = target_cwd;
-                    let current_run = lock(&inner.runs)
-                        .get(&chat_id)
-                        .is_some_and(|run| run.run_id == run_id);
-                    if current_run {
-                        inner.rehome_chat_cwd(&chat_id, &run_cwd).await;
-                    }
+                    inner.rehome_chat_cwd(&chat_id, &run_id, &run_cwd).await;
                 }
             }
             AgentEvent::Done {

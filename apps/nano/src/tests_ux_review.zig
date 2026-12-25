@@ -202,10 +202,14 @@ const Harness = struct {
 
     /// What the engine answers a request for a diff with, from now on.
     fn serve(h: *Harness, patch: []const u8) !void {
+        try h.serveAt("checkout", patch);
+    }
+
+    fn serveAt(h: *Harness, checkout: []const u8, patch: []const u8) !void {
         var sum: [32]u8 = undefined;
         const scene = try std.json.Stringify.valueAlloc(testing.allocator, .{
             .GetCheckoutDiff = .{
-                .checkoutId = "checkout",
+                .checkoutId = checkout,
                 .checksum = try std.fmt.bufPrint(&sum, "{x}", .{std.hash.Wyhash.hash(0, patch)}),
                 .patch = patch,
                 .additions = 4,
@@ -377,7 +381,7 @@ const Harness = struct {
     }
 
     /// The finished turn's "Review", pressed.
-    fn pressReview(h: *Harness) !void {
+    fn clickReview(h: *Harness) !void {
         const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator, finished_turn, .{});
         defer doc.deinit();
         try h.a.transcript.apply(doc.value);
@@ -385,6 +389,10 @@ const Harness = struct {
         try h.t.clickText("Review");
         h.rest();
         try testing.expect(h.a.panels.host_open);
+    }
+
+    fn pressReview(h: *Harness) !void {
+        try h.clickReview();
         try testing.expect(h.t.hasText("Hunk 1/3"));
         try testing.expect(h.t.hasText("0/2 reviewed"));
     }
@@ -959,6 +967,105 @@ test "ux review: Latest turn is asked for again when a file changes and when a t
     }
     try testing.expectEqual(asked + 2, calls(&h, "GetCheckoutDiff"));
     try testing.expect(h.t.hasText("No changes this turn"));
+}
+
+// ---- The open chat changes checkout (docs/test-plans/checkout-review.md) ----
+
+/// Keep both watches live and the project's patch in flight.
+fn pendingReview(h: *Harness) !void {
+    h.a.engine.hold = true;
+    h.a.w_chats = .{ .retry_at = h.a.now };
+    try h.clickReview();
+    try testing.expect(h.inPanel("Latest turn") != null);
+    try testing.expect(h.inPanel("Preparing diff…") != null);
+}
+
+/// A WatchChats item, not a new selection. The other chat is still in the
+/// project. Even a scene would answer a misdirected call, so check the wire.
+fn moveOpenChat(h: *Harness, comptime folder: []const u8, comptime device: []const u8) !void {
+    const watch = h.a.w_chats.id orelse return error.MissingChatWatch;
+    const Row = struct { id: []const u8, deviceId: []const u8, cwd: []const u8, title: []const u8 };
+    const update = try std.json.Stringify.valueAlloc(testing.allocator, .{ .id = watch, .item = [_]Row{
+        .{ .id = "b", .deviceId = "made-up", .cwd = "/synthetic/project", .title = "Second notes" },
+        .{ .id = "a", .deviceId = device, .cwd = folder, .title = "First notes" },
+    } }, .{});
+    defer testing.allocator.free(update);
+    const start = h.a.engine.sent.items.len;
+    try h.a.engine.mux.dispatch(update);
+    h.rest();
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expect(h.inPanel("Latest turn") != null);
+    try testing.expect(h.inPanel("src/one.zig") == null);
+    try testing.expect(h.inPanel("Preparing diff…") != null);
+    var fetched = false;
+    for (h.a.engine.sent.items[start..]) |frame| {
+        const get = std.mem.indexOf(u8, frame, "\"GetCheckoutDiff\"") != null;
+        if (!get and std.mem.indexOf(u8, frame, "\"WatchCheckoutDiffs\"") == null) continue;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"targetDeviceId\":\"" ++ device ++ "\"") != null);
+        if (!get) continue;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"cwd\":\"" ++ folder ++ "\"") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, "\"chatId\":\"a\"") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, "\"mode\":\"turn\"") != null);
+        fetched = true;
+    }
+    try testing.expect(fetched);
+}
+
+test "ux next: Latest turn follows the open chat into its separate copy" {
+    for ([_]enum { visible, arrives_first, arrives_last }{ .visible, .arrives_first, .arrives_last }) |project| {
+        var h: Harness = undefined;
+        try h.init(1440, file_one);
+        defer h.deinit();
+        try pendingReview(&h);
+        if (project == .visible) {
+            try h.release("src/one.zig");
+            try testing.expect(h.inPanel("src/one.zig") != null);
+        }
+        try h.serveAt("copy", file_two);
+        try moveOpenChat(&h, "/synthetic/project/.graff/worktrees/harness-ab12", "made-up");
+        if (project == .arrives_first) {
+            try h.release("src/one.zig");
+            try testing.expect(h.inPanel("src/one.zig") == null);
+            try testing.expect(h.inPanel("Preparing diff…") != null);
+        }
+        try h.release("src/two.zig");
+        try testing.expect(h.inPanel("new_two();") != null);
+        if (project == .arrives_last) try h.release("src/one.zig");
+        try testing.expect(h.inPanel("src/two.zig") != null);
+        try testing.expect(h.inPanel("src/one.zig") == null);
+    }
+}
+
+test "ux next: Latest turn follows the chat to another computer at the same path" {
+    var h: Harness = undefined;
+    try h.init(1440, file_one);
+    defer h.deinit();
+    try pendingReview(&h);
+    try h.release("src/one.zig");
+    const old = h.a.panels.w_diffs orelse return error.NotWatched;
+    // Even the checkout id is the same. Only the computer changed.
+    try h.serve(file_two);
+    try moveOpenChat(&h, "/synthetic/project", "new-host");
+    const current = h.a.panels.w_diffs orelse return error.NotWatched;
+    try testing.expect(old != current);
+    try h.release("src/two.zig");
+    try testing.expect(h.inPanel("new_two();") != null);
+
+    h.a.engine.hold = false;
+    try h.serve("");
+    const asked = calls(&h, "GetCheckoutDiff");
+    for ([_]u64{ old, current }) |watch| {
+        var buf: [200]u8 = undefined;
+        const item = try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":[{{\"checkoutId\":\"checkout\",\"cwd\":\"/synthetic/project\",\"checksum\":\"after\"}}]}}", .{watch});
+        try h.a.engine.mux.dispatch(item);
+        h.rest();
+        if (watch == old) {
+            try testing.expectEqual(asked, calls(&h, "GetCheckoutDiff"));
+            try testing.expect(h.inPanel("new_two();") != null);
+        }
+    }
+    try testing.expectEqual(asked + 1, calls(&h, "GetCheckoutDiff"));
+    try testing.expect(h.inPanel("No changes this turn") != null);
 }
 
 // ---- Keys ----

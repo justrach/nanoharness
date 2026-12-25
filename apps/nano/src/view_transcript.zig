@@ -238,9 +238,15 @@ pub const TurnAnchor = struct {
     /// card went and the box grew, or a heading came over the answer.
     keep: f32 = 0,
     box_h: f32 = 0,
-    /// The scroll offset, and the frame it was last measured in.
+    /// The scroll offset, the one that puts the turn at the top, and the
+    /// frame they were last measured in.
     at: f32 = 0,
+    start: ?f32 = null,
     frame: u64 = 0,
+    /// How far that frame's `measure` moved the offset back.
+    back: f32 = 0,
+    /// The frame that put the turn at the top.
+    placed_in: u64 = std.math.maxInt(u64),
 
     pub const Layout = struct {
         window_h: f32,
@@ -258,6 +264,11 @@ pub const TurnAnchor = struct {
     /// Takes in the last layout, once a frame. Returns the offset to go back
     /// to when that layout, sized while a card was open, pulled the text down.
     pub fn measure(x: *TurnAnchor, l: Layout) ?f32 {
+        // Rows over the turn that broke into other lines took the offset
+        // along with it: the text is where it was.
+        const along = if (l.start) |now| (if (x.start) |was| now - was else 0) else 0;
+        if (l.start != null) x.start = l.start;
+        x.back = 0;
         if (x.window_h > 0 and x.window_h != l.window_h) {
             // `box_h` is still the old window's.
             x.tallest = @max(0, x.tallest + l.window_h - x.window_h);
@@ -269,7 +280,7 @@ pub const TurnAnchor = struct {
         const before = x.tallest;
         if (l.box_h) |h| x.tallest = @max(h, before);
         const grew = if (before > 0) x.tallest - before else 0;
-        const pulled = if (l.scrolled) 0 else x.at - l.at;
+        const pulled = if (l.scrolled) 0 else x.at + along - l.at;
         x.at = if (grew > 0.5 and pulled > 0.5) l.at + @min(grew, pulled) else l.at;
         if (l.box_h) |h| {
             if (x.box_h > 0 and h > x.box_h + 0.5) x.keep = x.past;
@@ -282,7 +293,8 @@ pub const TurnAnchor = struct {
             x.past = std.math.clamp(x.at - start, 0, most);
             x.keep = @min(x.keep, x.past);
         };
-        return if (x.at != l.at) x.at else null;
+        x.back = x.at - l.at;
+        return if (x.back != 0) x.at else null;
     }
 
     /// The offset a transcript that follows its end goes to: where its last
@@ -330,6 +342,21 @@ test "a chat opened with its card up gets its text back when the card goes, and 
     // Settings hides the chat for a while: nothing was laid out, and the height stands.
     _ = x.measure(.{ .window_h = 700, .box_h = null, .at = 300, .start = null, .end = null });
     try eq(@as(f32, 500), x.tallest);
+}
+
+test "rows over a turn that got shorter as its box grew pull nothing down" {
+    const eq = std.testing.expectEqual;
+    var x: TurnAnchor = .{ .turn = 1 };
+    _ = x.measure(.{ .window_h = 900, .box_h = 660, .at = 1300, .start = 1300, .end = 1000 });
+    // A panel beside the chat closed: the message box takes one line again,
+    // and the rows over the turn 800 pt less.
+    try eq(@as(?f32, null), x.measure(.{ .window_h = 900, .box_h = 700, .at = 500, .start = 500, .end = 160 }));
+    try eq(@as(f32, 0), x.back);
+    // The same, sized for the shorter box: the text came down by the 40.
+    x = .{ .turn = 1 };
+    _ = x.measure(.{ .window_h = 900, .box_h = 660, .at = 1300, .start = 1300, .end = 1000 });
+    try eq(@as(?f32, 500), x.measure(.{ .window_h = 900, .box_h = 700, .at = 460, .start = 500, .end = 160 }));
+    try eq(@as(f32, 40), x.back);
 }
 
 /// The last row of a live turn, in `c.rects`: where what is written ends
@@ -526,22 +553,39 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // A new column re-breaks the rows, and the rest of a chat's history can
     // arrive over the turn: what the reader looked at stays.
     const hold = blk: {
-        const was = a.view.wrap_cols.get(drawn.box) orelse 0;
-        a.view.wrap_cols.put(a.gpa, drawn.box, col) catch {};
+        const rules = @import("motion_rules.zig");
+        const wrap = a.view.wrap_cols.getOrPutValue(a.gpa, drawn.box, .{}) catch null;
+        const was = if (wrap) |x| x.value_ptr.was(c.frame, col, if (resizing) .resizing else if (tweening) .sliding else .still) else 0;
         const viewport = c.rects.get(drawn.box);
         const turn_rect = if (anchor) |x| (if (x.pending) null else c.rects.get(x.turn)) else null;
-        const in_view = if (viewport) |v| (if (turn_rect) |r| r.y < v.y + v.h and r.y + r.h > v.y else false) else false;
+        const placed = if (anchor) |x| x.placed_in == c.frame else false;
+        // Its first line: further down a long answer, what is read there is
+        // held instead.
+        const in_view = if (viewport) |v| (if (turn_rect) |r| placed or (r.y >= v.y - 1 and r.y < v.y + v.h) else false) else false;
         const following = c.scroll_follow.get(drawn.box) orelse true;
         const pushed = if (anchor) |x| x.pushed_in == c.frame and viewport != null and turn_rect != null else false;
-        // Followed, its new end is pinned rather than glided to past them.
-        const rules = @import("motion_rules.zig");
-        const h: rules.RewrapHold = if (pushed) (if (following) .end else .turn) else rules.rewrapHold(was, col, following, in_view);
-        if (h == .turn) {
-            // Where the last layout showed it, with this frame's wheel.
-            const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0);
-            c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = turn_rect.?.y - viewport.?.y - moved };
-        }
+        // Even with a fixed column during a slide, the viewport changes
+        // height as the composer moves. Follow the end of this layout.
+        const h: rules.RewrapHold = if (following and (pushed or tweening or resizing)) .end else if (pushed) .turn else rules.rewrapHold(was, col, following, in_view);
+        // Where the last layout showed it, with what moved the page since.
+        const moved = (c.scroll.get(drawn.box) orelse 0) - (c.scroll_seen.get(drawn.box) orelse 0) + (if (anchor) |x| x.back else 0);
+        const v = viewport orelse break :blk h;
+        c.node(scroll).style.scroll_anchor = switch (h) {
+            .none, .end => null,
+            .turn => .{ .id = anchor.?.turn, .y = if (placed) top else turn_rect.?.y - v.y - moved },
+            // Not a page on its way to a turn, or back to where it was read.
+            .place => if ((anchor != null and anchor.?.pending) or (restored_position != null and restored_position.?.pending)) null else .{ .y = -moved },
+        };
         break :blk h;
+    };
+    if (hold == .end) if (anchor) |x| {
+        // The previous column's spare height and cap would leave blank
+        // space below a shorter answer. Let layout follow its actual end;
+        // scroll_tail still brings a short turn to the top.
+        x.tallest = 0;
+        x.past = 0;
+        x.keep = 0;
+        follow_to = null;
     };
     if (subagent == null and t == &a.transcript) {
         if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
@@ -668,7 +712,10 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     var captured_visible = false;
     const capture_ready = viewport_chat != null and !loading and (if (restored_position) |position| !position.pending else true);
     var turn_node: ?u32 = null;
-    defer if (turn_node != null) c.end();
+    defer if (turn_node) |index| {
+        if (anchor) |x| c.node(scroll).style.scroll_tail = .{ .index = index, .past = x.past };
+        c.end();
+    };
     for (entries_, 0..) |*e, i| {
         if (turn_start != null and i == turn_start.?) {
             turn_node = openTurn(c, drawn.box, e.id, anchor, top + st.padding.bottom);
@@ -679,6 +726,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                     c.scroll_seen.put(c.gpa, drawn.box, anchored_offset) catch {};
                     c.scroll_follow.put(c.gpa, drawn.box, false) catch {};
                     anchor.?.pending = false;
+                    anchor.?.placed_in = c.frame;
                     c.changed = true;
                 };
                 if (anchor.?.pending) c.frameIn(0);

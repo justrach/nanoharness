@@ -109,6 +109,59 @@ test "ux tabs: the next and previous tab keys go round every open chat" {
     }
 }
 
+fn cycleActiveChats(key: u21, first: []const u8, second: []const u8) !void {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    // Only Alpha is open. The shortcuts must visit chats, not just open tabs.
+    h.a.settings.setText("sidebarLastActivity", "all");
+    try replace(&h.a.chats,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\ {"id":"idle","deviceId":"local","title":"Idle","spaceId":"local-project","archived":false},
+        \\ {"id":"old","deviceId":"local","title":"Archived","spaceId":"local-project","archived":true},
+        \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false},
+        \\ {"id":"child","deviceId":"local","title":"Worker","spaceId":"local-project","parentChatId":"a","archived":false},
+        \\ {"id":"c","deviceId":"local","title":"Gamma","spaceId":"local-project","archived":false}]
+    );
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"working"},{"chatId":"idle","status":"idle"},
+        \\ {"chatId":"old","status":"working"},{"chatId":"b","status":"awaitingInput"},
+        \\ {"chatId":"child","status":"awaitingInput"},{"chatId":"c","status":"working"}]
+    );
+    const now = h.a.nowMs();
+    for (h.a.sessions.items) |*session| session.updated_ms = now;
+    h.t.settle(1);
+    const draft = "Keep this in Alpha";
+    h.t.typeText(draft);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    const shortcut: ui.Shortcut = .{ .key = key, .cmd = true, .alt = true };
+    for ([_][]const u8{ first, second }) |id| {
+        h.press(shortcut);
+        try testing.expectEqualStrings(id, h.a.selected.?);
+        try testing.expectEqualStrings("", h.a.composer.text());
+    }
+    h.press(shortcut);
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+
+    // Once the others finish, do not fall back to ordinary tab cycling.
+    try replace(&h.a.sessions,
+        \\[{"chatId":"a","status":"working"},{"chatId":"b","status":"idle"},{"chatId":"c","status":"idle"}]
+    );
+    h.a.sessions.items[0].updated_ms = now;
+    h.press(shortcut);
+    try testing.expectEqualStrings("a", h.a.selected.?);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+}
+
+test "ux next: next active chat wraps to the draft" {
+    try cycleActiveChats(']', "b", "c");
+}
+
+test "ux next: previous active chat wraps and skips inactive chats" {
+    try cycleActiveChats('[', "c", "b");
+}
+
 test "ux tabs: a tab's close takes a click anywhere in its last 32 points" {
     var h: Harness = undefined;
     try h.init(true);

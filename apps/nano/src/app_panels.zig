@@ -45,11 +45,22 @@ const Row = struct {
     }
 };
 
+/// Enough to find the same line after a restart, without storing its text
+/// or the rest of the diff. The first matching diff rebuilds the full mark.
+pub const Anchor = struct { no: u32, words: u64, old: bool };
+
 /// Where a comment's line was last seen, for each scope that has shown it:
 /// each compares with another old file, and may lack the line.
 pub const Marks = struct {
     by_scope: std.EnumArray(Scope, ?Mark) = .initFill(null),
     last: Scope = .workingTree,
+    recovered: ?Anchor = null,
+
+    pub fn anchor(m: *const Marks) ?Anchor {
+        const mark = m.by_scope.get(m.last) orelse return m.recovered;
+        const row = mark.rows[mark.at];
+        return .{ .no = row.no, .words = row.words, .old = mark.old };
+    }
 
     fn put(m: *Marks, scope: Scope, mark: Mark) void {
         if (m.by_scope.get(scope)) |before| before.deinit();
@@ -89,6 +100,8 @@ pub const CommentDraft = struct {
 
 /// A chat's review while another chat is open: what it ticked and wrote.
 pub const Review = struct {
+    /// The checkout where this review was made, not the latest chat row.
+    origin: ?u64 = null,
     reviewed: std.StringHashMapUnmanaged(u64) = .empty,
     comments: std.ArrayListUnmanaged(DiffComment) = .empty,
     draft: ?CommentDraft = null,
@@ -96,7 +109,7 @@ pub const Review = struct {
     /// undone, or refused by the engine.
     leaving: bool = false,
 
-    fn deinit(r: *Review, gpa: Allocator) void {
+    pub fn deinit(r: *Review, gpa: Allocator) void {
         var paths = r.reviewed.keyIterator();
         while (paths.next()) |path| gpa.free(path.*);
         r.reviewed.deinit(gpa);
@@ -219,6 +232,9 @@ pub const Panels = struct {
     /// The first request whose answer is still wanted: one before it was for
     /// another chat or scope, or is older than what is on screen.
     diff_first: ?u64 = null,
+    /// Device and cwd of the current patch and watch. WatchChats replaces
+    /// the strings they came from, even when the same chat stays open.
+    diff_origin: ?u64 = null,
     diff_error: ?[]u8 = null,
     w_diffs: ?u64 = null,
     /// The folder's own checksum, hashed, when a diff that isn't the
@@ -311,6 +327,12 @@ pub const Panels = struct {
         p.selected_diff_file = 0;
         p.selected_diff_hunk = 0;
         p.diff_scroll_to_selected = false;
+    }
+
+    pub fn nextCommentId(p: *Panels) u64 {
+        const id = p.next_diff_comment_id;
+        p.next_diff_comment_id +%= 1;
+        return id;
     }
 
     pub fn clearDiffComments(p: *Panels) void {
@@ -414,7 +436,7 @@ fn putReviewAway(a: *App) void {
     const key = p.gpa.dupe(u8, id) catch return;
     // Back again, the message box has the keyboard, as in any chat.
     if (p.comment_draft) |*draft| draft.needs_focus = false;
-    p.kept.putAssumeCapacityNoClobber(key, .{ .reviewed = p.reviewed, .comments = p.diff_comments, .draft = p.comment_draft, .leaving = !stays });
+    p.kept.putAssumeCapacityNoClobber(key, .{ .origin = p.diff_origin, .reviewed = p.reviewed, .comments = p.diff_comments, .draft = p.comment_draft, .leaving = !stays });
     p.reviewed = .empty;
     p.diff_comments = .empty;
     p.comment_draft = null;
@@ -425,14 +447,36 @@ fn putReviewAway(a: *App) void {
 fn bringReviewBack(a: *App) void {
     const p = &a.panels;
     const id = a.selected orelse return;
-    if ((p.kept.getPtr(id) orelse return).leaving and !a.optimistic.mayComeBack(id)) return;
+    const review = p.kept.getPtr(id) orelse return;
+    if (review.leaving and !a.optimistic.mayComeBack(id)) return;
+    if (review.origin != null and review.origin != checkoutOrigin(a, id)) return;
     const back = p.kept.fetchRemove(id).?;
     p.gpa.free(back.key);
+    takeReview(p, &back.value);
+}
+
+fn takeReview(p: *Panels, review: *const Review) void {
     p.reviewed.deinit(p.gpa);
     p.diff_comments.deinit(p.gpa);
-    p.reviewed = back.value.reviewed;
-    p.diff_comments = back.value.comments;
-    p.comment_draft = back.value.draft;
+    p.diff_origin = review.origin;
+    p.reviewed = review.reviewed;
+    p.diff_comments = review.comments;
+    p.comment_draft = review.draft;
+}
+
+/// Most restored chats are still waiting for tab restore. An explicit launch
+/// chat can already be open; never replace edits made while waiting for sync.
+pub fn recoverReview(p: *Panels, id: []const u8, review: *Review) !void {
+    if (p.kept.contains(id)) return;
+    if (p.chat != null and std.mem.eql(u8, p.chat.?, id)) {
+        if (p.reviewed.count() != 0 or p.diff_comments.items.len != 0 or p.comment_draft != null) return;
+        takeReview(p, review);
+        placeComments(p);
+    } else {
+        try p.kept.ensureUnusedCapacity(p.gpa, 1);
+        p.kept.putAssumeCapacityNoClobber(try p.gpa.dupe(u8, id), review.*);
+    }
+    review.* = .{};
 }
 
 /// A chat is archived or deleted here: its review goes with it once that
@@ -478,6 +522,30 @@ pub fn dropStaleReviews(a: *App) void {
     }
 }
 
+pub fn checkoutOrigin(a: *const App, id: ?[]const u8) ?u64 {
+    const chat = a.findChat(id orelse return null) orelse return null;
+    return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, chat.device_id orelse ""), chat.cwd orelse return null);
+}
+
+fn resetDiff(a: *App) void {
+    const p = &a.panels;
+    if (p.w_diffs) |id| a.engine.cancel(id);
+    p.w_diffs = null;
+    p.diff_origin = null;
+    p.diff_first = null;
+    p.folder_sum = 0;
+    if (p.diff) |d| a.retireArena(d.arena);
+    p.diff = null;
+    p.diff_loading = false;
+    if (p.diff_error) |e| a.retireSlice(e);
+    p.diff_error = null;
+    if (p.revert_target != null or p.discard_confirm) cancelRevert(a);
+    p.folded.clearRetainingCapacity();
+    p.selected_diff_file = 0;
+    p.selected_diff_hunk = 0;
+    p.diff_scroll_to_selected = false;
+}
+
 /// A new chat was opened: what the panels showed was the last one's.
 pub fn chatChanged(a: *App) void {
     @import("app_previews.zig").sync(a);
@@ -488,27 +556,19 @@ pub fn chatChanged(a: *App) void {
     @import("app_git_workflow.zig").reset(a);
     // GitHub is a child of its opener, not a mirror of split focus.
     @import("app_github_repository.zig").reconcile(a);
-    if (p.w_diffs) |id| a.engine.cancel(id);
+    putReviewAway(a);
+    resetDiff(a);
     if (p.w_git) |id| a.engine.cancel(id);
-    p.w_diffs = null;
     p.w_git = null;
-    if (p.diff) |d| a.retireArena(d.arena);
-    p.diff = null;
-    p.diff_loading = false;
-    if (p.diff_error) |e| a.retireSlice(e);
-    p.diff_error = null;
     files.resetListings(a);
     p.listed_show_all = a.settings.get(.files_show_all);
     files.resetSearch(a);
     p.expanded.clearRetainingCapacity();
     p.git.clearRetainingCapacity();
-    p.folded.clearRetainingCapacity();
-    putReviewAway(a);
     p.clearReviewed();
     p.clearDiffReview();
     bringReviewBack(a);
     p.keys_held = false;
-    p.diff_first = null;
     p.selected = null;
     a.retireArena(p.arena);
     p.arena = .init(p.gpa);
@@ -545,12 +605,22 @@ pub fn chatsArrived(a: *App) void {
     dropStaleReviews(a);
     const p = &a.panels;
     if (a.selected == null) return;
+    // A run can move into its own worktree without changing chat id. Retire
+    // the old patch (including pending replies) even if its tab is hidden.
+    if (p.diff_origin != null and p.diff_origin != checkoutOrigin(a, a.selected)) {
+        resetDiff(a);
+        p.clearReviewed();
+        p.clearDiffReview();
+    }
     if (p.host_open and p.history.target == null) if (p.activeTab()) |tab| if (tab.kind == .git) @import("app_git.zig").load(a, 0);
     if (p.host_open and p.github_repository.open and p.github_repository.target == null) if (p.activeTab()) |tab| if (tab.kind == .github) @import("app_github_repository.zig").show(a);
     @import("app_actions.zig").refresh(a);
     if (p.host_open) if (p.activeTab()) |t| if (t.kind == .diffs) {
-        const nothing = p.diff == null and !p.diff_loading;
-        if (nothing or (p.w_diffs == null and p.diff_error != null)) openDiffs(a) else watchFolder(a);
+        // A failed first read has no diff either. While its watch is live,
+        // wait for a folder change, not another copy of the chat list.
+        const unread = p.diff == null and p.diff_error == null;
+        const retry = p.diff_error != null and p.w_diffs == null;
+        if (!p.diff_loading and (unread or retry)) openDiffs(a) else watchFolder(a);
     };
     if (p.files_open and p.w_git == null) openFiles(a);
 }
@@ -702,7 +772,9 @@ fn openDiffs(a: *App) void {
 /// is off, or once a restarted engine has forgotten the turn.
 fn watchFolder(a: *App) void {
     const p = &a.panels;
-    if (p.w_diffs == null) p.w_diffs = a.send_(requests.watchDiffs(host(a)), .of(App, a, onDiffs));
+    if (p.w_diffs != null) return;
+    p.diff_origin = checkoutOrigin(a, a.selected) orelse return;
+    p.w_diffs = a.send_(requests.watchDiffs(host(a)), .of(App, a, onDiffs));
 }
 
 /// The sessions were heard of again. When the open chat's turn ends,
@@ -772,6 +844,7 @@ pub fn fetchDiff(a: *App) void {
         p.diff_loading = false;
         return;
     };
+    p.diff_origin = checkoutOrigin(a, a.selected);
     p.diff_loading = true;
     const id = a.send_(requests.getDiff(dir, @tagName(p.scope), if (p.scope == .branch) p.base_ref else null, if (p.scope == .turn) a.selected else null, host(a)), .of(App, a, onDiff)) orelse {
         // It never went out, so nothing else ends the wait. `onDiff` may
@@ -1072,7 +1145,7 @@ pub fn openCommentDraft(a: *App, path: []const u8, hunk_ix: usize, line_ix: ?usi
     var marks: Marks = .{};
     if (p.diff) |d| if (markOf(p.gpa, d.files, path, hunk_ix, line_ix)) |mark| marks.put(d.scope, mark);
     p.comment_draft = .{
-        .id = p.next_diff_comment_id,
+        .id = p.nextCommentId(),
         .path = dup,
         .hunk_ix = hunk_ix,
         .line_ix = line_ix,
@@ -1081,7 +1154,6 @@ pub fn openCommentDraft(a: *App, path: []const u8, hunk_ix: usize, line_ix: ?usi
         .text = .{},
         .needs_focus = true,
     };
-    p.next_diff_comment_id +%= 1;
     if (p.diff) |d| {
         for (d.files, 0..) |f, fi| {
             if (std.mem.eql(u8, f.path, path)) {
@@ -1104,7 +1176,7 @@ pub fn cancelCommentDraft(a: *App) void {
     a.redraw();
 }
 
-fn blankDraft(draft: *const CommentDraft) bool {
+pub fn blankDraft(draft: *const CommentDraft) bool {
     return std.mem.trim(u8, draft.text.text(), " \t\r\n").len == 0;
 }
 
@@ -1251,11 +1323,10 @@ fn findSpot(ar: Allocator, mark: Mark, f: diff.File) !Spot {
 
 /// The same in a scope that hasn't shown the line yet and may lack it: the
 /// very line, or else no line and its nearest hunk.
-fn spotInScope(mark: Mark, f: diff.File) ?Spot {
+fn spotInScope(gpa: Allocator, line: Anchor, f: diff.File) ?Spot {
     if (f.hunks.len == 0) return null;
-    const line = mark.rows[mark.at];
-    const now = rowsOf(mark.gpa, f, mark.old) catch return null;
-    defer mark.gpa.free(now);
+    const now = rowsOf(gpa, f, line.old) catch return null;
+    defer gpa.free(now);
     for (now) |row| if (row.no == line.no and row.words == line.words) return spotAt(f, row, true);
     return nearestHunk(now, line.no);
 }
@@ -1485,12 +1556,13 @@ fn placeComments(p: *Panels) void {
 fn placeComment(gpa: Allocator, d: Diff, comment: anytype) void {
     const marks = &comment.marks;
     const known = marks.by_scope.get(d.scope);
-    const mark = known orelse marks.by_scope.get(marks.last) orelse return;
+    const anchor = marks.anchor() orelse return;
     for (d.files) |f| if (std.mem.eql(u8, f.path, comment.path)) {
-        const spot = (if (known != null) spotOf(mark, f) else spotInScope(mark, f)) orelse return;
+        const spot = (if (known) |mark| spotOf(mark, f) else spotInScope(gpa, anchor, f)) orelse return;
         comment.hunk_ix = spot.hunk;
         // The next diff is compared with the last one that had the line.
-        if (spot.line) |line| if (markAt(gpa, f, spot.hunk, line, mark.old)) |new| marks.put(d.scope, new);
+        const old = if (known) |mark| mark.old else anchor.old;
+        if (spot.line) |line| if (markAt(gpa, f, spot.hunk, line, old)) |new| marks.put(d.scope, new);
         // One on a whole hunk has no line of its own.
         if (comment.line_no == null) return;
         comment.line_ix = spot.line;

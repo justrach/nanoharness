@@ -262,20 +262,66 @@ pub const RewrapHold = enum {
     /// It follows its end: the end, at once. The growth is text re-broken,
     /// not text arrived, so the live reply's glide doesn't stand in for it.
     end,
-    /// The live turn on screen keeps its place, however the rows over it
-    /// re-break (`Style.scroll_anchor`).
+    /// The newest turn, its message on screen, keeps its place, however the
+    /// rows over it re-break (`Style.scroll_anchor`).
     turn,
+    /// What is at the top of the view keeps its place: older text, or the
+    /// middle of a long answer.
+    place,
 };
 
-/// `was_col` is the column the transcript last laid out in (0 before its
-/// first layout), `col` this layout's; `following` whether it follows its
-/// end; `turn_in_view` whether a placed live turn shows in its viewport.
+/// `was_col` is the column the transcript's rows were broken for (0 before
+/// its first layout, `WrapCol`), `col` this layout's; `following` whether it
+/// follows its end; `turn_in_view` whether a placed turn's start shows in
+/// its viewport.
 pub fn rewrapHold(was_col: f32, col: f32, following: bool, turn_in_view: bool) RewrapHold {
     if (was_col <= 0 or @abs(was_col - col) < 0.5) return .none;
     if (following) return .end;
     if (turn_in_view) return .turn;
-    return .none;
+    return .place;
 }
+
+/// The column a transcript's rows are broken into lines for, from layout to
+/// layout: what `rewrapHold` compares a new one with.
+pub const WrapCol = struct {
+    /// What this frame was last built with. A frame can build its view more
+    /// than once before it is laid out, a press or a key having changed it.
+    frame: u64 = std.math.maxInt(u64),
+    col: f32 = 0,
+    width: Width = .still,
+    /// The last layout's column, and the one all the rows had taken by then.
+    last: f32 = 0,
+    last_width: Width = .still,
+    rows: f32 = 0,
+    /// How many layouts there were since the one the rows took theirs in.
+    steady: u8 = 0,
+
+    /// Whether the width is on its way: rows out of sight stand in with
+    /// their old heights until it is there.
+    pub const Width = enum { still, sliding, resizing };
+
+    /// Takes in what `frame` is built with. Returns the last layout's column,
+    /// in every build of the frame. After a resize or a slide, and for two
+    /// layouts after any change, that is the column before it: the rows out
+    /// of sight take the new one only then, and some of what a row holds
+    /// takes its width from the layout before.
+    pub fn was(w: *WrapCol, frame: u64, col: f32, width: Width) f32 {
+        if (w.frame != frame) {
+            const same = w.width == .still and w.last_width == .still and @abs(w.col - w.last) < 0.5;
+            w.steady = if (same) w.steady +| 1 else 0;
+            if (w.steady >= 2) w.rows = w.col;
+            // Out of the window for a while: its rows are measured anew.
+            if (w.frame +% 1 != frame) w.* = .{ .col = w.col };
+            w.last = w.col;
+            w.last_width = w.width;
+            w.frame = frame;
+        }
+        w.col = col;
+        w.width = width;
+        // A slide keeps one column all the way: nothing re-breaks in it.
+        return if (width == .sliding or @abs(w.last - col) >= 0.5) w.last else w.rows;
+    }
+};
 
 test "a re-broken column holds the end it follows or the live turn it shows" {
     const testing = std.testing;
@@ -288,8 +334,64 @@ test "a re-broken column holds the end it follows or the live turn it shows" {
     try testing.expectEqual(RewrapHold.end, rewrapHold(585, 736, true, false));
     try testing.expectEqual(RewrapHold.turn, rewrapHold(736, 585, false, true));
     try testing.expectEqual(RewrapHold.turn, rewrapHold(585, 736, false, true));
-    // Reading history, the live turn out of sight: the reader's place is theirs.
-    try testing.expectEqual(RewrapHold.none, rewrapHold(736, 585, false, false));
+    // Reading history, the live turn out of sight: the reader keeps their place.
+    try testing.expectEqual(RewrapHold.place, rewrapHold(736, 585, false, false));
+}
+
+test "a new column is new in every build of its frame, and until the rows out of sight have it" {
+    const eq = std.testing.expectEqual;
+    var w: WrapCol = .{};
+    var f: u64 = 0;
+    // Its first layouts: nothing was broken for another column.
+    while (f < 8) : (f += 1) try std.testing.expect(rewrapHold(w.was(f, 480, .still), 480, false, true) == .none);
+    // A key opens a panel: the frame is built three times, the first with
+    // the column as it was.
+    try eq(@as(f32, 480), w.was(8, 480, .still));
+    try eq(@as(f32, 480), w.was(8, 190, .still));
+    try eq(@as(f32, 480), w.was(8, 190, .still));
+    // Two layouts more, then it is the column.
+    try eq(@as(f32, 480), w.was(9, 190, .still));
+    try eq(@as(f32, 480), w.was(10, 190, .still));
+    f = 11;
+    while (f < 16) : (f += 1) try eq(@as(f32, 190), w.was(f, 190, .still));
+
+    // A window is made wider over some frames, however little in one of
+    // them, and rows out of sight keep their heights until it has stopped.
+    for ([_]f32{ 200, 230, 230.2, 230.4, 260 }) |col| {
+        try std.testing.expect(@abs(w.was(f, col, .resizing) - col) >= 0.5);
+        f += 1;
+    }
+    for (0..20) |_| {
+        try eq(@as(f32, 190), w.was(f, 260, .resizing));
+        f += 1;
+    }
+    for (0..3) |_| {
+        try eq(@as(f32, 190), w.was(f, 260, .still));
+        f += 1;
+    }
+    try eq(@as(f32, 260), w.was(f, 260, .still));
+    f += 1;
+
+    // The sidebar slides in one column: it is new at the press, and again
+    // when the rows it stood in for are measured.
+    try eq(@as(f32, 260), w.was(f, 200, .sliding));
+    f += 1;
+    for (0..20) |_| {
+        try eq(@as(f32, 200), w.was(f, 200, .sliding));
+        f += 1;
+    }
+    for (0..3) |_| {
+        try eq(@as(f32, 260), w.was(f, 200, .still));
+        f += 1;
+    }
+    try eq(@as(f32, 200), w.was(f, 200, .still));
+
+    // Another chat was open for a while: in its first frame back it has the
+    // column it was last seen with, and nothing is held from then on.
+    f += 100;
+    try eq(@as(f32, 200), w.was(f, 480, .still));
+    f += 1;
+    while (f < 400) : (f += 1) try std.testing.expect(rewrapHold(w.was(f, 480, .still), 480, false, true) == .none);
 }
 
 test "the sliding column is one width from end to end and never overflows its pane" {

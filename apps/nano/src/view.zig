@@ -1165,6 +1165,14 @@ fn keys(c: *ui.Context, a: *App) void {
         strip.finishNavigation(c, a);
         return;
     }
+    const next_active = c.shortcut(@import("shortcuts.zig").next_active_chat);
+    if (next_active or c.shortcut(@import("shortcuts.zig").previous_active_chat)) {
+        const id = sidebar.adjacentActiveChat(c, a, next_active) orelse return;
+        a.openChatInTab(id);
+        strip.focus(a, .{ .chat = if (a.tabs.layout()) |s| s.focus else 0 });
+        strip.finishNavigation(c, a);
+        return;
+    }
     if (strip.navigationKeys(c, a)) return;
     if (boundShortcut(c, a, "reopenClosedTab")) {
         strip.finishNavigation(c, a);

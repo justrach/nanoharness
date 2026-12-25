@@ -259,6 +259,30 @@ async fn graff_chats_run_and_resume_in_graffs_own_worktree() {
         "never retain the parent PR identity"
     );
 
+    // Latest turn must compare this copy against its own starting point,
+    // not the project where the harness launched.
+    wait_for(
+        || core.diff_sync.turn_snapshot(CHAT).is_some(),
+        "first checkout snapshot",
+    )
+    .await;
+    assert_eq!(
+        core.diff_sync.turn_snapshot(CHAT).unwrap().root,
+        identity.root
+    );
+    let copy_only = std::path::Path::new(&tree).join("copy-only.txt");
+    std::fs::write(&copy_only, "only in the copy\n").unwrap();
+    let latest = client
+        .call(
+            harness_rpc::methods::GET_CHECKOUT_DIFF,
+            serde_json::json!({ "cwd": tree, "mode": "turn", "chatId": CHAT }),
+        )
+        .await
+        .expect("Latest turn in the separate copy");
+    assert_eq!(latest["checkoutId"], identity.id);
+    assert!(latest["patch"].as_str().unwrap().contains("copy-only.txt"));
+    std::fs::remove_file(&copy_only).unwrap();
+
     // The composer's next send carries the chat's cwd: the tree itself.
     core.doc_host
         .queue_command(CHAT, run("msg-2", &tree, None))
@@ -485,6 +509,78 @@ impl Harness for LiveGraff {
             rx.recv().await.map(|event| (event, rx))
         })))
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn graff_resume_normalizing_the_same_cwd_keeps_the_turn_start_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().canonicalize().unwrap().join("repo");
+    let cwd = init_repo(&repo);
+    let launch = format!("{cwd}{}", std::path::MAIN_SEPARATOR);
+    let live = Arc::new(LiveGraff::new());
+    let registry = HarnessRegistry::new();
+    registry.register(live.clone());
+    let core = EngineCore::assemble(
+        &tmp.path().join("data"),
+        Arc::new(registry),
+        HarnessId::Graff,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            CHAT,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(launch.clone()),
+        )
+        .unwrap();
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    core.workspace
+        .set_chat_harness_session(CHAT, "sess-live", &cwd);
+    core.doc_host
+        .queue_command(CHAT, run("msg-resume", &launch, None))
+        .unwrap();
+    wait_for(
+        || core.diff_sync.turn_snapshot(CHAT).is_some(),
+        "dispatch tree",
+    )
+    .await;
+    let start = core.diff_sync.turn_snapshot(CHAT).unwrap().tree;
+
+    // A save during session load must not disappear when Graff reports the
+    // same checkout without the trailing separator.
+    std::fs::write(repo.join("during-load.txt"), "saved during resume\n").unwrap();
+    live.emit(AgentEvent::SessionStarted {
+        harness: HarnessId::Graff,
+        model: "example-model".into(),
+        tools: vec![],
+        cwd,
+        session_id: "sess-live".into(),
+        assistant_message_id: "a-1".into(),
+    })
+    .await;
+    live.emit(AgentEvent::TextDelta {
+        text: "done".into(),
+    })
+    .await;
+    live.emit(AgentEvent::Done {
+        status: DoneStatus::Completed,
+        result: None,
+        error: None,
+        session_id: Some("sess-live".into()),
+    })
+    .await;
+    wait_for(|| completed_turns(&core) == 1, "resumed turn").await;
+    let resumed = core.sessions.last_request(CHAT).unwrap();
+    let latest = core.diff_sync.turn_snapshot(CHAT).unwrap();
+    core.shutdown().await;
+    assert_eq!(resumed.resume.as_deref(), Some("sess-live"));
+    assert_eq!(
+        latest.tree, start,
+        "same checkout must retain the dispatch baseline"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

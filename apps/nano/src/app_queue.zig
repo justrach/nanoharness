@@ -275,10 +275,14 @@ pub fn followUpBehavior(a: *const App) FollowUp {
     return defaultFollowUp(a);
 }
 
-/// What Return does during the open chat's turn: the person's choice where a
-/// turn can be steered, else the queue, since the message must go somewhere.
+/// Steer accepts text only. A file changes this send, not the preference
+/// for the next one. Both Return and the alternate shortcut use this rule.
+pub fn canSteerDraft(a: *const App) bool {
+    return @import("app_attachments.zig").count(a) == 0 and targetSteersMidTurn(a);
+}
+
 pub fn followUpHere(a: *const App) FollowUp {
-    return if (targetSteersMidTurn(a)) followUpBehavior(a) else .queue;
+    return if (canSteerDraft(a)) followUpBehavior(a) else .queue;
 }
 
 pub fn setFollowUpBehavior(a: *App, f: FollowUp) void {

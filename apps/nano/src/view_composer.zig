@@ -487,12 +487,11 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     const close_w: f32 = 18;
     const gap: f32 = 8;
     const border_w: f32 = 2;
-    const show_icon = w >= 160;
+    // A progress notice needs no warning or clock. Give its text the room.
+    const calm = a.notice_calm and !is_setup_prompt;
+    const show_icon = w >= 160 and !calm;
     const chrome_w = border_w + pad_x * 2 + (if (show_icon) icon_w + gap else 0) + gap + close_w;
     const text_w = @max(1, w - chrome_w);
-    // Progress (an answer the host still holds) is not an error: no danger
-    // colour or warning sign for something that hasn't failed (#241).
-    const calm = a.notice_calm and !is_setup_prompt;
     const tone = if (calm) k.muted else k.danger;
     const card_bg = if (is_setup_prompt)
         k.accent.alpha(if (k.dark) 0.12 else 0.08)
@@ -516,7 +515,7 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
         defer ic.end();
         icons.icon(
             c,
-            if (is_setup_prompt) .microphone else if (calm) .@"clock-circle" else .@"danger-triangle",
+            if (is_setup_prompt) .microphone else .@"danger-triangle",
             icon_w,
             if (is_setup_prompt) k.accent else tone,
             0,
@@ -682,7 +681,7 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     const queue_mod = @import("app_queue.zig");
     const has_content = std.mem.trim(u8, a.composer.text(), " \n\t").len > 0 or attachments.count(a) > 0 or quotes.count(a) > 0;
     // Where a turn can't be steered there is no other: both queue.
-    const other: queue_mod.FollowUp = if (queue_mod.targetSteersMidTurn(a)) queue_mod.opposite(queue_mod.followUpBehavior(a)) else .queue;
+    const other: queue_mod.FollowUp = if (queue_mod.canSteerDraft(a)) queue_mod.opposite(queue_mod.followUpBehavior(a)) else .queue;
     if (has_content and c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true })) {
         if (on_enter and a.queues() and a.queue_edit == null) a.sendFollowUp(other) else a.send();
     }
@@ -691,7 +690,7 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
     }
     recall(c, a, field_id);
     // ⌘↩ with nothing typed sends the newest queued message now.
-    if (c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }) and std.mem.trim(u8, a.composer.text(), " \n\t").len == 0) {
+    if (!has_content and c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true })) {
         if (a.queue.items.len > 0) a.queueSendNow(a.queue.items[a.queue.items.len - 1].id);
     }
     if (a.queue_edit != null and c.shortcut(.{ .key = ui.Shortcut.escape })) a.queueFinishEdit(.cancel);
@@ -902,8 +901,10 @@ pub fn followUpChip(c: *ui.Context, a: *App, k: theme.Colors, glyph_only: bool) 
     const queue_mod = @import("app_queue.zig");
     if (!followUpShown(a)) return;
     const is_steer = queue_mod.followUpHere(a) == .steer;
-    const switches = queue_mod.targetSteersMidTurn(a);
-    const hint = if (!switches)
+    const switches = queue_mod.canSteerDraft(a);
+    const hint = if (attachments.count(a) > 0)
+        "Messages with attachments wait until the turn finishes. Your follow-up setting stays the same."
+    else if (!switches)
         (if (queue_mod.onAnotherComputer(a)) "Messages sent during a turn wait until it finishes. A chat on another computer can't be steered" else "Messages sent during a turn wait until it finishes. This agent can't be steered")
     else if (is_steer)
         "Messages sent during a turn reach the agent at its next step. Click to queue them instead, in every chat"

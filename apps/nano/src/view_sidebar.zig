@@ -1621,6 +1621,26 @@ fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
     return out.items;
 }
 
+/// Step through all projects in chat order, not tab order or the sidebar's
+/// attention groups: asking a question shouldn't move a run in the cycle.
+pub fn adjacentActiveChat(c: *ui.Context, a: *const App, forward: bool) ?[]const u8 {
+    const n = a.chats.items.len;
+    if (n == 0) return null;
+    const lk = RowLookup.init(c.alloc(), a);
+    const current = if (a.selected) |id| lk.chatIndex(a, id) else null;
+    var i = current orelse if (forward) n - 1 else 0;
+    const span = if (current != null) n - 1 else n;
+    const now = a.nowMs();
+    for (0..span) |_| {
+        i = if (forward) (i + 1) % n else (i + n - 1) % n;
+        const chat = a.chats.items[i];
+        if (chat.archived or !listedWith(a, chat, &lk, null)) continue;
+        const state = lk.markOf(a, chat, now);
+        if (state == .working or state == .needs_you) return chat.id;
+    }
+    return null;
+}
+
 /// ⇧⌘J: open the next session after the open one, in the sidebar's order
 /// and wrapping, that needs you (session_state.nextNeedingYou). False
 /// when no other listed session does.

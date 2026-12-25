@@ -120,6 +120,8 @@ pub const fixed = [_]Fixed{
     .{ .title = "Toggle Design Canvas", .chord = toggle_design_canvas },
     .{ .title = "Search sessions", .combo = "mod-f" },
     .{ .title = "Next session that needs you", .chord = next_needing_you },
+    .{ .title = "Next active chat", .chord = next_active_chat },
+    .{ .title = "Previous active chat", .chord = previous_active_chat },
     .{ .title = "Settings", .combo = "mod-," },
     .{ .title = "Bigger text (zoom in)", .combo = "mod-=" },
     .{ .title = "Smaller text (zoom out)", .combo = "mod--" },
@@ -327,6 +329,8 @@ pub const close_pane: ui.Shortcut = .{ .key = 'w', .cmd = true };
 pub const search_sessions: ui.Shortcut = .{ .key = 'f', .cmd = true };
 /// The next session with a question or a failure, in the sidebar's order.
 pub const next_needing_you: ui.Shortcut = .{ .key = 'j', .cmd = true, .shift = true };
+pub const next_active_chat: ui.Shortcut = .{ .key = ']', .cmd = true, .alt = true };
+pub const previous_active_chat: ui.Shortcut = .{ .key = '[', .cmd = true, .alt = true };
 pub const open_settings: ui.Shortcut = .{ .key = ',', .cmd = true };
 pub const zoom_pane: ui.Shortcut = .{ .key = ui.Shortcut.enter, .cmd = true, .shift = true };
 pub const tab_overview: ui.Shortcut = .{ .key = '\\', .cmd = true, .shift = true };
@@ -361,6 +365,9 @@ pub fn chordBadge(buf: []u8, chord: ui.Shortcut) []const u8 {
     return chordBadgeFor(@import("builtin").os.tag, buf, chord);
 }
 
+/// Keep fixed workspace mode and active-chat keys out of both recorded and
+/// previously saved overrides, including native Control aliases.
 pub fn isWorkspaceModeBinding(combo: []const u8) bool {
-    return matches(combo, cycle_ui_mode) or matches(combo, toggle_design_canvas);
+    return matches(combo, cycle_ui_mode) or matches(combo, toggle_design_canvas) or
+        matches(combo, next_active_chat) or matches(combo, previous_active_chat);
 }

@@ -220,6 +220,112 @@ test "ux composer: Command Return queues where the agent can't be steered" {
     };
 }
 
+const attachments = @import("app_attachments.zig");
+const notes_path = "/synthetic/uploads/notes.txt";
+const chart_path = "/synthetic/uploads/chart.csv";
+const follow_up_scene =
+    \\{"QueueMessage":{"$seq":[{"id":"file-row"},{"id":"text-row"}]},"SteerQueuedMessageNow":{"sent":true}}
+;
+
+const SendKey = enum { enter, cmd_enter, alt_cmd_enter };
+
+fn sendWith(h: *Harness, key: SendKey) void {
+    switch (key) {
+        .enter, .cmd_enter => h.pressReturn(key == .cmd_enter),
+        .alt_cmd_enter => {
+            _ = h.t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true, .alt = true });
+            h.wait(0.5);
+        },
+    }
+    // Steer also queues first. Let the host return the row id before checking
+    // that the app didn't promote it.
+    h.wait(0.5);
+}
+
+fn sendFilesThenText(key: SendKey) !void {
+    var h: Harness = undefined;
+    try h.init("steers");
+    defer h.deinit();
+    try h.connect(follow_up_scene);
+    const preference: []const u8 = if (key == .enter) "steer" else "queue";
+    h.a.settings.setText("followUpBehavior", preference);
+    try h.status("working");
+    h.wait(0.5);
+    try attachments.attachExisting(&h.a, notes_path);
+    if (key == .enter) {
+        try attachments.attachExisting(&h.a, chart_path);
+        h.t.typeText("Compare these");
+    }
+    h.wait(0.5);
+    sendWith(&h, key);
+    try testing.expectEqual(@as(usize, 1), h.sent("\"QueueMessage\"", ""));
+    for (h.a.engine.sent.items) |frame| {
+        const sent = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer sent.deinit();
+        if (!std.mem.eql(u8, sent.value.object.get("method").?.string, "QueueMessage")) continue;
+        const params = sent.value.object.get("params").?.object;
+        try testing.expectEqualStrings("steers", params.get("chatId").?.string);
+        try testing.expect(params.get("holdForTurnEnd").?.bool);
+        const files = "\n\nAttached files (local files — open them to view):\n- " ++ notes_path;
+        try testing.expectEqualStrings(if (key == .enter) "Compare these" ++ files ++ "\n- " ++ chart_path else "See the attached file(s)." ++ files, params.get("text").?.string);
+    }
+    try testing.expectEqual(@as(usize, 0), h.sent("\"SteerQueuedMessageNow\"", ""));
+    try testing.expectEqual(@as(usize, 0), h.sent("\"SendQueuedMessageNow\"", ""));
+    try testing.expectEqualStrings("", h.a.composer.text());
+    try testing.expectEqual(@as(usize, 0), attachments.count(&h.a));
+    try testing.expect(h.a.noticeText() == null);
+    try testing.expectEqualStrings(preference, h.a.settings.text("followUpBehavior").?);
+
+    h.t.typeText("Check the totals");
+    sendWith(&h, key);
+    try testing.expectEqual(@as(usize, 2), h.sent("\"QueueMessage\"", ""));
+    try testing.expectEqual(@as(usize, 1), h.sent("\"QueueMessage\"", "Check the totals"));
+    try testing.expectEqual(@as(usize, 1), h.sent("\"QueueMessage\"", notes_path));
+    try testing.expectEqual(@as(usize, 1), h.sent("\"SteerQueuedMessageNow\"", ""));
+    try testing.expectEqual(@as(usize, 1), h.sent("\"SteerQueuedMessageNow\"", "text-row"));
+    try testing.expectEqualStrings(preference, h.a.settings.text("followUpBehavior").?);
+}
+
+test "ux next: Return queues files once and the next text still steers" {
+    try sendFilesThenText(.enter);
+}
+
+test "ux next: alternate send queues a file without a caption" {
+    try sendFilesThenText(.cmd_enter);
+    try sendFilesThenText(.alt_cmd_enter);
+}
+
+fn hasButton(h: *Harness, name: []const u8) bool {
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and std.mem.eql(u8, item.label, name)) return true;
+    }
+    return false;
+}
+
+test "ux next: the composer says Queue only while the file is attached" {
+    var h: Harness = undefined;
+    try h.init("steers");
+    defer h.deinit();
+    try h.connect(follow_up_scene);
+    h.a.settings.setText("followUpBehavior", "steer");
+    try h.status("working");
+    h.wait(0.5);
+    try testing.expect(h.t.hasText("Steer this turn…"));
+    try attachments.attachExisting(&h.a, notes_path);
+    h.wait(0.5);
+    try testing.expect(h.t.hasText("Queue") and !h.t.hasText("Steer"));
+    try testing.expect(h.t.hasText("Add to the queue…"));
+    try testing.expect(hasButton(&h, "Queue message") and !hasButton(&h, "Steer turn"));
+    try testing.expectEqualStrings("steer", h.a.settings.text("followUpBehavior").?);
+    h.t.typeText("Read this");
+    try testing.expect(hasButton(&h, "Queue message"));
+    h.a.attachments.items.items[0].remove();
+    h.wait(0.5);
+    try testing.expect(h.t.hasText("Steer") and !h.t.hasText("Queue"));
+    try testing.expect(hasButton(&h, "Steer turn") and !hasButton(&h, "Queue message"));
+    try testing.expectEqualStrings("Read this", h.a.composer.text());
+}
+
 test "ux composer: messages left when nothing runs are on hold, and nothing offers to steer or interrupt" {
     var h: Harness = undefined;
     try h.init("steers");
@@ -479,6 +585,41 @@ test "ux composer: the context card counts once, and says what happens when it f
         const card = h.a.view.context.card orelse return error.MissingCard;
         try testing.expect(card.y >= 0 and card.y + card.h <= ring.y);
     }
+}
+
+// Look only along the notice's line above the composer. Other clocks and
+// warnings (for example, a failed chat in the sidebar) don't belong to it.
+fn noticeIcon(h: *Harness, row: ui.Rect, comptime name: []const u8) bool {
+    const pill = h.a.view.composer_anchor orelse return false;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .image => |image| {
+            const r = node.rect;
+            const cy = r.y + r.h / 2;
+            if (cy < row.y or cy > row.y + row.h or r.x < pill.x or r.x > pill.x + pill.w) continue;
+            if (image.source == .encoded and std.mem.eql(u8, image.source.encoded, @import("icons_svg").get(name))) return true;
+        },
+        else => {},
+    };
+    return false;
+}
+
+test "ux next: only failed notices have a warning and progress has no clock" {
+    var h: Harness = undefined;
+    try h.init("near");
+    defer h.deinit();
+    for ([_][]const u8{ "The notes are up to date.", "Waiting for the host to reply…" }) |text| {
+        h.a.setCalmNotice(text);
+        h.wait(0.5);
+        const row = h.t.findText(text) orelse return error.MissingNotice;
+        try testing.expect(!noticeIcon(&h, row, "clock-circle"));
+        try testing.expect(!noticeIcon(&h, row, "danger-triangle"));
+    }
+    const failure = "Could not save the notes: the host is offline.";
+    h.a.setNotice(failure);
+    h.wait(0.5);
+    const row = h.t.findText(failure) orelse return error.MissingNotice;
+    try testing.expect(noticeIcon(&h, row, "danger-triangle"));
+    try testing.expect(!noticeIcon(&h, row, "clock-circle"));
 }
 
 test "ux composer: the terminal shortcut with nothing to show isn't an error, and names the bar to turn on" {

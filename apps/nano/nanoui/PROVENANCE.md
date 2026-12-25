@@ -85,7 +85,9 @@ Layout and scrolling:
   measured at keeps its size, so nested growing rows do not cost 2^depth.
   Ported onto upstream's `measureAt`; a refit at an assigned width is never
   reused. The layout tests compare every rect with reuse off.
-- `Style.scroll_anchor` / `ScrollAnchor` and `scroll.holdAnchor`.
+- `Style.scroll_anchor` / `ScrollAnchor` and `scroll.holdAnchor`: hold a
+  named box or the first visible content through reflow. `Style.scroll_tail`
+  keeps the last block reachable at the top when the viewport grows.
 - Overlay scrollbars: the thumb is its own hit target, hover strips
   (`Context.overlay_strips`, `pointerOverOverlayStrip`), the thumb stays while
   dragged and its fade restarts on release, a smooth fade at display refresh;
