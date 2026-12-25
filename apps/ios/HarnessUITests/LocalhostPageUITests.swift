@@ -66,6 +66,61 @@ final class LocalhostPageUITests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 5), "Done returns to the sheet")
     }
 
+    func testAnnotatingAButtonReturnsOnlyToTheDraft() {
+        defer { app.terminate() }
+        app.links["the preview"].tap()
+        let open = app.buttons["host-link-open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        let page = app.images["localhost-page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let pageHeight = page.frame.height
+        keep("page-before-review")
+        let annotate = app.buttons["localhost-annotate"]
+        XCTAssertTrue(annotate.waitForExistence(timeout: 5))
+        annotate.tap()
+        let surface = app.descendants(matching: .any)["page-review-surface"].firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: 5))
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 262 / pageHeight)).tap()
+        let note = app.textFields["page-review-note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.tap()
+        note.typeText("Give the button more space")
+        keep("page-review-writing")
+        app.buttons["page-review-done"].tap()
+        let add = app.buttons["page-review-add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        keep("page-with-pin")
+        add.tap()
+        let composer = app.textViews["composer-input"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 8))
+        let text = composer.value as? String ?? ""
+        XCTAssertTrue(text.contains("Give the button more space"), text)
+        XCTAssertTrue(text.contains("http://127.0.0.1:3777/md"), text)
+        let attachments = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "composer-attachment-"))
+        XCTAssertTrue(attachments.firstMatch.waitForExistence(timeout: 5))
+        keep("page-review-draft")
+    }
+
+    func testCancelReviewRestoresPage() {
+        defer { app.terminate() }
+        app.links["the preview"].tap()
+        let open = app.buttons["host-link-open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        let annotate = app.buttons["localhost-annotate"]
+        XCTAssertTrue(annotate.waitForExistence(timeout: 10))
+        annotate.tap()
+        let surface = app.descendants(matching: .any)["page-review-surface"].firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: 5))
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        app.buttons["page-review-delete"].tap()
+        XCTAssertFalse(app.buttons["page-review-add"].isEnabled)
+        app.buttons["page-review-cancel"].tap()
+        XCTAssertTrue(app.images["localhost-page"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["localhost-back"].isEnabled)
+    }
+
     func testAnAddressOffTheComputerIsRefusedInTheAddressBar() {
         app.links["the preview"].tap()
         let open = app.buttons["host-link-open"]

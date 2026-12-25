@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 @Observable
 final class AttachmentDraft {
     var items: [StagedAttachment] = []
+    // Retain the pair together until this session's composer is available.
+    var pageReview: PageReviewResult?
     var error: String?
     var loading = false
     var enabled = false

@@ -8,12 +8,15 @@ import UIKit
 
 struct LocalhostPageView: View {
     let target: LocalhostPageTarget
+    let addReview: (PageReviewResult) -> Bool
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @State private var url: String
-    @State private var image: UIImage?
+    @State private var snapshot: PageReviewFrame?
+    @State private var reviewing: PageReviewFrame?
+    private var image: UIImage? { snapshot?.image }
     @State private var frame: LocalhostFrame?
     @State private var status: String? = "Opening…"
     @State private var stopped = false
@@ -30,8 +33,9 @@ struct LocalhostPageView: View {
     @State private var input = LocalhostInputQueue()
     @State private var drag: DragState?
 
-    init(target: LocalhostPageTarget) {
+    init(target: LocalhostPageTarget, addReview: @escaping (PageReviewResult) -> Bool) {
         self.target = target
+        self.addReview = addReview
         _url = State(initialValue: target.url)
     }
 
@@ -48,10 +52,14 @@ struct LocalhostPageView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
-            page
-            if typing { keyboardBar }
-            bottomBar
+            if let reviewing {
+                PageReviewView(frame: reviewing, cancel: { self.reviewing = nil }, add: addReview)
+            } else {
+                topBar
+                page
+                if typing { keyboardBar }
+                bottomBar
+            }
         }
         .background(Theme.bg.ignoresSafeArea())
         .task(id: WatchKey(attempt: attempt, url: url, ready: pageSize != .zero)) {
@@ -119,7 +127,7 @@ struct LocalhostPageView: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 6) {
             barButton("chevron.left", label: "Back", id: "localhost-back") { input.enqueue(.back) }
                 .disabled(frame?.canGoBack != true)
             barButton("chevron.right", label: "Forward", id: "localhost-forward") { input.enqueue(.forward) }
@@ -131,13 +139,27 @@ struct LocalhostPageView: View {
                 .lineLimit(1)
                 .accessibilityIdentifier("localhost-device")
             Spacer(minLength: 0)
+            if let snapshot, let frame, snapshot.matches(frame), status == nil {
+                Button {
+                    addressFocused = false
+                    draftFocused = false
+                    drag = nil
+                    reviewing = snapshot
+                } label: {
+                    Label("Annotate", systemImage: "pencil.tip.crop.circle")
+                        .font(Theme.sans(14, weight: .semibold))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("localhost-annotate")
+            }
             barButton(typing ? "keyboard.chevron.compact.down" : "keyboard",
                       label: typing ? "Hide keyboard" : "Type", id: "localhost-keyboard") {
                 typing.toggle()
                 draftFocused = typing
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
     }
 
@@ -169,7 +191,7 @@ struct LocalhostPageView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
-                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
         }
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
@@ -330,7 +352,8 @@ struct LocalhostPageView: View {
                             let decoded = await Task.detached(priority: .userInitiated) {
                                 Data(base64Encoded: jpeg).flatMap(UIImage.init(data:))
                             }.value
-                            if let decoded { image = decoded }
+                            guard !Task.isCancelled else { return }
+                            if let decoded { snapshot = PageReviewFrame(image: decoded, metadata: next) }
                         }
                         frame = next
                         if !addressFocused { address = LocalhostPages.displayAddress(next.url) }

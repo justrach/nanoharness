@@ -108,12 +108,14 @@ struct HostLinkSheet: View {
     let link: HostLink
     let deviceId: String
     let deviceName: String
+    let addReview: (PageReviewResult) -> Bool
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
     @State private var contentHeight: CGFloat = 240
     @State private var opening: LocalhostPageTarget?
+    @State private var returningToDraft = false
     @State private var servers: [LocalServer] = []
 
     private var title: String {
@@ -197,7 +199,16 @@ struct HostLinkSheet: View {
                 guard canOpen, servers.isEmpty else { return }
                 servers = (try? await model.localhostPageHost().listLocalhostServers(deviceId: deviceId)) ?? []
             }
-            .fullScreenCover(item: $opening) { LocalhostPageView(target: $0) }
+            .fullScreenCover(item: $opening, onDismiss: {
+                if returningToDraft { dismiss() }
+            }) { target in
+                LocalhostPageView(target: target) { review in
+                    guard addReview(review) else { return false }
+                    returningToDraft = true
+                    opening = nil
+                    return true
+                }
+            }
             .background(Theme.bg)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

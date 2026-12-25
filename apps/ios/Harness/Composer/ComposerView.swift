@@ -1016,6 +1016,16 @@ struct ComposerView: View {
         .onChange(of: text) { _, new in
             if editingQueuedId == nil { DraftStore.save(new, for: DraftStore.chatKey(chat.id)) }
         }
+        // A review returns through two presentation layers. Consume it once,
+        // in the original draft, never inside a queued-message edit.
+        .onChange(of: editingQueuedId == nil && !uploading && !queueEditBusy
+                  ? attachmentDraft.pageReview?.image.id : nil, initial: true) { _, id in
+            guard let id, let review = attachmentDraft.pageReview, review.image.id == id else { return }
+            attachmentDraft.pageReview = nil
+            attachments.append(review.image)
+            text += (text.isEmpty ? "" : "\n\n") + review.text
+            editor.apply(text: text)
+        }
         .onChange(of: uploading || queueEditBusy, initial: true) { _, blocked in
             attachmentDraft.enabled = !blocked
         }
