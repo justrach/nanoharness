@@ -1,7 +1,7 @@
 //! Engine-owned managed Native Flint (`justrach/nanoattention`) loopback server.
 //!
 //! Runs strictly on Apple Silicon macOS (`aarch64-apple-darwin`) with an explicit
-//! unified-memory guard (>= 32 GB) and explicit Start / Stop lifecycle. Exposes
+//! per-model unified-memory guard and explicit Start / Stop lifecycle. Exposes
 //! an authenticated loopback OpenAI-compatible HTTP/1.1 API (`/health`,
 //! `/v1/models`, `/v1/chat/completions` JSON + SSE) backed by `flint session`
 //! with zero Python dependencies.
@@ -25,11 +25,12 @@ use tokio_util::sync::CancellationToken;
 use harness_adapters::NativeFlintEnv;
 
 use crate::flint_policy::{
-    FlintHardware, FlintRamAssessment, NativeModelKind, RamTier, assess_hardware,
-    clamp_context_for_assessment, detect_glimmer_draft_dir, detect_qwen4_draft_dir,
-    discover_default_checkpoint_for, estimated_footprint_gb_for, probe_host_hardware,
-    resolve_flint_binary, resolve_glimmer_binary, resolve_glimmer_shaders, resolve_nano_binary,
-    resolve_runtime_binary, validate_checkpoint_dir, validate_context_for_assessment,
+    FlintHardware, FlintRamAssessment, NativeModelKind, RamTier, assess_hardware_for_model,
+    checkpoint_safetensors_bytes, clamp_context_for_assessment, detect_glimmer_draft_dir,
+    detect_qwen4_draft_dir, discover_default_checkpoint_for,
+    estimated_footprint_gb_for_checkpoint, probe_host_hardware, resolve_flint_binary,
+    resolve_glimmer_binary, resolve_glimmer_shaders, resolve_nano_binary, resolve_runtime_binary,
+    validate_checkpoint_dir, validate_context_for_model_assessment,
 };
 use crate::flint_protocol::{
     AdapterError, DEFAULT_MAX_OUTPUT_TOKENS, FlintBackend, FlintTokenizer, FlintWorker,
@@ -114,6 +115,10 @@ pub struct NativeFlintStatus {
     pub ram_supported: bool,
     pub ram_tier: RamTier,
     pub total_ram_gb: u32,
+    #[serde(default)]
+    pub total_ram_bytes: u64,
+    #[serde(default)]
+    pub metal_budget_gb: u32,
     pub min_ram_gb: u32,
     pub recommended_context: u32,
     pub max_context: u32,
@@ -353,7 +358,6 @@ impl FlintManager {
     }
 
     pub fn status(&self) -> NativeFlintStatus {
-        let assessment = assess_hardware(self.hardware);
         let saved_flint_dir = self.registry.native_flint_checkpoint_dir();
         let saved_inkling_dir = self.registry.native_inkling_checkpoint_dir();
         let saved_qwen4_dir = self.registry.native_qwen4_checkpoint_dir();
@@ -368,25 +372,25 @@ impl FlintManager {
         let glimmer_binary = resolve_glimmer_binary(&self.data_dir);
 
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let (state, active_kind, active_ctx, running_dir, endpoint_url, error) = match &guard.server
-        {
-            Some(srv) => (
-                NativeFlintState::Running,
-                srv.model_kind,
-                srv.context,
-                Some(srv.checkpoint_dir.clone()),
-                Some(format!("http://{}/v1/chat/completions", srv.addr)),
-                None,
-            ),
-            None => (
-                guard.state,
-                saved_kind,
-                clamp_context_for_assessment(&assessment, saved_ctx),
-                None,
-                None,
-                guard.last_error.clone(),
-            ),
-        };
+        let (state, active_kind, running_ctx, running_dir, endpoint_url, error) =
+            match &guard.server {
+                Some(srv) => (
+                    NativeFlintState::Running,
+                    srv.model_kind,
+                    Some(srv.context),
+                    Some(srv.checkpoint_dir.clone()),
+                    Some(format!("http://{}/v1/chat/completions", srv.addr)),
+                    None,
+                ),
+                None => (
+                    guard.state,
+                    saved_kind,
+                    None,
+                    None,
+                    None,
+                    guard.last_error.clone(),
+                ),
+            };
         drop(guard);
 
         let flint_dir = match (&running_dir, active_kind) {
@@ -461,6 +465,10 @@ impl FlintManager {
                 glimmer_checkpoint_hint.clone(),
             ),
         };
+        let checkpoint_bytes = checkpoint_safetensors_bytes(&active_dir);
+        let assessment = self.assessment_for(active_kind, checkpoint_bytes);
+        let active_ctx =
+            running_ctx.unwrap_or_else(|| clamp_context_for_assessment(&assessment, saved_ctx));
         let footprint_ctx = if active_ctx > 0 {
             active_ctx
         } else if assessment.recommended_context > 0 {
@@ -468,13 +476,16 @@ impl FlintManager {
         } else {
             8_192
         };
-        let footprint = estimated_footprint_gb_for(active_kind, footprint_ctx);
+        let footprint =
+            estimated_footprint_gb_for_checkpoint(active_kind, footprint_ctx, checkpoint_bytes);
 
         NativeFlintStatus {
             platform_supported: assessment.platform_supported,
             ram_supported: assessment.ram_supported,
             ram_tier: assessment.tier,
             total_ram_gb: assessment.total_ram_gb,
+            total_ram_bytes: self.hardware.total_ram_bytes,
+            metal_budget_gb: assessment.metal_budget_gb,
             min_ram_gb: assessment.min_ram_gb,
             recommended_context: assessment.recommended_context,
             max_context: assessment.max_context,
@@ -516,13 +527,6 @@ impl FlintManager {
     }
 
     pub async fn start(&self, params: StartNativeFlintParams) -> Result<NativeFlintStatus, String> {
-        let assessment = assess_hardware(self.hardware);
-        let requested_ctx = params
-            .context
-            .or_else(|| self.registry.native_flint_context())
-            .unwrap_or(assessment.recommended_context);
-        let context = validate_context_for_assessment(&assessment, requested_ctx)?;
-
         let requested_kind = params
             .model_kind
             .or_else(|| self.registry.native_model_kind())
@@ -547,6 +551,21 @@ impl FlintManager {
                 &self.data_dir,
             ),
         };
+        let checkpoint_bytes = checkpoint_safetensors_bytes(&checkpoint_dir);
+        let pre_assessment = self.assessment_for(requested_kind, checkpoint_bytes);
+        if !pre_assessment.platform_supported || !pre_assessment.ram_supported {
+            let requested_ctx = params
+                .context
+                .or_else(|| self.registry.native_flint_context())
+                .unwrap_or(pre_assessment.recommended_context);
+            validate_context_for_model_assessment(
+                &pre_assessment,
+                requested_kind,
+                requested_ctx,
+                checkpoint_bytes,
+            )?;
+        }
+
         let checkpoint_cfg = validate_checkpoint_dir(&checkpoint_dir)?;
         if let Some(explicit) = params.model_kind
             && explicit != checkpoint_cfg.model_kind
@@ -561,6 +580,17 @@ impl FlintManager {
             ));
         }
         let effective_kind = checkpoint_cfg.model_kind;
+        let assessment = self.assessment_for(effective_kind, checkpoint_bytes);
+        let requested_ctx = params
+            .context
+            .or_else(|| self.registry.native_flint_context())
+            .unwrap_or(assessment.recommended_context);
+        let context = validate_context_for_model_assessment(
+            &assessment,
+            effective_kind,
+            requested_ctx,
+            checkpoint_bytes,
+        )?;
         if context > checkpoint_cfg.max_position_embeddings {
             return Err(format!(
                 "Requested context {context} exceeds checkpoint max_position_embeddings ({}).",
@@ -676,8 +706,16 @@ impl FlintManager {
         self.status()
     }
 
+    pub fn assessment_for(
+        &self,
+        kind: NativeModelKind,
+        checkpoint_bytes: Option<u64>,
+    ) -> FlintRamAssessment {
+        assess_hardware_for_model(self.hardware, kind, checkpoint_bytes)
+    }
+
     pub fn assessment(&self) -> FlintRamAssessment {
-        assess_hardware(self.hardware)
+        self.assessment_for(NativeModelKind::Flint, None)
     }
 }
 
@@ -1731,10 +1769,7 @@ mod tests {
         let mgr = Arc::new(FlintManager::with_hardware(
             dir.to_owned(),
             registry.clone(),
-            FlintHardware {
-                macos_arm64: true,
-                total_ram_bytes: 48 * GIB,
-            },
+            FlintHardware::new(true, 48 * GIB),
         ));
         let slot = registry.graff_native_flint_slot();
         let reader = slot.read().unwrap();
@@ -1776,10 +1811,7 @@ mod tests {
         let mgr = FlintManager::with_hardware(
             dir.path().to_path_buf(),
             registry,
-            FlintHardware {
-                macos_arm64: true,
-                total_ram_bytes: 16 * GIB,
-            },
+            FlintHardware::new(true, 16 * GIB),
         );
         let st = mgr.status();
         assert!(st.platform_supported);
@@ -1814,10 +1846,7 @@ mod tests {
         let mgr = FlintManager::with_hardware(
             root.path().to_path_buf(),
             registry.clone(),
-            FlintHardware {
-                macos_arm64: true,
-                total_ram_bytes: 64 * GIB,
-            },
+            FlintHardware::new(true, 64 * GIB),
         );
         let err = mgr
             .start(StartNativeFlintParams {
@@ -1861,10 +1890,7 @@ mod tests {
         let mgr = FlintManager::with_hardware(
             root.path().to_path_buf(),
             registry,
-            FlintHardware {
-                macos_arm64: true,
-                total_ram_bytes: 64 * GIB,
-            },
+            FlintHardware::new(true, 64 * GIB),
         );
         let st = mgr.status();
         assert_eq!(st.model_kind, NativeModelKind::Inkling);
@@ -2069,10 +2095,7 @@ mod tests {
         let mgr = FlintManager::with_hardware(
             root.path().to_path_buf(),
             registry,
-            FlintHardware {
-                macos_arm64: true,
-                total_ram_bytes: 128 * GIB,
-            },
+            FlintHardware::new(true, 128 * GIB),
         );
         let st = mgr.status();
         assert_eq!(st.model_kind, NativeModelKind::Qwen4);
@@ -2267,10 +2290,7 @@ mod tests {
         let mgr = FlintManager::with_hardware(
             root.path().to_path_buf(),
             registry,
-            FlintHardware {
-                macos_arm64: true,
-                total_ram_bytes: 128 * GIB,
-            },
+            FlintHardware::new(true, 128 * GIB),
         );
         let st = mgr.status();
         assert_eq!(st.model_kind, NativeModelKind::Glimmer);

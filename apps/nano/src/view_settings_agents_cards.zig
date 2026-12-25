@@ -206,6 +206,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const ready = p.flint == .ready;
     const running = ready and st.state == .running;
     const model = flint.effectiveModel(st, p.flint_model);
+    const ram_ok = flint.ramSupportedFor(st, model);
     const ctx = flint.effectiveContext(st, p.flint_context);
     const has_custom = p.flint_custom_dir.items.len > 0;
     const can_start = ready and flint.canStartFor(st, model, ctx, has_custom);
@@ -228,7 +229,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             var sb = ui.div(c).row().px(8).py(2).roundedFull().itemsCenter().gap(5);
             if (running) {
                 sb = sb.bg(k.success.alpha(0.12));
-            } else if (ready and (!st.ram_supported or !st.platform_supported)) {
+            } else if (ready and (!ram_ok or !st.platform_supported)) {
                 sb = sb.bg(k.warning.alpha(0.12));
             } else {
                 sb = sb.border(k.border).borderW(1);
@@ -237,7 +238,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (running) kit.dot(c, 5, k.success);
             ui.text(c, pill_label, set.st(c, 10.5, .{ .color = if (running)
                 k.success_muted.alpha(0.95)
-            else if (ready and (!st.ram_supported or !st.platform_supported))
+            else if (ready and (!ram_ok or !st.platform_supported))
                 k.warning.alpha(0.95)
             else
                 k.muted }));
@@ -261,7 +262,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, summary, set.st(c, 12, .{ .weight = .medium, .wrap = true, .color = k.text }));
         if (st.platform_supported and st.total_ram_gb > 0) {
             const frac = flint.ramFractionFor(st, model, ctx);
-            const bar_color = if (!st.ram_supported or frac >= 0.88)
+            const bar_color = if (!ram_ok or frac >= 0.88)
                 k.danger
             else if (st.ram_tier == .tight or frac >= 0.68)
                 k.warning
@@ -305,7 +306,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     // RAM-gated context window selector.
-    if (ready and st.platform_supported and st.ram_supported) {
+    if (ready and st.platform_supported and ram_ok) {
         set.space(c, 10);
         const ctx_row = ui.div(c).row().wFull().gap(6).itemsCenter();
         defer ctx_row.end();
@@ -380,7 +381,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     } else if (download_under_way) {
         // The download's own lines below say what is happening; "Download
         // the … weights" would contradict them.
-    } else if (ready and st.platform_supported and st.ram_supported and !model_ckpt_ok and !has_custom) {
+    } else if (ready and st.platform_supported and ram_ok and !model_ckpt_ok and !has_custom) {
         set.space(c, 6);
         const hint_box = ui.div(c).column().w(w);
         defer hint_box.end();
@@ -406,12 +407,12 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const actions = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer actions.end();
-        if (ready and st.platform_supported and st.ram_supported and p.target == null and !running) {
+        if (ready and st.platform_supported and ram_ok and p.target == null and !running) {
             ui.key(c, "native-flint-choose-folder");
             if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
         if (download) |d| {
-            downloadActions(c, a, k, d, model_ckpt_ok);
+            downloadActions(c, a, k, model, d, model_ckpt_ok);
         } else {
             // No in-app download for this model: its page, in the browser.
             ui.key(c, "native-flint-download");
@@ -458,7 +459,7 @@ fn downloadLines(c: *ui.Context, k: theme.Colors, d: @import("native_flint.zig")
 /// The one or two things that can be done to a download in its state.
 /// Start, resume and retry are one request under the name that fits.
 /// `accepted`: the engine takes the folder as the model's weights.
-fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_flint.zig").Download, accepted: bool) void {
+fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, kind: @import("native_flint.zig").ModelKind, d: @import("native_flint.zig").Download, accepted: bool) void {
     const flint = @import("native_flint.zig");
     const Offer = enum { download, pause, @"resume", retry, verify, none };
     const offer: Offer = switch (d.state) {
@@ -477,7 +478,7 @@ fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_
     switch (offer) {
         .download => {
             ui.key(c, "native-flint-download");
-            if (cardAction(c, k, flint.download_label, flint.downloadNote(buf, d))) page.downloadWeights(a, .start);
+            if (cardAction(c, k, flint.download_label, flint.downloadNoteFor(buf, kind, d))) page.downloadWeights(a, .start);
             return;
         },
         .pause => {

@@ -18,6 +18,50 @@ pub const CONTEXT_PRESETS: [u32; 5] = [8_192, 16_384, 32_768, 65_536, 131_072];
 pub struct FlintHardware {
     pub macos_arm64: bool,
     pub total_ram_bytes: u64,
+    pub metal_budget_bytes: u64,
+}
+
+pub const fn default_metal_budget_bytes(total_ram_bytes: u64) -> u64 {
+    total_ram_bytes.saturating_mul(9) / 10
+}
+
+impl FlintHardware {
+    pub const fn new(macos_arm64: bool, total_ram_bytes: u64) -> Self {
+        Self {
+            macos_arm64,
+            total_ram_bytes,
+            metal_budget_bytes: default_metal_budget_bytes(total_ram_bytes),
+        }
+    }
+
+    pub const fn with_metal_budget(
+        macos_arm64: bool,
+        total_ram_bytes: u64,
+        metal_budget_bytes: u64,
+    ) -> Self {
+        let budget = if metal_budget_bytes == 0 {
+            default_metal_budget_bytes(total_ram_bytes)
+        } else if metal_budget_bytes > total_ram_bytes {
+            total_ram_bytes
+        } else {
+            metal_budget_bytes
+        };
+        Self {
+            macos_arm64,
+            total_ram_bytes,
+            metal_budget_bytes: budget,
+        }
+    }
+
+    pub const fn effective_metal_budget_bytes(self) -> u64 {
+        if self.metal_budget_bytes == 0 {
+            default_metal_budget_bytes(self.total_ram_bytes)
+        } else if self.metal_budget_bytes > self.total_ram_bytes {
+            self.total_ram_bytes
+        } else {
+            self.metal_budget_bytes
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +80,7 @@ pub struct FlintRamAssessment {
     pub ram_supported: bool,
     pub tier: RamTier,
     pub total_ram_gb: u32,
+    pub metal_budget_gb: u32,
     pub min_ram_gb: u32,
     pub recommended_context: u32,
     pub max_context: u32,
@@ -180,19 +225,65 @@ pub fn estimated_footprint_gb(context: u32) -> u32 {
     estimated_footprint_gb_for(NativeModelKind::Flint, context)
 }
 
+pub fn estimated_footprint_gb_for_checkpoint(
+    kind: NativeModelKind,
+    context: u32,
+    _checkpoint_bytes: Option<u64>,
+) -> u32 {
+    estimated_footprint_gb_for(kind, context)
+}
+
+pub fn min_ram_gb_for(_kind: NativeModelKind, _checkpoint_bytes: Option<u64>) -> u32 {
+    MIN_RAM_GB
+}
+
 pub fn round_ram_gb(bytes: u64) -> u32 {
     ((bytes.saturating_add(GIB / 2)) / GIB) as u32
 }
 
-pub fn assess_hardware(hw: FlintHardware) -> FlintRamAssessment {
+/// Sums regular `.safetensors` file sizes in `dir`. Returns `None` if `dir`
+/// does not exist, cannot be read, or contains no non-empty `.safetensors`
+/// shards.
+pub fn checkpoint_safetensors_bytes(dir: &Path) -> Option<u64> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut total: u64 = 0;
+    let mut found = false;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() {
+            found = true;
+            total = total.saturating_add(meta.len());
+        }
+    }
+    (found && total > 0).then_some(total)
+}
+
+pub fn assess_hardware_for_model(
+    hw: FlintHardware,
+    kind: NativeModelKind,
+    checkpoint_bytes: Option<u64>,
+) -> FlintRamAssessment {
     let total_ram_gb = round_ram_gb(hw.total_ram_bytes);
+    let metal_budget_gb = round_ram_gb(hw.effective_metal_budget_bytes());
+    let min_ram_gb = min_ram_gb_for(kind, checkpoint_bytes);
     if !hw.macos_arm64 {
         return FlintRamAssessment {
             platform_supported: false,
             ram_supported: false,
             tier: RamTier::UnsupportedPlatform,
             total_ram_gb,
-            min_ram_gb: MIN_RAM_GB,
+            metal_budget_gb,
+            min_ram_gb,
             recommended_context: 0,
             max_context: 0,
         };
@@ -203,7 +294,8 @@ pub fn assess_hardware(hw: FlintHardware) -> FlintRamAssessment {
             ram_supported: false,
             tier: RamTier::InsufficientRam,
             total_ram_gb,
-            min_ram_gb: MIN_RAM_GB,
+            metal_budget_gb,
+            min_ram_gb,
             recommended_context: 0,
             max_context: 0,
         };
@@ -214,7 +306,8 @@ pub fn assess_hardware(hw: FlintHardware) -> FlintRamAssessment {
             ram_supported: true,
             tier: RamTier::Tight,
             total_ram_gb,
-            min_ram_gb: MIN_RAM_GB,
+            metal_budget_gb,
+            min_ram_gb,
             recommended_context: 8_192,
             max_context: 16_384,
         };
@@ -225,7 +318,8 @@ pub fn assess_hardware(hw: FlintHardware) -> FlintRamAssessment {
             ram_supported: true,
             tier: RamTier::Good,
             total_ram_gb,
-            min_ram_gb: MIN_RAM_GB,
+            metal_budget_gb,
+            min_ram_gb,
             recommended_context: 32_768,
             max_context: 65_536,
         };
@@ -240,40 +334,61 @@ pub fn assess_hardware(hw: FlintHardware) -> FlintRamAssessment {
         ram_supported: true,
         tier: RamTier::Optimal,
         total_ram_gb,
-        min_ram_gb: MIN_RAM_GB,
+        metal_budget_gb,
+        min_ram_gb,
         recommended_context,
         max_context: 131_072,
     }
+}
+
+pub fn assess_hardware(hw: FlintHardware) -> FlintRamAssessment {
+    assess_hardware_for_model(hw, NativeModelKind::Flint, None)
+}
+
+pub fn validate_context_for_model_assessment(
+    assessment: &FlintRamAssessment,
+    kind: NativeModelKind,
+    context: u32,
+    checkpoint_bytes: Option<u64>,
+) -> Result<u32, String> {
+    if !assessment.platform_supported {
+        return Err(format!(
+            "Native {} currently requires macOS on Apple Silicon (arm64).",
+            kind.label()
+        ));
+    }
+    if !assessment.ram_supported {
+        return Err(format!(
+            "Native {} requires at least {} GB of unified memory (this Mac has {} GB).",
+            kind.label(),
+            assessment.min_ram_gb,
+            assessment.total_ram_gb
+        ));
+    }
+    if !CONTEXT_PRESETS.contains(&context) {
+        return Err(format!(
+            "Unsupported Native {} context {context}; choose one of 8192, 16384, 32768, 65536, or 131072.",
+            kind.label()
+        ));
+    }
+    if context > assessment.max_context {
+        return Err(format!(
+            "{}K context (~{} GB) for {} exceeds the safe limit ({}K) for this {} GB Mac.",
+            context / 1024,
+            estimated_footprint_gb_for_checkpoint(kind, context, checkpoint_bytes),
+            kind.label(),
+            assessment.max_context / 1024,
+            assessment.total_ram_gb
+        ));
+    }
+    Ok(context)
 }
 
 pub fn validate_context_for_assessment(
     assessment: &FlintRamAssessment,
     context: u32,
 ) -> Result<u32, String> {
-    if !assessment.platform_supported {
-        return Err("Native Flint currently requires macOS on Apple Silicon (arm64).".into());
-    }
-    if !assessment.ram_supported {
-        return Err(format!(
-            "Native Flint INT4 requires at least {} GB of unified memory (this Mac has {} GB).",
-            assessment.min_ram_gb, assessment.total_ram_gb
-        ));
-    }
-    if !CONTEXT_PRESETS.contains(&context) {
-        return Err(format!(
-            "Unsupported Native Flint context {context}; choose one of 8192, 16384, 32768, 65536, or 131072."
-        ));
-    }
-    if context > assessment.max_context {
-        return Err(format!(
-            "{}K context (~{} GB) exceeds the safe limit ({}K) for this {} GB Mac.",
-            context / 1024,
-            estimated_footprint_gb(context),
-            assessment.max_context / 1024,
-            assessment.total_ram_gb
-        ));
-    }
-    Ok(context)
+    validate_context_for_model_assessment(assessment, NativeModelKind::Flint, context, None)
 }
 
 pub fn clamp_context_for_assessment(
@@ -293,9 +408,14 @@ pub fn probe_host_hardware() -> FlintHardware {
     #[cfg(target_os = "macos")]
     {
         let total_ram_bytes = macos_memsize_bytes().unwrap_or(0);
+        let metal_budget_bytes = match macos_iogpu_wired_limit_bytes() {
+            Some(limit) if limit > 0 => limit.min(total_ram_bytes),
+            _ => default_metal_budget_bytes(total_ram_bytes),
+        };
         FlintHardware {
             macos_arm64: cfg!(target_arch = "aarch64"),
             total_ram_bytes,
+            metal_budget_bytes,
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -303,26 +423,45 @@ pub fn probe_host_hardware() -> FlintHardware {
         FlintHardware {
             macos_arm64: false,
             total_ram_bytes: 0,
+            metal_budget_bytes: 0,
         }
     }
 }
 
 #[cfg(target_os = "macos")]
-fn macos_memsize_bytes() -> Option<u64> {
-    let mut memsize: u64 = 0;
-    let mut len = std::mem::size_of::<u64>();
-    let name = b"hw.memsize\0";
-    // SAFETY: sysctlbyname writes into our u64 buffer up to `len` bytes.
+fn macos_sysctl_u64(name: &[u8]) -> Option<u64> {
+    let mut buf = [0u8; 8];
+    let mut len = buf.len();
+    // SAFETY: sysctlbyname writes into our 8-byte buffer up to `len` bytes.
     let rc = unsafe {
         libc::sysctlbyname(
             name.as_ptr().cast(),
-            (&mut memsize as *mut u64).cast(),
+            buf.as_mut_ptr().cast(),
             &mut len,
             std::ptr::null_mut(),
             0,
         )
     };
-    (rc == 0 && len == std::mem::size_of::<u64>() && memsize > 0).then_some(memsize)
+    if rc != 0 {
+        return None;
+    }
+    match len {
+        8 => Some(u64::from_ne_bytes(buf)),
+        4 => Some(u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as u64),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_memsize_bytes() -> Option<u64> {
+    macos_sysctl_u64(b"hw.memsize\0").filter(|&v| v > 0)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_iogpu_wired_limit_bytes() -> Option<u64> {
+    macos_sysctl_u64(b"iogpu.wired_limit_mb\0")
+        .filter(|&mb| mb > 0)
+        .map(|mb| mb.saturating_mul(1024 * 1024))
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
@@ -921,10 +1060,7 @@ mod tests {
 
     #[test]
     fn non_apple_silicon_is_unsupported() {
-        let a = assess_hardware(FlintHardware {
-            macos_arm64: false,
-            total_ram_bytes: 128 * GIB,
-        });
+        let a = assess_hardware(FlintHardware::new(false, 128 * GIB));
         assert!(!a.platform_supported);
         assert!(!a.ram_supported);
         assert_eq!(a.tier, RamTier::UnsupportedPlatform);
@@ -934,25 +1070,16 @@ mod tests {
 
     #[test]
     fn apple_silicon_ram_tiers_match_flint_footprint() {
-        let low = assess_hardware(FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 16 * GIB,
-        });
+        let low = assess_hardware(FlintHardware::new(true, 16 * GIB));
         assert!(low.platform_supported);
         assert!(!low.ram_supported);
         assert_eq!(low.tier, RamTier::InsufficientRam);
         assert!(validate_context_for_assessment(&low, 8_192).is_err());
 
-        let m24 = assess_hardware(FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 24 * GIB,
-        });
+        let m24 = assess_hardware(FlintHardware::new(true, 24 * GIB));
         assert!(!m24.ram_supported);
 
-        let m32 = assess_hardware(FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 32 * GIB,
-        });
+        let m32 = assess_hardware(FlintHardware::new(true, 32 * GIB));
         assert!(m32.ram_supported);
         assert_eq!(m32.tier, RamTier::Tight);
         assert_eq!(m32.recommended_context, 8_192);
@@ -960,32 +1087,56 @@ mod tests {
         assert!(validate_context_for_assessment(&m32, 16_384).is_ok());
         assert!(validate_context_for_assessment(&m32, 32_768).is_err());
 
-        let m48 = assess_hardware(FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 48 * GIB,
-        });
+        let m48 = assess_hardware(FlintHardware::new(true, 48 * GIB));
         assert_eq!(m48.tier, RamTier::Good);
         assert_eq!(m48.recommended_context, 32_768);
         assert_eq!(m48.max_context, 65_536);
         assert!(validate_context_for_assessment(&m48, 65_536).is_ok());
         assert!(validate_context_for_assessment(&m48, 131_072).is_err());
 
-        let m64 = assess_hardware(FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 64 * GIB,
-        });
+        let m64 = assess_hardware(FlintHardware::new(true, 64 * GIB));
         assert_eq!(m64.tier, RamTier::Optimal);
         assert_eq!(m64.recommended_context, 32_768);
         assert_eq!(m64.max_context, 131_072);
         assert!(validate_context_for_assessment(&m64, 131_072).is_ok());
 
-        let m128 = assess_hardware(FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 128 * GIB,
-        });
+        let m128 = assess_hardware(FlintHardware::new(true, 128 * GIB));
         assert_eq!(m128.tier, RamTier::Optimal);
         assert_eq!(m128.recommended_context, 65_536);
         assert_eq!(m128.max_context, 131_072);
+        assert_eq!(m128.metal_budget_gb, round_ram_gb(128 * GIB * 9 / 10));
+    }
+
+    #[test]
+    fn checkpoint_safetensors_bytes_sums_only_regular_safetensors_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(checkpoint_safetensors_bytes(&dir.path().join("missing")), None);
+        assert_eq!(checkpoint_safetensors_bytes(dir.path()), None);
+        std::fs::write(dir.path().join("config.json"), b"{}").unwrap();
+        std::fs::write(dir.path().join("empty.safetensors"), b"").unwrap();
+        assert_eq!(checkpoint_safetensors_bytes(dir.path()), None);
+        std::fs::write(dir.path().join("model-00001.safetensors"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.path().join("model-00002.SAFETENSORS"), vec![1u8; 2048]).unwrap();
+        std::fs::create_dir(dir.path().join("nested.safetensors")).unwrap();
+        assert_eq!(checkpoint_safetensors_bytes(dir.path()), Some(6144));
+    }
+
+    #[test]
+    fn validate_context_for_model_uses_model_label_and_footprint() {
+        let m32 = assess_hardware_for_model(
+            FlintHardware::new(true, 32 * GIB),
+            NativeModelKind::Glimmer,
+            None,
+        );
+        let err = validate_context_for_model_assessment(
+            &m32,
+            NativeModelKind::Glimmer,
+            32_768,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("Muse-Glimmer-1.5-30B-INT4"), "{err}");
+        assert!(err.contains("~23 GB"), "{err}");
     }
 
     #[test]

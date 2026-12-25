@@ -1742,10 +1742,7 @@ fn manager_over(r: &Rig) -> (FlintManager, Arc<HarnessRegistry>) {
     let mgr = FlintManager::with_model_downloader(
         r.tmp.path().to_path_buf(),
         registry.clone(),
-        FlintHardware {
-            macos_arm64: true,
-            total_ram_bytes: 64 * GIB,
-        },
+        FlintHardware::new(true, 64 * GIB),
         r.dl.clone(),
     );
     (mgr, registry)
