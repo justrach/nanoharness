@@ -15,15 +15,17 @@
 # v0.2.274's engine measured 15,100,592: the worktree cache sweep (#392),
 # dictation, and MCP servers from Settings (#354), proposed by agents (#355)
 # and handed to ACP agents (#358) added 398,848 bytes. That leaves 299,408
-# bytes (2%), the headroom #353 left. A change that needs more raises the
-# number here, in its own pull request, with the measured size and what it
-# buys (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
+# bytes (2%), the headroom #353 left. Lowered to 14,900,000 when compact unwind
+# took the engine from 15,366,832 to 14,590,768, which leaves 309,232 bytes
+# (2%). A change that needs more raises the number here, in its own pull
+# request, with the measured size and what it buys
+# (node scripts/bench-engine-size.mjs main=<main's> branch=<yours>).
 # HARNESS_ENGINE_MAX_BYTES overrides it for one local build.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENGINE_MAX_BYTES_DEFAULT=15400000
+ENGINE_MAX_BYTES_DEFAULT=14900000
 
 usage() {
   echo "usage: scripts/engine-size.sh build | check <binary>" >&2
@@ -56,7 +58,17 @@ build() {
   local profile="${PROFILE:-headless}"
   cd "$ROOT"
   # Strip this machine's paths from the engine (scripts/cargo-remap-paths.sh).
-  cargo build --config "$("$ROOT/scripts/cargo-remap-paths.sh")" --profile "$profile" -p harness-engine --bin harness-engine >&2
+  local configs=(--config "$("$ROOT/scripts/cargo-remap-paths.sh")")
+  # On Mach-O, LLVM describes a function to the unwinder in 4 bytes (compact
+  # unwind) only when its personality is one it knows (C++, Objective-C, Swift).
+  # Rust's isn't, so every function with a landing pad also got a DWARF record
+  # of about 54 bytes: 756 KB of __eh_frame. This allows the compact form for
+  # them too. It's safe while an image links at most three personalities; the
+  # engine links one. Functions compact unwind can't describe keep DWARF.
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    configs+=(--config "target.'cfg(target_os = \"macos\")'.rustflags=['-Cllvm-args=-emit-compact-unwind-non-canonical']")
+  fi
+  cargo build "${configs[@]}" --profile "$profile" -p harness-engine --bin harness-engine >&2
   local target_dir
   target_dir="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
   local binary="$target_dir/$profile/harness-engine"
