@@ -525,8 +525,12 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         var l: TurnAnchor.Layout = .{ .window_h = c.size.h, .box_h = null, .at = at, .start = null, .end = null, .scrolled = at != seen };
         if (view) |v| {
             l.box_h = v.h;
-            if (c.rects.get(x.turn)) |r| l.start = @max(0, r.y - v.y + seen - top);
-            if (c.rects.get(turn_end)) |r| l.end = r.y - v.y + seen + st.padding.bottom - v.h;
+            // The transcript body is the scroll box's first child. Measure
+            // within it so the previous layout's rubber-band displacement
+            // cancels out instead of moving the next frame's follow target.
+            const origin = if (c.rects.get(c.peekId(null))) |body| body.y else v.y + top - seen;
+            if (c.rects.get(x.turn)) |r| l.start = @max(0, r.y - origin);
+            if (c.rects.get(turn_end)) |r| l.end = r.y - origin + top + st.padding.bottom - v.h;
         }
         if (x.frame != c.frame) {
             x.frame = c.frame;

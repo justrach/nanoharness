@@ -148,9 +148,65 @@ test "transcript scroll bounce leaves discrete wheels unbounced" {
     t.scroll(500, 350, -120);
     try testing.expectEqual(max, t.ctx.scroll.get(f.box).?);
     try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+    // No movement at the edge, even in the frame before layout clamps it.
+    // Otherwise follow and anchor code see a phantom downward scroll.
+    try testing.expect(!t.ctx.scrollMoved(f.box));
     t.scroll(500, 350, 24);
     try testing.expectEqual(max - 24, t.ctx.scroll.get(f.box).?);
+    try testing.expect(t.ctx.scrollMoved(f.box));
     try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+}
+
+test "transcript scroll bounce keeps a completed turn at the bottom under a held pull" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    // A live turn establishes a reply anchor which remains after completion.
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 1000, .height = 700, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+    entries[entries.len - 1].status = .complete;
+    t.advance(1);
+    try testing.expect(f.a.view.reply_anchors.contains(f.box));
+    // The prompt starts anchored at the top. Follow to the very end,
+    // including any extra room used to settle the completed answer.
+    t.scroll(500, 350, 128);
+    t.settle(1);
+    t.scroll(500, 350, -9000);
+    t.settle(1);
+    const max = t.ctx.scroll_max.get(f.box).?;
+    const base = f.bodyY(&t);
+    try testing.expect(max > 700);
+    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
+
+    gesture(&t, .began, -80);
+    const pulled = overscroll(&f, &t);
+    try testing.expect(pulled > 20);
+    // While the fingers are stationary, the text should never move between
+    // frames. The spring is paint displacement, not room for the next turn.
+    for (0..8) |_| {
+        t.frame();
+        try testing.expectApproxEqAbs(base - pulled, f.bodyY(&t), 0.1);
+        try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
+    }
+    for (0..6) |_| {
+        gesture(&t, .changed, -7);
+        try testing.expectApproxEqAbs(base - overscroll(&f, &t), f.bodyY(&t), 0.1);
+        try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
+    }
+    gesture(&t, .ended, 0);
+    for (0..12) |_| {
+        t.frame();
+        try testing.expectApproxEqAbs(base - overscroll(&f, &t), f.bodyY(&t), 0.1);
+        try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
+    }
+    t.settle(2);
+    try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
 }
 
 test "transcript scroll bounce responds once when momentum reaches the bottom" {
