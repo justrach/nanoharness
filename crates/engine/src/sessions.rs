@@ -1,10 +1,10 @@
 //! SessionsEngine — per-chat agent runs: dispatch, steering, interrupts, input bridging,
-//! journal + broadcast fan-out, and 120ms coalesced doc streaming.
+//! journal + broadcast fan-out, and coalesced doc streaming.
 //!
 //! Pragmatic port of harness's `sessions.ts` (spec: feature-inventory §3.2):
 //! - every `AgentEvent` is (a) appended to the on-disk run journal, (b) broadcast to
 //!   in-process subscribers, (c) folded via `fold_event_into_parts` and diffed into the
-//!   chat's `SessionDoc` through `SegmentWriter` on a coalesced `STREAM_COMMIT_MS` timer;
+//!   chat's `SessionDoc` through `SegmentWriter` on the `SegmentFlush` schedule;
 //! - the user message entry is pushed to the doc immediately on dispatch (id = the
 //!   command's client-minted message id, so optimistic echoes never flicker);
 //! - a `Steered` event splits the assistant entry at the exact boundary;
@@ -1214,6 +1214,7 @@ impl SessionsEngine {
             harness,
             request,
             handle.writer(),
+            Arc::downgrade(&handle),
             controls,
             engine_rx,
             image_rx,
@@ -3627,6 +3628,52 @@ fn start_failure(err: &harness_adapters::HarnessError) -> AgentEvent {
     }
 }
 
+/// A reader sees the leading text immediately. While more arrives, commit
+/// at most once per 40 ms, even if the adapter is always ready. Background
+/// transcripts and child documents keep their separate 120 ms budget.
+const LIVE_TEXT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+const COMMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(STREAM_COMMIT_MS);
+
+#[derive(Default)]
+struct SegmentFlush {
+    parent: Option<tokio::time::Instant>,
+    children: Option<tokio::time::Instant>,
+    next_text: Option<tokio::time::Instant>,
+}
+
+impl SegmentFlush {
+    fn parent_changed(&mut self, now: tokio::time::Instant, live_text: bool) {
+        let at = if live_text {
+            self.next_text.unwrap_or(now).max(now)
+        } else {
+            now + COMMIT_INTERVAL
+        };
+        // Text may bring a pending tool update forward. Never postpone
+        // already scheduled work when another delta arrives.
+        self.parent = Some(self.parent.map_or(at, |old| old.min(at)));
+    }
+
+    fn child_changed(&mut self) {
+        self.children
+            .get_or_insert_with(|| tokio::time::Instant::now() + COMMIT_INTERVAL);
+    }
+
+    fn clear_parent(&mut self) {
+        self.parent = None;
+        self.next_text = None;
+    }
+
+    async fn wait(&self) {
+        let Some(at) = self.parent.into_iter().chain(self.children).min() else {
+            return std::future::pending().await;
+        };
+        // An already-due commit must not yield to the next adapter read.
+        if at > tokio::time::Instant::now() {
+            tokio::time::sleep_until(at).await;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive_run(
     inner: Arc<Inner>,
@@ -3635,6 +3682,7 @@ async fn drive_run(
     harness: Arc<dyn Harness>,
     mut request: RunRequest,
     doc: crate::doc_host::DocWriter,
+    transcript: std::sync::Weak<ChatDocHandle>,
     mut controls: RunControls,
     mut engine_rx: mpsc::UnboundedReceiver<AgentEvent>,
     mut image_rx: mpsc::Receiver<ShowImageRequest>,
@@ -3814,8 +3862,7 @@ async fn drive_run(
     let mut segment_started = now_ms();
     let mut segment_started_instant = std::time::Instant::now();
     let mut writer: Option<SegmentWriter<'_>> = None;
-    let mut dirty = false;
-    let mut flush_at = tokio::time::Instant::now();
+    let mut flush = SegmentFlush::default();
     // Set when the engine interrupts the run: the harness gets this long to end its own
     // stream (its token was cancelled); past it, a terminal Done is synthesized.
     let mut interrupt_deadline: Option<tokio::time::Instant> = None;
@@ -4283,6 +4330,27 @@ async fn drive_run(
                     );
                     continue;
                 }
+                _ = flush.wait() => {
+                    #[cfg(test)]
+                    FLUSH_TICKS.with(|t| t.set(t.get() + 1));
+                    let now = tokio::time::Instant::now();
+                    if flush.parent.is_some_and(|at| at <= now) {
+                        if let Err(err) = sync_segment(
+                            doc_ref, &mut writer, &entry_id, &device_id, segment_started, &folded,
+                        ) {
+                            tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
+                        }
+                        flush.parent = None;
+                        flush.next_text = Some(now + LIVE_TEXT_INTERVAL);
+                    }
+                    if flush.children.is_some_and(|at| at <= now) {
+                        for sink in subagents.values_mut() {
+                            sink.flush(&device_id);
+                        }
+                        flush.children = None;
+                    }
+                    continue;
+                }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
                     Some(Ok(event)) => event,
@@ -4318,24 +4386,6 @@ async fn drive_run(
                         session_id: None,
                     },
                 },
-                _ = tokio::time::sleep_until(flush_at), if dirty || subagents.values().any(|s| s.dirty) => {
-                    #[cfg(test)]
-                    FLUSH_TICKS.with(|t| t.set(t.get() + 1));
-                    // Coalesced STREAM_COMMIT_MS tick: one doc commit per window
-                    // (parent + any dirty subagent docs).
-                    if dirty {
-                        if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &device_id, segment_started, &folded,
-                        ) {
-                            tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
-                        }
-                        dirty = false;
-                    }
-                    for sink in subagents.values_mut() {
-                        sink.flush(&device_id);
-                    }
-                    continue;
-                }
                 // A held run of deltas reaches the journal within its window
                 // even when the stream then goes quiet.
                 _ = tokio::time::sleep_until(
@@ -4414,7 +4464,7 @@ async fn drive_run(
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
                     folded.clear();
-                    dirty = false;
+                    flush.clear_parent();
                     entry_id = new_id();
                     segment_started = now_ms();
                     segment_started_instant = std::time::Instant::now();
@@ -4543,11 +4593,7 @@ async fn drive_run(
             if let AgentEvent::SubagentProgress { summary } = sub_event.as_ref() {
                 if chip_streaming {
                     harness_doc::fold_event_into_parts(&mut folded, &event);
-                    if !dirty {
-                        dirty = true;
-                        flush_at = tokio::time::Instant::now()
-                            + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                    }
+                    flush.parent_changed(tokio::time::Instant::now(), false);
                 } else {
                     let _ =
                         doc_ref.update_subagent_chip(parent_tool_use_id, None, None, Some(summary));
@@ -4602,12 +4648,8 @@ async fn drive_run(
                         }
                     }
                     harness_doc::fold_event_into_parts(&mut owner_sink.folded, &event);
-                    let was_clean = !owner_sink.dirty;
                     owner_sink.dirty = true;
-                    if was_clean && !dirty && flush_at <= tokio::time::Instant::now() {
-                        flush_at = tokio::time::Instant::now()
-                            + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                    }
+                    flush.child_changed();
                 }
             }
             if chip_streaming {
@@ -4631,11 +4673,7 @@ async fn drive_run(
                     }
                 }
                 harness_doc::fold_event_into_parts(&mut folded, &event);
-                if !dirty {
-                    dirty = true;
-                    flush_at = tokio::time::Instant::now()
-                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                }
+                flush.parent_changed(tokio::time::Instant::now(), false);
             }
             // Open the sink lazily; an open failure degrades to chip-only.
             if !sink_known && !done_only {
@@ -4693,7 +4731,6 @@ async fn drive_run(
                     sink.push_user(&device_id, text);
                     continue;
                 }
-                let was_clean = !sink.dirty;
                 harness_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 sink.dirty = true;
                 if parent_tool_use_id.starts_with("acp2-child:") {
@@ -4742,22 +4779,10 @@ async fn drive_run(
                             {
                                 *subagent_ref = Some(doc_id.clone());
                                 *subagent_status = Some(*status);
-                                if !dirty {
-                                    flush_at = tokio::time::Instant::now()
-                                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                                }
-                                dirty = true;
+                                flush.parent_changed(tokio::time::Instant::now(), false);
                             }
                         }
                     }
-                }
-                // `flush_at` is otherwise only rescheduled when the parent
-                // turns dirty. A child streaming under an idle parent would
-                // find the deadline already past and commit its doc on every
-                // event instead of once per STREAM_COMMIT_MS window.
-                if was_clean && !dirty && flush_at <= tokio::time::Instant::now() {
-                    flush_at = tokio::time::Instant::now()
-                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
                 }
                 // A nested chip's lifecycle folded into its owner above.
                 if !chip_streaming && !nested && done {
@@ -4776,6 +4801,9 @@ async fn drive_run(
                         _ => MessageStatus::Complete,
                     };
                     let sink = subagents.remove(parent_tool_use_id).expect("checked");
+                    if !subagents.values().any(|child| child.dirty) {
+                        flush.children = None;
+                    }
                     let doc_id = sink.doc_id.clone();
                     // FREEZE: the finished transcript uploads as a static R2
                     // blob (`blob/{chatId}/{subDocId}`) so viewers of
@@ -4794,6 +4822,8 @@ async fn drive_run(
                             },
                         );
                     }
+                } else {
+                    flush.child_changed();
                 }
             }
             continue;
@@ -5210,7 +5240,7 @@ async fn drive_run(
             }
             inner.note_message(&chat_id, &folded_text(&folded));
             folded.clear();
-            dirty = false;
+            flush.clear_parent();
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
             segment_started = now_ms();
             segment_started_instant = std::time::Instant::now();
@@ -5346,7 +5376,7 @@ async fn drive_run(
                 })
                 .is_ok();
             let result = if synced {
-                dirty = false;
+                flush.clear_parent();
                 seen_show_images.insert(pending.request_id.clone(), pending.image.clone());
                 Ok(pending.image)
             } else {
@@ -5369,7 +5399,7 @@ async fn drive_run(
                 )
                 .is_ok();
             let result = if synced {
-                dirty = false;
+                flush.clear_parent();
                 seen_show_visuals.insert(pending.request_id, (pending.title, pending.script));
                 Ok(())
             } else {
@@ -5394,7 +5424,7 @@ async fn drive_run(
                 )
                 .is_ok();
             let result = if synced {
-                dirty = false;
+                flush.clear_parent();
                 seen_show_artifacts.insert(
                     pending.request_id,
                     (
@@ -5533,7 +5563,7 @@ async fn drive_run(
             // resets for it.
             if (*status == DoneStatus::Completed || turn_interrupted) && steerable && !interrupted {
                 folded.clear();
-                dirty = false;
+                flush.clear_parent();
                 entry_id = new_id();
                 segment_started = now_ms();
                 segment_started_instant = std::time::Instant::now();
@@ -5557,10 +5587,12 @@ async fn drive_run(
             };
         }
 
-        if !folded.is_empty() && !dirty {
-            dirty = true;
-            flush_at =
-                tokio::time::Instant::now() + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+        if !folded.is_empty() {
+            let live_text = matches!(&event,
+                AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text }
+                    if !text.is_empty()
+            ) && transcript.upgrade().is_some_and(|h| h.transcript_watched());
+            flush.parent_changed(tokio::time::Instant::now(), live_text);
         }
     };
 
@@ -6192,6 +6224,112 @@ mod tests {
             let mut feed = self.feed.lock().unwrap().take().expect("one run per test");
             Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watched_stream_publishes_first_text_before_draining_a_burst() {
+        use super::{AgentEvent, DoneStatus, FLUSH_TICKS, STREAM_COMMIT_MS};
+        use harness_doc::{MessagePart, MessageRole};
+        use std::time::Duration;
+
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: false,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "synthetic-live-text";
+        let parent = core.doc_host.open(chat).unwrap();
+        let child = core
+            .doc_host
+            .open(&super::subagent_doc_id(chat, "worker"))
+            .unwrap();
+        let watch = parent.watch_messages();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let send = |s: &str| feed.send(AgentEvent::TextDelta { text: s.into() }).unwrap();
+        let text = || {
+            parent
+                .doc()
+                .read_entries()
+                .unwrap()
+                .into_iter()
+                .filter(|entry| entry.role == MessageRole::Assistant)
+                .flat_map(|entry| entry.parts)
+                .filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        // Queue a whole burst before the engine runs. A ready adapter must
+        // not win over a due first paint, nor force a commit per token.
+        FLUSH_TICKS.with(|n| n.set(0));
+        feed.send(AgentEvent::Subagent {
+            parent_tool_use_id: "worker".into(),
+            event: Box::new(AgentEvent::TextDelta {
+                text: "background".into(),
+            }),
+        })
+        .unwrap();
+        send("A");
+        for _ in 0..60 {
+            send("b");
+        }
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        assert_eq!(
+            text(),
+            "A",
+            "show the leading text without waiting for a batch"
+        );
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), 1);
+        tokio::time::sleep(Duration::from_millis(18)).await;
+        send("c");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let burst = format!("A{}c", "b".repeat(60));
+        assert_eq!(text(), burst, "a new chunk must not slide the deadline");
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), 2);
+        assert!(
+            child.doc().read_entries().unwrap().is_empty(),
+            "the live parent must not accelerate its child"
+        );
+
+        // Dropping the view restores the normal background commit budget.
+        drop(watch);
+        send("d");
+        tokio::time::sleep(Duration::from_millis(64)).await;
+        assert_eq!(text(), burst);
+        tokio::time::sleep(Duration::from_millis(STREAM_COMMIT_MS)).await;
+        assert_eq!(text(), format!("{burst}d"));
+        assert!(!child.doc().read_entries().unwrap().is_empty());
+        let done = || AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        // Finishing an already flushed child is synchronous. There should
+        // be no empty timer firing while the parent is silent.
+        let ticks = FLUSH_TICKS.with(|n| n.get());
+        feed.send(AgentEvent::Subagent {
+            parent_tool_use_id: "worker".into(),
+            event: Box::new(done()),
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(STREAM_COMMIT_MS + 10)).await;
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), ticks);
+        feed.send(done()).unwrap();
+        core.shutdown().await;
     }
 
     #[tokio::test]

@@ -806,6 +806,10 @@ impl ChatDocHandle {
         self.doc.clone()
     }
 
+    pub(crate) fn transcript_watched(&self) -> bool {
+        self.messages_tx.receiver_count() > 0
+    }
+
     /// Joined transcript watch — re-sent on every doc change (WatchDocMessages).
     ///
     /// Attach-time refresh: the mirror is only maintained while watched, so a
