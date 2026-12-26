@@ -19,6 +19,11 @@ final class CoverSessionDrawerTests: XCTestCase {
         XCTAssertTrue(CoverSessionDrawer.sessions(overview, query: "nothing").isEmpty)
     }
 
+    func testDrawerSearchTrimsNewlines() {
+        let chat = Chat(id: "a", deviceId: "demo", title: "Build تطبيق", archived: false, createdAt: 1)
+        XCTAssertEqual(CoverSessionDrawer.sessions([chat], query: "\r\nتطبيق\n"), [chat])
+    }
+
     func testSelectiveDrawerSearchCost() {
         // Shuffle recency deterministically. Only ten titles match the search.
         let chats = (0..<1_000).map { (i: Int) -> Chat in
