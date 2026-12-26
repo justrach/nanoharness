@@ -165,7 +165,9 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     const started: ?i64 = if (build_wait) |since| (std.math.mul(i64, since, 1000) catch now) else if (pending) |p| p.started_ms else session.?.started_ms;
     const elapsed = if (started) |start| @divTrunc(@max(now - start, 0), 1000) else 0;
     ui.key(c, "working-trailer");
-    const box = ui.div(c).column().wFull().pt(16).gap(5).control();
+    // The 18 pt status line and its padding occupy the same 32 pt as
+    // the completed reply's action row. Extra detail can still wrap.
+    const box = ui.div(c).column().wFull().pt(14).gap(5).control();
     defer box.end();
     const live = activity(t);
     var buf_time: [48]u8 = undefined;
