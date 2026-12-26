@@ -10,6 +10,9 @@ The agent reports total usage. The card already estimates the Files share from t
 | CF-4 | Pins Context with a draft, uses Enter, Down, Enter, then Escape three times | The second file's evidence opens. Each Escape returns one level through the list and overview before dismissal. No send. | UI tree | `context preview files keyboard selects a row and Escape returns one level at a time` |
 | CF-5 | Receives a zero usage report while inspecting a file | Stale details and the Files button disappear. A later report returns to the overview. | UI tree, unavailable evidence | `context preview files drops stale details when usage disappears` |
 | CF-6 | Opens Files and inspects the largest estimate in a window and fullscreen | The full path, both output sizes and the unsent draft are visible. Returning through the list restores the original usage. | Scene | `apps/nano/scenes/context-files.json` |
+| CF-7 | Uses Up and Down to wrap between the ends of a 24-file list in a short window and checks both estimates | The selected row scrolls fully into view, the evidence belongs to that row, and Escape preserves the selection. The unsent draft stays intact. | UI tree | `context preview files reveals the keyboard selection across a long list` |
+| CF-8 | Receives updated evidence while inspecting a path, then loses that path while another file with the same basename remains | The displayed bytes follow the full path when its position changes. When it disappears, the card returns to the list without displaying another file’s bytes. | UI tree | `context preview files follows the path across reordering and returns to the list on removal` |
+| CF-9 | Opens Files via accessibility while the composer has an unsent draft, then receives a native Return command | Return opens the selected file’s evidence. The composer keeps its text and no message is sent or queued. | UI tree, native text operations | `context preview files native Return opens evidence without submitting a focused draft` |
 
 ## Reproduction
 
@@ -39,3 +42,16 @@ On `8e379beb` the Files category displayed an aggregate. Clicking it in the scen
 | 10. Evidence is synthetic | The before and after views use the planting calendar fixture in `apps/nano/scenes/context-files.json`. The UI tests use `context_files_frame`. No personal data is read. |
 
 The focused `context preview` test binary passed all 40 entries in twenty consecutive runs. Both scene runs passed the window and fullscreen checks in CF-6. The review did not exercise a screen reader, OS text services, low-memory conditions or a restart.
+
+## Breaker checks
+
+Two mutations were tried, both were caught, and none survived. Each was restored before the next build.
+
+| Deliberate change | Result |
+|---|---|
+| Group files by basename alone | CF-1 found two rows instead of three. |
+| Give the spare token to the smallest remainder | CF-2 assigned two tokens to the large file instead of three. |
+
+CF-7 and CF-8 exercise a 24-file list with non-ASCII paths, a short window, keyboard wraparound, changing estimates and replacement evidence. CF-9 uses the native text command path, which differs from the shortcut event used in CF-4.
+
+On `d3d20a6a`, CF-9 fails after the native Return operation. The focused composer contained “Highlight today.” before Return and was empty afterward. The synthetic transport cannot contact a real engine. The other 27 filtered tests, including CF-7 and CF-8, passed with both mutations restored.

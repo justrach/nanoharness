@@ -1258,6 +1258,104 @@ test "context preview ignores large and right-to-left additions to a request" {
     }) |prompt| try testing.expect(!app_previews.requestsPreview(prompt));
 }
 
+test "context preview files reveals the keyboard selection across a long list" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.resize(960, 576);
+    h.a.composer.set("Unsent note.");
+    var doc: std.ArrayList(u8) = .empty;
+    defer doc.deinit(testing.allocator);
+    try doc.appendSlice(testing.allocator,
+        \\{"reset":[{"id":"done","role":"assistant","status":"complete","parts":[
+    );
+    for (0..24) |i| try doc.print(testing.allocator,
+        \\{{"id":"r{d}","kind":"tool","resolved":true,"call":{{"kind":"readFile","path":"café/file-{d}.ts"}},"outputBytes":{d}}},
+    , .{ i, i, 1024 - i });
+    try doc.appendSlice(testing.allocator,
+        \\{"id":"t","kind":"text","text":"Review complete."}]}]}
+    );
+    try pinUsageFor(&h, 47_800, doc.items);
+    const sent = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(contextButton(&h, "café/file-0.ts") != null);
+    try testing.expect(contextButton(&h, "café/file-23.ts") == null);
+    h.press(.{ .key = ui.Shortcut.up });
+    try testing.expect(contextButton(&h, "café/file-23.ts") != null);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.hasText("1,001 bytes"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(contextButton(&h, "café/file-23.ts") != null);
+    h.press(.{ .key = ui.Shortcut.down });
+    try testing.expect(contextButton(&h, "café/file-0.ts") != null);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.hasText("1,024 bytes"));
+    try testing.expectEqualStrings("Unsent note.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+}
+
+test "context preview files follows the path across reordering and returns to the list on removal" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    try clickContextButton(&h, "Files");
+    try clickContextButton(&h, "src/month.css");
+    try testing.expect(h.t.hasText("1,120 bytes"));
+    for ([_]bool{ true, false }) |present| {
+        const doc: []const u8 = if (present)
+            \\{"reset":[{"id":"a","role":"assistant","status":"complete","parts":[
+            \\{"id":"x","kind":"tool","call":{"kind":"readFile","path":"test/month.css"},"outputBytes":400},
+            \\{"id":"s","kind":"tool","call":{"kind":"readFile","path":"src/month.css"},"outputBytes":7024}]}]}
+        else
+            \\{"reset":[{"id":"a","role":"assistant","status":"complete","parts":[
+            \\{"id":"x","kind":"tool","call":{"kind":"readFile","path":"test/month.css"},"outputBytes":400}]}]}
+        ;
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, doc, .{});
+        defer parsed.deinit();
+        try h.a.transcript.apply(parsed.value);
+        try reportUsage(&h, 46_500);
+        try testing.expect(!h.t.hasText("1,120 bytes") and !h.t.hasText("400 bytes"));
+        if (present) {
+            try testing.expect(h.t.hasText("7,024 bytes"));
+            try testing.expect(contextButton(&h, "Back to Files") != null);
+        } else {
+            try testing.expect(!h.t.hasText("7,024 bytes"));
+            try testing.expect(contextButton(&h, "test/month.css") != null);
+        }
+    }
+}
+
+test "context preview files native Return opens evidence without submitting a focused draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.t.ctx.focus = h.a.view.composer_id;
+    h.t.textOps(&.{.{ .insert = "Highlight today." }});
+    try testing.expectEqualStrings("Highlight today.", h.a.composer.text());
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    const id = for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and item.enabled and !item.hidden and std.mem.eql(u8, item.label, "Files")) break h.t.ctx.node(item.node_index).id;
+    } else return error.MissingFilesButton;
+    h.t.ctx.a11yPress(id);
+    h.t.settle(1);
+    try testing.expect(contextButton(&h, "src/calendar.ts") != null);
+    const sent = h.a.engine.sent.items.len;
+    h.t.ctx.focus = h.a.view.composer_id;
+    // AppKit can deliver insertNewline: to the focused composer instead of a shortcut.
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(1);
+    try testing.expectEqualStrings("Highlight today.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+    try testing.expect(h.t.hasText("6,452 bytes"));
+    try testing.expect(contextButton(&h, "Back to Files") != null);
+}
+
 const preview_question = "Which preview do you want?";
 const preview_waiting = "Waiting for a preview server…";
 const multiple_sites =
