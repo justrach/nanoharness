@@ -29,7 +29,9 @@ pub fn requestedFile(prompt: []const u8) ?[]const u8 {
     if (std.mem.indexOf(u8, text, "```") != null or std.mem.indexOf(u8, text, "~~~") != null) return null;
     var words = std.mem.tokenizeAny(u8, line, " \t");
     var verb = words.next() orelse return null;
-    if (std.ascii.eqlIgnoreCase(verb, "please")) verb = words.next() orelse return null;
+    if (std.ascii.eqlIgnoreCase(verb, "please") or std.ascii.eqlIgnoreCase(verb, "then")) {
+        verb = words.next() orelse return null;
+    }
     if (!std.ascii.eqlIgnoreCase(verb, "open") and !std.ascii.eqlIgnoreCase(verb, "preview")) return null;
     const name = words.next() orelse return null;
     if (!validName(name)) return null;

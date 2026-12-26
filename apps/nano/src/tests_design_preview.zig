@@ -453,6 +453,40 @@ test "design preview skips an edit that finishes while its panel is hidden" {
     try testing.expect(b == try opened(&h, 1));
 }
 
+test "design preview opens the Orchard card only after the requested index.html is written" {
+    const orchard = "Simplify it to a single small editorial card. Write index.html now in Orchard with the file write tool. Under 35 lines. Cream, olive, serif headline, a large pear and 7 selectable dates. Self-contained. No other files, installs, network or shell. Then preview index.html in the built-in browser.";
+    for ([_][]const u8{
+        "Do not then preview index.html.",
+        "Never\nthen preview index.html.",
+        "Then do not preview index.html.",
+        "Then preview ../index.html.",
+        "Then preview index.html and poster.html.",
+    }) |text| try testing.expect(preview.requestedFile(text) == null);
+    try testing.expectEqualStrings("index.html", preview.requestedFile(orchard) orelse return error.MissingDesignRequest);
+
+    const Card = struct {
+        fn resolve(a: *App, path: []const u8) ![]u8 {
+            calls += 1;
+            try testing.expectEqualStrings("/synthetic/fieldnotes" ++ std.fs.path.sep_str ++ "index.html", path);
+            return a.gpa.dupe(u8, "http://127.0.0.1:7334/00000000000000000000000000000000/index.html");
+        }
+    };
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    preview.testUrlForFile = Card.resolve;
+    try accept(&h, "mine", orchard);
+    try turn(&h, .{ .text = orchard, .path = "index.html", .resolved = false });
+    try closed(&h, 0);
+    try turn(&h, .{ .text = orchard, .path = "index.html" });
+    try testing.expectEqual(1, calls);
+    try testing.expect(h.a.panels.host_open);
+    const tab = h.a.panels.activeTab() orelse return error.MissingDesignTab;
+    const b = tab.browser orelse return error.MissingDesignBrowser;
+    try testing.expect(b.isLocalPreview() and b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText("index.html"));
+}
+
 test "design preview distinguishes a wrapped refusal from a new command" {
     try testing.expectEqualStrings("poster.html", preview.requestedFile("Finish the poster.\nOpen poster.html.") orelse return error.MissingDesignRequest);
     for ([_][]const u8{
