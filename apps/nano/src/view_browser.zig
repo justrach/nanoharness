@@ -125,7 +125,20 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         drawMcpApp(c, a, k, b, s);
         return;
     }
-    {
+    // Allocate the final width once. Move the chrome within its clip while
+    // the separate native view fades in at the same size it will keep.
+    var preview: ?ui.Div = null;
+    if (b.isLocalPreview()) {
+        if (b.preview_opened == null) b.preview_opened = c.time;
+        const progress = previews.revealProgress(c.time - b.preview_opened.?, c.reduced_motion);
+        if (progress < 1) c.animationFrame();
+        ui.key(c, "local-preview-surface");
+        preview = ui.div(c).column().sizeFull().motion(.{ .x = 24 * (1 - progress), .opacity = progress });
+    }
+    defer if (preview) |box| box.end();
+    if (b.web_preview or preview != null) {
+        drawPreviewBar(c, a, k, b);
+    } else {
         const bar = ui.div(c).row().wFull().h(38).px(8).gap(4).itemsCenter().border(k.border).borderW(1);
         defer bar.end();
         const is_external = !b.usesEmbeddedWebView();
@@ -147,28 +160,14 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             kit.fadeText(c, b.title.text(), .{ .size = 11.5, .weight = .medium, .color = k.text }, 330);
         } else if (b.saved_view != null) {
             kit.fadeText(c, b.address.text(), .{ .size = 11, .color = k.muted }, 330);
-        } else {
-            const field = ui.div(c).row().grow().w(0).px(6).itemsCenter().rounded(5).bg(k.ink(0.04));
-            defer field.end();
-            addressField(c, b, if (b.web_preview) 12.5 else 11.5);
-        }
-        // Confirmation belongs to this browser/address, not another tab that
-        // happens to occupy the same chrome slot.
-        ui.key(c, c.print("browser-copy-{x}-{s}", .{ @intFromPtr(b), b.address.text() }));
-        if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .icon = 13, .disabled = b.address.text().len == 0, .tip = .{ .text = "Copy address" } })) c.clipboard.write(c.clipboard.ctx, b.address.text());
-        if (b.saved_view == null and b.url.len > 0 and @import("browser_url.zig").allowedNavigation(b.url)) {
-            if (kit.iconButton(c, k, .@"arrow-up-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Open in browser" } })) {
-                a.preview_consumers.hold(a.gpa, b.url);
-                _ = @import("app_browser.zig").open_external_url(b.url);
-            }
-        }
+        } else toolbarAddress(c, k, b);
+        shareAddress(c, a, k, b);
     }
     if (!b.usesEmbeddedWebView()) {
         drawBrowseViewport(c, a, k, b);
         return;
     }
     if (b.web_preview or b.isLocalPreview()) {
-        drawPreviewBar(c, a, k, b);
         if (!b.annotating) if (@import("dom_inspector.zig").sourceTarget(b)) |loc| {
             drawSource(c, k, b, loc);
         };
@@ -222,7 +221,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         c.node(body.index).layout_dependent = true;
         const bounds = c.rects.get(b.body_node) orelse ui.Rect{ .x = 0, .y = 0, .w = a.view.chrome.host_width, .h = 0 };
         const frame_w = browser.viewportRect(bounds, b.viewport).w;
-        const frame = ui.div(c).column().w(frame_w).grow().h(0).center().gap(8).border(k.border).borderW(1).bg(k.panel);
+        const frame = ui.div(c).column().w(frame_w).grow().h(0).center().gap(8).bg(@import("view_panel_chrome.zig").zenPageBg(k));
         defer frame.end();
         if (builtin.os.tag != .macos) {
             ui.text(c, "The integrated browser is available on macOS.", .{ .size = 12, .color = k.muted });
@@ -240,6 +239,41 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     } else if (a.window == null) {
         // ui.Tester renders native chrome without launching a browser process.
         ui.text(c, "Integrated browser", .{ .size = 12, .color = k.faint });
+    }
+}
+
+fn toolbarAddress(c: *ui.Context, k: theme.Colors, b: *Browser) void {
+    const field = ui.div(c).row().grow().w(0).px(6).itemsCenter().rounded(5).bg(k.ink(0.04));
+    defer field.end();
+    addressField(c, b, if (b.web_preview) 12.5 else 11.5);
+}
+
+fn shareAddress(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
+    // Confirmation belongs to this browser/address, not another tab that
+    // happens to occupy the same chrome slot.
+    ui.key(c, c.print("browser-copy-{x}-{s}", .{ @intFromPtr(b), b.address.text() }));
+    if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 24, .icon = 13, .disabled = b.address.text().len == 0, .tip = .{ .text = "Copy address" } })) c.clipboard.write(c.clipboard.ctx, b.address.text());
+    if (b.saved_view == null and b.url.len > 0 and @import("browser_url.zig").allowedNavigation(b.url)) {
+        if (kit.iconButton(c, k, .@"arrow-up-right", .{ .size = 24, .icon = 13, .tip = .{ .text = "Open in browser" } })) {
+            a.preview_consumers.hold(a.gpa, b.url);
+            _ = @import("app_browser.zig").open_external_url(b.url);
+        }
+    }
+}
+
+const preview_h = @import("view_chat_header.zig").bar_height;
+const tooltip = @import("view_tooltip.zig");
+
+fn previewProgress(c: *ui.Context, k: theme.Colors, width: f32) void {
+    const line = ui.div(c).absolute().offset(0, preview_h - 2).size(width, 2).clip();
+    defer line.end();
+    if (c.reduced_motion) {
+        ui.div(c).sizeFull().bg(k.accent).end();
+    } else {
+        const t: f32 = @floatCast(@mod(c.time, 1.2) / 1.2);
+        const phase = 0.5 - 0.5 * @cos(std.math.pi * t);
+        ui.div(c).absolute().offset(width * (phase * 1.3 - 0.3), 0).size(width * 0.3, 2).bg(k.accent).end();
+        c.animationFrame();
     }
 }
 
@@ -264,12 +298,15 @@ fn drawSource(c: *ui.Context, k: theme.Colors, b: *Browser, loc: @import("previe
     }
 }
 
+const width_field_w: f32 = 72;
+const toolbar_gap: f32 = 2;
+
 fn widthField(c: *ui.Context, k: theme.Colors, b: *Browser) void {
     const size = b.viewport.widthPx() orelse if (c.rects.get(b.body_node)) |r| r.w else 0;
     const current = if (size > 0) c.print("{d}", .{@as(u32, @intFromFloat(@round(size)))}) else "Width";
     ui.key(c, "preview-width");
     const box = @import("view_tooltip.zig").on(
-        ui.div(c).row().size(72, kit.hit_target).px(8).gap(3).itemsCenter().rounded(6).bg(k.panel).border(if (b.width_invalid) k.danger else k.border).borderW(1),
+        ui.div(c).row().size(width_field_w, kit.hit_target).px(8).gap(3).itemsCenter().rounded(6).bg(k.panel).border(if (b.width_invalid) k.danger else k.border).borderW(1),
         k,
         .{ .text = "Enter a CSS width and press Return to resize without reloading" },
     );
@@ -292,18 +329,54 @@ fn widthField(c: *ui.Context, k: theme.Colors, b: *Browser) void {
     }
 }
 
+fn previewRow(c: *ui.Context) ui.Div {
+    return ui.div(c).row().wFull().h(preview_h).gap(toolbar_gap).itemsCenter();
+}
+
+fn sourceButton(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, path: []const u8) void {
+    const name = std.fs.path.basename(path);
+    const design = @import("design_preview.zig");
+    const source = design.canViewSource(a, b);
+    ui.key(c, "preview-file-source");
+    var button = ui.div(c).row().grow().w(0).h(kit.hit_target).px(5).gap(5).itemsCenter().rounded(5).clip();
+    if (source) button = kit.pressFeedback(button.hover(k.hover).control());
+    button = tooltip.on(button, k, .{ .text = if (source) c.print("View source · {s}", .{name}) else name });
+    defer button.end();
+    c.node(button.index).layout_dependent = true;
+    const width = if (c.rects.get(c.node(button.index).id)) |r| r.w else 96;
+    const open = activate(c, button, k, "View source", source, false);
+    icons.icon(c, .@"file-code", 13, k.muted, 0);
+    kit.ellipsisText(c, name, .{ .size = 12, .weight = .medium, .color = k.text }, width - 28);
+    if (open) design.viewSource(a, b);
+}
+
+/// Keep the filename, sizing and review actions on the header baseline.
+/// In smaller panes wrap the tools together, then the review pair.
 fn drawPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
-    const app_browser = @import("app_browser.zig");
     ui.key(c, "local-preview-toolbar");
-    const strip = ui.div(c).column().wFull().px(6).py(3).gap(3).bg(k.shell).border(k.border).borderW(1);
+    const strip = ui.div(c).column().wFull().px(4).gap(toolbar_gap);
     defer strip.end();
     c.node(strip.index).layout_dependent = true;
-    const width = if (c.rects.get(c.node(strip.index).id)) |r| r.w else a.view.chrome.host_width;
-    // Keep review actions together. In a phone-sized pane the width field
-    // can share their row; in the smallest split it needs a row of its own.
-    const width_below = width < 316;
-    const tools_below = width < 520 and (!width_below or width < 300);
-    var row = ui.div(c).row().wFull().h(kit.hit_target).gap(4).itemsCenter();
+    const bounds = if (c.rects.get(c.node(strip.index).id)) |r| r.w else a.view.chrome.host_width;
+    const width = @max(0, bounds - 8);
+    const history = if (comptime builtin.os.tag == .macos) if (b.native) |n| n.canBack() or n.canForward() else false else false;
+    const local = b.isLocalPreview();
+    // Budget for the longest review action so picking an element never
+    // moves the page. The filename can give up space before a URL does.
+    const page_buttons: f32 = if (history) 5 else if (builtin.os.tag == .macos) 3 else 2;
+    const page_width = page_buttons * (24 + toolbar_gap) +
+        @as(f32, if (b.web_preview) kit.hit_target + toolbar_gap else 0) +
+        @as(f32, if (b.design_path != null) 52 else 116) + toolbar_gap;
+    const sizing_width = 4 * (kit.hit_target + toolbar_gap) + width_field_w;
+    const style: ui.TextStyle = .{ .size = 11, .weight = .medium };
+    const review_width = if (local) @ceil(c.text.width("Annotate", style)) + @ceil(c.text.width("Click element…", style)) + 20 + 2 * toolbar_gap else 0;
+    const wrap = width < page_width + sizing_width + review_width;
+    const width_below = width < sizing_width;
+    const review_below = width < sizing_width + review_width;
+    const review_room = if (review_below) width else width - sizing_width - (if (wrap) 0 else page_width);
+    const compact = review_room < review_width + 2 * (12 + 5) + toolbar_gap;
+
+    var row = previewRow(c);
     defer row.end();
     if (b.web_preview) {
         if (kit.iconButton(c, k, .globe, .{ .size = kit.hit_target, .icon = 14, .label = "Choose website", .tip = .{ .text = "Choose another website or running project" } })) {
@@ -313,53 +386,72 @@ fn drawPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             b.notice.clear();
             a.redraw();
         }
-    } else ui.div(c).size(6, 6).roundedFull().bg(k.success).end();
-    for ([_]app_browser.Viewport{ .fill, .desktop, .tablet, .mobile }) |vp| {
+    }
+    if (comptime builtin.os.tag == .macos) {
+        if (history) {
+            const n = b.native.?;
+            if (kit.iconButton(c, k, .@"arrow-left", .{ .size = 24, .icon = 13, .disabled = !n.canBack(), .tip = .{ .text = "Back" } })) n.back();
+            if (kit.iconButton(c, k, .@"arrow-right", .{ .size = 24, .icon = 13, .disabled = !n.canForward(), .tip = .{ .text = "Forward" } })) n.forward();
+        }
+        if (kit.iconButton(c, k, .refresh, .{ .size = 24, .icon = 13, .label = "Reload", .tip = .{ .text = tooltip.withKey(c, &a.settings, "Reload", "browserReload") } })) b.reload();
+    }
+    if (b.design_path) |path| {
+        sourceButton(c, a, k, b, path);
+    } else toolbarAddress(c, k, b);
+    if (comptime builtin.os.tag == .macos) if (b.native) |n| {
+        if (n.loading) previewProgress(c, k, width);
+    };
+    if (wrap) {
+        shareAddress(c, a, k, b);
+        row.end();
+        row = previewRow(c);
+    }
+    for ([_]browser.Viewport{ .fill, .desktop, .tablet, .mobile }) |vp| {
         const active = b.viewport == vp;
-        ui.key(c, c.print("local-vp-{s}", .{vp.label()}));
-        const btn = ui.div(c).row().size(if (width < 240) 34 else 42, kit.hit_target).center().rounded(6)
-            .bg(if (active) k.accent.alpha(0.14) else k.ink(0.04))
-            .hover(if (active) k.accent.alpha(0.20) else k.ink(0.08))
-            .control();
-        ui.text(c, vp.label(), .{
-            .size = 11,
-            .weight = if (active) .medium else .regular,
-            .tabular = true,
-            .color = if (active) k.accent else k.muted,
-        });
-        if (activate(c, btn, k, switch (vp) {
+        const label: []const u8 = switch (vp) {
             .fill => "Fill preview pane",
             .mobile => "Phone, 390 pixels",
             .tablet => "Tablet, 768 pixels",
             .desktop => "Desktop, 1440 pixels",
             _ => unreachable,
-        }, true, active)) {
-            b.setViewport(vp);
-        }
+        };
+        ui.key(c, c.print("local-vp-{s}", .{vp.label()}));
+        var btn = ui.div(c).row().size(kit.hit_target, kit.hit_target).center().rounded(5);
+        if (active) btn = btn.bg(k.accent.alpha(0.12));
+        btn = kit.pressFeedback(tooltip.on(btn.hover(k.hover).control(), k, .{ .text = label }));
+        const clicked = activate(c, btn, k, label, true, active);
+        ui.text(c, vp.label(), .{ .size = 11, .weight = .medium, .tabular = true, .color = if (active) k.accent else k.muted });
         btn.end();
+        if (clicked) b.setViewport(vp);
     }
     if (width_below) {
         row.end();
-        row = ui.div(c).row().wFull().h(kit.hit_target).gap(4).itemsCenter();
+        row = previewRow(c);
     }
     widthField(c, k, b);
-    if (!b.isLocalPreview()) return;
-    if (tools_below) {
-        row.end();
-        row = ui.div(c).row().wFull().h(kit.hit_target).gap(4).itemsCenter();
+    if (local) {
+        if (review_below) {
+            row.end();
+            row = previewRow(c);
+        }
+        if (wrap) ui.spacer(c);
+        reviewActions(c, a, k, b, compact);
     }
-    ui.spacer(c);
+    if (!wrap) shareAddress(c, a, k, b);
+}
+
+fn reviewActions(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, compact: bool) void {
     {
         ui.key(c, "local-annotate-preview");
         const active = b.annotating;
-        var annotate_btn = ui.div(c).row().h(kit.hit_target).px(8).gap(5).itemsCenter().rounded(6)
+        var annotate_btn = ui.div(c).row().h(kit.hit_target).px(5).gap(5).itemsCenter().rounded(6)
             .bg(if (active) k.accent.alpha(0.16) else k.ink(0.05))
             .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
             .control();
         annotate_btn = @import("view_tooltip.zig").on(annotate_btn, k, .{
             .text = if (active) "Hide annotation tools" else "Mark up this local page and add it to the chat",
         });
-        icons.icon(c, .pen, 12, if (active) k.accent else k.muted, 0);
+        if (!compact) icons.icon(c, .pen, 12, if (active) k.accent else k.muted, 0);
         ui.text(c, "Annotate", .{
             .size = 11,
             .weight = .medium,
@@ -370,7 +462,7 @@ fn drawPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     }
     if (b.annotating) {
         ui.key(c, "local-add-annotations");
-        var add_btn = ui.div(c).row().h(kit.hit_target).px(8).gap(5).itemsCenter().rounded(6)
+        var add_btn = ui.div(c).row().h(kit.hit_target).px(5).gap(5).itemsCenter().rounded(6)
             .bg(k.accent).hover(k.accent.alpha(0.88)).control();
         add_btn = @import("view_tooltip.zig").on(add_btn, k, .{ .text = "Capture the marked viewport and add the notes to this chat's draft" });
         ui.text(c, "Add to chat", .{ .size = 11, .weight = .medium, .color = k.onAccent() });
@@ -379,14 +471,14 @@ fn drawPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     } else {
         ui.key(c, "local-inspect-dom");
         const active = b.inspecting;
-        var inspect_btn = ui.div(c).row().h(kit.hit_target).px(8).gap(5).itemsCenter().rounded(6)
+        var inspect_btn = ui.div(c).row().h(kit.hit_target).px(5).gap(5).itemsCenter().rounded(6)
             .bg(if (active) k.accent.alpha(0.16) else k.ink(0.05))
             .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
             .control();
         inspect_btn = @import("view_tooltip.zig").on(inspect_btn, k, .{
             .text = if (active) "Click an element in the preview (Esc to cancel)" else "Add an element’s styles and available source location to your draft",
         });
-        icons.icon(c, .magnifer, 12, if (active) k.accent else k.muted, 0);
+        if (!compact) icons.icon(c, .magnifer, 12, if (active) k.accent else k.muted, 0);
         ui.text(c, if (active) "Click element…" else "Inspect", .{
             .size = 11,
             .weight = .medium,

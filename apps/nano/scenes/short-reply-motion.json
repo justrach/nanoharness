@@ -1,0 +1,18 @@
+{
+  "width": 1120, "height": 760, "dark": false, "surface": "opaque", "record": true,
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/work/Fieldnotes"}],
+  "chats": [{"id": "a", "spaceId": "s", "deviceId": "local", "title": "Greetings", "harness": "graff"}],
+  "open": "a",
+  "transcripts": {"a": [{"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Hello!"}]}]},
+  "steps": [
+    {"expectExact": "Hello!"}, {"expectNot": "Hey there!"},
+    {"transcriptFrame": {"upsert": [{"after": "u", "entry": {
+      "id": "a", "role": "assistant", "status": "complete",
+      "parts": [{"id": "p", "kind": "text", "text": "Hey there!"}]
+    }}], "count": 2}},
+    {"expectExact": "Hey there!"}, {"snap": "arrival"},
+    {"wait": 0.05}, {"snap": "revealing"},
+    {"wait": 0.35}, {"expectExact": "Hey there!"}, {"snap": "settled"}
+  ]
+}

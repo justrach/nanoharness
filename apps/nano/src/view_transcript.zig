@@ -16,6 +16,7 @@ const kit = @import("view_kit.zig");
 const tools = @import("tools.zig");
 const compact = @import("compact.zig");
 const state = @import("tool_ui_state.zig");
+const veil = @import("veil.zig");
 const tr = @import("transcript.zig");
 const steer_order = @import("steer_order.zig");
 const attachment_refs = @import("attachment_refs.zig");
@@ -1583,6 +1584,15 @@ fn interrupted(e: *const tr.Entry) bool {
     return true;
 }
 
+fn replyElapsed(c: *ui.Context, a: *App, e: *const tr.Entry) ?f32 {
+    const arrival = a.transcript.arrival orelse return null;
+    const rows_ = a.transcript.entries.items;
+    if (rows_.len == 0 or e != &rows_[rows_.len - 1]) return null;
+    c.animationFrame();
+    c.frameIn(1.0 / 120.0);
+    return @floatCast(@max(0, (c.time - arrival.started) * 1000));
+}
+
 const Lane = struct {
     right: bool = false,
     interrupted: bool = false,
@@ -1593,6 +1603,9 @@ const Lane = struct {
 /// Reserve the same 32 points even when hovering reveals a timestamp.
 fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: bool, opts: Lane) void {
     var l = ui.div(c).row().wFull().h(32).pt(8).gap(8).itemsCenter().control();
+    if (replyElapsed(c, a, e)) |ms| {
+        l = l.opacity(veil.veilOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms));
+    }
     if (opts.right) l = l.justifyEnd();
     defer l.end();
     if (opts.interrupted) {
@@ -1820,20 +1833,42 @@ fn holdOut(parts: []tr.Part, id: ?[]const u8) struct { rest: []tr.Part, held: ?t
 }
 
 pub fn streamMarkdown(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *const tr.Part, chat_id: ?[]const u8) void {
+    var text: []const u8 = p.text.items;
+    if (e.role == .assistant and p.kind == .text) {
+        if (@import("browser_caption.zig").leading(text)) |caption| {
+            const row = ui.div(c).row().wFull().gap(6).itemsCenter();
+            defer row.end();
+            icons.icon(c, .globe, 13, k.muted, 0);
+            ui.text(c, caption.label, .{ .size = 12, .color = k.muted, .wrap = true });
+            text = caption.rest;
+            if (text.len == 0) return;
+        }
+    }
     const part_id = state.key(chat_id, e.id, p.id);
     const live = e.status == .streaming;
-    const use_veil = !a.offscreen and !c.reduced_motion and (live or a.view.tool_ui.veils.isFading(part_id));
+    const use_veil = !a.offscreen and !c.reduced_motion and !c.reduce_motion and (live or a.view.tool_ui.veils.isFading(part_id));
+    var instant: veil.RowVeil = .{};
+    const elapsed = if (e.parts.items.len > 0 and p == &e.parts.items[e.parts.items.len - 1]) replyElapsed(c, a, e) else null;
+    if (elapsed) |ms| {
+        // A stream already drawn by the ordinary veil owns its fade
+        // through completion. Never restart it on the final upsert.
+        const arrival = &a.transcript.arrival.?;
+        if (use_veil) arrival.streamed = true;
+        if (!arrival.streamed) instant.elapsed_ms = ms;
+    }
     const row_veil = if (use_veil)
-        a.view.tool_ui.veils.getOrCreate(a.gpa, part_id, live and p.text.items.len > 64, c.time * 1000.0)
+        a.view.tool_ui.veils.getOrCreate(a.gpa, part_id, live and elapsed == null and p.text.items.len > 64, c.time * 1000.0)
+    else if (instant.elapsed_ms != null)
+        &instant
     else
         null;
     const markdown = @import("view_markdown.zig");
     if (e.role == .assistant and e.status == .complete and p.kind == .text) {
-        markdown.withCommandBlocks(c, k, p.text.items, a, chat_id, row_veil);
+        markdown.withCommandBlocks(c, k, text, a, chat_id, row_veil);
     } else {
-        markdown.withStreamKey(c, k, p.text.items, a, chat_id, row_veil, live, part_id);
+        markdown.withStreamKey(c, k, text, a, chat_id, row_veil, live, part_id);
     }
-    if (!live and row_veil != null) {
+    if (!live and use_veil and row_veil != null) {
         a.view.tool_ui.veils.pruneSettled(a.gpa, part_id);
     }
 }

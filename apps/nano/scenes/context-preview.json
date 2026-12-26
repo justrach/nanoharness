@@ -1,0 +1,25 @@
+{
+  "width": 1240, "height": 820, "scale": 2, "dark": false, "surface": "opaque", "uiMode": "developer",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "garden", "deviceId": "local", "path": "/synthetic/Orchard"}],
+  "chats": [{"id": "notes", "deviceId": "local", "title": "Planting calendar", "spaceId": "garden", "config": {"harness": "graff", "model": "auto"}}],
+  "open": "notes",
+  "transcripts": {"notes": [
+    {"id": "ask", "role": "user", "parts": [{"id": "prompt", "kind": "text", "text": "Add a month view to the planting calendar."}]},
+    {"id": "work", "role": "assistant", "status": "complete", "parts": [
+      {"id": "file", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "src/calendar.ts"}, "outputBytes": 72000},
+      {"id": "check", "kind": "tool", "resolved": true, "call": {"kind": "exec", "command": "npm test"}, "outputBytes": 24000},
+      {"id": "result", "kind": "text", "text": "The calendar now groups plantings by month. Each date shows the varieties ready to sow."}
+    ]}
+  ]},
+  "contextUsage": {"tokens": 47800, "window": 200000, "savings": {"handleBytes": 96000, "compactedTokens": 0, "cacheReadTokens": 9000}},
+  "steps": [
+    {"click": "24%"}, {"wait": 0.5}, {"snap": "context"},
+    {"expectExact": "24% used"}, {"expectExact": "Context used"},
+    {"expectExact": "47,800 / 200,000 tokens"}, {"expectExact": "152,200 tokens remaining"},
+    {"hover": [20, 200]}, {"press": "escape"}, {"wait": 0.6}, {"expectNotExact": "24% used"},
+    {"press": "ctrl+cmd+f"}, {"click": "24%"}, {"wait": 0.5},
+    {"expectExact": "24% used"}, {"snap": "context-fullscreen"}
+  ]
+}

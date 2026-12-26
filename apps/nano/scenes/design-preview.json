@@ -1,0 +1,26 @@
+{
+  "width": 1240, "height": 820, "scale": 2, "dark": false, "surface": "opaque", "uiMode": "developer",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "harnesses": [{"id": "graff", "name": "graff", "enabled": true}],
+  "models": [{"id": "auto", "label": "Auto", "maker": "codegraff"}],
+  "replies": {"ListCommands": [], "ListSkills": [], "FocusChat": {}},
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "market", "deviceId": "local", "path": "/synthetic/Market"}],
+  "chats": [{"id": "poster", "deviceId": "local", "title": "Farmers market poster", "spaceId": "market", "config": {"harness": "graff", "model": "auto"}}],
+  "open": "poster",
+  "transcripts": {"poster": [
+    {"id": "ask", "role": "user", "parts": [{"id": "prompt", "kind": "text", "text": "Design a farmers market poster with an enormous orange 07 and a black headline. Open poster.html in the built-in browser."}]},
+    {"id": "work", "role": "assistant", "status": "complete", "parts": [
+      {"id": "file", "kind": "tool", "resolved": true, "call": {"kind": "writeFile", "path": "poster.html"}},
+      {"id": "result", "kind": "text", "text": "The poster is ready in poster.html."}
+    ]}
+  ]},
+  "openBrowserUrl": "http://127.0.0.1:7334/00000000000000000000000000000000/poster.html",
+  "designPreviewPath": "/synthetic/Market/poster.html",
+  "steps": [
+    {"wait": 0.5}, {"expectExact": "Fill"}, {"expectExact": "390"}, {"expectExact": "poster.html"}, {"snap": "poster"},
+    {"click": "390"}, {"wait": 0.5}, {"expectExact": "poster.html"}, {"snap": "poster-mobile"},
+    {"click": "Fill"}, {"wait": 0.5},
+    {"press": "ctrl+cmd+f"}, {"wait": 0.5}, {"expectExact": "Fill"}, {"expectExact": "390"}, {"snap": "poster-fullscreen"}
+  ]
+}

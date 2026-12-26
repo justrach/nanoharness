@@ -52,6 +52,9 @@ pub const Pending = struct {
     part: tr.Part,
     prompt_quotes: []requests.PromptQuote = &.{},
     started_ms: i64,
+    submitted_at: f64 = 0,
+    preview_generation: ?u64 = null,
+    first_in_chat: bool = false,
     finished: bool = false,
     rejected: bool = false,
     /// A remote Run command is presentation only: it owns no local retry/draft.
@@ -72,7 +75,11 @@ pub const Pending = struct {
 
     pub fn onReply(p: *Pending, id: u64, reply: rpc.Reply) void {
         switch (reply) {
-            .ok, .done => p.finished = true,
+            .ok, .done => {
+                if (!p.finished and !p.rejected and !p.remote and !p.withdrawn)
+                    @import("app_previews.zig").accepted(p);
+                p.finished = true;
+            },
             .err => {
                 p.finished = true;
                 p.rejected = true;
@@ -106,6 +113,10 @@ pub fn begin(a: *App, chat: []const u8, message: []const u8, prompt: []const u8,
     const owned_quotes = try cloneQuotes(a.gpa, prompt_quotes);
     errdefer freeQuotes(a.gpa, owned_quotes);
     p.* = .{ .app = a, .chat = owned_chat, .message = owned_message, .part = part, .prompt_quotes = owned_quotes, .started_ms = a.nowMs() };
+    p.submitted_at = a.now;
+    // A new conversation has no subscription until just after send.
+    p.first_in_chat = a.selected == null;
+    if (!p.first_in_chat) p.preview_generation = a.previews.generation;
     try a.pending_sends.append(a.gpa, p);
     return p;
 }

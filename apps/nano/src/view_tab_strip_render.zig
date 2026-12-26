@@ -1343,6 +1343,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     const in_split = target == .chat and strip.chatCount(a) > 1;
     const pane_row = paneRowShown(a);
     const name = strip.title(a, target);
+    const preview_header = target == .host and !a.view.full_screen and strip.joinedPreview(a);
     const github_child = target == .host and @import("app_github_repository.zig").surface(a);
     // Changes and Git history show the focused chat's project, so that is
     // what their second line says; the other surfaces name the computer.
@@ -1363,6 +1364,8 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     if (pane_header) {
         const corners = panel_chrome.paneCorners(target.chat, strip.chatCount(a)) & 0b0011;
         box = box.roundedCorners(radius, corners).bg(panel_chrome.zenPageBg(k));
+    } else if (preview_header) {
+        box = box.rounded(radius).hover(k.hover);
     } else {
         box = box.rounded(radius);
         box = if (github_child and on) box.bg(k.background) else applyTabBox(box, k, tabStyle(k, on, false), on);
@@ -1379,7 +1382,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     }
     defer box.end();
     // Keep the title and pickers in the same child slots across focus changes.
-    defer if (pane_header and on and a.view.strip.glide == null) paneUnderline(ui.div(c).absolute(), k, -inset, 0, width);
+    defer if (on and (preview_header or (pane_header and a.view.strip.glide == null))) paneUnderline(ui.div(c).absolute(), k, -inset, 0, width);
     if (strip.same(strip.pickerPanel(a), target)) {
         if (c.rects.get(c.node(box.index).id)) |r| {
             if (pane_row) a.view.strip.pane_header_anchor = r else a.view.strip.active_tab_anchor = r;
@@ -1454,7 +1457,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
     // Keep a click in the middle of an inactive header available to focus
     // the pane. A project chip there would open on that same click.
     const project_drawn = shed.project and project != null and (!in_split or focused_pane) and (!compact or reveal);
-    const computer_drawn = shed.computer and (if (compact) reveal else !in_split or focused_pane or differs);
+    const computer_drawn = !preview_header and shed.computer and (if (compact) reveal else !in_split or focused_pane or differs);
     const one_line = reserved > 0 and !compact;
     const chip_st: ui.TextStyle = if (one_line) wide_chip else .{ .size = 10, .line_height = 12, .color = k.muted };
     const chip_h: f32 = if (one_line) 26 else 14;

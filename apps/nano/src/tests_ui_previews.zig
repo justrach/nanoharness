@@ -394,7 +394,15 @@ test "design browser: custom width" {
     try testing.expectEqualStrings(url, b.url);
 }
 
-test "loopback responsive viewport presets center and fit the preview" {
+pub fn expectNoSendToDesign(t: *ui.Tester) !void {
+    try testing.expect(!t.hasText("Send to Design"));
+    // The compact toolbar used to expose the action as a pen icon alone.
+    for (t.ctx.a11y_items.items) |item| {
+        try testing.expect(!std.mem.eql(u8, item.label, "Send to Design"));
+    }
+}
+
+test "design preview loopback viewport presets keep WebKit active without Send to Design" {
     const rect = ui.Rect{ .x = 0, .y = 40, .w = 600, .h = 700 };
     const mob = app_browser.viewportRect(rect, .mobile);
     try testing.expectEqual(@as(f32, 105), mob.x);
@@ -411,6 +419,8 @@ test "loopback responsive viewport presets center and fit the preview" {
     const btab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
     const b = btab.browser orelse return error.MissingPreviewBrowser;
     try testing.expect(b.isLocalPreview());
+    try expectNoSendToDesign(&h.t);
+    try testing.expect(h.t.hasText("390"));
 
     const wide = ui.Rect{ .x = 40, .y = 40, .w = 1600, .h = 700 };
     for ([_]struct { []const u8, app_browser.Viewport, f32 }{
@@ -426,6 +436,11 @@ test "loopback responsive viewport presets center and fit the preview" {
         const frame = app_browser.viewportRect(wide, b.viewport);
         try testing.expectEqual(width, frame.w);
         try testing.expectEqual(wide.x + wide.w / 2, frame.x + frame.w / 2);
+        const active = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+        try testing.expectEqual(app_panels.TabKind.browser, active.kind);
+        try testing.expect(active.browser == b and b.usesEmbeddedWebView());
+        try testing.expect(h.t.hasText(embedded_browser_label));
+        try expectNoSendToDesign(&h.t);
     }
 }
 
@@ -521,8 +536,13 @@ test "preview annotations append a PNG and element context to the draft without 
     try initMacChat(&h);
     defer h.deinit();
     const b = try openAnnotationPage(&h);
+    try h.t.clickText("390");
+    h.t.settle(1);
+    try testing.expect(!b.annotating and !h.t.hasText("Add to chat"));
+    try testing.expectEqual(@as(usize, 0), h.a.attachments.items.items.len);
     try h.t.clickText("Annotate");
     h.t.settle(1);
+    try testing.expectEqual(app_browser.Viewport.mobile, b.viewport);
     try testing.expect(h.t.hasText("Add to chat"));
     h.a.composer.set("Review the pricing page");
     const sent_before = h.a.engine.sent.items.len;
@@ -531,7 +551,7 @@ test "preview annotations append a PNG and element context to the draft without 
     h.t.settle(1);
     const draft = h.a.composer.text();
     try testing.expect(std.mem.startsWith(u8, draft, "Review the pricing page"));
-    for ([_][]const u8{ "Try this", "#cta", "Book" }) |detail| {
+    for ([_][]const u8{ "http://localhost:5173/pricing", "390×704", "Try this", "#cta", "Book" }) |detail| {
         try testing.expect(std.mem.indexOf(u8, draft, detail) != null);
     }
     try testing.expectEqual(@as(usize, 1), h.a.attachments.items.items.len);
@@ -727,4 +747,320 @@ test "loopback Inspect button toggles inspector and appends clicked element deta
     h.t.settle(1);
     try testing.expect(!b.inspecting);
     try testing.expect(!h.t.hasText("Click element…"));
+}
+
+const feedback = @import("app_send_feedback.zig");
+
+fn reportUsage(h: *Harness, tokens: ?u64) !void {
+    const frame = try std.json.Stringify.valueAlloc(testing.allocator, .{
+        .contextUsage = .{ .window = 200_000, .tokens = tokens },
+    }, .{ .emit_null_optional_fields = false });
+    defer testing.allocator.free(frame);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+    defer parsed.deinit();
+    try h.a.transcript.apply(parsed.value);
+    h.t.settle(1);
+}
+
+fn pinUsage(h: *Harness, tokens: ?u64) !void {
+    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"reset":[{"id":"ask","role":"user","parts":[{"id":"p","kind":"text","text":"Check the calendar."}]}]}
+    , .{});
+    defer doc.deinit();
+    try h.a.transcript.apply(doc.value);
+    try reportUsage(h, tokens);
+    h.t.frame(); // The ring reads its anchor from the previous frame.
+    const ring = h.a.view.context.anchor orelse return error.MissingMeter;
+    h.t.click(ring.x + ring.w / 2, ring.y + ring.h / 2);
+    h.t.moveTo(20, 200);
+    h.t.settle(1);
+    try testing.expect(h.a.view.context.pinned);
+}
+
+test "context preview shows rounded usage and exact counts" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try pinUsage(&h, 47_800);
+    try testing.expect(h.t.hasText("24% used"));
+    try testing.expect(h.t.hasText("Context used"));
+    try testing.expect(h.t.hasText("47,800 / 200,000 tokens"));
+    try testing.expect(h.t.hasText("152,200 tokens remaining"));
+    try reportUsage(&h, 62_000);
+    try testing.expect(h.t.hasText("31% used"));
+    try testing.expect(h.t.hasText("Recent usage"));
+    try reportUsage(&h, 0);
+    try testing.expect(h.t.hasText("0% used"));
+    try testing.expect(!h.t.hasText("Usage unavailable"));
+    try testing.expect(h.t.hasText("200,000 tokens remaining"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.view.context.open);
+}
+
+test "context preview distinguishes unavailable usage from zero" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try pinUsage(&h, null);
+    try testing.expect(h.t.hasText("Usage unavailable"));
+    try testing.expect(h.t.hasText("200,000 token capacity"));
+    try testing.expect(!h.t.hasText("Context used"));
+    try testing.expect(!h.t.containsText("% used"));
+    try testing.expect(!h.t.containsText(" free of "));
+    try testing.expect(!h.t.containsText("tokens remaining"));
+    h.a.transcript.window = null;
+    h.t.settle(1);
+    try testing.expect(h.a.view.context.card == null and !h.t.hasText("Usage unavailable"));
+}
+
+test "context preview reveal respects reduced motion" {
+    inline for (.{ @import("view_context.zig").revealProgress, app_previews.revealProgress }) |progress| {
+        try testing.expectEqual(@as(f32, 0), progress(0, false));
+        const first = progress(0.02, false);
+        const next = progress(0.06, false);
+        try testing.expect(first > 0 and first < next and next < 1);
+        try testing.expectEqual(@as(f32, 1), progress(0.5, false));
+        try testing.expectEqual(@as(f32, 1), progress(0, true));
+    }
+}
+
+test "context preview recognizes explicit requests only" {
+    for ([_][]const u8{
+        "let's open the app",
+        "Let’s open the app.",
+        "lets open the app!",
+        "  OPEN   THE APP  ",
+        "please show the website",
+        "Can you preview the app?",
+        "open the website",
+        "show the app",
+    }) |prompt| try testing.expect(app_previews.requestsPreview(prompt));
+    for ([_][]const u8{
+        "",
+        "don't open the app",
+        "Never open the app",
+        "how do I open the app?",
+        "open the app store",
+        "explain ‘open the app’",
+        "open the app at http://localhost:5173",
+        "open https://example.test/",
+        "open the app\nthen stop",
+        "`open the app`",
+        "show the application logs",
+        "reopen the app",
+    }) |prompt| try testing.expect(!app_previews.requestsPreview(prompt));
+}
+
+const local_service =
+    \\{"remote":false,"services":[{"id":"web","name":"Orchard","port":5173}]}
+;
+
+// Hold the scene's terminal reply so the real WatchPreviews subscription
+// can receive multiple interleaved snapshots on the same request id.
+fn watch(h: *Harness) !void {
+    h.a.engine.state = .connected;
+    h.a.engine.hold = true;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"WatchPreviews":{"$items":[]},"QueueCommand":{}}
+    , .{});
+    app_previews.sync(&h.a);
+    try testing.expect(h.a.previews.watch_id != null);
+}
+
+fn snapshot(h: *Harness, id: u64, json: []const u8) !void {
+    var buf: [512]u8 = undefined;
+    try h.a.engine.mux.dispatch(try std.fmt.bufPrint(&buf, "{{\"id\":{d},\"item\":{s}}}", .{ id, json }));
+    h.t.settle(1);
+}
+
+fn accepted(h: *Harness) !void {
+    const p = try feedback.begin(&h.a, "a", "local-send", "let's open the app", &.{});
+    p.onReply(10, .{ .ok = .null });
+    h.t.settle(1);
+}
+
+fn expectPreview(h: *Harness, expected_url: []const u8) !void {
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
+    const tab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+    const b = tab.browser orelse return error.MissingEmbeddedBrowser;
+    try testing.expectEqualStrings("a", b.parent);
+    try testing.expectEqualStrings(expected_url, b.url);
+    try testing.expect(b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText(embedded_browser_label));
+    try testing.expect(h.a.view.composer_anchor != null);
+}
+
+fn expectClosed(h: *Harness) !void {
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expect(h.a.panels.pending_browser == null);
+    try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+}
+
+test "context preview accepted send opens one embedded browser beside chat" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?,
+        \\{"remote":false,"proxyPort":7331,"services":[{"id":"dev","hostname":"orchard.localhost","port":5173}]}
+    );
+    h.a.engine.hold = false;
+    h.a.composer.set("let's open the app");
+    h.a.send();
+    try testing.expectEqual(@as(usize, 1), h.a.pending_sends.items.len);
+    try testing.expectEqualStrings("let's open the app", h.a.pending_sends.items[0].part.text.items);
+    try expectClosed(&h);
+    try testing.expect(h.a.engine.pump());
+    h.t.settle(1);
+    try expectPreview(&h, "http://orchard.localhost:7331/");
+    try accepted(&h);
+    try expectPreview(&h, "http://orchard.localhost:7331/");
+}
+
+test "context preview discovers a late service only once" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    const start = h.a.now;
+    try accepted(&h);
+    try snapshot(&h, id, "{\"services\":[]}");
+    try expectClosed(&h);
+    h.a.now = start + 89.999;
+    h.t.time = h.a.now;
+    try snapshot(&h, id, local_service);
+    try expectPreview(&h, "http://localhost:5173/");
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    try snapshot(&h, id, local_service);
+    try expectClosed(&h);
+}
+
+test "context preview refuses unsafe or ambiguous discovery" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    for ([_][]const u8{
+        \\{"services":[{"port":3000},{"port":5173}]}
+        ,
+        \\{"remote":true,"services":[{"port":5173}]}
+        ,
+        \\{"services":[{"hostname":"orchard.localhost.example.test","port":5173}]}
+        ,
+        \\{"error":"Discovery failed","services":[{"port":5173}]}
+        ,
+    }) |invalid| {
+        try snapshot(&h, id, invalid);
+        try accepted(&h);
+        try expectClosed(&h);
+    }
+    try snapshot(&h, id, local_service);
+    try expectClosed(&h);
+    try accepted(&h);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "context preview ignores failed and unrelated sends" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const failed = try feedback.begin(&h.a, "a", "failed", "open the app", &.{});
+    failed.onReply(1, .{ .err = "Synthetic rejection" });
+    const remote = try feedback.begin(&h.a, "a", "remote", "open the app", &.{});
+    remote.remote = true;
+    remote.onReply(2, .{ .ok = .null });
+    const withdrawn = try feedback.begin(&h.a, "a", "cancelled", "open the app", &.{});
+    withdrawn.withdrawn = true;
+    withdrawn.onReply(3, .{ .ok = .null });
+    const other = try feedback.begin(&h.a, "b", "other", "open the app", &.{});
+    other.onReply(4, .{ .ok = .null });
+    const negated = try feedback.begin(&h.a, "a", "no", "don't open the app", &.{});
+    negated.onReply(5, .{ .ok = .null });
+    try snapshot(&h, h.a.previews.watch_id.?, local_service);
+    try expectClosed(&h);
+    try accepted(&h);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "context preview expires and cancels pending discovery" {
+    for ([_]enum { expiry, disconnect, switch_chat }{ .expiry, .disconnect, .switch_chat }) |event| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        try watch(&h);
+        const old_id = h.a.previews.watch_id.?;
+        const start = h.a.now;
+        try accepted(&h);
+        switch (event) {
+            .expiry => {
+                h.a.now = start + 90;
+                h.t.time = h.a.now;
+            },
+            .disconnect => {
+                app_previews.disconnected(&h.a);
+                app_previews.sync(&h.a);
+            },
+            .switch_chat => {
+                h.a.openChat("b", null);
+                h.a.openChat("a", null);
+            },
+        }
+        try snapshot(&h, old_id, local_service);
+        try expectClosed(&h);
+        if (event != .expiry) {
+            const new_id = h.a.previews.watch_id.?;
+            try testing.expect(new_id != old_id);
+            try snapshot(&h, new_id, local_service);
+            try expectClosed(&h);
+        }
+        try accepted(&h);
+        try expectPreview(&h, "http://localhost:5173/");
+    }
+}
+
+test "context preview ignores remote and withdrawn replies with a service already available" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, local_service);
+    // Check each reply immediately. A later prompt could clear a stray request.
+    const remote = try feedback.begin(&h.a, "a", "remote", "open the app", &.{});
+    remote.remote = true;
+    remote.onReply(1, .{ .ok = .null });
+    try expectClosed(&h);
+    const withdrawn = try feedback.begin(&h.a, "a", "withdrawn", "open the app", &.{});
+    withdrawn.withdrawn = true;
+    withdrawn.onReply(2, .{ .ok = .null });
+    try expectClosed(&h);
+    try accepted(&h);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "context preview ignores late acknowledgments after returning to the same chat" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const stale = try feedback.begin(&h.a, "a", "stale", "show the app", &.{});
+    h.a.openChat("b", null);
+    h.a.openChat("a", null);
+    try snapshot(&h, h.a.previews.watch_id.?, local_service);
+    stale.onReply(1, .{ .ok = .null });
+    try expectClosed(&h);
+    try accepted(&h);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "context preview ignores large and right-to-left additions to a request" {
+    for ([_][]const u8{
+        "open the app " ++ @as([4096]u8, @splat('x')),
+        "open the app \u{202e}stop",
+        "لا تفتح التطبيق open the app",
+        "open the app\x00 please",
+    }) |prompt| try testing.expect(!app_previews.requestsPreview(prompt));
 }

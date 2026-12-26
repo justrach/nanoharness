@@ -1,13 +1,6 @@
-//! The context ring at the composer footer's right (context_usage.rs
-//! `render`) and the card it opens on hover (`UsageCard` over
-//! context_window.rs `ContextWindowCard`): "Context reading", the count of
-//! the window, a 62-segment bar split by what fills it, its legend, what
-//! compaction has done, from 75% what happens when it fills up, and graff's
-//! savings meter. Nothing at all for an agent that reports no window.
-//!
-//! The card is a gpui tooltip, so a window of its own laying its text out in
-//! the system's font, not the theme's, with digits of one width where
-//! `tabular_nums` asks.
+//! The composer ring opens a context inspector. Capacity and recent changes
+//! come from the agent. The proportional map is an estimate from this chat.
+//! Pinning the card adds exact counts to the hover summary.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
@@ -31,6 +24,7 @@ pub const State = struct {
     pinned: bool = false,
     /// The savings meter's part under the pointer.
     saved_hover: ?cw.SavedPart = null,
+    usage_hover: ?cw.Slot = null,
 };
 
 /// How long the pointer rests on the ring before the card opens, and how
@@ -53,9 +47,7 @@ pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
 pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool) void {
     const s = &a.view.context;
     if (!hasWindow(a)) {
-        s.anchor = null;
-        s.open = false;
-        s.pinned = false;
+        s.* = .{};
         return;
     }
     const f = cw.fraction(a.transcript.tokens, a.transcript.window);
@@ -77,14 +69,11 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
     if (c.rects.get(c.node(pill.index).id)) |r| s.anchor = r;
     if (pill.clicked() or hit.clicked()) {
         if (s.open and s.pinned) {
-            s.open = false;
-            s.pinned = false;
-            s.opened_at = null;
-            s.leave_since = null;
+            s.* = .{ .anchor = s.anchor };
         } else {
             s.open = true;
             s.pinned = true;
-            s.opened_at = c.time;
+            if (s.opened_at == null) s.opened_at = c.time;
             s.leave_since = null;
             s.at = if (s.anchor) |r| .{ .x = r.x + r.w, .y = r.y } else c.input.mouse;
             a.view.account_usage.open = false;
@@ -113,7 +102,7 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
         if (!s.open and waited >= open_delay) {
             s.open = true;
             s.pinned = false;
-            s.opened_at = c.time;
+            if (s.opened_at == null) s.opened_at = c.time;
             s.at = c.input.mouse;
             c.changed = true;
         } else if (!s.open) c.frameIn(@floatCast(open_delay - waited));
@@ -125,10 +114,7 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
         if (s.leave_since == null) s.leave_since = c.time;
         const gone = c.time - s.leave_since.?;
         if (gone < hide_delay) return c.frameIn(@floatCast(hide_delay - gone));
-        s.open = false;
-        s.opened_at = null;
-        s.leave_since = null;
-        s.saved_hover = null;
+        s.* = .{ .anchor = s.anchor };
         c.changed = true;
     }
 }
@@ -186,37 +172,35 @@ const caption: f32 = 11;
 const title: f32 = 13;
 const phi: f32 = 1.618;
 
-fn estimateCardHeight(c: *ui.Context, a: *const App, b: cw.Breakdown) f32 {
-    var non_zero: usize = 0;
-    for (cw.Slot.all) |slot| if (b.items[@backingInt(slot)] > 0) {
-        non_zero += 1;
-    };
-    const legend_rows = (non_zero + 1) / 2;
-    const legend_h: f32 = if (legend_rows > 0)
-        @as(f32, @floatFromInt(legend_rows)) * 19.5 + @as(f32, @floatFromInt(legend_rows - 1)) * 8.0
-    else
-        0;
-    var win_h: f32 = 21.5 + 16.0 + legend_h + 18.0;
-    var children: usize = if (legend_rows > 0) 4 else 3;
-    if (statusOf(c, a, b).len > 0) {
-        win_h += 19.5;
-        children += 1;
+const map_height = 96;
+
+pub fn revealProgress(elapsed: f64, reduced: bool) f32 {
+    const token = @import("motion_rules.zig").MotionToken.fade;
+    return if (reduced) 1 else token.ease(@floatCast(elapsed / token.seconds()));
+}
+
+fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
+    // Size for this frame's sections. Pinning or a new usage report can
+    // change the height even while the card is open.
+    var h: f32 = 26 + 21;
+    if (a.view.context.pinned) h += 8 + 38;
+    if (a.transcript.tokens == null) return h;
+    h += 8 + 20 + 8 + cw.segment_h;
+    if (b.tokens > 0) {
+        var count: usize = 0;
+        for (b.items) |tokens| if (tokens > 0) {
+            count += 1;
+        };
+        const legend_h = @as(f32, @floatFromInt((count + 1) / 2)) * 24 - 4;
+        h += 8 + 20 + 8 + map_height + 8 + legend_h + 8 + 18;
     }
-    // Two lines at the card's width.
-    if (cw.fillNote(b) != null) {
-        win_h += 39;
-        children += 1;
+    if (cw.fillNote(b) != null) h += 8 + 39;
+    if (a.transcript.recent_usage.len > 1) h += 8 + 32;
+    if (a.transcript.savings) |sv| {
+        if (cw.promptCachePercent(b.tokens, sv, a.transcript.turn_cache_read_tokens, a.transcript.turn_input_tokens) != null) h += 8 + 20;
+        if (sv.keptOut() > 0) h += 8 + 59;
     }
-    if (cw.promptCachePercent(b.tokens, a.transcript.savings, a.transcript.turn_cache_read_tokens, a.transcript.turn_input_tokens) != null) {
-        win_h += 19.5;
-        children += 1;
-    }
-    if (a.transcript.savings) |sv| if (sv.keptOut() > 0) {
-        win_h += 59.5;
-        children += 1;
-    };
-    win_h += @as(f32, @floatFromInt(children - 1)) * 10.0;
-    return @round(26.0 + win_h);
+    return h;
 }
 
 /// The card, over everything, above the ring and ending at its right edge.
@@ -224,25 +208,21 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.view.context;
     if (!s.open or !hasWindow(a) or a.picker != .none) {
         s.card = null;
-        if (a.picker != .none) s.pinned = false;
+        if (a.picker != .none) s.* = .{ .anchor = s.anchor };
         return;
     }
     const anchor = s.anchor orelse return;
     const b = cw.breakdown(a.transcript.tokens, a.transcript.window, a.transcript.savings, a.transcript.entries.items) orelse return;
     if (s.pinned) {
         if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
-            s.open = false;
-            s.pinned = false;
-            s.opened_at = null;
+            s.* = .{ .anchor = s.anchor };
             c.changed = true;
             return;
         }
         const back = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(5);
         defer back.end();
         if (back.clicked()) {
-            s.open = false;
-            s.pinned = false;
-            s.opened_at = null;
+            s.* = .{ .anchor = s.anchor };
             c.changed = true;
             return;
         }
@@ -251,98 +231,195 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         s.card = r;
     };
     const w = cw.bar_width + 2 * 12 + 2;
-    const h = if (s.card) |r| r.h else estimateCardHeight(c, a, b);
+    const max_h = @max(80, c.size.h - 16);
+    const h = @min(max_h, estimateCardHeight(a, b));
     var at = tooltipAt(s.at, .{ .w = w, .h = h }, c.size);
     if (at.y < s.at.y) at.y = @min(at.y, @max(8, anchor.y - h - 6));
-    const raw: f32 = if (c.reduced_motion) 1 else @floatCast(std.math.clamp((c.time - (s.opened_at orelse c.time)) / 0.16, 0, 1));
-    const inv = 1.0 - raw;
-    const eased = 1.0 - inv * inv * inv;
+    at.x = std.math.clamp(at.x, 8, @max(8, c.size.w - w - 8));
+    at.y = std.math.clamp(at.y, 8, @max(8, c.size.h - h - 8));
+    const eased = revealProgress(c.time - (s.opened_at orelse c.time), c.reduced_motion or c.reduce_motion);
     var hero: ui.motion.Frame = .{};
-    if (raw < 1.0) {
-        const from_x = (anchor.x + anchor.w * 0.5) - (at.x + w * 0.5);
-        hero.x = std.math.clamp(from_x * 0.18, -18, 18) * (1.0 - eased);
-        hero.y = 14.0 * (1.0 - eased);
-        hero.scale = 0.95 + 0.05 * eased;
-        hero.opacity = 0.25 + 0.75 * raw;
-        c.frameIn(1.0 / 120.0);
+    if (eased < 1) {
+        hero.y = 12 * (1 - eased);
+        hero.opacity = 0.35 + 0.65 * eased;
+        c.animationFrame();
     }
     ui.key(c, "context-usage-card");
-    const card = kit.shadowLg(ui.div(c).fixed().offset(at.x, at.y).motion(hero).w(w).layer(6).column().p(12 + 1).gap(8)
+    const card = kit.shadowLg(ui.div(c).fixed().offset(at.x, at.y).motion(hero).w(w).maxH(max_h).layer(6).column().p(13).gap(8).scrollY().scrollbar(.{ .overlay = k.muted.alpha(0.45) })
         .bg(k.composer).border(k.border).borderW(1).rounded(12));
     defer card.end();
     s.card_id = c.node(card.index).id;
     if (c.rects.get(s.card_id)) |r| {
-        if (@abs(r.h - h) > 0.5) c.changed = true;
         s.card = r;
     }
-    windowCard(c, a, k, b);
+    windowCard(c, a, k, b, eased);
+    if (!s.pinned) return;
+    // The exact numbers, a line each.
+    var lines = std.mem.splitScalar(u8, cw.details(c.alloc(), a.transcript.tokens, a.transcript.window), '\n');
+    const d = ui.div(c).column().wFull();
+    defer d.end();
+    while (lines.next()) |l| ui.text(c, l, .{ .tabular = true, .size = body, .line_height = 19, .color = k.muted });
 }
 
-/// The line under the legend; empty when the count above says it all.
-fn statusOf(c: *ui.Context, a: *const App, b: cw.Breakdown) []const u8 {
-    if (a.transcript.tokens == null) return "Waiting for context usage";
-    return cw.statusLine(c.alloc(), b);
-}
-
-/// `ContextWindowCard`, settled (no transition in flight).
-fn windowCard(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown) void {
-    const box = ui.div(c).column().w(cw.bar_width).gap(10);
+fn windowCard(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown, progress: f32) void {
+    const box = ui.div(c).column().w(cw.bar_width).gap(8);
     defer box.end();
+    const fraction = cw.fraction(a.transcript.tokens, a.transcript.window);
     {
-        const head = ui.div(c).row().wFull().itemsCenter();
+        const head = ui.div(c).row().wFull().h(21).itemsCenter().gap(4);
         defer head.end();
-        ui.text(c, "Context", .{ .system_font = true, .size = title, .line_height = title * phi, .color = k.text });
-        _ = c.leaf(.{ .width = .{ .px = 4 } }, .none, null);
-        ui.text(c, if (b.compacting) "compacting" else "reading", .{ .system_font = true, .size = title, .line_height = title * phi, .color = k.muted });
+        ui.text(c, "Context", .{ .size = title, .weight = .medium, .color = k.text });
+        if (fraction == null) {
+            ui.spacer(c);
+            ui.text(c, if (a.view.context.pinned) "Usage unavailable" else "Waiting for context usage", .{ .size = body, .color = k.muted });
+            return;
+        }
+        ui.text(c, if (b.compacting) "compacting" else "reading", .{ .size = title, .color = k.muted });
         ui.spacer(c);
-        var x: [16]u8 = undefined;
-        var y: [16]u8 = undefined;
+        var x: [24]u8 = undefined;
+        var y: [24]u8 = undefined;
         counter(c, k, cw.compactCount(&x, b.tokens));
-        _ = c.leaf(.{ .width = .{ .px = 3 } }, .none, null);
-        ui.text(c, c.print("of {s}", .{cw.compactCount(&y, b.window)}), .{ .system_font = true, .tabular = true, .size = title, .line_height = title * phi, .color = k.faint });
+        ui.text(c, c.print("of {s}", .{cw.compactCount(&y, b.window)}), .{ .tabular = true, .size = title, .color = k.muted });
     }
+    const f = fraction.?;
+    const ink = if (f >= 0.9) k.danger else if (f >= 0.75) k.warning else k.text;
     {
-        // Each slot's segments, then the empty track.
-        const bar = ui.div(c).row().gap(cw.segment_gap);
-        defer bar.end();
-        const counts = cw.segmentCounts(b);
-        var drawn: usize = 0;
-        for (cw.Slot.all, counts) |slot, n| for (0..n) |_| {
-            segment(c, slotColor(k, slot, b.history), cw.segment_h);
-            drawn += 1;
-        };
-        while (drawn < cw.segments) : (drawn += 1) segment(c, k.faint.alpha(0.22), cw.segment_h);
+        const row = ui.div(c).row().wFull().h(20).itemsCenter();
+        defer row.end();
+        ui.text(c, c.print("{d:.0}% used", .{f * 100}), .{ .tabular = true, .size = title, .weight = .medium, .color = ink });
+        ui.spacer(c);
+        const status = cw.statusLine(c.alloc(), b);
+        if (status.len > 0) ui.text(c, status, .{ .tabular = true, .size = body, .color = k.muted });
     }
-    legend(c, k, b);
-    const status = statusOf(c, a, b);
-    if (status.len > 0) ui.text(c, status, .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.faint });
-    if (cw.fillNote(b)) |note| ui.text(c, note, .{ .system_font = true, .size = body, .line_height = body * phi, .wrap = true, .color = k.muted });
-    if (cw.promptCachePercent(b.tokens, a.transcript.savings, a.transcript.turn_cache_read_tokens, a.transcript.turn_input_tokens)) |pct| {
-        promptCacheRow(c, k, pct, if (a.transcript.savings) |sv| sv.cache_read_tokens else 0);
+    // This rail measures the reported fraction, even if a category is
+    // smaller than one tick. The map below magnifies only the used part.
+    const cv = ui.canvas(c, .{ .width = .{ .px = cw.bar_width }, .height = .{ .px = cw.segment_h } });
+    const filled = std.math.clamp(f, 0, 1) * cw.segments * progress;
+    for (0..cw.segments) |i| {
+        const pos: f32 = @floatFromInt(i);
+        const tick: ui.Rect = .{ .x = pos * (cw.segment_w + cw.segment_gap), .y = 0, .w = cw.segment_w, .h = cw.segment_h };
+        cv.rect(tick, k.faint.alpha(0.22), 1.5);
+        if (filled > pos) {
+            const amount = @min(1, filled - pos);
+            var end: u64 = 0;
+            for (b.items, cw.Slot.all) |tokens, slot| {
+                end += tokens;
+                if (@as(f32, @floatFromInt(end)) * cw.segments / @as(f32, @floatFromInt(b.window)) >= pos + amount * 0.5) {
+                    cv.rect(tick, slotColor(k, slot, b.history).alpha(amount), 1.5);
+                    break;
+                }
+            }
+        }
     }
-    if (a.transcript.savings) |sv| savingsMeter(c, a, k, sv, b);
-    ui.text(c, if (b.history == .sealed) "Compacted context is sealed by the provider: size only." else "Split estimated from this chat; total reported by the agent.", .{ .system_font = true, .size = caption, .line_height = caption * phi, .color = k.faint });
+    if (b.tokens > 0) {
+        usageMap(c, a, k, b, progress);
+        legend(c, a, k, b);
+    }
+    if (cw.fillNote(b)) |note| ui.text(c, note, .{ .size = body, .line_height = body * phi, .wrap = true, .color = k.muted });
+    const samples = a.transcript.recent_usage.samples();
+    if (samples.len > 1) recentUsage(c, k, samples, progress);
+    if (a.transcript.savings) |sv| {
+        // Never place a cumulative cache count next to a turn percentage.
+        const read = a.transcript.turn_cache_read_tokens;
+        const input = a.transcript.turn_input_tokens;
+        const current = read != null and (input orelse 0) > 0;
+        if (cw.promptCachePercent(b.tokens, sv, read, input)) |pct| {
+            ui.key(c, "context-prompt-cache");
+            const row = ui.div(c).row().wFull().h(20).itemsCenter();
+            defer row.end();
+            ui.text(c, if (current) "Prompt cache · latest turn" else "Prompt cache", .{ .size = body, .color = k.muted });
+            ui.spacer(c);
+            var buf: [24]u8 = undefined;
+            const cached = cw.compactCount(&buf, if (current) read.? else sv.cache_read_tokens);
+            const value = if (current) c.print("{d}% · {s} cached", .{ pct, cached }) else c.print("{s} cached", .{cached});
+            ui.text(c, value, .{ .tabular = true, .size = body, .color = k.text });
+        }
+        savingsMeter(c, a, k, sv, b);
+    }
+    if (b.tokens > 0) ui.text(c, if (b.history == .sealed) "The provider reports only the size of sealed context." else "The agent reports the total. Categories are estimates.", .{ .size = caption, .line_height = 18, .color = k.muted });
 }
 
-fn promptCacheRow(c: *ui.Context, k: theme.Colors, pct: u64, cache_read_tokens: u64) void {
-    ui.key(c, "context-prompt-cache");
-    const row = ui.div(c).row().wFull().itemsCenter();
+fn usageMap(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown, progress: f32) void {
+    const state = &a.view.context;
+    const tiles = cw.usageMap(&b, cw.bar_width, map_height);
+    {
+        const row = ui.div(c).row().wFull().h(20).itemsCenter();
+        defer row.end();
+        ui.text(c, "Context used", .{ .size = body, .weight = .medium, .color = k.text });
+        ui.spacer(c);
+        var digits: [32]u8 = undefined;
+        const detail = if (state.usage_hover) |slot| c.print("{s} · {s} tokens", .{ slot.label(b.history), cw.withSeparators(&digits, b.items[@backingInt(slot)]) }) else "Estimated by category";
+        ui.text(c, detail, .{ .size = caption, .tabular = true, .color = k.muted });
+    }
+    const map = ui.div(c).size(cw.bar_width, map_height).clip();
+    defer map.end();
+    var hovered: ?cw.Slot = null;
+    for (tiles, cw.Slot.all) |tile, slot| {
+        if (tile.w < 3 or tile.h < 3) continue;
+        const w = tile.w - 2;
+        const h = tile.h - 2;
+        ui.key(c, c.print("usage-map-{s}", .{@tagName(slot)}));
+        const color = slotColor(k, slot, b.history);
+        const hot = state.usage_hover == slot;
+        const dim = state.usage_hover != null and !hot;
+        const amount = ui.motion.springNumber(c, c.print("usage-tint-{s}", .{@tagName(slot)}), if (hot) 1 else if (dim) 0.36 else 0.68, .effects, .fast);
+        const roomy = w >= 94 and h >= 58 and w >= c.text.width(slot.label(b.history), .{ .size = body, .weight = .medium }) + 16;
+        var pane = ui.div(c).absolute().offset(tile.x + 1, tile.y + 1).size(w, h).rounded(4).clip().column()
+            .bg(color.alpha(amount * (if (k.dark) @as(f32, 0.34) else 0.29))).border(color.alpha(amount * 0.5)).borderW(0.75)
+            .motion(.{ .opacity = progress, .y = 5 * (1 - progress) });
+        pane = if (roomy) pane.p(8) else pane.center();
+        defer pane.end();
+        if (pane.hovered()) hovered = slot;
+        const count = b.items[@backingInt(slot)];
+        const share = @as(f32, @floatFromInt(count)) * 100 / @as(f32, @floatFromInt(b.tokens));
+        const percentage = if (share < 1) "<1%" else c.print("{d:.0}%", .{share});
+        const label = slot.label(b.history);
+        const style: ui.TextStyle = .{ .size = body, .line_height = 17, .weight = .medium, .color = k.text };
+        const fits = w >= c.text.width(label, style) + (if (roomy) @as(f32, 16) else 10) and h >= 19;
+        if (fits) ui.text(c, label, style);
+        if (roomy) {
+            ui.spacer(c);
+            const line = ui.div(c).row().itemsCenter().gap(5);
+            defer line.end();
+            ui.text(c, percentage, .{ .size = title, .weight = .medium, .tabular = true, .color = k.text });
+            var buf: [24]u8 = undefined;
+            const tokens = cw.compactCount(&buf, count);
+            const st: ui.TextStyle = .{ .size = caption, .tabular = true, .color = k.muted };
+            if (c.text.width(tokens, st) <= w - 58) ui.text(c, c.print("{s}", .{tokens}), st);
+        } else if (w >= 44 and h >= (if (fits) @as(f32, 38) else 16))
+            ui.text(c, percentage, .{ .size = caption, .line_height = 16, .tabular = true, .color = k.text });
+    }
+    if (hovered != state.usage_hover) {
+        state.usage_hover = hovered;
+        c.changed = true;
+    }
+}
+
+fn recentUsage(c: *ui.Context, k: theme.Colors, samples: []const u64, progress: f32) void {
+    const row = ui.div(c).row().h(32).wFull().itemsCenter().gap(12);
     defer row.end();
-    ui.text(c, "Prompt cache", .{ .system_font = true, .size = body, .line_height = body * phi, .color = k.muted });
-    ui.spacer(c);
-    ui.text(c, c.print("{d}%", .{pct}), .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.text });
-    if (cache_read_tokens > 0) {
-        _ = c.leaf(.{ .width = .{ .px = 4 } }, .none, null);
-        var buf: [16]u8 = undefined;
-        ui.text(c, c.print("({s} cached)", .{cw.compactCount(&buf, cache_read_tokens)}), .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.faint });
+    ui.text(c, "Recent usage", .{ .size = body, .color = k.muted });
+    const cv = ui.canvas(c, .{ .width = .{ .px = 144 }, .height = .{ .px = 32 } });
+    const low = std.mem.min(u64, samples);
+    const high = std.mem.max(u64, samples);
+    var previous: ?ui.Point = null;
+    for (samples, 0..) |n, i| {
+        const x = 3 + 138 * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(samples.len - 1));
+        const y = 28 - 24 * progress * @as(f32, @floatFromInt(n - low)) / @as(f32, @floatFromInt(@max(high - low, 1)));
+        const point: ui.Point = .{ .x = x, .y = y };
+        if (previous) |last| cv.line(last, point, .{ .color = k.accent, .width = 1.5 });
+        cv.circle(point, if (i == samples.len - 1) 2.5 else 1.5, k.accent);
+        previous = point;
     }
+    ui.spacer(c);
+    var left: [24]u8 = undefined;
+    var right: [24]u8 = undefined;
+    ui.text(c, c.print("{s} → {s}", .{ cw.compactCount(&left, samples[0]), cw.compactCount(&right, samples[samples.len - 1]) }), .{ .size = body, .color = k.text, .tabular = true });
 }
 
-/// The rolling counter (`rolling_count`), settled: each character a box of
-/// its own, so no kerning, its width on a device pixel. The system's font has
-/// no medium cut for GPUI's matcher, so `WEIGHT_STRONG` reads regular here.
+/// One box per character, with its width on a device pixel.
 fn counter(c: *ui.Context, k: theme.Colors, count: []const u8) void {
-    const st: ui.TextStyle = .{ .system_font = true, .tabular = true, .size = title, .line_height = 16, .color = k.text };
+    const st: ui.TextStyle = .{ .tabular = true, .size = title, .line_height = 16, .color = k.text };
     const row = ui.div(c).row().h(16).clip();
     defer row.end();
     for (count, 0..) |_, i| {
@@ -359,9 +436,9 @@ fn segment(c: *ui.Context, color: ui.Color, h: f32) void {
 }
 
 /// Two columns of what fills the context: a marker, the label, the count.
-fn legend(c: *ui.Context, k: theme.Colors, b: cw.Breakdown) void {
+fn legend(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown) void {
     const col = @floor((cw.bar_width - 12) / 2);
-    const box = ui.div(c).column().gap(8);
+    const box = ui.div(c).column().gap(4);
     defer box.end();
     var row: ?ui.Div = null;
     var n: usize = 0;
@@ -373,14 +450,15 @@ fn legend(c: *ui.Context, k: theme.Colors, b: cw.Breakdown) void {
             row = ui.div(c).row().gap(12);
         }
         n += 1;
-        const e = ui.div(c).row().w(col).gap(6).itemsCenter().clip();
+        const e = ui.div(c).row().w(col).h(20).gap(6).itemsCenter().clip();
+        const active = a.view.context.usage_hover == slot;
         defer e.end();
         marker(c, if (slot == .history) b.history else .chat, slotColor(k, slot, b.history));
-        const words = ui.div(c).row().gap(4).itemsCenter();
-        defer words.end();
-        ui.text(c, slot.label(b.history), .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.text });
+
+        ui.text(c, slot.label(b.history), .{ .size = body, .weight = if (active) .medium else .regular, .color = k.text });
+        ui.spacer(c);
         var buf: [16]u8 = undefined;
-        ui.text(c, c.print("{s}", .{cw.compactCount(&buf, tokens)}), .{ .system_font = true, .tabular = true, .size = body, .line_height = body * phi, .color = k.faint });
+        ui.text(c, c.print("{s}", .{cw.compactCount(&buf, tokens)}), .{ .tabular = true, .size = body, .color = if (active) k.text else k.muted });
     }
     if (row) |r| r.end();
 }
@@ -419,8 +497,8 @@ fn savingsMeter(c: *ui.Context, a: *App, k: theme.Colors, sv: @import("transcrip
         const head = ui.div(c).row().gap(4).itemsEnd();
         defer head.end();
         var buf: [16]u8 = undefined;
-        ui.text(c, c.print("{s}", .{cw.compactCount(&buf, kept)}), .{ .system_font = true, .tabular = true, .size = title, .line_height = title * phi, .color = k.text });
-        ui.text(c, "saved by graff", .{ .system_font = true, .tabular = true, .size = body, .line_height = title * phi, .color = k.muted });
+        ui.text(c, c.print("{s}", .{cw.compactCount(&buf, kept)}), .{ .tabular = true, .size = title, .line_height = title * phi, .color = k.text });
+        ui.text(c, "saved by graff", .{ .tabular = true, .size = body, .line_height = title * phi, .color = k.muted });
     }
     var hovered: ?cw.SavedPart = null;
     {
@@ -447,14 +525,14 @@ fn savingsMeter(c: *ui.Context, a: *App, k: theme.Colors, sv: @import("transcrip
         if (p.part == h) break p;
     } else null else null;
     if (found) |p| {
-        ui.text(c, p.part.detail(c.alloc(), p.tokens), .{ .system_font = true, .tabular = true, .size = caption, .color = k.muted });
+        ui.text(c, p.part.detail(c.alloc(), p.tokens), .{ .tabular = true, .size = caption, .color = k.muted });
         return;
     }
     for (parts.slice()) |p| {
         const e = ui.div(c).row().gap(5).itemsCenter();
         defer e.end();
         _ = c.leaf(.{ .width = .{ .px = 6 }, .height = .{ .px = 6 }, .radius = 1.5, .background = partColor(k, p.part, b.history) }, .none, null);
-        ui.text(c, p.part.label(), .{ .system_font = true, .tabular = true, .size = caption, .color = k.faint });
+        ui.text(c, p.part.label(), .{ .tabular = true, .size = caption, .color = k.faint });
     }
 }
 

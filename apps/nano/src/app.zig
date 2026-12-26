@@ -2194,7 +2194,8 @@ pub const App = struct {
         switch (r) {
             .item => |v| {
                 const was_reset = v == .object and v.object.get("reset") != null;
-                if (a.transcript.apply(v)) |_| {
+                if (a.transcript.applyLive(v, a.now)) |_| {
+                    @import("design_preview.zig").onTranscriptFrame(a, was_reset);
                     @import("app_artifact_viewer.zig").onTranscriptFrame(a, was_reset);
                 } else |_| {
                     // Out of step: start over from a fresh reset.

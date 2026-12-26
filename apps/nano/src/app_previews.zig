@@ -26,6 +26,16 @@ pub const State = struct {
     error_text: ?[]const u8 = null,
     watch_id: ?u64 = null,
     chat_id: ?[]u8 = null,
+    // A pending request lives only as long as this chat's subscription.
+    requested_at: ?f64 = null,
+    design: ?@import("design_preview.zig").Request = null,
+    generation: u64 = 0,
+
+    pub fn cancelRequest(s: *State) void {
+        s.requested_at = null;
+        s.design = null;
+        s.generation +%= 1;
+    }
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         if (s.arena) |*ar| ar.deinit();
@@ -38,6 +48,7 @@ pub const State = struct {
     }
 
     pub fn clearData(s: *State) void {
+        s.cancelRequest();
         if (s.arena) |*ar| ar.deinit();
         s.arena = null;
         s.services = &.{};
@@ -117,6 +128,7 @@ fn serviceLess(_: void, a: Service, b: Service) bool {
 
 pub fn disconnected(a: *App) void {
     a.previews.watch_id = null;
+    a.previews.clearData();
 }
 
 /// Only auto-subscribe when talking to a live engine socket, or a scene that
@@ -150,6 +162,12 @@ pub fn sync(a: *App) void {
         p.clearData();
         if (p.chat_id) |old| a.gpa.free(old);
         p.chat_id = a.gpa.dupe(u8, chat) catch null;
+        // A first send precedes select(). Bind it once so leaving and
+        // returning before acknowledgment cannot revive its permission.
+        for (a.pending_sends.items) |send| {
+            if (send.preview_generation == null and std.mem.eql(u8, send.chat, chat))
+                send.preview_generation = p.generation;
+        }
     }
     if (!canSubscribe(a)) return;
     p.watch_id = a.send_(requests.watchPreviews(chat), .of(App, a, onPreviews));
@@ -167,9 +185,14 @@ fn onPreviews(a: *App, id: u64, r: rpc.Reply) void {
     switch (r) {
         .item => |v| {
             a.previews.applySnapshot(a.gpa, v);
+            tryRequestedPreview(a);
             a.redraw();
         },
-        .done, .err => a.previews.watch_id = null,
+        .done => {
+            a.previews.watch_id = null;
+            a.previews.requested_at = null;
+        },
+        .err => disconnected(a),
         .ok => {},
     }
 }
@@ -220,4 +243,78 @@ pub const topbar_width: f32 = 76;
 
 pub fn topbarVisible(a: *const App) bool {
     return !a.view.settings_open and a.previews.services.len > 0;
+}
+
+/// Match a whole request in a locally submitted prompt. Never infer an
+/// address from prose, tool output, a link in the transcript or a draft.
+pub fn requestsPreview(prompt: []const u8) bool {
+    const text = std.mem.trim(u8, prompt, " \t\r\n");
+    if (text.len == 0 or text.len > 96) return false;
+    var buf: [96]u8 = undefined;
+    var words = std.mem.tokenizeAny(u8, std.mem.trimEnd(u8, std.ascii.lowerString(&buf, text), ".!?"), " \t");
+    var verb = words.next() orelse return false;
+    if (oneOf(verb, &.{ "can", "could", "would" })) {
+        if (!oneOf(words.next() orelse return false, &.{ "you", "we" })) return false;
+        verb = words.next() orelse return false;
+    } else if (oneOf(verb, &.{ "let's", "let’s", "lets" })) {
+        verb = words.next() orelse return false;
+    }
+    if (oneOf(verb, &.{ "please", "please," })) verb = words.next() orelse return false;
+    if (!oneOf(verb, &.{ "open", "show", "preview" })) return false;
+    var noun = words.next() orelse return false;
+    if (std.mem.eql(u8, verb, "show") and std.mem.eql(u8, noun, "me")) noun = words.next() orelse return false;
+    if (oneOf(noun, &.{ "the", "my", "our", "this" })) noun = words.next() orelse return false;
+    if (!oneOf(noun, &.{ "app", "website", "site", "application" })) return false;
+    const suffix = words.next() orelse return true;
+    if (std.mem.eql(u8, suffix, "in")) {
+        var target = words.next() orelse return false;
+        if (std.mem.eql(u8, target, "the")) target = words.next() orelse return false;
+        if (!oneOf(target, &.{ "webkit", "preview", "codegraff" })) return false;
+    } else if (!std.mem.eql(u8, suffix, "please")) return false;
+    return words.next() == null;
+}
+
+fn oneOf(word: []const u8, choices: []const []const u8) bool {
+    for (choices) |choice| if (std.mem.eql(u8, word, choice)) return true;
+    return false;
+}
+
+pub fn accepted(send: *const @import("app_send_feedback.zig").Pending) void {
+    const a = send.app;
+    const chat = send.chat;
+    const p = &a.previews;
+    if (send.preview_generation != p.generation) return;
+    if (!std.mem.eql(u8, a.selected orelse return, chat) or
+        !std.mem.eql(u8, p.chat_id orelse return, chat)) return;
+    p.requested_at = null;
+    if (!requestsPreview(send.part.text.items)) return @import("design_preview.zig").accepted(send);
+    p.design = null;
+    p.requested_at = send.submitted_at;
+    tryRequestedPreview(a);
+}
+
+fn tryRequestedPreview(a: *App) void {
+    const p = &a.previews;
+    const start = p.requested_at orelse return;
+    // Consume before opening. A later snapshot must never undo a close.
+    p.requested_at = null;
+    if (a.now < start or a.now - start >= 90 or a.engine.state != .connected) return;
+    const chat = a.selected orelse return;
+    if (!std.mem.eql(u8, chat, p.chat_id orelse return) or
+        p.remote or p.error_text != null or a.panels.pending_browser != null) return;
+    if (p.services.len == 0) {
+        if (p.watch_id != null) p.requested_at = start;
+        return;
+    }
+    if (p.services.len > 1) {
+        a.setCalmNotice("Several servers are running. Choose a live preview from the command palette.");
+        return;
+    }
+    if (!available(a, p.services[0])) return;
+    openService(a, 0);
+}
+
+pub fn revealProgress(elapsed: f64, reduced: bool) f32 {
+    const token = @import("motion_rules.zig").MotionToken.move;
+    return if (reduced) 1 else token.ease(@floatCast(elapsed / token.seconds()));
 }

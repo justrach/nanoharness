@@ -122,6 +122,7 @@ pub const Browser = struct {
     title: nanoui.ui.TextBuffer = .{},
     notice: nanoui.ui.TextBuffer = .{},
     saved_view: ?saved.View = null,
+    design_path: ?[]u8 = null,
     mcp_app: ?*@import("app_mcp_apps.zig").Session = null,
     artifact_id: ?[]u8 = null,
     frame_url: ?[]u8 = null,
@@ -134,6 +135,7 @@ pub const Browser = struct {
     width_invalid: bool = false,
     zoom: f64 = 1.0,
     body_node: u64 = 0,
+    preview_opened: ?f64 = null,
     editing: bool = false,
     focus_address: bool = true,
     inspecting: bool = false,
@@ -160,8 +162,14 @@ pub const Browser = struct {
         b.inspected_source = null;
     }
 
+    fn clearDesign(b: *Browser) void {
+        if (b.design_path) |path| b.app.gpa.free(path);
+        b.design_path = null;
+    }
+
     pub fn destroy(b: *Browser) void {
         b.clearSource();
+        b.clearDesign();
         b.preview_capture.active = false;
         b.preview_capture.valid = 0;
         if (b.preview_capture.payload) |payload| b.app.gpa.free(payload);
@@ -215,8 +223,14 @@ pub const Browser = struct {
         };
         b.clearSource();
         @import("preview_feedback.zig").closeForNavigation(b);
+        const was_local = b.isLocalPreview();
+        if (!std.mem.eql(u8, b.url, url)) b.clearDesign();
         b.app.gpa.free(b.url);
         b.url = url;
+        if (b.isLocalPreview()) {
+            b.app.previews.cancelRequest();
+            if (!was_local) b.preview_opened = null;
+        }
         b.address.set(url);
         b.choosing_site = false;
         b.notice.clear();
@@ -325,6 +339,7 @@ pub const Browser = struct {
         if (n.loading or (url.len > 0 and !std.mem.eql(u8, b.url, url))) b.clearSource();
         if (b.saved_view == null and b.artifact_id == null and url.len > 0 and web.allowedNavigation(url) and !std.mem.eql(u8, b.url, url)) {
             if (b.app.gpa.dupe(u8, url)) |owned| {
+                b.clearDesign();
                 b.app.gpa.free(b.url);
                 b.url = owned;
             } else |_| {}
@@ -460,6 +475,8 @@ pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const 
         if (tab.kind != .browser or existing.web_preview or existing.saved_view != null or existing.artifact_id != null or existing.mcp_app != null) continue;
         if (!std.mem.eql(u8, existing.parent, parent)) continue;
         if (!std.mem.eql(u8, existing.url, norm)) continue;
+        a.previews.cancelRequest();
+        if (!a.panels.host_open or a.panels.active != idx) existing.preview_opened = null;
         if (title.len > 0) existing.title.set(title);
         existing.reload();
         a.panels.active = idx;
@@ -658,6 +675,9 @@ pub fn syncNative(a: *App, c: *nanoui.ui.Context) void {
                 if (mount_rect.w > 0 and mount_rect.h > 0 and !overlayCovers(c, mount_rect)) {
                     b.syncZoom(n, mount_rect);
                     n.mount(nanoui.objc.msg(nanoui.objc.Object, window.nswindow, "contentView", .{}), mount_rect);
+                    const start = if (b.isLocalPreview()) b.preview_opened else null;
+                    const progress = if (start) |opened| @import("app_previews.zig").revealProgress(c.time - opened, c.reduced_motion) else 1;
+                    n.setReveal(progress);
                     continue;
                 }
             } else c.changed = true;

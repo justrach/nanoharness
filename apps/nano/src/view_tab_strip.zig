@@ -151,6 +151,13 @@ pub fn hasHost(a: *const App) bool {
     const github = @import("app_github_repository.zig");
     return !github.surface(a) or github.parentPane(a) != null;
 }
+/// Only a live local page beside a conversation shares its surface.
+pub fn joinedPreview(a: *const App) bool {
+    if (!hasHost(a) or layoutExpanded(a) != null) return false;
+    const b = (a.panels.activeTab() orelse return false).browser orelse return false;
+    return b.isLocalPreview();
+}
+
 pub fn hasFiles(a: *const App) bool {
     return a.panels.files_open;
 }
@@ -671,7 +678,16 @@ pub fn chatId(a: *const App, pane: usize) ?[]const u8 {
 pub fn title(a: *const App, panel: Panel) []const u8 {
     return switch (panel) {
         .chat => |ix| if (chatId(a, ix)) |id| (if (a.findChat(id)) |chat| @import("view_sidebar.zig").chatLabel(chat) else "Conversation") else "New tab",
-        .host => if (a.panels.activeTab()) |tab| hostTitle(a, tab) else "New tab",
+        .host => blk: {
+            const tab = a.panels.activeTab() orelse break :blk "New tab";
+            const label = hostTitle(a, tab);
+            // The source button already names the file. Use the document
+            // title as soon as WebKit provides one. Menu rows keep the name.
+            if (tab.browser) |b| if (b.design_path) |path| {
+                if (std.mem.eql(u8, label, std.fs.path.basename(path))) break :blk "Preview";
+            };
+            break :blk label;
+        },
         .files => "Files",
     };
 }

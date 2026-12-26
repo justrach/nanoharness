@@ -16,6 +16,30 @@ fn prepareAppKit() void {
     _ = nanoui.objc.msg(nanoui.objc.Object, nanoui.objc.class("NSApplication"), "sharedApplication", .{});
 }
 
+test "context preview fades the actual WebKit view without resizing it" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const objc = nanoui.objc;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    prepareAppKit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    var probe: Probe = .{};
+    const n = try @import("browser_native.zig").Native.create(testing.allocator, testing.io, home, .{ .ctx = &probe, .changed = Probe.changed });
+    defer n.destroy();
+    const parent = objc.msg(objc.Object, objc.alloc("NSView"), "initWithFrame:", .{objc.CGRect{ .size = .{ .width = 520, .height = 600 } }});
+    defer objc.release(parent);
+    n.mount(parent, .{ .x = 0, .y = 72, .w = 520, .h = 528 });
+    const frame = objc.msg(objc.CGRect, n.view, "frame", .{});
+    for ([_]f32{ 0, 0.5, 1 }) |progress| {
+        n.setReveal(progress);
+        try testing.expectEqual(@as(f64, progress), objc.msg(f64, n.view, "alphaValue", .{}));
+        try testing.expectEqual(frame, objc.msg(objc.CGRect, n.view, "frame", .{}));
+    }
+}
+
 test "the native Browser renders a generated page without injecting an app bridge" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const objc = nanoui.objc;

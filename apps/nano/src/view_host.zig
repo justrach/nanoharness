@@ -400,8 +400,10 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
             if (e.editable) {
                 if (previewable) {
                     if (fileButton(c, k, if (e.preview) "Source" else "Preview", true)) {
-                        e.preview = !e.preview;
-                        e.focus = !e.preview;
+                        if (e.preview or !@import("design_preview.zig").previewEditor(a, e)) {
+                            e.preview = !e.preview;
+                            e.focus = !e.preview;
+                        }
                     }
                 }
             }

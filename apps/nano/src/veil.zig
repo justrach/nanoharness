@@ -248,8 +248,34 @@ pub const ElemVeil = struct {
     }
 };
 
+pub const word_fade_ms = 180;
+const stagger_ms = 90;
+pub const actions_start_ms = 145;
+pub const actions_fade_ms = 140;
+pub const arrival_ms = @max(word_fade_ms + stagger_ms, actions_start_ms + actions_fade_ms);
+
+/// For answers delivered in one frame, derive the whole wave from the
+/// arrival clock. This needs no persistent per-word state or text copies.
+fn arrivalSpans(arena: Allocator, text: []const u8, ms: f32) []const VeilSpan {
+    if (ms >= word_fade_ms + stagger_ms) return &.{};
+    var buf: [16]Range = undefined;
+    const words = wordSubranges(&buf, text, 0, text.len);
+    const step: f32 = if (words.len < 2) 0 else @min(55, stagger_ms / @as(f32, @floatFromInt(words.len - 1)));
+    const spans = arena.alloc(VeilSpan, words.len) catch return &.{};
+    for (spans, words, 0..) |*span, word, i| {
+        const delay = step * @as(f32, @floatFromInt(i));
+        span.* = .{
+            .start = word.start,
+            .end = word.end,
+            .alpha = 0.16 + 0.84 * veilOpacity((ms - delay) / word_fade_ms),
+        };
+    }
+    return spans;
+}
+
 /// Veil state for one streaming `.text` part, keyed by block/cell index.
 pub const RowVeil = struct {
+    elapsed_ms: ?f32 = null,
     elems: std.AutoHashMapUnmanaged(usize, ElemVeil) = .empty,
     seeding: bool = false,
     touched_ms: f64 = 0,
@@ -273,6 +299,7 @@ pub const RowVeil = struct {
     }
 
     pub fn advance(self: *RowVeil, gpa: Allocator, arena: Allocator, elem_ix: usize, text: []const u8, now_ms: f64) []const VeilSpan {
+        if (self.elapsed_ms) |ms| return arrivalSpans(arena, text, ms);
         self.touched_ms = now_ms;
         if (self.seeding and !self.elems.contains(elem_ix)) {
             var baseline: ElemVeil = .{};
@@ -587,6 +614,21 @@ fn findClosingMark(src: []const u8, from: usize, mark: []const u8) ?usize {
 }
 
 const testing = std.testing;
+
+test "short reply motion staggers intact words and finishes the last by 270ms" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const text = "Hi café 👋";
+    var row: RowVeil = .{ .elapsed_ms = 70 };
+    const spans = row.advance(testing.allocator, arena.allocator(), 0, text, 1000);
+    try testing.expectEqual(3, spans.len);
+    try testing.expect(spans[0].alpha > spans[1].alpha and spans[1].alpha > spans[2].alpha);
+    try testing.expectEqualStrings("café ", text[spans[1].start..spans[1].end]);
+    try testing.expectEqualStrings("👋", text[spans[2].start..spans[2].end]);
+    row.elapsed_ms = 270;
+    try testing.expectEqual(0, row.advance(testing.allocator, arena.allocator(), 0, text, 1200).len);
+    try testing.expectEqual(0, row.elems.count());
+}
 
 test "veil constants and curve match mugen FadePainter and veil.rs" {
     try testing.expectEqual(@as(f32, 160.0), ema_seed_ms);

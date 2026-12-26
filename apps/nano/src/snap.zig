@@ -26,6 +26,7 @@
 //!                {"openGitHubLink": "https://github.com/o/r/issues/1"},
 //!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
+//!                {"transcriptFrame": {"upsert": [...]}} (live delta in the open chat),
 //!                {"expect": "text"}, {"expectNot": "text"},
 //!                {"expectExact": "text"}, {"expectNotExact": "text"},
 //!                {"snap": "name"}],
@@ -227,6 +228,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (o.get("drag")) |v| {
             const p = floats(v, 4) orelse return fail(n, "drag takes [x1, y1, x2, y2]", .{});
             t.drag(p[0], p[1], p[2], p[3]);
+        } else if (o.get("transcriptFrame")) |frame| {
+            try a.transcript.applyLive(frame, t.time);
+            t.frame();
         } else if (point(o, "resize")) |p| {
             t.resize(p[0], p[1]);
         } else if (num(o, "wait")) |s| {
@@ -611,6 +615,12 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
     }
     if (str(scene, "openBrowserUrl")) |url| {
         @import("app_browser.zig").openLink(a, a.selected orelse "default", url);
+        if (str(scene, "designPreviewPath")) |path| {
+            if (a.panels.pending_browser) |b| {
+                b.design_path = a.gpa.dupe(u8, path) catch return;
+                b.title.set(std.fs.path.basename(path));
+            }
+        }
     }
     if (str(scene, "browseState")) |bs| {
         const bc = a.ensureBrowseClient();
