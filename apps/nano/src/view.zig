@@ -1081,6 +1081,7 @@ fn keys(c: *ui.Context, a: *App) void {
     // A shortcut being rebound takes the keys first.
     const rebinding = @import("view_settings_shortcuts.zig");
     if (rebinding.recording(a)) return rebinding.capture(c, a);
+    if (@import("view_context.zig").keys(c, a)) return;
     if (@import("app_file_editor.zig").keys(c, a)) return;
     // First-run setup covers the window and has every key.
     if (@import("view_setup.zig").keys(c, a)) return;
@@ -1394,11 +1395,14 @@ fn keys(c: *ui.Context, a: *App) void {
             .agent_busy = a.settings.get(.escape_stops_active_agent) and a.selected != null and @import("workspace.zig").statusOf(a.sessions.items, a.selected.?) == .working,
         };
         const action = esc_rules.escAction(esc_state);
-        // The page handles Escape inside WebKit. A toolbar click keeps
-        // native focus here, so end picking before interrupting a turn.
+        if ((action == .noop or action == .interrupt_agent) and a.previews.request != null)
+            return @import("view_inline_preview.zig").cancel(a);
+        // WebKit handles Escape while editing a note or drawing. When
+        // the toolbar has focus, leave its tool before interrupting a turn.
         if ((action == .noop or action == .interrupt_agent) and strip.hasHost(a) and (strip.layoutExpanded(a) orelse .host) == .host) {
             if (a.panels.activeTab()) |tab| if (tab.browser) |b| {
                 if (b.inspecting and b.isLocalPreview()) return @import("dom_inspector.zig").toggle(a, b);
+                if (b.annotating and b.isLocalPreview()) return @import("preview_feedback.zig").setAnnotating(a, b, false);
             };
         }
         switch (action) {

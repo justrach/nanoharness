@@ -127,6 +127,62 @@ test "design browser rejects a non-web address" {
     try testing.expect(b.url.len == 0 and b.native == null and h.a.browse_conn == null);
 }
 
+test "design browser launcher resumes the retained page without advertising another site" {
+    if (!mac) return error.SkipZigTest;
+    const site = try std.json.parseFromSlice(std.json.Value, testing.allocator, local_service, .{});
+    defer site.deinit();
+    var wrong_ports: usize = 0;
+    const resume_hint = "Resume this chat’s web preview";
+    var resume_tips: usize = 0;
+    var resume_hints: usize = 0;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        const page = try clickWebPreview(&h);
+        submitAddress(&h, "localhost:3000/pricing");
+        try h.t.clickText("390");
+        h.t.settle(1);
+        const loads = page.loads;
+        const tabs = h.a.panels.tabs.items.len;
+        for ([_]bool{ false, true }) |full| {
+            app_browser.hideWebPreview(&h.a);
+            h.a.setFullScreen(full);
+            h.a.previews.applySnapshot(h.a.gpa, site.value);
+            h.t.settle(1);
+            try testing.expectEqual(@as(u16, 5173), (app_previews.singleSite(&h.a) orelse return error.MissingSite).port);
+            var buttons: usize = 0;
+            for (h.t.ctx.a11y_items.items) |item| {
+                if (item.role != .button or !std.mem.eql(u8, item.label, "Web preview")) continue;
+                if (std.mem.eql(u8, item.hint, resume_hint)) resume_hints += 1;
+                buttons += 1;
+            }
+            try testing.expectEqual(@as(usize, 1), buttons);
+            if (h.t.hasText(":5173")) wrong_ports += 1;
+            try h.t.hoverText("Web preview");
+            h.t.advance(1.2);
+            h.t.settle(1);
+            if (std.mem.eql(u8, h.t.tooltipText() orelse "", resume_hint)) resume_tips += 1;
+            if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+                var path: [1024]u8 = undefined;
+                try h.t.screenshot(try std.fmt.bufPrint(&path, "{s}/resume-{s}-{s}.png", .{
+                    std.mem.span(dir), if (dark) "dark" else "light", if (full) "fullscreen" else "window",
+                }));
+            }
+            try h.t.clickText("Web preview");
+            h.t.settle(1);
+            try testing.expectEqual(page, app_browser.activeWebPreview(&h.a).?);
+            try testing.expectEqualStrings("http://localhost:3000/pricing", page.url);
+            try testing.expectEqual(app_browser.Viewport.mobile, page.viewport);
+            try testing.expectEqual(loads, page.loads);
+            try testing.expectEqual(tabs, h.a.panels.tabs.items.len);
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong_ports);
+    try testing.expectEqual(@as(usize, 4), resume_tips);
+    try testing.expectEqual(@as(usize, 4), resume_hints);
+}
+
 test "design browser opens a chosen service in place and returns without reloading" {
     var h: Harness = undefined;
     try initMacChat(&h);
@@ -361,6 +417,93 @@ test "design browser: the drawn page matches the native viewport and fits its co
     }
 }
 
+fn widthField(h: *Harness) !ui.access.Element {
+    var elements: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&h.t.ctx, h.t.ctx.alloc(), &elements);
+    for (elements.items) |item| {
+        if (item.role == .text_field and std.mem.eql(u8, item.label, "Preview width in CSS pixels")) return item;
+    }
+    return error.MissingPreviewWidthField;
+}
+
+fn enterWidth(h: *Harness, width: []const u8) !void {
+    const field = (try widthField(h)).rect;
+    h.t.click(field.x + field.w / 2, field.y + field.h / 2);
+    h.t.textOps(&.{.{ .command = .select_all }});
+    h.t.typeText(width);
+    h.t.key(.enter);
+    h.t.settle(1);
+}
+
+test "design browser: custom width snapshots" {
+    if (!mac) return error.SkipZigTest;
+    const dir = std.c.getenv("NANO_SNAP_DIR") orelse return;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        _ = try clickWebPreview(&h);
+        submitAddress(&h, "localhost:5173/pricing");
+        for ([_]bool{ false, true }) |full| {
+            h.a.setFullScreen(full);
+            h.t.settle(1);
+            for ([_][]const u8{ "412", "390", "0" }) |width| {
+                if (std.mem.eql(u8, width, "390")) try h.t.clickText(width) else try enterWidth(&h, width);
+                h.t.move(0, 0);
+                h.t.settle(1);
+                var path: [1024]u8 = undefined;
+                try h.t.screenshot(try std.fmt.bufPrint(&path, "{s}/width-{s}-{s}-{s}.png", .{
+                    std.mem.span(dir), if (dark) "dark" else "light", if (full) "fullscreen" else "window", width,
+                }));
+            }
+        }
+    }
+}
+
+test "design browser: custom width remains editable and accessible after Return" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    const b = try clickWebPreview(&h);
+    submitAddress(&h, "localhost:5173/pricing");
+    try enterWidth(&h, "412");
+    try testing.expectEqual(@as(?f32, 412), b.viewport.widthPx());
+    const item = try widthField(&h);
+    try testing.expect(!item.selected);
+    try testing.expectEqualStrings("412", item.value);
+    const access = &h.t.ctx.access;
+    try testing.expectEqualStrings("Preview width 412 pixels.", access.announcement[0..access.announcement_len]);
+    const field = item.rect;
+    h.t.click(field.x + field.w / 2, field.y + field.h / 2);
+    try testing.expectEqualStrings("412", (try widthField(&h)).value);
+    h.t.typeText("840");
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expectEqualStrings("840", (try widthField(&h)).value);
+    try testing.expectEqual(@as(?f32, 840), b.viewport.widthPx());
+}
+
+test "design browser: custom width avoids repeating the active preset" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    _ = try clickWebPreview(&h);
+    submitAddress(&h, "localhost:5173/pricing");
+    try enterWidth(&h, "412");
+    for ([_][]const u8{ "390", "768", "1440" }) |preset| {
+        try h.t.clickText(preset);
+        h.t.settle(1);
+        var count: usize = 0;
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, preset)) count += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), count);
+        const item = try widthField(&h);
+        try testing.expectEqualStrings("", item.value);
+        try testing.expect(std.mem.indexOf(u8, item.hint, preset) != null);
+    }
+}
+
 test "design browser: custom width" {
     var h: Harness = undefined;
     try initMacChat(&h);
@@ -371,17 +514,16 @@ test "design browser: custom width" {
     const loads = b.loads;
 
     for ([_][]const u8{ "1024", "0" }) |width| {
-        const field = for (h.t.ctx.a11y_items.items) |item| {
-            if (std.mem.eql(u8, item.label, "Preview width in CSS pixels")) break h.t.ctx.node(item.node_index).rect;
-        } else return error.MissingPreviewWidthField;
-        h.t.click(field.x + field.w / 2, field.y + field.h / 2);
-        h.t.textOps(&.{.{ .command = .select_all }});
-        h.t.typeText(width);
-        h.t.key(.enter);
-        h.t.settle(1);
+        try enterWidth(&h, width);
         if (std.mem.eql(u8, width, "1024")) try testing.expect(h.t.containsText("1024"));
         try testing.expectEqual(@as(?f32, 1024), b.viewport.widthPx());
-        try testing.expectEqual(std.mem.eql(u8, width, "0"), h.t.containsText("Enter a width from 240 to 3840 px."));
+        const guidance = "Enter a width from 240 to 3840 px. Press Return to apply.";
+        try testing.expectEqual(std.mem.eql(u8, width, "0"), h.t.containsText(guidance));
+        if (std.mem.eql(u8, width, "0")) {
+            const access = &h.t.ctx.access;
+            try testing.expectEqualStrings(guidance, access.announcement[0..access.announcement_len]);
+            try testing.expectEqualStrings("0", (try widthField(&h)).value);
+        }
         try testing.expectEqual(loads, b.loads);
         try testing.expectEqualStrings(url, b.url);
         try testing.expect(h.t.hasText(embedded_browser_label));
@@ -763,9 +905,13 @@ fn reportUsage(h: *Harness, tokens: ?u64) !void {
 }
 
 fn pinUsage(h: *Harness, tokens: ?u64) !void {
-    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+    return pinUsageFor(h, tokens,
         \\{"reset":[{"id":"ask","role":"user","parts":[{"id":"p","kind":"text","text":"Check the calendar."}]}]}
-    , .{});
+    );
+}
+
+fn pinUsageFor(h: *Harness, tokens: ?u64, frame: []const u8) !void {
+    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
     defer doc.deinit();
     try h.a.transcript.apply(doc.value);
     try reportUsage(h, tokens);
@@ -775,6 +921,109 @@ fn pinUsage(h: *Harness, tokens: ?u64) !void {
     h.t.moveTo(20, 200);
     h.t.settle(1);
     try testing.expect(h.a.view.context.pinned);
+}
+
+const context_files_frame =
+    \\{"reset":[{"id":"ask","role":"user","parts":[{"id":"p","kind":"text","text":"Check the calendar."}]},
+    \\{"id":"done","role":"assistant","status":"complete","parts":[
+    \\{"id":"e","kind":"tool","resolved":true,"call":{"kind":"editFile","path":"src/month.css"},"outputBytes":1120},
+    \\{"id":"r","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"src/calendar.ts"},"outputBytes":6452,"outputRef":"synthetic"},
+    \\{"id":"a","kind":"tool","resolved":true,"call":{"kind":"applyPatch"},"outputBytes":48},
+    \\{"id":"w","kind":"tool","resolved":true,"call":{"kind":"writeFile","path":"src/calendar.ts"},"outputBytes":748},
+    \\{"id":"t","kind":"text","text":"The calendar is ready."}]}]}
+;
+
+fn contextButton(h: *Harness, label: []const u8) ?ui.Rect {
+    const card = h.a.view.context.card orelse return null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or item.hidden or !item.enabled or std.mem.indexOf(u8, item.label, label) == null) continue;
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (r.x >= card.x and r.y >= card.y and r.x + r.w <= card.x + card.w + 1 and r.y + r.h <= card.y + card.h + 1) return r;
+    }
+    return null;
+}
+
+fn clickContextButton(h: *Harness, label: []const u8) !void {
+    const r = contextButton(h, label) orelse return error.MissingContextButton;
+    try testing.expect(r.w >= 32 and r.h >= 32);
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.settle(1);
+}
+
+test "context preview files opens local evidence and backs out without disturbing preview or draft" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    h.t.resize(1440, 900);
+    h.t.settle(1);
+    const browser = try clickWebPreview(&h);
+    submitAddress(&h, "localhost:5173/month");
+    try h.t.clickText("390");
+    h.a.composer.set("Keep this draft.");
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    const loads = browser.loads;
+    const sent = h.a.engine.sent.items.len;
+    try testing.expect(h.t.hasText("Files"));
+    try clickContextButton(&h, "Files");
+    try testing.expect(h.t.containsText("Unattributed"));
+    try testing.expect(h.t.containsText("280"));
+    try testing.expect(h.t.containsText("1,800") or h.t.containsText("1.8k"));
+    try testing.expect(contextButton(&h, "src/month.css") != null);
+    try clickContextButton(&h, "src/calendar.ts");
+    try testing.expect(h.t.containsText("src/calendar.ts"));
+    try testing.expect(h.t.containsText("6,452") and h.t.containsText("748"));
+    try testing.expect(!h.t.containsText("1,120"));
+    try clickContextButton(&h, "Back");
+    try testing.expect(h.t.containsText("Unattributed"));
+    try clickContextButton(&h, "Back");
+    try testing.expect(h.t.hasText("24% used"));
+    try testing.expect(!h.t.containsText("Unattributed"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.view.context.open);
+    try testing.expect(h.a.panels.host_open and h.a.panels.activeTab().?.browser == browser);
+    try testing.expectEqual(app_browser.Viewport.mobile, browser.viewport);
+    try testing.expectEqual(loads, browser.loads);
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqualStrings("Keep this draft.", h.a.composer.text());
+}
+
+test "context preview files keyboard selects a row and Escape returns one level at a time" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.composer.set("Don't send this.");
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    const sent = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.containsText("Unattributed"));
+    h.press(.{ .key = ui.Shortcut.down });
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.containsText("src/month.css") and h.t.containsText("1,120"));
+    try testing.expect(!h.t.containsText("6,452"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(h.t.containsText("Unattributed") and !h.t.containsText("1,120"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(h.a.view.context.pinned and h.t.hasText("24% used"));
+    try testing.expect(!h.t.containsText("Unattributed"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.view.context.open);
+    try testing.expectEqualStrings("Don't send this.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+}
+
+test "context preview files drops stale details when usage disappears" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    try clickContextButton(&h, "Files");
+    try clickContextButton(&h, "src/calendar.ts");
+    try testing.expect(h.t.containsText("6,452"));
+    try reportUsage(&h, 0);
+    try testing.expect(h.t.hasText("0% used") and !h.t.containsText("6,452"));
+    try testing.expect(contextButton(&h, "Files") == null);
+    try reportUsage(&h, 47_800);
+    try testing.expect(contextButton(&h, "Files") != null and !h.t.containsText("6,452"));
 }
 
 test "context preview shows rounded usage and exact counts" {
@@ -822,6 +1071,17 @@ test "context preview reveal respects reduced motion" {
         try testing.expectEqual(@as(f32, 1), progress(0.5, false));
         try testing.expectEqual(@as(f32, 1), progress(0, true));
     }
+}
+
+test "context preview reaches full opacity within one control fade" {
+    // The host is already at its final width. A local page should not
+    // pay for the longer split-pane transition a second time.
+    const progress = app_previews.revealProgress;
+    try testing.expectEqual(@as(f32, 0), progress(-0.01, false));
+    try testing.expect(progress(0.060, false) >= 0.9);
+    try testing.expect(progress(0.060, false) < 1);
+    try testing.expectEqual(@as(f32, 1), progress(0.160, false));
+    try testing.expectEqual(@as(f32, 1), progress(0, true));
 }
 
 test "context preview recognizes explicit requests only" {
@@ -1063,4 +1323,525 @@ test "context preview ignores large and right-to-left additions to a request" {
         "لا تفتح التطبيق open the app",
         "open the app\x00 please",
     }) |prompt| try testing.expect(!app_previews.requestsPreview(prompt));
+}
+
+test "context preview files reveals the keyboard selection across a long list" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.resize(960, 576);
+    h.a.composer.set("Unsent note.");
+    var doc: std.ArrayList(u8) = .empty;
+    defer doc.deinit(testing.allocator);
+    try doc.appendSlice(testing.allocator,
+        \\{"reset":[{"id":"done","role":"assistant","status":"complete","parts":[
+    );
+    for (0..24) |i| try doc.print(testing.allocator,
+        \\{{"id":"r{d}","kind":"tool","resolved":true,"call":{{"kind":"readFile","path":"café/file-{d}.ts"}},"outputBytes":{d}}},
+    , .{ i, i, 1024 - i });
+    try doc.appendSlice(testing.allocator,
+        \\{"id":"t","kind":"text","text":"Review complete."}]}]}
+    );
+    try pinUsageFor(&h, 47_800, doc.items);
+    const sent = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(contextButton(&h, "café/file-0.ts") != null);
+    try testing.expect(contextButton(&h, "café/file-23.ts") == null);
+    h.press(.{ .key = ui.Shortcut.up });
+    try testing.expect(contextButton(&h, "café/file-23.ts") != null);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.hasText("1,001 bytes"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(contextButton(&h, "café/file-23.ts") != null);
+    h.press(.{ .key = ui.Shortcut.down });
+    try testing.expect(contextButton(&h, "café/file-0.ts") != null);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.hasText("1,024 bytes"));
+    try testing.expectEqualStrings("Unsent note.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+}
+
+test "context preview files follows the path across reordering and returns to the list on removal" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    try clickContextButton(&h, "Files");
+    try clickContextButton(&h, "src/month.css");
+    try testing.expect(h.t.hasText("1,120 bytes"));
+    for ([_]bool{ true, false }) |present| {
+        const doc: []const u8 = if (present)
+            \\{"reset":[{"id":"a","role":"assistant","status":"complete","parts":[
+            \\{"id":"x","kind":"tool","call":{"kind":"readFile","path":"test/month.css"},"outputBytes":400},
+            \\{"id":"s","kind":"tool","call":{"kind":"readFile","path":"src/month.css"},"outputBytes":7024}]}]}
+        else
+            \\{"reset":[{"id":"a","role":"assistant","status":"complete","parts":[
+            \\{"id":"x","kind":"tool","call":{"kind":"readFile","path":"test/month.css"},"outputBytes":400}]}]}
+        ;
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, doc, .{});
+        defer parsed.deinit();
+        try h.a.transcript.apply(parsed.value);
+        try reportUsage(&h, 46_500);
+        try testing.expect(!h.t.hasText("1,120 bytes") and !h.t.hasText("400 bytes"));
+        if (present) {
+            try testing.expect(h.t.hasText("7,024 bytes"));
+            try testing.expect(contextButton(&h, "Back to Files") != null);
+        } else {
+            try testing.expect(!h.t.hasText("7,024 bytes"));
+            try testing.expect(contextButton(&h, "test/month.css") != null);
+        }
+    }
+}
+
+test "context preview files native Return opens evidence without submitting a focused draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.t.ctx.focus = h.a.view.composer_id;
+    h.t.textOps(&.{.{ .insert = "Highlight today." }});
+    try testing.expectEqualStrings("Highlight today.", h.a.composer.text());
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    const id = for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and item.enabled and !item.hidden and std.mem.eql(u8, item.label, "Files")) break h.t.ctx.node(item.node_index).id;
+    } else return error.MissingFilesButton;
+    h.t.ctx.a11yPress(id);
+    h.t.settle(1);
+    try testing.expect(contextButton(&h, "src/calendar.ts") != null);
+    const sent = h.a.engine.sent.items.len;
+    h.t.ctx.focus = h.a.view.composer_id;
+    // AppKit can deliver insertNewline: to the focused composer instead of a shortcut.
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(1);
+    try testing.expectEqualStrings("Highlight today.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+    try testing.expect(h.t.hasText("6,452 bytes"));
+    try testing.expect(contextButton(&h, "Back to Files") != null);
+}
+
+test "context preview files native arrows Tab and cancel stay in the card" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    h.t.ctx.focus = h.a.view.composer_id;
+    h.t.textOps(&.{.{ .insert = "Keep this." }});
+    const caret = h.a.view.composer_caret;
+    const sent = h.a.engine.sent.items.len;
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Unattributed"));
+    for ([_]struct { cmd: ui.Command, shift: bool = false, expected: []const u8 }{
+        .{ .cmd = .move_down, .expected = "1,120 bytes" },
+        .{ .cmd = .move_up, .expected = "6,452 bytes" },
+        .{ .cmd = .insert_tab, .expected = "1,120 bytes" },
+        .{ .cmd = .insert_tab, .shift = true, .expected = "6,452 bytes" },
+    }) |case| {
+        h.t.ctx.input.shift = case.shift;
+        h.t.textOps(&.{.{ .command = case.cmd }});
+        h.t.ctx.input.shift = false;
+        h.t.textOps(&.{.{ .command = .move_right }});
+        h.t.settle(1);
+        try testing.expect(h.t.hasText(case.expected));
+        h.t.textOps(&.{.{ .command = .move_left }});
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Unattributed"));
+        try testing.expectEqual(caret, h.a.view.composer_caret);
+        try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    }
+    h.t.textOps(&.{.{ .command = .cancel }});
+    h.t.settle(1);
+    try testing.expect(h.a.view.context.pinned and h.t.hasText("24% used"));
+    try testing.expectEqualStrings("Keep this.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+}
+
+test "context preview files keeps IME edits and line breaks without sending modified Return" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    try clickContextButton(&h, "Files");
+    h.t.ctx.focus = h.a.view.composer_id;
+    const sent = h.a.engine.sent.items.len;
+    h.t.textOps(&.{.{ .insert = "Day " }});
+    h.t.textOps(&.{.{ .set_marked = .{ .text = "あ", .sel_start = 3, .sel_len = 0 } }});
+    try testing.expect(h.t.ctx.edits.get(h.a.view.composer_id).?.marked != null);
+    h.t.textOps(&.{ .{ .insert = "朝" }, .unmark, .{ .command = .insert_newline } });
+    try testing.expectEqualStrings("Day 朝", h.a.composer.text());
+    try testing.expect(h.t.hasText("Unattributed"));
+    h.t.textOps(&.{ .{ .command = .insert_line_break }, .{ .insert = "Two" } });
+    try testing.expectEqualStrings("Day 朝\nTwo", h.a.composer.text());
+    h.press(.{ .key = ui.Shortcut.enter, .cmd = true });
+    try testing.expect(h.t.hasText("Unattributed"));
+    try testing.expectEqualStrings("Day 朝\nTwo", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+}
+
+const preview_question = "Which preview do you want?";
+const preview_waiting = "Waiting for a preview server…";
+const multiple_sites =
+    \\{"services":[{"name":"Market","port":5173},{"name":"Untrusted","port":4000,"hostname":"market.localhost.example.test"},{"name":"Docs","port":3000}]}
+;
+const untrusted_site =
+    \\{"services":[{"name":"Untrusted","port":4000,"hostname":"market.localhost.example.test"}]}
+;
+
+fn inlineButton(h: *Harness, name: []const u8) !ui.A11yItem {
+    var found: ?ui.A11yItem = null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or !item.enabled or item.hidden or !std.mem.containsAtLeast(u8, item.label, 1, name)) continue;
+        if (found != null) return error.DuplicatePreviewControl;
+        found = item;
+    }
+    return found orelse error.MissingPreviewControl;
+}
+
+fn expectInline(h: *Harness, text: []const u8) !void {
+    try expectClosed(h);
+    const label = h.t.findText(text) orelse return error.MissingInlinePreview;
+    const composer = h.a.view.composer_anchor orelse return error.MissingComposer;
+    try testing.expect(label.y + label.h <= composer.y and label.y >= composer.y - 220);
+    try testing.expect(label.x >= composer.x - 1 and label.x + label.w <= composer.x + composer.w + 1);
+    try testing.expect(!h.t.containsText("Several servers are running"));
+    _ = try inlineButton(h, "Cancel");
+}
+
+fn noInline(h: *Harness) !void {
+    try testing.expect(!h.t.hasText(preview_waiting) and !h.t.hasText(preview_question));
+}
+
+test "inline preview chooses a named eligible service beside the draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try noInline(&h);
+    try accepted(&h);
+    try expectInline(&h, preview_question);
+    try testing.expect(!h.t.hasText(preview_waiting));
+    try testing.expect(h.t.hasText("Docs") and h.t.containsText("localhost:3000"));
+    try testing.expect(h.t.hasText("Market") and h.t.containsText("localhost:5173"));
+    try testing.expect(!h.t.containsText("Untrusted") and !h.t.containsText("4000"));
+    _ = try inlineButton(&h, "Docs");
+    _ = try inlineButton(&h, "Market");
+    h.a.composer.set("Keep this synthetic draft");
+    h.t.settle(1);
+    try h.t.clickText("Market");
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:5173/");
+    try noInline(&h);
+    try testing.expectEqualStrings("Keep this synthetic draft", h.a.composer.text());
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    try snapshot(&h, id, local_service);
+    try expectClosed(&h);
+    try noInline(&h);
+}
+
+test "inline preview waits for eligible sites and opens the sole safe proxy" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try accepted(&h);
+    try expectInline(&h, preview_waiting);
+    try snapshot(&h, id, untrusted_site);
+    try expectInline(&h, preview_waiting);
+    try testing.expect(!h.t.containsText("Untrusted"));
+    try snapshot(&h, id,
+        \\{"proxyPort":7331,"services":[{"name":"Untrusted","hostname":"example.test","port":3000},{"name":"Market","hostname":"market.localhost","port":5173}]}
+    );
+    try expectPreview(&h, "http://market.localhost:7331/");
+    try noInline(&h);
+}
+
+test "inline preview updates a live choice without choosing for the user" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try accepted(&h);
+    try expectInline(&h, preview_waiting);
+    try snapshot(&h, id, multiple_sites);
+    try expectInline(&h, preview_question);
+    try snapshot(&h, id,
+        \\{"services":[{"name":"Docs","port":3000}]}
+    );
+    try expectInline(&h, preview_question);
+    try testing.expect(!h.t.hasText("Market"));
+    const docs = try inlineButton(&h, "Docs");
+    h.t.ctx.a11yPress(h.t.ctx.node(docs.node_index).id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:3000/");
+    try noInline(&h);
+}
+
+test "inline preview Cancel and Escape dismiss only the request while a turn runs" {
+    for ([_]bool{ false, true }) |choosing| {
+        for ([_]bool{ false, true }) |escape| {
+            var h: Harness = undefined;
+            try h.init(escape);
+            defer h.deinit();
+            try watch(&h);
+            const id = h.a.previews.watch_id.?;
+            const working = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+                \\[{"chatId":"a","status":"working"}]
+            , .{});
+            defer working.deinit();
+            try h.a.sessions.replace(working.value);
+            if (choosing) try snapshot(&h, id, multiple_sites);
+            try accepted(&h);
+            try expectInline(&h, if (choosing) preview_question else preview_waiting);
+            const before = h.a.engine.sent.items.len;
+            if (escape) {
+                h.press(.{ .key = ui.Shortcut.escape });
+            } else {
+                try h.t.clickText("Cancel");
+                h.t.settle(1);
+            }
+            try noInline(&h);
+            try testing.expectEqual(before, h.a.engine.sent.items.len);
+            try testing.expect(!h.a.optimistic.isStopping("a"));
+            try snapshot(&h, id, local_service);
+            try expectClosed(&h);
+            try noInline(&h);
+            try accepted(&h);
+            try expectPreview(&h, "http://localhost:5173/");
+        }
+    }
+}
+
+test "inline preview ends on timeout, invalidation or leaving the chat" {
+    for ([_]enum { timeout, remote, discovery_error, disconnect, switch_chat, superseded }{ .timeout, .remote, .discovery_error, .disconnect, .switch_chat, .superseded }) |event| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        try watch(&h);
+        const id = h.a.previews.watch_id.?;
+        const start = h.a.now;
+        try accepted(&h);
+        try expectInline(&h, preview_waiting);
+        switch (event) {
+            .timeout => {
+                h.t.time = start + 90;
+                h.t.frame();
+            },
+            .remote => try snapshot(&h, id,
+                \\{"remote":true,"services":[{"name":"Remote","hostname":"remote.localhost","port":5173}]}
+            ),
+            .discovery_error => try snapshot(&h, id,
+                \\{"error":"Synthetic failure","services":[{"name":"Docs","port":3000}]}
+            ),
+            .disconnect => app_previews.disconnected(&h.a),
+            .switch_chat => {
+                h.a.openChat("b", null);
+                h.t.settle(1);
+                try noInline(&h);
+                h.a.openChat("a", null);
+            },
+            .superseded => {
+                const p = try feedback.begin(&h.a, "a", "new-send", "Explain how this works.", &.{});
+                p.onReply(11, .{ .ok = .null });
+            },
+        }
+        h.t.settle(1);
+        try noInline(&h);
+        try expectClosed(&h);
+        try snapshot(&h, h.a.previews.watch_id orelse id, local_service);
+        try expectClosed(&h);
+        try noInline(&h);
+    }
+}
+
+test "inline preview requires an accepted local request for the selected chat" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, multiple_sites);
+    for ([_]enum { rejected, negated, remote, withdrawn, other_chat, valid }{ .rejected, .negated, .remote, .withdrawn, .other_chat, .valid }) |kind| {
+        const p = try feedback.begin(&h.a, if (kind == .other_chat) "b" else "a", @tagName(kind), if (kind == .negated) "don't open the app" else "Let's open the app", &.{});
+        p.remote = kind == .remote;
+        p.withdrawn = kind == .withdrawn;
+        h.t.settle(1);
+        try noInline(&h);
+        p.onReply(12, if (kind == .rejected) .{ .err = "Synthetic rejection" } else .{ .ok = .null });
+        h.t.settle(1);
+        try expectClosed(&h);
+        if (kind == .valid) try expectInline(&h, preview_question) else try noInline(&h);
+    }
+}
+
+test "inline preview keyboard chooses a service without sending the draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, multiple_sites);
+    try accepted(&h);
+    h.a.composer.set("A draft to keep");
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    const before = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.tab });
+    const docs = try inlineButton(&h, "Docs");
+    try testing.expectEqual(h.t.ctx.node(docs.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.down });
+    const market = try inlineButton(&h, "Market");
+    try testing.expectEqual(h.t.ctx.node(market.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try expectPreview(&h, "http://localhost:5173/");
+    try testing.expectEqualStrings("A draft to keep", h.a.composer.text());
+    try testing.expectEqual(before, h.a.engine.sent.items.len);
+}
+
+test "inline preview drops a superseded acknowledgment from the same frame" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const older = try feedback.begin(&h.a, "a", "first", "Show me the app", &.{});
+    const newer = try feedback.begin(&h.a, "a", "second", "Describe the layout", &.{});
+    newer.onReply(2, .{ .ok = .null });
+    older.onReply(1, .{ .ok = .null });
+    try snapshot(&h, h.a.previews.watch_id.?, local_service);
+    try noInline(&h);
+    try expectClosed(&h);
+}
+
+test "inline preview ignores an old accessible button after all sites change" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try accepted(&h);
+    const button = try inlineButton(&h, "Docs");
+    const old_id = h.t.ctx.node(button.node_index).id;
+    try snapshot(&h, id, "{\"services\":[]}");
+    try expectInline(&h, preview_waiting);
+    try snapshot(&h, id, local_service);
+    try expectInline(&h, preview_question);
+    h.t.ctx.a11yPress(old_id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectInline(&h, preview_question);
+    try h.t.clickText("Orchard");
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "inline preview keeps keyboard focus on the same endpoint after rows change" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try accepted(&h);
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    h.press(.{ .key = ui.Shortcut.tab });
+    const docs = try inlineButton(&h, "Docs");
+    try testing.expectEqual(h.t.ctx.node(docs.node_index).id, h.t.ctx.focus);
+    // Insert a row ahead of Docs and repeat its address under another name.
+    try snapshot(&h, id,
+        \\{"services":[{"name":"Docs","port":3000},{"name":"نسخة","port":3000},{"name":"القائمة","port":2000}]}
+    );
+    try expectInline(&h, preview_question);
+    const focused = try inlineButton(&h, "localhost:3000");
+    try testing.expectEqual(h.t.ctx.node(focused.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try expectPreview(&h, "http://localhost:3000/");
+}
+
+test "inline preview keyboard Cancel invalidates a pending acknowledgment" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try accepted(&h);
+    const pending = try feedback.begin(&h.a, "a", "delayed", "Show the app", &.{});
+    h.a.composer.set("Keep this draft");
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    const before = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.tab });
+    h.press(.{ .key = ui.Shortcut.up });
+    const cancel = try inlineButton(&h, "Cancel");
+    try testing.expectEqual(h.t.ctx.node(cancel.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try noInline(&h);
+    pending.onReply(11, .{ .ok = .null });
+    try snapshot(&h, id, local_service);
+    try noInline(&h);
+    try expectClosed(&h);
+    try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+    try testing.expectEqual(before, h.a.engine.sent.items.len);
+    try accepted(&h);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "inline preview rejects activation at the exact deadline before the next frame" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    const start = h.a.now;
+    try accepted(&h);
+    try expectInline(&h, preview_question);
+    try testing.expectEqual(@as(?f64, start + 90), app_previews.tick(&h.a, start + 89.999));
+    // An activation can race the idle wakeup. Do not let a later frame
+    // advance the clock beyond the boundary before checking the result.
+    h.a.now = start + 90;
+    h.t.time = h.a.now;
+    app_previews.choose(&h.a, h.a.previews.local_sites[0]);
+    try expectClosed(&h);
+    try testing.expect(h.a.previews.request == null);
+    try snapshot(&h, id, local_service);
+    try noInline(&h);
+    try expectClosed(&h);
+}
+
+test "inline preview ignores an accessible press from a canceled request for the same sites" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, multiple_sites);
+    try accepted(&h);
+    const original = try inlineButton(&h, "Docs");
+    const old_id = h.t.ctx.node(original.node_index).id;
+    h.press(.{ .key = ui.Shortcut.escape });
+    try noInline(&h);
+    try accepted(&h);
+    try expectInline(&h, preview_question);
+    h.t.ctx.a11yPress(old_id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectInline(&h, preview_question);
+    const current = try inlineButton(&h, "Docs");
+    h.t.ctx.a11yPress(h.t.ctx.node(current.node_index).id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:3000/");
 }

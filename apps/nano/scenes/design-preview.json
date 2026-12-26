@@ -20,6 +20,9 @@
   "steps": [
     {"wait": 0.5}, {"expectExact": "Fill"}, {"expectExact": "390"}, {"expectExact": "poster.html"}, {"snap": "poster"},
     {"click": "390"}, {"wait": 0.5}, {"expectExact": "poster.html"}, {"snap": "poster-mobile"},
+    {"click": "Annotate"}, {"expectExact": "Add to chat"}, {"expectNotExact": "Inspect"},
+    {"press": "escape"}, {"wait": 0.2}, {"snap": "after-escape"},
+    {"expectNotExact": "Add to chat"}, {"expectExact": "Inspect"}, {"expectExact": "poster.html"},
     {"click": "Fill"}, {"wait": 0.5},
     {"press": "ctrl+cmd+f"}, {"wait": 0.5}, {"expectExact": "Fill"}, {"expectExact": "390"}, {"snap": "poster-fullscreen"}
   ]

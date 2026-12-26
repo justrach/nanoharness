@@ -29,6 +29,8 @@
     {"snap": "finished"}, {"expectExact": "Worked for 27s"}, {"expectNot": "I’ll check the release notes"},
     {"expect": "Fieldnotes now supports"}, {"expect": "Invite people to edit a notebook."},
     {"click": "Worked for 27s"}, {"expect": "I’ll check the release notes"}, {"expect": "Fieldnotes now supports"}, {"snap": "reopened"},
-    {"click": "Worked for 27s"}, {"expectNot": "I’ll check the release notes"}, {"expect": "Fieldnotes now supports"}
+    {"expect": "git log -5 --oneline"}, {"expect": "CHANGELOG.md"}, {"expect": "README.md"},
+    {"click": "Worked for 27s"}, {"expectNot": "I’ll check the release notes"}, {"expect": "Fieldnotes now supports"},
+    {"expectNot": "git log -5 --oneline"}, {"expectNot": "CHANGELOG.md"}, {"expectNot": "README.md"}
   ]
 }

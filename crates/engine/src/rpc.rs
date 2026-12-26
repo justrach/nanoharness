@@ -1978,27 +1978,24 @@ impl EngineRpc {
         let params = harness_rpc::stamp_relay_caller(params, self.doc_host.device_id());
         if is_stream_method(method) {
             let client = links.client(target).await?;
-            // Streams are unbounded by design (a quiet WATCH_* is healthy);
-            // only unary calls below get the reply deadline.
-            if matches!(
-                method,
-                methods::WATCH_CHECKOUT_CHANGE_REQUEST | methods::WATCH_WORKSPACE_GIT_STATUS
-            ) {
-                let rx = match client.subscribe_checked(method, params).await {
-                    Ok(rx) => rx,
-                    Err(err) => {
-                        if should_invalidate_link(&err) {
-                            links.invalidate(target);
-                        }
-                        return Err(err);
-                    }
-                };
-                let stream = futures::stream::unfold((rx, client), |(mut rx, client)| async move {
-                    rx.recv().await.map(|item| (item, (rx, client)))
-                });
-                return Ok(RpcReply::Stream(stream.boxed()));
-            }
-            let rx = match client.subscribe_scoped(method, params).await {
+            let subscription = match method {
+                // UpdateStatus sends a snapshot immediately. Wait for it so a
+                // refusal reaches Devices instead of looking like an empty
+                // stream. A quiet watch after that snapshot is healthy.
+                methods::UPDATE_STATUS => tokio::time::timeout(
+                    forward_deadline(method),
+                    client.subscribe_checked(method, params),
+                )
+                .await
+                .map_err(|_| {
+                    RpcError::Failed("Timed out reading the host's update status.".into())
+                })?,
+                methods::WATCH_CHECKOUT_CHANGE_REQUEST | methods::WATCH_WORKSPACE_GIT_STATUS => {
+                    client.subscribe_checked(method, params).await
+                }
+                _ => client.subscribe_scoped(method, params).await,
+            };
+            let rx = match subscription {
                 Ok(rx) => rx,
                 Err(err) => {
                     if should_invalidate_link(&err) {

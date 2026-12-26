@@ -123,6 +123,9 @@ pub const Browser = struct {
     notice: nanoui.ui.TextBuffer = .{},
     saved_view: ?saved.View = null,
     design_path: ?[]u8 = null,
+    /// Coalesce writes while a local HTML page is behind its editor,
+    /// another tab, or a closed panel. Only showing the page consumes it.
+    design_stale: bool = false,
     mcp_app: ?*@import("app_mcp_apps.zig").Session = null,
     artifact_id: ?[]u8 = null,
     frame_url: ?[]u8 = null,
@@ -165,6 +168,7 @@ pub const Browser = struct {
     fn clearDesign(b: *Browser) void {
         if (b.design_path) |path| b.app.gpa.free(path);
         b.design_path = null;
+        b.design_stale = false;
     }
 
     pub fn destroy(b: *Browser) void {
@@ -303,6 +307,7 @@ pub const Browser = struct {
     }
 
     pub fn reload(b: *Browser) void {
+        b.design_stale = false;
         b.clearSource();
         b.loads += 1;
         if (b.mcp_app) |s| {
@@ -510,24 +515,39 @@ pub fn canPreview(a: *const App) bool {
     return builtin.os.tag == .macos and source(a, a.selected orelse return false) != null;
 }
 
-/// Keep the live page (including scroll and forms) when returning from chat.
-pub fn openWebPreview(a: *App) void {
-    if (!canPreview(a)) return;
-    const parent = a.selected.?;
-    a.view.strip.expanded = null;
+pub const WebPreviewTarget = union(enum) {
+    retained: usize,
+    site: @import("app_previews.zig").Service,
+    chooser,
+};
+
+/// The launcher and the click must agree. A retained tab takes priority
+/// over a newly discovered service, keeping its live scroll and form state.
+pub fn webPreviewTarget(a: *const App) ?WebPreviewTarget {
+    if (!canPreview(a)) return null;
     for (a.panels.tabs.items, 0..) |tab, i| {
         const b = tab.browser orelse continue;
-        if (!b.web_preview or !b.belongsTo(parent)) continue;
+        if (b.web_preview and b.belongsTo(a.selected)) return .{ .retained = i };
+    }
+    if (@import("app_previews.zig").singleSite(a)) |svc| return .{ .site = svc };
+    return .chooser;
+}
+
+pub fn openWebPreview(a: *App) void {
+    const target = webPreviewTarget(a) orelse return;
+    const parent = a.selected.?;
+    a.view.strip.expanded = null;
+    if (target == .retained) {
         a.panels.host_open = true;
         a.view.strip.focused = .host;
-        @import("app_panels.zig").showTab(a, i);
+        @import("app_panels.zig").showTab(a, target.retained);
         return;
     }
     const b = Browser.create(a, parent) catch return;
     b.web_preview = true;
     b.title.set("Web preview");
     b.pending_source = source(a, parent);
-    if (@import("app_previews.zig").singleSite(a)) |svc| b.navigate(svc.url);
+    if (target == .site) b.navigate(target.site.url);
     if (a.panels.pending_browser) |old| old.destroy();
     a.panels.pending_browser = b;
     a.redraw();
@@ -627,6 +647,7 @@ pub fn settleFrame(a: *App) void {
         return;
     }
     const p = &a.panels;
+    if (b.design_path != null and @import("design_preview.zig").attachToEditor(a, b)) return;
     p.tabs.append(p.gpa, .{ .kind = .browser, .browser = b, .shown = p.bumpShown() }) catch return b.destroy();
     p.active = p.tabs.items.len - 1;
     p.host_open = true;

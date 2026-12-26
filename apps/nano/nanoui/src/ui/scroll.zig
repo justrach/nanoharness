@@ -92,8 +92,10 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
             if (!isHolding(c)) {
                 const previous = gop.value_ptr.*;
                 const next = @max(0, previous - dy);
-                gop.value_ptr.* = next;
                 const max_s = c.scroll_max.get(h.id) orelse std.math.inf(f32);
+                // A wheel at the bottom has no travel. Follow and anchor
+                // code reads this offset before layout gets to clamp it.
+                gop.value_ptr.* = @min(next, max_s);
                 // A native fling gets one bounded impact when it crosses the
                 // bottom. Later momentum deltas at that edge must not keep
                 // pumping the spring or move the logical follow-end offset.
@@ -107,9 +109,8 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
                         // the impact and its recovery need fresh layout/paint.
                         c.retain.scroll_scene_ok = false;
                     }
-                    gop.value_ptr.* = max_s;
                 }
-                if (dy != 0) c.retain.scroll_delta = true;
+                if (gop.value_ptr.* != previous) c.retain.scroll_delta = true;
                 return true;
             }
             const ov_gop = c.overscroll.getOrPut(c.gpa, h.id) catch return false;

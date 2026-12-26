@@ -156,6 +156,15 @@ pub const Tab = struct {
     editor: ?*@import("app_file_editor.zig").Editor = null,
     /// When this tab was last on screen (`showTab`); 0 until shown.
     shown: u64 = 0,
+
+    /// A local HTML tab owns both modes. Give input, native mounting,
+    /// and tab labels only the mode currently on screen.
+    pub fn surface(tab: Tab) Tab {
+        var visible = tab;
+        if (tab.kind == .file) visible.browser = null;
+        if (tab.kind == .browser) visible.editor = null;
+        return visible;
+    }
 };
 
 /// A diff as last fetched: its files (into `arena`) and totals.
@@ -317,7 +326,7 @@ pub const Panels = struct {
             const chat = p.chat orelse return null;
             if (!std.mem.eql(u8, t.path, chat)) return null;
         }
-        return t;
+        return t.surface();
     }
 
     pub fn clearReviewed(p: *Panels) void {
@@ -727,7 +736,10 @@ pub fn showTab(a: *App, i: usize) void {
             if (!e.belongsTo(a.selected)) @import("app_file_editor.zig").reveal(a, e) else readFile(a, t.path);
         } else readFile(a, t.path),
         .artifacts => @import("app_artifact_viewer.zig").onShown(a, i),
-        .subagent, .browser, .tool_access => {},
+        .browser => if (t.browser) |b| {
+            if (p.host_open and b.design_stale and @import("design_preview.zig").canViewSource(a, b)) b.reload();
+        },
+        .subagent, .tool_access => {},
     }
     a.redraw();
 }

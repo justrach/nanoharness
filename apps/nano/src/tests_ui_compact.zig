@@ -247,6 +247,53 @@ test "journey: Copy answer is reachable without hovering and excludes pre-tool n
     }
 }
 
+test "answer copy: an earlier answer copies the same text on hover after a follow-up" {
+    const follow =
+        \\{"upsert":[{"after":"a","entry":{"id":"u2","role":"user","parts":[{"id":"p","kind":"text","text":"What should I try next?"}]}},
+        \\{"after":"u2","entry":{"id":"a2","role":"assistant","status":"complete","parts":[{"id":"t","kind":"text","text":"Try a second fixture."}]}}],"count":4}
+    ;
+    for ([_]bool{ true, false }) |compact| {
+        var h: Harness = undefined;
+        try h.init(compact);
+        defer h.deinit();
+        try h.t.clickText("Copy answer");
+        const expected = "The synthetic fixtures are tidy now.";
+        try testing.expectEqualStrings(expected, h.t.clipboard.items);
+        h.t.clipboard.clearRetainingCapacity();
+        h.t.moveTo(0, 0);
+        try h.apply(follow);
+        try testing.expectEqual(1, buttons(&h.t, "Copy answer"));
+        try h.t.hoverText("Worked for 2m 5s");
+        h.t.settle(0.12);
+        if (compact) try testing.expect(!h.t.containsText("Looking at the synthetic fixtures first."));
+        const next = h.t.findText("What should I try next?") orelse return error.MissingPrompt;
+        const previous = for (h.t.ctx.a11y_items.items) |item| {
+            if (!item.enabled or (!std.mem.eql(u8, "Copy message", item.label) and !std.mem.eql(u8, "Copy answer", item.label))) continue;
+            const r = h.t.ctx.node(item.node_index).rect;
+            if (r.y < next.y) break r;
+        } else return error.MissingPreviousCopy;
+        h.t.click(previous.x + previous.w / 2, previous.y + previous.h / 2);
+        try testing.expectEqualStrings(expected, h.t.clipboard.items);
+        try testing.expectEqual(2, buttons(&h.t, "Copy answer"));
+    }
+}
+
+test "answer copy: prompts and interrupted replies still offer Copy message on hover" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    for ([_][]const u8{ "Tidy the synthetic fixtures", "I checked the first two fixtures." }, 0..) |text, i| {
+        if (i == 1) try h.apply(interrupted);
+        try h.t.hoverText(text);
+        h.t.settle(0.12);
+        const rect = for (h.t.ctx.a11y_items.items) |item| {
+            if (item.enabled and std.mem.eql(u8, "Copy message", item.label)) break h.t.ctx.node(item.node_index).rect;
+        } else return error.MissingMessageCopy;
+        h.t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        try testing.expectEqualStrings(text, h.t.clipboard.items);
+    }
+}
+
 test "journey: invite a follow-up only for a connected chat with a completed answer" {
     var h: Harness = undefined;
     try h.init(false);
@@ -272,4 +319,193 @@ test "journey: invite a follow-up only for a connected chat with a completed ans
     h.t.settle(0.2);
     try testing.expect(h.t.hasText("Edit queued message…"));
     try testing.expect(!h.t.hasText(hint));
+}
+
+test "work details show one command from history and leave its result folded" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try h.apply(
+        \\{"reset":[
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Check the example project."}]},
+        \\ {"id":"a","role":"assistant","status":"complete","durationMs":27000,"parts":[
+        \\  {"id":"r","kind":"reasoning","text":"Hidden synthetic notes."},
+        \\  {"id":"x","kind":"tool","resolved":true,"call":{"kind":"exec","command":"git status"},"output":"Distinct synthetic result."},
+        \\  {"id":"t","kind":"text","text":"The answer stays visible."}]}]}
+    );
+    try testing.expect(!h.t.containsText("git status"));
+    try testing.expect(!h.t.containsText("Distinct synthetic result."));
+    try h.t.clickText("Worked for 27s");
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("git status"));
+    try testing.expect(!h.t.containsText("Hidden synthetic notes."));
+    try testing.expect(!h.t.hasText("Ran 1 command"));
+    try testing.expect(!h.t.containsText("Distinct synthetic result."));
+    try h.t.clickText("Ran");
+    h.t.settle(1);
+    try testing.expect(h.t.containsText("Distinct synthetic result."));
+    try h.t.clickText("Worked for 27s");
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("git status"));
+    try testing.expect(!h.t.containsText("Distinct synthetic result."));
+    try testing.expect(h.t.containsText("The answer stays visible."));
+}
+
+test "work details reopen the live rows after completion with reduced motion" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.t.ctx.reduced_motion = true;
+    try h.apply(live_turn);
+    try testing.expect(h.t.containsText("synthetic.json"));
+    try testing.expect(h.t.containsText("zig build test"));
+    try h.apply(turn);
+    try testing.expect(!h.t.containsText("synthetic.json"));
+    try testing.expect(!h.t.containsText("zig build test"));
+    try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
+    try h.t.clickText("Worked for 2m 5s");
+    h.t.settle(1);
+    try testing.expect(h.t.containsText("synthetic.json"));
+    try testing.expect(h.t.containsText("zig build test"));
+    try testing.expect(!h.t.hasText("Ran 1 command · read 1 file"));
+    try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
+    try h.t.clickText("Worked for 2m 5s");
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("synthetic.json"));
+    try testing.expect(!h.t.containsText("zig build test"));
+    try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
+}
+
+test "work details show up to five files and keep six grouped" {
+    const files = [_][]const u8{ "one.md", "two.md", "three.md", "four.md", "five.md", "six.md" };
+    for ([_]usize{ 6, 5, 4, 3, 2, 1 }) |count| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        var doc: std.ArrayList(u8) = .empty;
+        defer doc.deinit(testing.allocator);
+        try doc.appendSlice(testing.allocator,
+            \\{"reset":[
+            \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Read the example notes."}]},
+            \\ {"id":"a","role":"assistant","status":"complete","durationMs":27000,"parts":[
+        );
+        for (files[0..count]) |file| {
+            try doc.print(testing.allocator,
+                \\{{"id":"{s}","kind":"tool","resolved":true,"call":{{"kind":"readFile","path":"{s}"}}}},
+            , .{ file, file });
+        }
+        try doc.appendSlice(testing.allocator,
+            \\{"id":"t","kind":"text","text":"The notes are ready."}]}]}
+        );
+        try h.apply(doc.items);
+        try testing.expect(!h.t.containsText(files[0]));
+        try h.t.clickText("Worked for 27s");
+        h.t.settle(1);
+        if (count == 6) {
+            try testing.expect(h.t.hasText("Read 6 files"));
+            try testing.expect(!h.t.containsText(files[0]));
+            try h.t.clickText("Read 6 files");
+            h.t.settle(1);
+        } else {
+            var label: [32]u8 = undefined;
+            const summary = try std.fmt.bufPrint(&label, "Read {d} file{s}", .{ count, if (count == 1) "" else "s" });
+            try testing.expect(!h.t.hasText(summary));
+        }
+        for (files[0..count]) |file| try testing.expect(h.t.hasText(file));
+        try testing.expect(h.t.containsText("The notes are ready."));
+    }
+}
+
+fn workButton(h: *Harness, selected: bool) !u64 {
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or !std.mem.eql(u8, item.label, "Worked for 2m 5s")) continue;
+        try testing.expect(item.enabled);
+        try testing.expectEqual(selected, item.selected);
+        return h.t.ctx.node(item.node_index).id;
+    }
+    return error.MissingWorkDisclosure;
+}
+
+test "work details open by keyboard and close by accessibility only in compact mode" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try testing.expect(h.t.hasText("Ran 1 command · read 1 file"));
+    try testing.expect(!h.t.containsText("zig build test"));
+    try testing.expectEqual(@as(usize, 0), buttons(&h.t, "Worked for 2m 5s"));
+
+    h.a.settings.set(.transcript_compact_mode, true);
+    h.t.settle(1);
+    const id = try workButton(&h, false);
+    try testing.expect(std.mem.indexOfScalar(u64, h.t.ctx.last_focusable_ids.items, id) != null);
+    h.t.ctx.focus = id;
+    h.t.ctx.keyboard_modality = true;
+    h.t.frame();
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expect(h.t.containsText("synthetic.json"));
+    try testing.expect(h.t.containsText("zig build test"));
+    h.t.ctx.a11yPress(try workButton(&h, true));
+    h.t.frame();
+    h.t.settle(1);
+    _ = try workButton(&h, false);
+    try testing.expect(!h.t.containsText("synthetic.json"));
+    try testing.expect(!h.t.containsText("zig build test"));
+    try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
+}
+
+test "work details preserve one Tool access link after steps split by narration" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.t.resize(740, 880);
+    try h.apply(
+        \\{"reset":[
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Review the sample."}]},
+        \\ {"id":"a","role":"assistant","status":"complete","durationMs":27000,"parts":[
+        \\  {"id":"r","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"café.md"}},
+        \\  {"id":"n","kind":"text","text":"Checking the next step."},
+        \\  {"id":"x","kind":"tool","resolved":true,"call":{"kind":"exec","command":"git status"},"output":"Synthetic output."},
+        \\  {"id":"t","kind":"text","text":"Review complete."}]}]}
+    );
+    try testing.expect(!h.t.hasText("Tool access"));
+    try h.t.clickText("Worked for 27s");
+    h.t.settle(1);
+    const read = h.t.findText("café.md") orelse return error.MissingRead;
+    const note = h.t.findText("Checking the next step.") orelse return error.MissingNarration;
+    const command = h.t.findText("git status") orelse return error.MissingCommand;
+    const access = h.t.findText("Tool access") orelse return error.MissingAccess;
+    try testing.expect(read.y < note.y and note.y < command.y and command.y < access.y);
+    try testing.expect(!h.t.containsText("Synthetic output."));
+    var links: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| links += @intFromBool(std.mem.eql(u8, tx.str, "Tool access")),
+        else => {},
+    };
+    try testing.expectEqual(1, links);
+    h.t.resize(1200, 900);
+    h.t.settle(1);
+    try h.t.clickText("Tool access");
+    h.t.settle(1);
+    try testing.expect(h.a.panels.host_open);
+    const tab = h.a.panels.activeTab() orelse return error.MissingAccessTab;
+    try testing.expect(tab.kind == .tool_access);
+    try testing.expectEqualStrings("synthetic-compact", tab.path);
+}
+
+test "work details leave work-only groups unchanged on repeated reopening" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try h.apply(work_only_turn);
+    for (0..2) |_| {
+        try h.t.clickText("Worked for 3m 58s");
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("Ran 1 command"));
+        try h.t.clickText("Worked for 3m 58s");
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Ran 1 command"));
+        try testing.expect(!h.t.containsText("zig build test"));
+        try testing.expect(!h.t.containsText("Checking synthetic module outputs"));
+    }
 }

@@ -54,6 +54,7 @@ pub const Pending = struct {
     started_ms: i64,
     submitted_at: f64 = 0,
     preview_generation: ?u64 = null,
+    preview_sequence: u64 = 0,
     first_in_chat: bool = false,
     finished: bool = false,
     rejected: bool = false,
@@ -114,6 +115,8 @@ pub fn begin(a: *App, chat: []const u8, message: []const u8, prompt: []const u8,
     errdefer freeQuotes(a.gpa, owned_quotes);
     p.* = .{ .app = a, .chat = owned_chat, .message = owned_message, .part = part, .prompt_quotes = owned_quotes, .started_ms = a.nowMs() };
     p.submitted_at = a.now;
+    a.previews.submitted += 1;
+    p.preview_sequence = a.previews.submitted;
     // A new conversation has no subscription until just after send.
     p.first_in_chat = a.selected == null;
     if (!p.first_in_chat) p.preview_generation = a.previews.generation;

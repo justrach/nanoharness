@@ -255,12 +255,13 @@ test "ux run: finished work folds above a visible answer and reopens on request"
         try testing.expect(live > 100 and live < 700);
 
         try h.turn(.{ .status = "complete", .paragraphs = paragraphs });
-        h.t.settle(0.5);
+        if (scroll > 0) try h.expectStill(first_words, live) else h.t.settle(0.5);
         const label = "Worked for 1m 5s";
         try testing.expect(h.t.hasText(label));
         try testing.expect(!h.t.containsText(first_step));
         const folded = try h.y(first_words);
-        try testing.expect(folded > try h.y(label) and folded < live);
+        try testing.expect(folded > try h.y(label));
+        if (scroll == 0) try testing.expect(folded < live);
         try testing.expect(try h.y("Paragraph 2 of the synthetic answer.") < 700);
 
         try h.t.clickText(label);
@@ -271,7 +272,48 @@ test "ux run: finished work folds above a visible answer and reopens on request"
         h.t.settle(0.5);
         try testing.expect(!h.t.containsText(first_step));
         try testing.expectApproxEqAbs(folded, try h.y(first_words), 1);
+        if (scroll > 0) {
+            // Keep scrolling past the fold, then come back to the prompt.
+            // Each scroll moves the text once and no space is left above.
+            h.t.scroll(550, 400, -40);
+            h.t.settle(0.5);
+            try testing.expectApproxEqAbs(folded - 40, try h.y(first_words), 1);
+            h.t.scroll(550, 400, -420);
+            h.t.settle(0.5);
+            h.t.scroll(550, 400, 9000);
+            h.t.settle(0.5);
+            try testing.expect(try h.y("Tidy the synthetic notes") < 160);
+        }
     };
+}
+
+test "ux run: finished work holds a scrolled answer through an incoming turn until the reader sends" {
+    var h: Harness = undefined;
+    try h.init(.{});
+    defer h.deinit();
+    h.a.offscreen = false;
+    try connect(&h);
+    try h.turn(.{ .paragraphs = 60 });
+    h.t.settle(1);
+    const prompt = "Tidy the synthetic notes";
+    const top = try h.y(prompt);
+    h.t.scroll(550, 400, -60);
+    h.t.settle(0.5);
+    const at = try h.y(first_words);
+    try h.turn(.{ .status = "complete", .paragraphs = 60 });
+    try h.expectStill(first_words, at);
+    try testing.expect(!h.t.containsText(first_step));
+    try follow(&h, "a", "landed", "A synthetic note from another computer");
+    try h.expectStill(first_words, at);
+    try h.status("chat", "idle");
+    h.a.composer.set("And the synthetic index");
+    h.a.send();
+    h.t.settle(1);
+    const own = try h.y("And the synthetic index");
+    try testing.expect(own > 40 and own < 160);
+    h.t.scroll(550, 400, 9000);
+    h.t.settle(1);
+    try testing.expectApproxEqAbs(top, try h.y(prompt), 1);
 }
 
 test "ux run: a first answer moves up with the fold and stays visible after the next send" {

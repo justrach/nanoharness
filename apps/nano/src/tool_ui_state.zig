@@ -110,6 +110,19 @@ pub const Settle = struct {
     /// The frame the steps start to fold in, and their own height then.
     folds_in: u64 = 0,
     steps_h: f32 = 0,
+    /// Extra room above a reader's first turn. Its steps folded by more
+    /// than the scroll box could scroll back, so the answer needed this
+    /// much space to stay in place.
+    inset: f32 = 0,
+
+    /// Scrolling down consumes the inset before advancing through the
+    /// document. Never leave empty space to scroll back to.
+    pub fn consumeInset(s: *Settle, offset: f32) f32 {
+        if (s.until != 0) return 0;
+        const used = std.math.clamp(offset, 0, s.inset);
+        s.inset -= used;
+        return used;
+    }
 
     pub fn replyKey(entry: []const u8) u64 {
         return std.hash.Wyhash.hash(0x5345_5454, entry) | 1;
@@ -142,7 +155,8 @@ pub const Settle = struct {
             s.closing = true;
             s.closed_in = frame;
         }
-        if (s.reply != reply) s.* = .{ .reply = reply, .earlier = s.earlier, .closing = s.closing, .closed_in = s.closed_in };
+        if (moves) s.inset = 0;
+        if (s.reply != reply) s.* = .{ .reply = reply, .earlier = s.earlier, .closing = s.closing, .closed_in = s.closed_in, .inset = s.inset };
     }
 
     /// Whether `entry`'s steps stay open under its finished turn.

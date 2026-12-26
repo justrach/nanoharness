@@ -525,8 +525,12 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         var l: TurnAnchor.Layout = .{ .window_h = c.size.h, .box_h = null, .at = at, .start = null, .end = null, .scrolled = at != seen };
         if (view) |v| {
             l.box_h = v.h;
-            if (c.rects.get(x.turn)) |r| l.start = @max(0, r.y - v.y + seen - top);
-            if (c.rects.get(turn_end)) |r| l.end = r.y - v.y + seen + st.padding.bottom - v.h;
+            // The transcript body is the scroll box's first child. Measure
+            // within it so the previous layout's rubber-band displacement
+            // cancels out instead of moving the next frame's follow target.
+            const origin = if (c.rects.get(c.peekId(null))) |body| body.y else v.y + top - seen;
+            if (c.rects.get(x.turn)) |r| l.start = @max(0, r.y - origin);
+            if (c.rects.get(turn_end)) |r| l.end = r.y - origin + top + st.padding.bottom - v.h;
         }
         if (x.frame != c.frame) {
             x.frame = c.frame;
@@ -593,10 +597,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             const last_e = &entries_[entries_.len - 1];
             var sig: u64 = @as(u64, last_e.parts.items.len) << 32;
             for (last_e.parts.items) |*p| sig +%= @as(u64, p.text.items.len) *% 0x9e3779b97f4a7c15;
-            if (sig != a.view.stream_sig) {
-                a.view.stream_sig = sig;
-                a.view.stream_glide_until = c.time + 0.32;
-            }
+            const appended = sig != a.view.stream_sig;
+            a.view.stream_sig = sig;
             const follow = c.scroll_follow.get(drawn.box) orelse true;
             if (follow and hold == .end) {
                 // Uncapped, this layout pins the re-broken end; the glide
@@ -606,13 +608,32 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 c.animationFrame();
             } else if (follow) {
                 const max_s = follow_to orelse c.scroll_max.get(drawn.box) orelse 0;
-                if (a.view.stream_repin) ui.jump(c, drawn.box, glide_salt, max_s);
-                a.view.stream_repin = false;
-                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.20, .damping = 1.0 });
-                c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
-                if (@abs(cap - max_s) > 0.25 or c.time < a.view.stream_glide_until) {
-                    c.animationFrame();
+                const seen = c.scroll_seen.get(drawn.box) orelse 0;
+                const at = c.scroll.get(drawn.box) orelse seen;
+                if (at > seen) {
+                    // A downward gesture can overtake the glide after an
+                    // append. Keep its travel and the existing follow intent.
+                    // Leave upward input for layout to detach normally.
+                    // The jump button uses floatMax as an end sentinel.
+                    // Only real offsets belong in the spring.
+                    ui.jump(c, drawn.box, glide_salt, @min(at, max_s));
+                    if (at < max_s) c.scroll_seen.put(c.gpa, drawn.box, at) catch {};
+                } else if (a.view.stream_repin) {
+                    ui.jump(c, drawn.box, glide_salt, max_s);
                 }
+                a.view.stream_repin = false;
+                var cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.09, .damping = 1.0 });
+                // In a long transcript the last few spring steps can round
+                // back to the same f32 while velocity keeps requesting frames.
+                const tolerance = @max(0.05, 4 * std.math.floatEpsAt(f32, max_s));
+                if (cap != max_s and @abs(cap - max_s) <= tolerance) {
+                    ui.jump(c, drawn.box, glide_salt, max_s);
+                    cap = max_s;
+                }
+                c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
+                // The new height is known after layout. Only the spring needs
+                // to keep drawing after that, and only while it's moving.
+                if (appended) c.animationFrame();
             } else {
                 ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
                 _ = c.scroll_cap.remove(drawn.box);
@@ -635,9 +656,6 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     drawn.following = c.scroll_follow.get(drawn.box) orelse true;
     var ticks: std.ArrayList(@import("view_rail.zig").Tick) = .empty;
     const body = ui.div(c).column().w(col).clip();
-    if (subagent == null and t == &a.transcript and streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
-        c.node(body.index).style.settle_y = .{ .response = 0.20, .damping = 1.0 };
-    }
     defer body.end();
     // Loading does not itself imply work; the session row does, even when
     // no assistant part has arrived yet.
@@ -707,6 +725,14 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const quote_rows: ?*quote_view.Rows = if (subagent == null and t == &a.transcript) &quotable else null;
     if (streaming) if (chat_id) |id| a.graff_worktree.turnRuns(a.gpa, id);
     const settle = if (subagent == null) settleTurn(c, a, drawn.box, entries_, own != null, turn_end, anchor) else null;
+    if (settle) |s| if (s.inset > 0) {
+        // Treat used-up space just like a row above the viewport that
+        // measured shorter. The scroll and the text move only once.
+        const used = s.consumeInset(offset);
+        remeasure.above -= used;
+        remeasure.total -= used;
+        c.node(body.index).style.padding.top = s.inset;
+    };
     var place: ?Place = if (settle) |x| (if (replyIn(entries_, x.reply)) |e| .{ .settle = x, .entry = e, .view = scroll_rect } else null) else null;
     var restore_entry_exists = false;
     var restore_entry_rect: ?ui.Rect = null;
@@ -1121,6 +1147,7 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
         // be reading it.
         if (s.box == 0) return s;
         const reading: ?ui.Rect = if (c.rects.get(s.box)) |r| (if (r.y < view.y + view.h and r.y + r.h > view.y) r else null) else null;
+        s.follow = c.scroll_follow.get(box) orelse true;
         const compact_mode = a.settings.get(.transcript_compact_mode);
         if (compact_mode and !compact.defaultWorkOpen(e.parts.items, false)) {
             // What was read is not the reply but text before more steps: it
@@ -1134,11 +1161,16 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
                 else
                     s.scrolled and steps.y < view.y + view.h;
                 s.folds_in = c.frame;
-                s.steps_h = if (c.rects.get(s.steps)) |own| @max(0, first.y - own.y - part_gap - answer_rule) else 0;
+                const before_heading = first.y - part_gap - answer_rule;
+                s.steps_h = if (c.rects.get(s.steps)) |own| @max(0, before_heading - own.y) else 0;
+                // Hold the paragraph after a deliberate scroll, even in a
+                // first turn. The anchor can now scroll back the full fold.
+                if (s.scrolled and !s.follow and at > 0 and !s.kept and reading != null) {
+                    s.inset += @max(0, before_heading - steps.y - at);
+                }
             };
         }
         const words_at = reading orelse return s;
-        s.follow = c.scroll_follow.get(box) orelse true;
         const end = c.rects.get(turn_end);
         // At the very end the end stays, as it does for any chat that
         // follows it; without an end to hold, following it is enough.
@@ -1601,17 +1633,21 @@ const Lane = struct {
     right: bool = false,
     interrupted: bool = false,
     answer_start: ?usize = null,
+    last: bool = false,
     width: f32 = 0,
 };
 
 /// Reserve the same 32 points even when hovering reveals a timestamp.
 fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: bool, opts: Lane) void {
     var l = ui.div(c).row().wFull().h(32).pt(8).gap(8).itemsCenter().control();
+    defer l.end();
     if (replyElapsed(c, a, e)) |ms| {
-        l = l.opacity(veil.veilOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms));
+        const alpha = veil.arrivalOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms);
+        // Reserve the row, but keep its controls out of the tab order until visible.
+        if (alpha <= 0.01) return;
+        l = l.opacity(alpha);
     }
     if (opts.right) l = l.justifyEnd();
-    defer l.end();
     if (opts.interrupted) {
         const status = ui.div(c).row().gap(6).itemsCenter();
         defer status.end();
@@ -1620,14 +1656,16 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
         mark.end();
         ui.text(c, "Response interrupted", kit.style(c, 12, 18, .{ .color = k.muted }));
     }
-    const latest = opts.answer_start != null;
+    // A follow-up changes where the button appears, never what it copies.
+    const answer = opts.answer_start != null;
+    const latest = opts.last and answer;
     if (!hovered and !latest) return;
     if (e.created_ms != 0 and !opts.interrupted and (!latest or opts.width >= 260)) {
         const buf = c.alloc().alloc(u8, 32) catch return;
         ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.metadata(0.55) });
     }
     const parts = e.parts.items[opts.answer_start orelse 0 ..];
-    if (!latest) {
+    if (!answer) {
         for (parts) |*p| {
             if (p.kind == .text and std.mem.trim(u8, p.text.items, " \t\r\n").len > 0) break;
         } else return;
@@ -1635,7 +1673,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
     const clicked = if (latest and opts.width >= 120)
         copyAnswerButton(c, k, &a.view.copy_feedback)
     else
-        kit.copyButton(c, k, &a.view.copy_feedback, .{ .icon = 14, .tip = .{ .text = if (latest) "Copy answer" else "Copy message" } });
+        kit.copyButton(c, k, &a.view.copy_feedback, .{ .icon = 14, .tip = .{ .text = if (answer) "Copy answer" else "Copy message" } });
     if (!clicked) return;
     var text: std.ArrayList(u8) = .empty;
     for (parts) |*p| if (p.kind == .text and p.text.items.len != 0) {
@@ -1710,7 +1748,8 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
         @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
         lane(c, a, k, e, hovered, .{
             .interrupted = interrupted(&at.entries[at.index]),
-            .answer_start = if (last) start else null,
+            .answer_start = start,
+            .last = last,
             .width = at.col,
         });
     }
@@ -2068,7 +2107,8 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     const default_open = kept or (compact.defaultWorkOpen(e.parts.items, live) and
         // Steps a message came after have their answer under it.
         (at.closes or compact.defaultWorkOpen(at.entries[at.index].parts.items, live)));
-    var open = a.view.groups.get(override) orelse if (live) true else (a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse default_open);
+    const choice = a.view.groups.get(override);
+    var open = choice orelse if (live) true else (a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse default_open);
     if (!open and at.quotes != null and quote_view.opens(a, at.entries[at.index].id, work)) {
         a.view.toggleGroup(a.gpa, override, open);
         open = true;
@@ -2088,14 +2128,15 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     } else {
         const h = kit.pressFeedback(ui.div(c).row().wFull().h(26).gap(6).pr(4).itemsCenter().rounded(4).clip().control().hover(k.wash(0.04)));
         defer h.end();
-        if (h.clicked()) a.view.toggleGroup(a.gpa, override, open);
+        const hot = h.hovered();
+        if (@import("control_behavior.zig").activate(c, h, k, label, true, open)) a.view.toggleGroup(a.gpa, override, open);
         const slot = ui.div(c).row().size(22, 18).center();
         @import("view_tool_rows.zig").chevron(c, k, open, 14);
         slot.end();
         const max_title_w = @import("motion_rules.zig").toolGroupTitleCap(at.col, 28, 8);
         const title_slot = ui.div(c).row().grow().w(0).clip();
         defer title_slot.end();
-        const ink = workedForInk(k, h.hovered());
+        const ink = workedForInk(k, hot);
         const st = kit.style(c, ink.size, ink.line, .{ .color = ink.color });
         if (settled != null) {
             kit.fadeText(c, label, st, max_title_w);
@@ -2104,7 +2145,7 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             const active = live and for (work) |p| {
                 if ((p.kind == .reasoning and at.closes) or (p.kind == .tool and !p.resolved)) break true;
             } else false;
-            @import("view_tool_rows.zig").title(c, k, label, work, active, h.hovered(), max_title_w);
+            @import("view_tool_rows.zig").title(c, k, label, work, active, hot, max_title_w);
         }
     }
     const fold_id = state.key(at.chat_id, key, "compact-fold");
@@ -2133,7 +2174,11 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     @import("view_tool_tree.zig").rememberHeight(c, a, fold_id, body.index);
     if (is_animating) c.animationFrame();
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = if (bare) null else k.border }, .none, null);
-    workRows(c, a, k, e, work, at, live or (if (settle) |s| s.asLive(at.reply(), c.time) else false));
+    // Retain the rows throughout a manual close, including the frames
+    // after the disclosure has switched to its closed state.
+    const as_live = live or (if (settle) |s| s.asLive(at.reply(), c.time) else false);
+    const mode: WorkRows = if (as_live) .live else if (!default_open and choice != null and compact.shortWork(e)) .details else .grouped;
+    workRows(c, a, k, e, work, at, mode);
 }
 
 /// The settled work line, "Worked for 17m 31s": it closes the work above a
@@ -2168,8 +2213,9 @@ fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part, live: bool) []cons
     return tools.desktopLabel(lb, filtered.items, live);
 }
 
-/// `live`: its steps look as they do while the turn runs, one card of rows.
-fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, live: bool) void {
+const WorkRows = enum { live, grouped, details };
+
+fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, mode: WorkRows) void {
     const buf = c.alloc().alloc(tools.Run, work.len) catch {
         ui.text(c, "Unable to render reply: out of memory", .{ .size = 12, .color = k.danger });
         return;
@@ -2212,14 +2258,15 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             }
             continue;
         }
-        if (live and tool_run_count == 1) {
-            // One card for the live steps, newest last as they arrive.
+        if (mode == .details or (mode == .live and tool_run_count == 1)) {
+            // Show reopened steps in the same order as when they arrived.
             ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, tool_parts.items[0].id }));
             @import("view_tool_tree.zig").rows(c, a, k, e, tool_parts.items, at.chat_id);
         } else {
             group(c, a, k, e, tool_parts.items, false, at.chat_id);
         }
     }
+    if (mode == .details) @import("view_tool_tree.zig").groupFooter(c, a, k, e, work, at.chat_id);
 }
 
 /// The current desktop renders expanded results in the task tree itself.

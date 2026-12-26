@@ -18,30 +18,36 @@ pub const Service = struct {
     harness_owned: bool,
 };
 
+const Request = struct {
+    submitted_at: f64,
+    // Discovery may narrow the choices, but it cannot make the choice.
+    choosing: bool = false,
+};
+
 pub const State = struct {
     arena: ?std.heap.ArenaAllocator = null,
     services: []const Service = &.{},
+    local_sites: []const usize = &.{},
     proxy_port: u16 = 7331,
     remote: bool = false,
     error_text: ?[]const u8 = null,
     watch_id: ?u64 = null,
     chat_id: ?[]u8 = null,
     // A pending request lives only as long as this chat's subscription.
-    requested_at: ?f64 = null,
+    request: ?Request = null,
+    submitted: u64 = 0,
+    accepted_sequence: u64 = 0,
     design: ?@import("design_preview.zig").Request = null,
     generation: u64 = 0,
 
     pub fn cancelRequest(s: *State) void {
-        s.requested_at = null;
+        s.request = null;
         s.design = null;
         s.generation +%= 1;
     }
 
     pub fn deinit(s: *State, gpa: Allocator) void {
-        if (s.arena) |*ar| ar.deinit();
-        s.arena = null;
-        s.services = &.{};
-        s.error_text = null;
+        s.clearData();
         if (s.chat_id) |cid| gpa.free(cid);
         s.chat_id = null;
         s.watch_id = null;
@@ -52,13 +58,17 @@ pub const State = struct {
         if (s.arena) |*ar| ar.deinit();
         s.arena = null;
         s.services = &.{};
+        s.local_sites = &.{};
         s.error_text = null;
         s.remote = false;
     }
 
     /// Replace the active preview list from a streamed `PreviewSnapshot` JSON payload.
     pub fn applySnapshot(s: *State, gpa: Allocator, val: std.json.Value) void {
-        if (val != .object) return;
+        if (val != .object) {
+            s.error_text = "Invalid preview response";
+            return;
+        }
         const o = val.object;
         var next_arena = std.heap.ArenaAllocator.init(gpa);
         errdefer next_arena.deinit();
@@ -68,7 +78,7 @@ pub const State = struct {
             if (o.get("proxyPort")) |pv| if (pv == .integer and pv.integer > 0 and pv.integer <= 65535) break :blk @intCast(pv.integer);
             break :blk 7331;
         };
-        const remote = if (o.get("remote")) |rv| rv == .bool and rv.bool else false;
+        const remote = if (o.get("remote")) |rv| rv != .bool or rv.bool else false;
         const err_text: ?[]const u8 = if (o.get("error")) |ev|
             (if (ev == .string and ev.string.len > 0) ar.dupe(u8, ev.string) catch null else null)
         else
@@ -84,7 +94,11 @@ pub const State = struct {
                 const port: u16 = @intCast(port_i);
                 const id = strField(ar, so, "id") orelse "";
                 const name = strField(ar, so, "name") orelse "dev server";
-                const hostname = strField(ar, so, "hostname") orelse "";
+                const hostname = if (so.get("hostname")) |host| switch (host) {
+                    .string => ar.dupe(u8, host.string) catch continue,
+                    .null => "",
+                    else => continue,
+                } else "";
                 const project_name = strField(ar, so, "projectName") orelse "";
                 const harness_owned = if (so.get("harnessOwned")) |hv| hv == .bool and hv.bool else false;
                 const url = if (hostname.len > 0)
@@ -105,10 +119,20 @@ pub const State = struct {
 
         std.mem.sort(Service, list.items, {}, serviceLess);
         const slice = list.toOwnedSlice(ar) catch &.{};
+        // Bind choices to the same snapshot arena as their names and URLs.
+        // Two discovery records for one endpoint give one button and one key.
+        var sites: std.ArrayList(usize) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .{};
+        if (!remote and err_text == null) for (slice, 0..) |svc, i| {
+            if (!localEndpoint(svc)) continue;
+            const entry = seen.getOrPut(ar, svc.url) catch continue;
+            if (!entry.found_existing) sites.append(ar, i) catch continue;
+        };
 
         if (s.arena) |*old| old.deinit();
         s.arena = next_arena;
         s.services = slice;
+        s.local_sites = sites.items;
         s.proxy_port = proxy_port;
         s.remote = remote;
         s.error_text = err_text;
@@ -127,6 +151,7 @@ fn serviceLess(_: void, a: Service, b: Service) bool {
 }
 
 pub fn disconnected(a: *App) void {
+    if (a.previews.request != null) a.setCalmNotice("Preview discovery stopped. Reconnect to the engine and ask again.");
     a.previews.watch_id = null;
     a.previews.clearData();
 }
@@ -190,9 +215,12 @@ fn onPreviews(a: *App, id: u64, r: rpc.Reply) void {
         },
         .done => {
             a.previews.watch_id = null;
-            a.previews.requested_at = null;
+            if (a.previews.request != null) fail(a, "Preview discovery stopped. Ask again when the server is running.");
         },
-        .err => disconnected(a),
+        .err => {
+            if (a.previews.request != null) fail(a, "The engine couldn’t list preview servers. Check the project and ask again.");
+            disconnected(a);
+        },
         .ok => {},
     }
 }
@@ -203,6 +231,10 @@ pub fn available(a: *const App, svc: Service) bool {
     const selected = a.selected orelse return false;
     if (a.previews.chat_id) |id| if (!std.mem.eql(u8, id, selected)) return false;
     if (a.previews.remote and !std.mem.endsWith(u8, svc.hostname, ".localhost")) return false;
+    return localEndpoint(svc);
+}
+
+fn localEndpoint(svc: Service) bool {
     if (std.mem.indexOfAny(u8, svc.hostname, "/\\?#:@") != null) return false;
     return @import("browser_url.zig").loopbackPort(svc.url) != null and
         @import("ux_rules.zig").BrowseConnect.routeUrl(svc.url) == .local_preview;
@@ -286,35 +318,61 @@ pub fn accepted(send: *const @import("app_send_feedback.zig").Pending) void {
     if (send.preview_generation != p.generation) return;
     if (!std.mem.eql(u8, a.selected orelse return, chat) or
         !std.mem.eql(u8, p.chat_id orelse return, chat)) return;
-    p.requested_at = null;
+    // Replies may arrive out of order, even for two sends in one frame.
+    if (send.preview_sequence <= p.accepted_sequence) return;
+    p.accepted_sequence = send.preview_sequence;
+    p.request = null;
     if (!requestsPreview(send.part.text.items)) return @import("design_preview.zig").accepted(send);
     p.design = null;
-    p.requested_at = send.submitted_at;
+    p.request = .{ .submitted_at = send.submitted_at };
     tryRequestedPreview(a);
 }
 
-fn tryRequestedPreview(a: *App) void {
+fn fail(a: *App, message: []const u8) void {
+    a.previews.request = null;
+    a.setCalmNotice(message);
+}
+
+/// A deadline wakes an otherwise idle window, including with motion disabled.
+/// Recheck ownership on snapshot delivery and activation as well as each tick.
+pub fn tick(a: *App, now: f64) ?f64 {
     const p = &a.previews;
-    const start = p.requested_at orelse return;
-    // Consume before opening. A later snapshot must never undo a close.
-    p.requested_at = null;
-    if (a.now < start or a.now - start >= 90 or a.engine.state != .connected) return;
-    const chat = a.selected orelse return;
-    if (!std.mem.eql(u8, chat, p.chat_id orelse return) or
-        p.remote or p.error_text != null or a.panels.pending_browser != null) return;
-    if (p.services.len == 0) {
-        if (p.watch_id != null) p.requested_at = start;
-        return;
-    }
-    if (p.services.len > 1) {
-        a.setCalmNotice("Several servers are running. Choose a live preview from the command palette.");
-        return;
-    }
-    if (!available(a, p.services[0])) return;
-    openService(a, 0);
+    const req = p.request orelse return null;
+    const deadline = req.submitted_at + 90;
+    if (a.selected == null or p.chat_id == null or !std.mem.eql(u8, a.selected.?, p.chat_id.?) or
+        a.panels.pending_browser != null or now < req.submitted_at)
+    {
+        p.request = null;
+    } else if (now >= deadline) {
+        fail(a, if (req.choosing) "Preview selection expired. Ask again to choose a site." else "No local preview appeared in 90 seconds. Start the server and ask again.");
+    } else if (a.engine.state != .connected or p.error_text != null) {
+        fail(a, "The engine couldn’t list preview servers. Check the connection and ask again.");
+    } else if (p.remote) {
+        fail(a, "This project runs on another computer. Open the preview there.");
+    } else if (p.watch_id == null and p.local_sites.len == 0) {
+        fail(a, "Preview discovery stopped. Ask again when the server is running.");
+    } else return deadline;
+    return null;
+}
+
+fn tryRequestedPreview(a: *App) void {
+    _ = tick(a, a.now) orelse return;
+    const p = &a.previews;
+    if (p.local_sites.len > 1) p.request.?.choosing = true;
+    if (p.local_sites.len == 1 and !p.request.?.choosing) choose(a, p.local_sites[0]);
+}
+
+pub fn choose(a: *App, index: usize) void {
+    _ = tick(a, a.now) orelse return;
+    const p = &a.previews;
+    if (index >= p.services.len or !available(a, p.services[index])) return;
+    // Consume before opening. A late snapshot must never undo a close.
+    p.request = null;
+    openService(a, index);
 }
 
 pub fn revealProgress(elapsed: f64, reduced: bool) f32 {
-    const token = @import("motion_rules.zig").MotionToken.move;
+    // The native page and toolbar fade together at the final pane width.
+    const token = @import("motion_rules.zig").MotionToken.fade;
     return if (reduced) 1 else token.ease(@floatCast(elapsed / token.seconds()));
 }

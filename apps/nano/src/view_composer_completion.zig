@@ -7,7 +7,7 @@ const complete = @import("composer_completion.zig");
 const App = @import("app.zig").App;
 
 fn available(c: *ui.Context, a: *App) bool {
-    if (a.wizard != null or a.queue_edit != null or a.picker != .none or a.view.palette.open or a.view.settings_open or a.view.write_open) return false;
+    if (a.view.context.pinned or a.wizard != null or a.queue_edit != null or a.picker != .none or a.view.palette.open or a.view.settings_open or a.view.write_open) return false;
     const menu_pointer = if (c.rects.get(a.completion.menu_id)) |r| r.contains(c.input.mouse) and (c.input.pressed or c.input.released or c.input.down) else false;
     if ((c.focus != a.view.composer_id or c.focus == 0) and !menu_pointer) return false;
     const e = c.edits.get(a.view.composer_id) orelse return false;

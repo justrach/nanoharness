@@ -182,6 +182,105 @@ fn outputLen(p: tr.Part) u64 {
     return p.output_bytes orelse p.output.len;
 }
 
+/// File output in transcript order since the last completed compaction.
+/// Both the list and its detail page read only the metadata already here.
+pub const FileCalls = struct {
+    entries: []const tr.Entry,
+    part: usize = 0,
+
+    pub const Call = struct { path: []const u8, tool: tr.ToolKind, bytes: u64 };
+
+    pub fn init(entries: []const tr.Entry) FileCalls {
+        var i = entries.len;
+        while (i > 0) {
+            i -= 1;
+            const parts = entries[i].parts.items;
+            var j = parts.len;
+            while (j > 0) {
+                j -= 1;
+                const p = &parts[j];
+                if (p.kind == .tool and p.compaction != null and p.resolved)
+                    return .{ .entries = entries[i..], .part = j + 1 };
+            }
+        }
+        return .{ .entries = entries };
+    }
+
+    pub fn next(it: *FileCalls) ?Call {
+        while (it.entries.len > 0) {
+            const parts = it.entries[0].parts.items;
+            while (it.part < parts.len) {
+                const p = &parts[it.part];
+                it.part += 1;
+                if (p.kind != .tool or p.compaction != null or toolSlot(p.tool) != .files) continue;
+                const bytes = outputLen(p.*);
+                if (bytes != 0) return .{ .path = p.path, .tool = p.tool, .bytes = bytes };
+            }
+            it.entries = it.entries[1..];
+            it.part = 0;
+        }
+        return null;
+    }
+};
+
+/// A row borrows its path from the transcript. Empty means unattributed.
+pub const FileEstimate = struct {
+    path: []const u8,
+    bytes: u64,
+    tokens: u64,
+    calls: usize,
+
+    fn before(_: void, a: FileEstimate, b: FileEstimate) bool {
+        if (a.bytes != b.bytes) return a.bytes > b.bytes;
+        return std.mem.lessThan(u8, a.path, b.path);
+    }
+};
+
+/// The agent can report a smaller total than the output alone suggests.
+/// Apportion the already scaled Files budget by largest remainder, so even
+/// when several paths share a single token the displayed estimates add up.
+pub fn fileEstimates(arena: std.mem.Allocator, entries: []const tr.Entry, budget: u64) ![]const FileEstimate {
+    if (budget == 0) return &.{};
+    var rows: std.ArrayList(FileEstimate) = .empty;
+    var by_path: std.StringHashMapUnmanaged(usize) = .empty;
+    var it = FileCalls.init(entries);
+    var total: u64 = 0;
+    while (it.next()) |call| {
+        const index = try by_path.getOrPut(arena, call.path);
+        if (!index.found_existing) {
+            index.value_ptr.* = rows.items.len;
+            try rows.append(arena, .{ .path = call.path, .bytes = 0, .tokens = 0, .calls = 0 });
+        }
+        total = try std.math.add(u64, total, call.bytes);
+        const row = &rows.items[index.value_ptr.*];
+        row.bytes += call.bytes;
+        row.calls += 1;
+    }
+    if (total == 0) return &.{};
+
+    var remaining = budget;
+    for (rows.items) |*row| {
+        row.tokens = @intCast(@as(u128, budget) * row.bytes / total);
+        remaining -= row.tokens;
+    }
+    if (remaining != 0) {
+        const Share = struct {
+            budget: u128,
+            total: u64,
+
+            fn largerRemainder(s: @This(), a: FileEstimate, b: FileEstimate) bool {
+                const x = s.budget * a.bytes % s.total;
+                const y = s.budget * b.bytes % s.total;
+                return if (x == y) FileEstimate.before({}, a, b) else x > y;
+            }
+        };
+        std.mem.sortUnstable(FileEstimate, rows.items, Share{ .budget = budget, .total = total }, Share.largerRemainder);
+        for (rows.items[0..@intCast(remaining)]) |*row| row.tokens += 1;
+    }
+    std.mem.sortUnstable(FileEstimate, rows.items, {}, FileEstimate.before);
+    return rows.items;
+}
+
 fn tokensOf(bytes: u64) u64 {
     return std.math.divCeil(u64, bytes, bytes_per_token) catch 0;
 }
@@ -454,6 +553,68 @@ fn entryOf(gpa: std.mem.Allocator, role: tr.Role, parts: []const tr.Part) !tr.En
     var e: tr.Entry = .{ .id = try gpa.dupe(u8, "e"), .role = role, .status = .complete };
     try e.parts.appendSlice(gpa, parts);
     return e;
+}
+
+fn filePart(gpa: std.mem.Allocator, kind: tr.ToolKind, path: []const u8, bytes: u64) !tr.Part {
+    var p = try toolPart(gpa, kind, bytes);
+    p.path = try gpa.dupe(u8, path);
+    return p;
+}
+
+test "context preview files groups current evidence by full path and retains unattributed bytes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    var inline_output = try filePart(gpa, .writeFile, "test/month.ts", 0);
+    inline_output.output_bytes = null;
+    inline_output.output = try gpa.dupe(u8, "eight!!!");
+    const entries = [_]tr.Entry{
+        try entryOf(gpa, .assistant, &.{
+            try filePart(gpa, .readFile, "old.ts", 900),
+            try compactionPart(gpa, .{ .item_tokens = 0 }, 0, true),
+            inline_output,
+            try filePart(gpa, .readFile, "src/month.ts", 12),
+        }),
+        try entryOf(gpa, .assistant, &.{
+            try filePart(gpa, .editFile, "src/month.ts", 4),
+            try filePart(gpa, .applyPatch, "", 4),
+            try filePart(gpa, .readFile, "empty.ts", 0),
+            try toolPart(gpa, .exec, 28),
+            try compactionPart(gpa, .{}, 100, false),
+        }),
+    };
+    const b = breakdown(14, 200_000, null, &entries).?;
+    const rows = try fileEstimates(gpa, &entries, b.items[@backingInt(Slot.files)]);
+    try testing.expectEqual(3, rows.len);
+    try testing.expectEqualDeep(FileEstimate{ .path = "src/month.ts", .bytes = 16, .tokens = 4, .calls = 2 }, rows[0]);
+    try testing.expectEqualDeep(FileEstimate{ .path = "test/month.ts", .bytes = 8, .tokens = 2, .calls = 1 }, rows[1]);
+    try testing.expectEqualDeep(FileEstimate{ .path = "", .bytes = 4, .tokens = 1, .calls = 1 }, rows[2]);
+}
+
+test "context preview files apportions the scaled Files total without rounding it up per file" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const entries = [_]tr.Entry{try entryOf(gpa, .assistant, &.{
+        try filePart(gpa, .readFile, "small", 11),
+        try filePart(gpa, .readFile, "large", 29),
+        try toolPart(gpa, .exec, 40),
+    })};
+    const b = breakdown(8, 200_000, null, &entries).?;
+    const budget = b.items[@backingInt(Slot.files)];
+    try testing.expectEqual(4, budget);
+    const rows = try fileEstimates(gpa, &entries, budget);
+    try testing.expectEqual(2, rows.len);
+    try testing.expectEqualStrings("large", rows[0].path);
+    try testing.expectEqual(3, rows[0].tokens);
+    try testing.expectEqual(1, rows[1].tokens);
+    for (1..11) |total| {
+        var sum: u64 = 0;
+        for (try fileEstimates(gpa, &entries, total)) |row| sum += row.tokens;
+        try testing.expectEqual(total, sum);
+    }
+    try testing.expectEqual(0, (try fileEstimates(gpa, &entries, 0)).len);
+    try testing.expectEqual(0, (try fileEstimates(gpa, &.{}, 1)).len);
 }
 
 test "needs a reported window (needs_a_reported_window, indicator_needs_a_reported_window)" {

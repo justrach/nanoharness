@@ -4,6 +4,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const App = @import("app.zig").App;
 const browser = @import("app_browser.zig");
+const panels = @import("app_panels.zig");
+const Editor = @import("app_file_editor.zig").Editor;
 const server = @import("html_preview_server.zig");
 const eql = std.mem.eql;
 
@@ -27,7 +29,9 @@ pub fn requestedFile(prompt: []const u8) ?[]const u8 {
     if (std.mem.indexOf(u8, text, "```") != null or std.mem.indexOf(u8, text, "~~~") != null) return null;
     var words = std.mem.tokenizeAny(u8, line, " \t");
     var verb = words.next() orelse return null;
-    if (std.ascii.eqlIgnoreCase(verb, "please")) verb = words.next() orelse return null;
+    if (std.ascii.eqlIgnoreCase(verb, "please") or std.ascii.eqlIgnoreCase(verb, "then")) {
+        verb = words.next() orelse return null;
+    }
     if (!std.ascii.eqlIgnoreCase(verb, "open") and !std.ascii.eqlIgnoreCase(verb, "preview")) return null;
     const name = words.next() orelse return null;
     if (!validName(name)) return null;
@@ -64,17 +68,72 @@ fn project(a: *const App, chat_id: []const u8) ?[]const u8 {
     return root;
 }
 
-fn visible(a: *App, chat: []const u8) ?*browser.Browser {
-    if (!a.panels.host_open) return null;
+fn activePage(a: *App, chat: []const u8) ?*browser.Browser {
     const b = (a.panels.activeTab() orelse return null).browser orelse return null;
-    if (!b.isLocalPreview() or !eql(u8, b.parent, chat) or b.design_path == null) return null;
+    if (!eql(u8, b.parent, chat) or !canViewSource(a, b)) return null;
     return b;
 }
 
 pub fn canViewSource(a: *App, b: *browser.Browser) bool {
-    if (!eql(u8, a.selected orelse return false, b.parent)) return false;
+    if (!b.isLocalPreview() or !eql(u8, a.selected orelse return false, b.parent)) return false;
     const root = project(a, b.parent) orelse return false;
-    return eql(u8, root, std.fs.path.dirname(b.design_path orelse return false) orelse return false);
+    const path = b.design_path orelse return false;
+    return validName(std.fs.path.basename(path)) and eql(u8, root, std.fs.path.dirname(path) orelse return false);
+}
+
+fn localEditor(a: *App, e: *Editor, chat: []const u8) bool {
+    return e.matchesCurrent(a) and eql(u8, e.target.chatId orelse return false, chat) and
+        eql(u8, e.target.targetDeviceId orelse return false, a.device_id orelse return false) and
+        validName(e.path) and project(a, chat) != null;
+}
+
+fn activeSource(a: *App, chat: []const u8) ?*Editor {
+    const e = (a.panels.activeTab() orelse return null).editor orelse return null;
+    if (!localEditor(a, e, chat)) return null;
+    const tab = a.panels.tabs.items[a.panels.active];
+    if (tab.browser) |b| {
+        if (!canViewSource(a, b) or !eql(u8, std.fs.path.basename(b.design_path.?), e.path)) return null;
+    }
+    return e;
+}
+
+fn editorSlot(a: *App, chat: []const u8, name: []const u8) ?usize {
+    for (a.panels.tabs.items, 0..) |t, i| {
+        if (t.kind != .file or !eql(u8, t.path, name)) continue;
+        if (localEditor(a, t.editor orelse continue, chat)) return i;
+    }
+    return null;
+}
+
+fn switchToPage(a: *App, i: usize) void {
+    const tab = &a.panels.tabs.items[i];
+    const e = tab.editor.?;
+    e.focused = false;
+    e.focus = false;
+    tab.kind = .browser;
+    a.panels.host_open = true;
+    a.view.strip.focused = .host;
+    panels.showTab(a, i);
+}
+
+/// Called after the pending browser's owner is rechecked, before inserting
+/// a new tab. Retain the original editor, including its selection and undo.
+pub fn attachToEditor(a: *App, b: *browser.Browser) bool {
+    if (!canViewSource(a, b)) {
+        b.destroy();
+        return true;
+    }
+    const i = editorSlot(a, b.parent, std.fs.path.basename(b.design_path.?)) orelse return false;
+    const tab = &a.panels.tabs.items[i];
+    const e = tab.editor.?;
+    if (e.dirty() or e.composing or e.conflict) {
+        b.destroy();
+        return true;
+    }
+    if (tab.browser) |old| old.destroy();
+    tab.browser = b;
+    switchToPage(a, i);
+    return true;
 }
 
 fn validName(name: []const u8) bool {
@@ -119,7 +178,9 @@ pub fn accepted(send: *const @import("app_send_feedback.zig").Pending) void {
         }
     }
     const explicit = requestedFile(send.part.text.items);
-    const name = explicit orelse std.fs.path.basename((visible(a, chat) orelse return).design_path.?);
+    // Hiding the host keeps its active tab. Remember that file for
+    // invalidation only. updateDesign checks visibility at write time.
+    const name = explicit orelse if (activeSource(a, chat)) |e| e.path else std.fs.path.basename((activePage(a, chat) orelse return).design_path.?);
     if (name.len > 255) return;
     // CreateChat, the first doc snapshot and the Run acknowledgment race.
     // No filesystem operation is allowed until the local owner is known.
@@ -149,27 +210,50 @@ fn urlForFile(a: *App, path: []const u8) ![]u8 {
 /// All three entry points (prompt, link and editor) share file identity and
 /// tab reuse. The editor checkout id is opaque and is never a directory.
 pub fn open(a: *App, chat: []const u8, name: []const u8) void {
-    _ = show(a, chat, name, false);
+    _ = show(a, chat, name, .open);
 }
 
-fn show(a: *App, chat: []const u8, name: []const u8, refresh: bool) bool {
+fn show(a: *App, chat: []const u8, name: []const u8, intent: enum { open, refresh, from_source }) bool {
     if (!validName(name) or !eql(u8, a.selected orelse return false, chat) or
         a.panels.pending_browser != null or browser.sourceOwner(a, chat) == null) return false;
     const root = project(a, chat) orelse return false;
     const path = std.fs.path.join(a.gpa, &.{ root, name }) catch return false;
     defer a.gpa.free(path);
-    const current = visible(a, chat);
-    if (refresh and (current == null or !eql(u8, current.?.design_path.?, path))) return false;
+    const current = if (a.panels.host_open) activePage(a, chat) else null;
+    if (intent == .refresh and (current == null or !eql(u8, current.?.design_path.?, path))) return false;
+    const slot = editorSlot(a, chat, name);
+    if (slot) |i| {
+        const e = a.panels.tabs.items[i].editor.?;
+        if (e.dirty() or e.composing or e.conflict) {
+            a.setCalmNotice("Save the file before previewing your changes.");
+            return false;
+        }
+        // A clean mode switch reuses the same validated page and grant.
+        // The tab's show handler reloads only a page invalidated by a write.
+        if (intent == .from_source) if (a.panels.tabs.items[i].browser) |b| {
+            if (canViewSource(a, b) and eql(u8, b.design_path.?, path)) {
+                switchToPage(a, i);
+                return true;
+            }
+        };
+    }
     const url = urlForFile(a, path) catch {
         a.setNotice("Couldn't preview the HTML file. Check that the file exists in the project folder.");
         return false;
     };
     defer a.gpa.free(url);
-    if (refresh) {
+    if (intent == .refresh) {
         if (!eql(u8, current.?.url, url)) return false;
         current.?.reload();
         return true;
     }
+    if (slot) |i| if (a.panels.tabs.items[i].browser) |b| {
+        if (canViewSource(a, b) and eql(u8, b.design_path.?, path) and eql(u8, b.url, url)) {
+            b.reload();
+            switchToPage(a, i);
+            return true;
+        }
+    };
     browser.openPreview(a, chat, url, name);
     const b = a.panels.pending_browser orelse (a.panels.activeTab() orelse return false).browser orelse return false;
     if (!eql(u8, b.parent, chat) or !eql(u8, b.url, url)) return false;
@@ -180,14 +264,11 @@ fn show(a: *App, chat: []const u8, name: []const u8, refresh: bool) bool {
 
 /// Consume the editor action even if the user needs to save first. Do not
 /// replace the buffer with an older on-disk preview.
-pub fn previewEditor(a: *App, editor: *@import("app_file_editor.zig").Editor) bool {
+pub fn previewEditor(a: *App, editor: *Editor) bool {
     const chat = editor.target.chatId orelse return false;
-    if (!validName(editor.path) or !editor.matchesCurrent(a) or project(a, chat) == null) return false;
-    if (editor.dirty() or editor.pending != null or editor.composing or editor.conflict) {
-        a.setCalmNotice("Save the file before previewing your changes.");
-        return true;
-    }
-    open(a, chat, editor.path);
+    if (!localEditor(a, editor, chat)) return false;
+    if (!a.panels.host_open or activeSource(a, chat) != editor or editor.loading or !editor.editable) return true;
+    _ = show(a, chat, editor.path, .from_source);
     return true;
 }
 
@@ -200,6 +281,40 @@ pub fn viewSource(a: *App, b: *browser.Browser) void {
         e.preview = false;
         e.focus = true;
     }
+}
+
+/// Invalidate only the matching chat's two surfaces. Off-screen views
+/// consume the invalidation on their next explicit visit, with no read,
+/// grant, navigation or change of focus while the user looks elsewhere.
+fn updateDesign(a: *App, chat: []const u8, name: []const u8, refresh: bool) bool {
+    if (a.panels.pending_browser != null or browser.sourceOwner(a, chat) == null) return false;
+    const slot = editorSlot(a, chat, name);
+    const protected = if (slot) |i| blk: {
+        const e = a.panels.tabs.items[i].editor.?;
+        break :blk e.dirty() or e.composing or e.conflict;
+    } else false;
+    if (!refresh and !protected) {
+        if (!show(a, chat, name, .open)) return false;
+        for (a.panels.tabs.items) |tab| {
+            const e = tab.editor orelse continue;
+            if (localEditor(a, e, chat) and eql(u8, e.path, name)) e.diskChanged(false);
+        }
+        return true;
+    }
+    for (a.panels.tabs.items, 0..) |tab, i| {
+        const shown = a.panels.host_open and a.panels.active == i;
+        if (tab.browser) |b| {
+            if (!canViewSource(a, b) or !eql(u8, std.fs.path.basename(b.design_path.?), name)) continue;
+            if (shown and tab.kind == .browser) {
+                if (!show(a, chat, name, .refresh)) return false;
+            } else b.design_stale = true;
+        } else if (slot == null or slot.? != i) continue;
+        if (tab.editor) |e| if (localEditor(a, e, chat) and eql(u8, e.path, name)) {
+            e.diskChanged(shown and tab.kind == .file);
+        };
+        return true;
+    }
+    return false;
 }
 
 pub fn onTranscriptFrame(a: *App, was_reset: bool) void {
@@ -251,15 +366,8 @@ pub fn onTranscriptFrame(a: *App, was_reset: bool) void {
     }
     if (writes > req.writes) {
         p.design = null;
-        if (!show(a, chat, name, req.refresh)) return;
-        // Re-read a retained source tab the next time it is shown. A draft
-        // or composition belongs to the user even if the file changed.
-        for (a.panels.tabs.items) |tab| {
-            const editor = tab.editor orelse continue;
-            if (editor.matchesCurrent(a) and eql(u8, editor.path, name) and
-                !editor.composing and !editor.conflict and !editor.dirty()) editor.loading = true;
-        }
-        // Further edits can update this visible page, never open it again.
+        if (!updateDesign(a, chat, name, req.refresh)) return;
+        // Further edits can update the retained views, never open them again.
         req.refresh = true;
         req.writes = writes;
     }

@@ -250,7 +250,8 @@ fn band(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer b.end();
     var close: ?usize = null;
     var show: ?usize = null;
-    for (a.panels.tabs.items, 0..) |t, i| {
+    for (a.panels.tabs.items, 0..) |tab, i| {
+        const t = tab.surface();
         if (t.agent) |s| if (!s.belongsTo(a.selected)) continue;
         if (t.browser) |browser| if (!browser.belongsTo(a.selected)) continue;
         ui.key(c, c.print("host-tab-{d}", .{i}));
@@ -399,7 +400,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
             if (e.dirty()) ui.text(c, "Modified", .{ .size = 11, .color = k.muted });
             if (e.editable) {
                 if (previewable) {
-                    if (fileButton(c, k, if (e.preview) "Source" else "Preview", true)) {
+                    if (fileButton(c, k, if (e.preview) "Source" else "Preview", !e.loading and !e.composing and !e.conflict)) {
                         if (e.preview or !@import("design_preview.zig").previewEditor(a, e)) {
                             e.preview = !e.preview;
                             e.focus = !e.preview;
@@ -410,7 +411,7 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
             if (text_surface) {
                 if (fileButton(c, k, if (e.pending != null) "Saving…" else "Save file", e.editable and !e.composing and e.dirty() and e.pending == null and !e.conflict)) _ = e.save();
             }
-            if (fileButton(c, k, "Reload file", e.pending == null and !e.loading and e.picture.status != .loading)) @import("app_file_editor.zig").requestReload(a, e);
+            if (fileButton(c, k, "Reload file", e.pending == null and !e.composing and !e.loading and e.read_id == null and e.picture.status != .loading)) @import("app_file_editor.zig").requestReload(a, e);
         }
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.border }, .none, null);
@@ -418,9 +419,13 @@ fn file(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8) void {
         if (e.loading) return centered(c, k, "Loading…");
         if (e.reveal_line != null) e.revealSourceLine();
         if (e.surface != .text) return previewSurface(c, a, k, e);
+        if (e.conflict and @import("view_file_render.zig").isHtml(path)) diskComparison(c, a, k, e);
         if (e.error_text) |message| ui.text(c, message, .{ .size = 12, .color = if (e.editable) k.danger else k.muted, .wrap = true });
         e.focused = false;
         if (e.editable and !e.preview) {
+            // Adding a comparison above the draft must keep the marked
+            // text, focus and scroll attached to the same editing surface.
+            ui.key(c, c.print("workspace-file-body-{d}", .{e.id}));
             const body = ui.div(c).column().wFull().grow().h(0).p(12).scrollY();
             defer body.end();
             ui.key(c, c.print("workspace-file-editor-{d}", .{e.id}));
@@ -615,13 +620,36 @@ fn previewFile(c: *ui.Context, a: *App, k: theme.Colors, path: []const u8, text:
     code(c, k, text, langOf(path), wrap);
 }
 
+fn diskComparison(c: *ui.Context, a: *App, k: theme.Colors, e: *@import("app_file_editor.zig").Editor) void {
+    const shown = e.disk_text != null;
+    {
+        const bar = ui.div(c).row().wFull().px(12).py(5).gap(8).itemsCenter().bg(k.wash(0.04));
+        defer bar.end();
+        const words = ui.div(c).grow().w(0);
+        ui.text(c, if (shown) "On disk" else "File changed on disk. Your draft is safe.", .{ .size = 12, .color = k.text, .wrap = true });
+        words.end();
+        const label = if (shown) "Hide comparison" else if (e.read_id != null) "Comparing…" else "Compare";
+        if (fileButton(c, k, label, !e.composing and e.read_id == null and e.pending == null)) {
+            if (shown) e.hideComparison() else e.compare();
+        }
+    }
+    if (e.disk_text) |text| {
+        const disk = ui.div(c).column().wFull().h(std.math.clamp(a.view.chrome.height * 0.3, 64, 280)).p(12).scrollY();
+        ui.text(c, text, .{ .size = 12.5, .line_height = 19, .mono = true, .color = k.text, .wrap = true });
+        disk.end();
+        const label = ui.div(c).row().wFull().px(12).py(6).bg(k.wash(0.04));
+        ui.text(c, "Your draft", .{ .size = 12, .color = k.text });
+        label.end();
+    }
+}
+
 fn fileButton(c: *ui.Context, k: theme.Colors, label: []const u8, enabled: bool) bool {
     ui.key(c, label);
     var button = ui.div(c).row().px(7).py(5).rounded(5);
     if (enabled) button = button.hover(k.selected).control() else button = button.opacity(0.4);
     defer button.end();
     ui.text(c, label, .{ .size = 11.5, .color = k.text });
-    return enabled and button.clicked();
+    return @import("control_behavior.zig").activate(c, button, k, label, enabled, false);
 }
 
 /// Code with its line numbers, coloured as the language reads.

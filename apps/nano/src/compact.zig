@@ -51,6 +51,28 @@ pub fn isView(p: *const tr.Part) bool {
     return p.kind == .tool and (p.saved_view != null or p.mcp_app != null);
 }
 
+/// A short list of ordinary steps needs no second disclosure. Count the
+/// entire reply, even when narration splits the calls into several runs.
+/// Failed calls, plans, agents and embedded views keep their own controls.
+pub fn shortWork(e: *const tr.Entry) bool {
+    if (e.status != .complete) return false;
+    var calls: usize = 0;
+    for (e.parts.items) |*p| switch (p.kind) {
+        .text, .reasoning => {},
+        .tool => {
+            if (!p.resolved or p.is_error or p.agent or p.agent_communication or isView(p) or p.compaction != null) return false;
+            switch (p.tool) {
+                .exec, .readFile, .writeFile, .editFile, .applyPatch, .search, .glob, .webFetch, .webSearch => {},
+                .todo, .mcp, .unknown => return false,
+            }
+            calls += 1;
+            if (calls > 5) return false;
+        },
+        else => return false,
+    };
+    return calls > 0;
+}
+
 /// Whether a turn's compact work group defaults to open.
 /// Streaming turns stay open. Completed turns with a reply, saved view,
 /// error, question, or media fold closed; a completed turn with only folded
@@ -142,6 +164,33 @@ fn entry(status: tr.EntryStatus, specs: []const Spec) !tr.Entry {
     return e;
 }
 
+test "work details count ordinary calls across narration and protect special groups" {
+    var e = try entry(.complete, &.{ .{ .tool, "" }, .{ .text, "Checking" }, .{ .tool, "" }, .{ .text, "Done" } });
+    defer e.deinit(testing.allocator);
+    e.parts.items[0].tool = .readFile;
+    const call = &e.parts.items[2];
+    call.tool = .exec;
+    try testing.expect(shortWork(&e));
+    for ([_]tr.EntryStatus{ .streaming, .aborted }) |status| {
+        e.status = status;
+        try testing.expect(!shortWork(&e));
+    }
+    e.status = .complete;
+    call.resolved = false;
+    try testing.expect(!shortWork(&e));
+    call.resolved = true;
+    call.is_error = true;
+    try testing.expect(!shortWork(&e));
+    call.is_error = false;
+    call.agent = true;
+    try testing.expect(!shortWork(&e));
+    call.agent = false;
+    for ([_]tr.ToolKind{ .todo, .mcp, .unknown }) |kind| {
+        call.tool = kind;
+        try testing.expect(!shortWork(&e));
+    }
+}
+
 test "the reply is the trailing text run; narration before it is work" {
     var e = try entry(.complete, &.{ .{ .text, "Looking." }, .{ .tool, "" }, .{ .reasoning, "hm" }, .{ .text, "Done:" }, .{ .text, " " }, .{ .text, "all good" } });
     defer e.deinit(testing.allocator);
@@ -229,4 +278,20 @@ test "an app call stays a row after the compact fold, and the fold starts closed
     // Work and an app row, with no reply: the work line folds, as it does
     // over a saved view, and the app's row shows below it.
     try testing.expect(!defaultWorkOpen(e.parts.items, false));
+}
+
+test "work details preserve specialized metadata on otherwise ordinary calls" {
+    var e = try entry(.complete, &.{ .{ .tool, "" }, .{ .text, "Done" } });
+    defer e.deinit(testing.allocator);
+    const p = &e.parts.items[0];
+    p.tool = .exec;
+    try testing.expect(shortWork(&e));
+    p.saved_view = .{ .kind = .html, .id = @splat('a') };
+    try testing.expect(!shortWork(&e));
+    p.saved_view = null;
+    p.agent_communication = true;
+    try testing.expect(!shortWork(&e));
+    p.agent_communication = false;
+    p.compaction = .{};
+    try testing.expect(!shortWork(&e));
 }
