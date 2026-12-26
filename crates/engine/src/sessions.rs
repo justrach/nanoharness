@@ -6227,6 +6227,74 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn work_timings_follow_visible_text_and_overlapping_calls_across_a_steer() {
+        use super::AgentEvent;
+        use harness_doc::MessageRole;
+        use std::time::Duration;
+
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/desktop/work-timings.json"))
+                .unwrap();
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: true,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "synthetic-timings";
+        let parent = core.doc_host.open(chat).unwrap();
+        let (_, mut events) = core.sessions.subscribe(chat, 0).unwrap();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let mut now = 0;
+        for row in vector["events"].as_array().unwrap() {
+            let at = row[0].as_u64().unwrap();
+            tokio::time::advance(Duration::from_millis(at - now)).await;
+            now = at;
+            let event: AgentEvent = serde_json::from_value(row[1].clone()).unwrap();
+            feed.send(event.clone()).unwrap();
+            // The journal coalesces text. A boundary after each delta lets us
+            // wait for its consumption before advancing the injected clock.
+            if super::delta_text(&event).is_some() {
+                feed.send(AgentEvent::AssistantMessageCompleted {
+                    assistant_message_id: "synthetic".into(),
+                })
+                .unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while events.recv().await.unwrap().event != event {}
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing event at {at} ms"));
+        }
+        let rows: Vec<_> = parent
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.role == MessageRole::Assistant)
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect();
+        core.shutdown().await;
+        let expected = vector["frame"]["reset"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        assert!(!rows[0].to_string().contains("private error detail"));
+        for (entry, want) in rows.iter().zip(expected) {
+            assert_eq!(entry["workTimings"], want["workTimings"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn watched_stream_publishes_first_text_before_draining_a_burst() {
         use super::{AgentEvent, DoneStatus, FLUSH_TICKS, STREAM_COMMIT_MS};
         use harness_doc::{MessagePart, MessageRole};

@@ -509,3 +509,58 @@ test "work details leave work-only groups unchanged on repeated reopening" {
         try testing.expect(!h.t.containsText("Checking synthetic module outputs"));
     }
 }
+
+test "work timings stay inside expanded work and retain the right tool result" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ @import("parity_options").protocol_dir, "work-timings.json" });
+    const data = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(65536));
+    const vector = try std.json.parseFromSliceLeaky(std.json.Value, a, data, .{});
+    const frame = try std.json.Stringify.valueAlloc(a, vector.object.get("frame").?, .{});
+    try h.apply(frame);
+    try testing.expect(h.t.containsText("The guide is ready."));
+    try testing.expect(!h.t.containsText("First text"));
+    try testing.expect(!h.t.containsText("620 ms"));
+    try h.t.clickText("Worked for 4s");
+    h.t.advance(0.5);
+    try testing.expect(h.t.containsText("First text"));
+    try testing.expect(h.t.containsText("320 ms"));
+    try testing.expect(h.t.containsText("620 ms"));
+    try testing.expect(h.t.containsText("125 ms"));
+    try testing.expect(h.t.containsText("20 B"));
+    try testing.expect(h.t.containsText("15 B"));
+    try testing.expect(h.t.hasText("Failed"));
+    try h.t.clickText("Worked for 4s");
+    h.t.advance(0.5);
+    try testing.expect(!h.t.containsText("First text"));
+    try testing.expect(!h.t.containsText("620 ms"));
+    try testing.expect(h.t.containsText("The guide is ready."));
+}
+
+test "work timings skip invalid values and never leak to an older entry on reset" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try h.apply(
+        \\{"reset":[{"id":"a","role":"assistant","status":"complete","durationMs":3000,
+        \\ "workTimings":{"firstTextMs":-123,"toolMs":{"r":456,"x":"999","missing":700}},
+        \\ "parts":[
+        \\ {"id":"r","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"example.md"}},
+        \\ {"id":"x","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check"}},
+        \\ {"id":"t","kind":"text","text":"All done."}]}]}
+    );
+    try h.t.clickText("Worked for 3s");
+    h.t.advance(0.5);
+    try testing.expect(h.t.containsText("456 ms"));
+    try testing.expect(!h.t.containsText("First text"));
+    try testing.expect(!h.t.containsText("999 ms"));
+    try testing.expect(!h.t.containsText("700 ms"));
+    try h.apply(turn);
+    try testing.expect(!h.t.containsText("456 ms"));
+    try testing.expect(!h.t.containsText("First text"));
+    try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
+}
