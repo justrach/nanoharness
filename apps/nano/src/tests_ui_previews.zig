@@ -361,6 +361,93 @@ test "design browser: the drawn page matches the native viewport and fits its co
     }
 }
 
+fn widthField(h: *Harness) !ui.access.Element {
+    var elements: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&h.t.ctx, h.t.ctx.alloc(), &elements);
+    for (elements.items) |item| {
+        if (item.role == .text_field and std.mem.eql(u8, item.label, "Preview width in CSS pixels")) return item;
+    }
+    return error.MissingPreviewWidthField;
+}
+
+fn enterWidth(h: *Harness, width: []const u8) !void {
+    const field = (try widthField(h)).rect;
+    h.t.click(field.x + field.w / 2, field.y + field.h / 2);
+    h.t.textOps(&.{.{ .command = .select_all }});
+    h.t.typeText(width);
+    h.t.key(.enter);
+    h.t.settle(1);
+}
+
+test "design browser: custom width snapshots" {
+    if (!mac) return error.SkipZigTest;
+    const dir = std.c.getenv("NANO_SNAP_DIR") orelse return;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        _ = try clickWebPreview(&h);
+        submitAddress(&h, "localhost:5173/pricing");
+        for ([_]bool{ false, true }) |full| {
+            h.a.setFullScreen(full);
+            h.t.settle(1);
+            for ([_][]const u8{ "412", "390", "0" }) |width| {
+                if (std.mem.eql(u8, width, "390")) try h.t.clickText(width) else try enterWidth(&h, width);
+                h.t.move(0, 0);
+                h.t.settle(1);
+                var path: [1024]u8 = undefined;
+                try h.t.screenshot(try std.fmt.bufPrint(&path, "{s}/width-{s}-{s}-{s}.png", .{
+                    std.mem.span(dir), if (dark) "dark" else "light", if (full) "fullscreen" else "window", width,
+                }));
+            }
+        }
+    }
+}
+
+test "design browser: custom width remains editable and accessible after Return" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    const b = try clickWebPreview(&h);
+    submitAddress(&h, "localhost:5173/pricing");
+    try enterWidth(&h, "412");
+    try testing.expectEqual(@as(?f32, 412), b.viewport.widthPx());
+    const item = try widthField(&h);
+    try testing.expect(!item.selected);
+    try testing.expectEqualStrings("412", item.value);
+    const access = &h.t.ctx.access;
+    try testing.expectEqualStrings("Preview width 412 pixels.", access.announcement[0..access.announcement_len]);
+    const field = item.rect;
+    h.t.click(field.x + field.w / 2, field.y + field.h / 2);
+    try testing.expectEqualStrings("412", (try widthField(&h)).value);
+    h.t.typeText("840");
+    h.t.key(.enter);
+    h.t.settle(1);
+    try testing.expectEqualStrings("840", (try widthField(&h)).value);
+    try testing.expectEqual(@as(?f32, 840), b.viewport.widthPx());
+}
+
+test "design browser: custom width avoids repeating the active preset" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    _ = try clickWebPreview(&h);
+    submitAddress(&h, "localhost:5173/pricing");
+    try enterWidth(&h, "412");
+    for ([_][]const u8{ "390", "768", "1440" }) |preset| {
+        try h.t.clickText(preset);
+        h.t.settle(1);
+        var count: usize = 0;
+        for (h.t.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, preset)) count += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), count);
+        const item = try widthField(&h);
+        try testing.expectEqualStrings("", item.value);
+        try testing.expect(std.mem.indexOf(u8, item.hint, preset) != null);
+    }
+}
+
 test "design browser: custom width" {
     var h: Harness = undefined;
     try initMacChat(&h);
@@ -371,17 +458,16 @@ test "design browser: custom width" {
     const loads = b.loads;
 
     for ([_][]const u8{ "1024", "0" }) |width| {
-        const field = for (h.t.ctx.a11y_items.items) |item| {
-            if (std.mem.eql(u8, item.label, "Preview width in CSS pixels")) break h.t.ctx.node(item.node_index).rect;
-        } else return error.MissingPreviewWidthField;
-        h.t.click(field.x + field.w / 2, field.y + field.h / 2);
-        h.t.textOps(&.{.{ .command = .select_all }});
-        h.t.typeText(width);
-        h.t.key(.enter);
-        h.t.settle(1);
+        try enterWidth(&h, width);
         if (std.mem.eql(u8, width, "1024")) try testing.expect(h.t.containsText("1024"));
         try testing.expectEqual(@as(?f32, 1024), b.viewport.widthPx());
-        try testing.expectEqual(std.mem.eql(u8, width, "0"), h.t.containsText("Enter a width from 240 to 3840 px."));
+        const guidance = "Enter a width from 240 to 3840 px. Press Return to apply.";
+        try testing.expectEqual(std.mem.eql(u8, width, "0"), h.t.containsText(guidance));
+        if (std.mem.eql(u8, width, "0")) {
+            const access = &h.t.ctx.access;
+            try testing.expectEqualStrings(guidance, access.announcement[0..access.announcement_len]);
+            try testing.expectEqualStrings("0", (try widthField(&h)).value);
+        }
         try testing.expectEqual(loads, b.loads);
         try testing.expectEqualStrings(url, b.url);
         try testing.expect(h.t.hasText(embedded_browser_label));
