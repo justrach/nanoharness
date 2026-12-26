@@ -1946,15 +1946,16 @@ final class AppModel {
 
     func preloadSessions() {
         guard demo == nil, let config else { return }
+        let overview = overviewChats
         var stagger: UInt64 = 0
         let preloadIDs = Self.warmPreloadIDs(
-            chats: overviewChats,
+            chats: overview,
             hasPendingOutbox: { DocDisk.chat2HasPendingOutbox(id: $0) },
             cap: Self.warmStoreCap,
             snapshotBytes: { DocDisk.chat2SnapshotSize(id: $0) },
             byteBudget: Self.residentByteBudget
         )
-        for chat in overviewChats where preloadIDs.contains(chat.id) {
+        for chat in overview where preloadIDs.contains(chat.id) {
             if sessionStores[chat.id]?.stopped == true {
                 sessionStores.removeValue(forKey: chat.id)
                 storeLastUsed.removeValue(forKey: chat.id)
@@ -1977,7 +1978,7 @@ final class AppModel {
             cap: Self.warmDialCap
         )
         for id in warmDialIDs {
-            guard let chat = overviewChats.first(where: { $0.id == id }),
+            guard let chat = overview.first(where: { $0.id == id }),
                   let store = sessionStores[id], store.isDialHeld else { continue }
             let delay = stagger
             Task { @MainActor [weak self, weak store] in

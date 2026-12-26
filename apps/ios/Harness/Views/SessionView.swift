@@ -96,14 +96,18 @@ struct SessionView: View {
 
     /// Rename and paging are sibling controls: tapping an arrow must never rename.
     private func headerTitle(_ chat: Chat) -> some View {
-        let _ = model.connectivity.pulse
-        let entries = SessionPaging.entries(model: model, including: chat.id)
-        let represented = pageSession == nil ? entries : SessionPaging.pageSet(of: chat.id, in: entries)
-        let chats = represented.compactMap { model.chat(id: $0.id) }
-        let available = headerWidth > 0 ? headerWidth : viewWidth - headerInset
-        let limit = SessionStatusWindow.visibleLimit(availableWidth: available, total: chats.count,
-                                                   hasPager: pageSession != nil && chats.count > 1)
-        return headerControls(chat, chats: chats, maxVisible: limit)
+        let showAuxiliary = Self.showsAuxiliaryHeaderControls()
+        // The normal header needs only this chat. When status marks are shown,
+        // use the same ordered chats for them and the counter, without ID lookups.
+        let chats = SessionPaging.headerChats(showAuxiliary: showAuxiliary) {
+            let _ = model.connectivity.pulse
+            let sessions = JuggledSessions(model: model, limit: nil, including: chat.id)
+            guard pageSession != nil else { return sessions.chats }
+            return SessionPaging.pageSet(of: chat.id, in: sessions.chats) {
+                (sessions.indicators[$0.id] ?? .idle) != .idle
+            }
+        }
+        return headerControls(chat, showAuxiliary: showAuxiliary, chats: chats)
     }
 
     private var headerInset: CGFloat {
@@ -126,8 +130,7 @@ struct SessionView: View {
         arguments.contains("-header-status-count")
     }
 
-    private func headerControls(_ chat: Chat, chats: [Chat], maxVisible: Int) -> some View {
-        let showAuxiliary = Self.showsAuxiliaryHeaderControls()
+    private func headerControls(_ chat: Chat, showAuxiliary: Bool, chats: [Chat]) -> some View {
         return HStack(spacing: 4) {
             HStack(spacing: 3) {
                 Button {
@@ -158,13 +161,16 @@ struct SessionView: View {
                 .accessibilityIdentifier("session-header")
 
                 if showAuxiliary {
-                    pagerControls(for: chat)
+                    pagerControls(for: chat, pages: chats)
                 }
             }
             .pagerSwipe()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session-navigation-controls")
             if showAuxiliary, !pillShows(chat) {
+                let available = headerWidth > 0 ? headerWidth : viewWidth - headerInset
+                let maxVisible = SessionStatusWindow.visibleLimit(availableWidth: available, total: chats.count,
+                                                                 hasPager: pageSession != nil && chats.count > 1)
                 SessionStatusIndicators(current: chat.id, chats: chats, maxVisible: maxVisible)
             } else if !showAuxiliary {
                 let mode = HomeHierarchyProfile.resolved(baseModeRaw: uiModeRaw, overridesRaw: uiPartOverridesRaw).effectiveMode
@@ -217,7 +223,7 @@ struct SessionView: View {
                 .accessibilityIdentifier("session-ui-mode")
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { showAuxiliary ? $0.size.width : 0 } action: { headerWidth = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-header-controls")
     }
@@ -496,10 +502,9 @@ struct SessionView: View {
 
     /// Use the same page set and action as swiping, with explicit, separate hit targets.
     @ViewBuilder
-    private func pagerControls(for chat: Chat) -> some View {
-        let _ = model.connectivity.pulse
+    private func pagerControls(for chat: Chat, pages: [Chat]) -> some View {
         if let pageSession,
-           let place = SessionPaging.position(of: chat.id, in: SessionPaging.entries(model: model, including: chat.id)) {
+           let place = SessionPaging.position(of: chat.id, inPageSet: pages) {
             HStack(spacing: 0) {
                 pageButton(.previous, enabled: place.index > 1, action: pageSession)
                 Text("\(place.index)/\(place.count)")

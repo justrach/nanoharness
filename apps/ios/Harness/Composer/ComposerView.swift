@@ -148,8 +148,8 @@ struct ComposerShell<Chips: View>: View {
         surface
             // Focus-widen: margins pull in slightly while typing (chat-session.tsx).
             .padding(.horizontal, focused ? 10 : 16)
-            .motionAnimation(Motion.resize, value: focused)
-            .motionAnimation(Motion.resize, value: expanded)
+            .motionAnimation(Motion.composer, value: focused)
+            .motionAnimation(Motion.composer, value: expanded)
             .onAppear {
                 guard autoFocus else { return }
                 Task { @MainActor in

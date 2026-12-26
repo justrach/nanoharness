@@ -3,28 +3,43 @@
 import SwiftUI
 import UIKit
 
+/// While text streams the IDs normally stay in place. Compare them once
+/// without materializing arrays, then read versions only for visible cells.
 struct TranscriptRefreshPlan {
-    let sameIDs: Bool
+    let changes: (previous: [String], next: [String])?
+    var sameIDs: Bool { changes == nil }
     let appending: Bool
-    private let ids: [String]
+    private let previous: [TranscriptRow]
     private let versions: [String: UInt64]
 
     init(previous: [TranscriptRow], next: [TranscriptRow], hasPositioned: Bool) {
+        self.previous = previous
+        if previous.count == next.count && previous.indices.allSatisfy({ previous[$0].id == next[$0].id }) {
+            changes = nil
+            appending = false
+            versions = [:]
+            return
+        }
         let oldIDs = previous.map(\.id)
         let nextIDs = next.map(\.id)
-        sameIDs = oldIDs == nextIDs
+        changes = (oldIDs, nextIDs)
         appending = hasPositioned && !oldIDs.isEmpty
             && nextIDs.count > oldIDs.count && nextIDs.starts(with: oldIDs)
-        ids = nextIDs
+        // A pure append also keeps every existing row at its old position.
         var old: [String: UInt64] = [:]
-        old.reserveCapacity(previous.count)
-        for row in previous { old[row.id] = row.version }
+        if !appending {
+            old.reserveCapacity(previous.count)
+            for row in previous { old[row.id] = row.version }
+        }
         versions = old
     }
 
     func previousVersion(for row: Int) -> UInt64? {
-        guard ids.indices.contains(row) else { return nil }
-        return versions[ids[row]]
+        if let changes, !appending {
+            guard changes.next.indices.contains(row) else { return nil }
+            return versions[changes.next[row]]
+        }
+        return previous.indices.contains(row) ? previous[row].version : nil
     }
 }
 
@@ -304,11 +319,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         streaming = input.streaming
         updatePerformanceInterest()
         render = input.render
-        let previous = rows
-        let previousIDs = previous.map(\.id)
-        let nextIDs = input.rows.map(\.id)
-        let appending = hasPositioned && !previousIDs.isEmpty
-            && nextIDs.count > previousIDs.count && nextIDs.starts(with: previousIDs)
+        let plan = TranscriptRefreshPlan(previous: rows, next: input.rows, hasPositioned: hasPositioned)
         let newSubmission = input.runwayID != nil && input.runwayID != runwayID && hasPositioned
         let presentationChanged = configurationID != input.configurationID
         configurationID = input.configurationID
@@ -318,12 +329,13 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         bottomSpacing = input.bottomSpacing
         // `performBatchUpdates` and `insertRows` first lay out anything pending,
         // asking for cells by the old count; flush pending reloads before mutating `rows`.
-        if window != nil, bounds.width > 0, previousIDs != nextIDs {
+        if window != nil, bounds.width > 0, !plan.sameIDs {
             updating = true
             layoutIfNeeded()
             updating = false
         }
-        let anchor = visibleAnchor()
+        // A text-only update cannot take the restore path below.
+        let anchor = plan.sameIDs && !presentationChanged ? nil : visibleAnchor()
         rows = input.rows
         perfFrames.setStreaming(rows.contains {
             if case .markdown(_, streaming: true) = $0.kind { return true }
@@ -337,7 +349,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         updating = true
         UIView.performWithoutAnimation {
             var reloaded = false
-            if previousIDs != nextIDs {
+            if let (previousIDs, nextIDs) = plan.changes {
                 let canBatch = Self.canApplyBatchUpdate(
                     uiKitRowCount: numberOfSections > 0 ? numberOfRows(inSection: 0) : -1,
                     previousIDs: previousIDs,
@@ -346,7 +358,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
                 if !canBatch {
                     reloadData()
                     reloaded = true
-                } else if appending {
+                } else if plan.appending {
                     insertRows(at: (previousIDs.count..<nextIDs.count).map { IndexPath(row: $0, section: 0) }, with: .none)
                 } else {
                     reloaded = !applyDifference(from: previousIDs, to: nextIDs)
@@ -355,12 +367,9 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
             if !reloaded, numberOfSections > 0, numberOfRows(inSection: 0) == rows.count {
                 // A chunk can finish the previous block and append the next one.
                 // Insertion alone leaves that visible block missing its suffix.
-                var previousVersions: [String: UInt64] = [:]
-                previousVersions.reserveCapacity(previous.count)
-                for row in previous { previousVersions[row.id] = row.version }
                 let visible = indexPathsForVisibleRows ?? []
                 let changed = visible.filter {
-                    guard canIndexRow($0.row), let old = previousVersions[rows[$0.row].id] else { return false }
+                    guard canIndexRow($0.row), let old = plan.previousVersion(for: $0.row) else { return false }
                     return presentationChanged || old != rows[$0.row].version
                 }
                 if !changed.isEmpty { reconfigureRows(at: changed) }
@@ -371,8 +380,8 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
             // holds. Rewriting the offset here would kill a live flick or the
             // send animation (UIKit ends both silently, without a delegate call).
             let momentum = isDragging || isDecelerating || animatingFollow
-            if let anchor, hasPositioned, !(appending && momentum),
-               previousIDs != nextIDs || (presentationChanged && !follow.pinned) {
+            if let anchor, hasPositioned, !(plan.appending && momentum),
+               !plan.sameIDs || (presentationChanged && !follow.pinned) {
                 restore(anchor)
             }
         }

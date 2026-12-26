@@ -40,7 +40,8 @@ final class TranscriptLongSessionPerfTests: XCTestCase {
 
         var tail: [MessagePart] = []
         for p in 0..<300 {
-            if p % 2 == 0 {
+            // Keep the final part open for the next streamed chunk.
+            if p % 2 == 1 {
                 tail.append(.text(id: "s\(p)", text: "Streaming prose block \(p) that keeps growing over the turn."))
             } else {
                 tail.append(.tool(id: "s\(p)",
@@ -58,7 +59,11 @@ final class TranscriptLongSessionPerfTests: XCTestCase {
     /// Append a chunk to the streaming tail's last text part, like a doc event.
     private func growTail(_ entries: inout [MessageEntry]) {
         guard let last = entries.indices.last,
-              case .text(let id, let text) = entries[last].parts.last else { return }
+              entries[last].status == .streaming,
+              case .text(let id, let text) = entries[last].parts.last else {
+            XCTFail("The fixture must end in a streaming text part")
+            return
+        }
         entries[last].parts[entries[last].parts.count - 1] = .text(id: id, text: text + " more")
         entries[last].stamp = MessageEntry.nextStamp() // what a re-decode assigns
     }
@@ -277,7 +282,8 @@ final class TranscriptLongSessionPerfTests: XCTestCase {
     }
 
     func testCachedRowsMatchFromScratchAcrossUpdates() {
-        var entries = Array(makeSession().prefix(60))
+        let session = makeSession()
+        var entries = Array(session.prefix(60) + session.suffix(1))
         let cache = TranscriptBuilderCache()
         var revision: UInt64 = 0
 
