@@ -73,9 +73,9 @@ struct ComposerShell<Chips: View>: View {
     /// Screenshot rig (-focuscomposer): take keyboard focus shortly after
     /// appearing, so the keyboard-up transcript states can be driven headless.
     var autoFocus = false
-    /// iPhone Duo: focused, the composer stays one line (attach, text, one token for the chips, send).
+    /// iPhone Duo uses one model token and a compact toolbar, below the draft on the narrow cover.
     var singleLine = false
-    /// The chips folded into one tappable token, shown on the one line (singleLine).
+    /// The chips folded into one tappable token.
     var token: AnyView? = nil
     /// Bumped to put the cursor here from outside (Inspect's Ask for changes).
     var focusTick = 0
@@ -92,6 +92,8 @@ struct ComposerShell<Chips: View>: View {
     @ViewBuilder var chips: Chips
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.splitScreen) private var splitScreen
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var compact: Bool { verticalSizeClass == .compact }
     private var separatePickers: Bool {
@@ -136,8 +138,10 @@ struct ComposerShell<Chips: View>: View {
     private var shellLayout: AnyLayout {
         if singleLine {
             let editorIndex = expanded && onAttach != nil ? 1 : 0
+            let cover = horizontalSizeClass == .compact && splitScreen == nil && foldComposerFocus == nil
             return AnyLayout(ComposerInlineLayout(editorIndex: editorIndex,
-                                                  tokenIndex: expanded && token != nil ? editorIndex + 1 : nil))
+                                                  tokenIndex: expanded && token != nil ? editorIndex + 1 : nil,
+                                                  isCover: cover))
         }
         return expanded && !compact
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))

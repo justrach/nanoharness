@@ -157,6 +157,11 @@ struct HomeView: View {
     @State private var coverSessionsShown = false
     @State private var coverSessionSelection: String?
     @State private var coverPageSnapshot = CoverPageSnapshot()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var coverSlide: Animation? {
+        CoverSessionDrawer.slide(reduceMotion: reduceMotion)
+    }
 
     private var coverSessionsAvailable: Bool {
         CoverSessionDrawer.isAvailable(duo: foldableDevice,
@@ -165,7 +170,7 @@ struct HomeView: View {
 
     private func closeCoverSessions() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        withAnimation(Motion.collapse, completionCriteria: .logicallyComplete) {
+        withAnimation(coverSlide, completionCriteria: .logicallyComplete) {
             coverSessionsShown = false
         } completion: {
             if !coverSessionsShown { coverPageSnapshot.clear() }
@@ -176,13 +181,13 @@ struct HomeView: View {
         if coverSessionsShown { closeCoverSessions(); return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         guard coverPageSnapshot.capture() else { return }
-        withAnimation(Motion.collapse) { coverSessionsShown = true }
+        withAnimation(coverSlide) { coverSessionsShown = true }
     }
 
     private var coverSessionsDrawer: some View {
         NavigationStack {
             CoverSessionsList(current: coverSessionSelection ?? "", close: closeCoverSessions) { id in
-                withAnimation(Motion.collapse) { coverSessionSelection = id }
+                withAnimation(coverSlide) { coverSessionSelection = id }
                 closeCoverSessions()
             }
             .navigationTitle("Sessions")
