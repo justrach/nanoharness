@@ -253,6 +253,9 @@ const UsageSeries = struct {
 pub const Transcript = struct {
     gpa: Allocator,
     entries: std.ArrayList(Entry) = .empty,
+    /// Stays set across appends until the Artifacts pane reads this
+    /// transcript. A split pane can collect changes before it gains focus.
+    artifacts_dirty: bool = true,
     /// A reset has come that holds the whole history (not only the tail an
     /// `openingTail` watch sends first).
     complete: bool = false,
@@ -278,6 +281,7 @@ pub const Transcript = struct {
     pub fn clear(t: *Transcript) void {
         for (t.entries.items) |*e| e.deinit(t.gpa);
         t.entries.clearRetainingCapacity();
+        t.artifacts_dirty = true;
         t.complete = false;
         t.tokens = null;
         t.window = null;
@@ -406,11 +410,14 @@ pub const Transcript = struct {
                 }
             }
         }
-        for (array(o.get("remove"))) |v| if (v == .string) if (t.find(v.string)) |i| {
+        const removals = array(o.get("remove"));
+        const upserts = array(o.get("upsert"));
+        const appends = array(o.get("append"));
+        for (removals) |v| if (v == .string) if (t.find(v.string)) |i| {
             try undo.append(temp, .{ .removed = .{ .index = i, .entry = t.entries.items[i] } });
             _ = t.entries.orderedRemove(i);
         };
-        for (array(o.get("upsert"))) |u| {
+        for (upserts) |u| {
             if (u != .object) return error.Desync;
             var entry = try parseEntry(t.gpa, u.object.get("entry") orelse return error.Desync);
             errdefer entry.deinit(t.gpa);
@@ -426,7 +433,7 @@ pub const Transcript = struct {
             t.entries.insertAssumeCapacity(at, entry);
             undo.appendAssumeCapacity(.{ .inserted = at });
         }
-        for (array(o.get("append"))) |a| {
+        for (appends) |a| {
             if (a != .object) return error.Desync;
             const entry_id = string(a.object.get("entry")) orelse return error.Desync;
             const part_id = string(a.object.get("part")) orelse return error.Desync;
@@ -442,6 +449,8 @@ pub const Transcript = struct {
             t.entries.items[i].measured_w = 0;
         }
         if (o.get("count")) |n| if (t.entries.items.len != uint(n) orelse return error.Desync) return error.Desync;
+        // Only validated text and reasoning appends leave the pane alone.
+        if (removals.len != 0 or upserts.len != 0 or appends.len == 0) t.artifacts_dirty = true;
         // Only an accepted frame releases the entries it replaced/removed.
         for (undo.items) |*u| if (u.* == .removed) u.removed.entry.deinit(t.gpa);
     }

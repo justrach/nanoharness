@@ -85,6 +85,69 @@ fn push(a: *App, parts: []const Part, reset: bool) !void {
     fx.onTranscriptFrame(a, reset);
 }
 
+fn applyLive(a: *App, frame: []const u8) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+    defer parsed.deinit();
+    try a.transcript.applyLive(parsed.value, a.now);
+}
+
+test "artifact viewer: streaming appends avoid rebuilding history and mixed updates still reach the pane" {
+    var counter = std.testing.FailingAllocator.init(testing.allocator, .{});
+    var a = App.init(counter.allocator(), testing.io, 1);
+    defer a.deinit();
+    a.openChat("a", null);
+    const hosted = try partsJson(testing.allocator, &.{.{ .art = .{ .id = art1 } }});
+    defer testing.allocator.free(hosted);
+    const history = try std.fmt.allocPrint(testing.allocator,
+        \\{{"reset":[{{"id":"m1","role":"assistant","parts":[{s}]}},{{"id":"m2","role":"assistant","status":"streaming","parts":[{{"id":"t","kind":"text"}},{{"id":"r","kind":"reasoning"}}]}}]}}
+    , .{hosted});
+    defer testing.allocator.free(history);
+    try applyLive(&a, history);
+    fx.onTranscriptFrame(&a, true);
+    const st = fx.chatState(&a, "a").?;
+    const initial = st.sigs.get(art1).?;
+
+    // Count allocations inside the pane only. A full reading materializes
+    // the hosted item in a scratch arena even when its signature is unchanged.
+    var full: usize = 0;
+    var live: usize = 0;
+    for (1..17) |len| {
+        var buf: [256]u8 = undefined;
+        try applyLive(&a, try std.fmt.bufPrint(&buf,
+            \\{{"upsert":[],"remove":[],"append":[{{"entry":"m2","part":"t","text":"x","len":{d}}},{{"entry":"m2","part":"r","text":"y","len":{d}}}],"count":2,"contextUsage":{{"tokens":{d},"window":2000}}}}
+        , .{ len, len, len }));
+        const before = counter.allocations;
+        fx.onTranscriptFrame(&a, false);
+        live += counter.allocations - before;
+        const baseline = counter.allocations;
+        fx.onTranscriptFrame(&a, true);
+        full += counter.allocations - baseline;
+    }
+    try testing.expectEqual(@as(?u64, 16), a.transcript.tokens);
+    try testing.expectEqual(initial, st.sigs.get(art1).?);
+    std.debug.print("\nArtifact viewer allocations for 16 frames: full={d}, append={d}\n", .{ full, live });
+    try testing.expect(full >= 16);
+    try testing.expect(live * 5 < full);
+
+    // Replacing an artifact alongside a text append still changes its
+    // signature, even if that frame reached a split pane before promotion.
+    const revised = try partsJson(testing.allocator, &.{.{ .art = .{ .id = art1, .title = "Revised" } }});
+    defer testing.allocator.free(revised);
+    const mixed = try std.fmt.allocPrint(testing.allocator,
+        \\{{"upsert":[{{"entry":{{"id":"m1","role":"assistant","parts":[{s}]}}}}],"append":[{{"entry":"m2","part":"t","text":"!","len":17}}],"count":2}}
+    , .{revised});
+    defer testing.allocator.free(mixed);
+    try applyLive(&a, mixed);
+    try applyLive(&a,
+        \\{"append":[{"entry":"m2","part":"t","text":"!","len":18}],"count":2}
+    );
+    fx.onTranscriptFrame(&a, false);
+    try testing.expect(initial != st.sigs.get(art1).?);
+    try applyLive(&a, history);
+    fx.onTranscriptFrame(&a, true);
+    try testing.expectEqual(initial, st.sigs.get(art1).?);
+}
+
 fn open(h: *Harness) !void {
     h.a.panels.host_open = false;
     fx.showLatest(&h.a);
