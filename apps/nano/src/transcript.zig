@@ -106,6 +106,8 @@ pub const Part = struct {
     /// Lazy full output's owned sidecar reference and optional byte count.
     output_ref: []u8 = &.{},
     output_bytes: ?u64 = null,
+    /// Elapsed time between the first call and the matching terminal result.
+    tool_ms: ?u64 = null,
     /// Spawn links retain their engine document and lifecycle independently
     /// of the RPC frame. Ordinary tools never become agents from a stray ref.
     agent: bool = false,
@@ -195,6 +197,7 @@ pub const Entry = struct {
     prompt_quotes: []requests.PromptQuote = &.{},
     /// How long the turn worked (`durationMs`), once it has said.
     duration_ms: ?i64 = null,
+    first_text_ms: ?u64 = null,
     /// When it was made (`createdAt`); 0 for one that hasn't said.
     created_ms: i64 = 0,
     /// Last laid-out height and column width for offscreen culling.
@@ -528,6 +531,17 @@ fn parseEntry(gpa: Allocator, v: json.Value) !Entry {
         e.prompt_quotes = try quotes.toOwnedSlice(gpa);
     };
     for (array(o.get("parts"))) |p| if (p == .object) try e.parts.append(gpa, try parsePart(gpa, p.object));
+    // Match within this entry only. Old entries and malformed optional fields
+    // keep their original rendering, including after a transcript reset.
+    if (role == .assistant and status != .streaming) {
+        const timings = o.get("workTimings") orelse return e;
+        if (timings != .object) return e;
+        e.first_text_ms = uint(timings.object.get("firstTextMs"));
+        const times = timings.object.get("toolMs") orelse return e;
+        if (times == .object) for (e.parts.items) |*p| {
+            if (p.kind == .tool and p.resolved) p.tool_ms = uint(times.object.get(p.id));
+        };
+    }
     return e;
 }
 

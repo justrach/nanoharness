@@ -27,6 +27,7 @@ fn main() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        work_timings: None,
         prompt_quotes: Vec::new(),
     })
     .expect("push user message");

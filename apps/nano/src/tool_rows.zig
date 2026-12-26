@@ -181,6 +181,12 @@ pub fn scramble(a: Allocator, text: []const u8, phase: f32) []const u8 {
     return out.items;
 }
 
+/// Completed steps can be shorter than a tick of the live timer.
+pub fn workTime(buf: []u8, ms: u64) []const u8 {
+    if (ms < 1000) return std.fmt.bufPrint(buf, "{d} ms", .{ms}) catch "";
+    return timer(buf, ms);
+}
+
 pub fn timer(buf: []u8, ms: u64) []const u8 {
     const seconds = @as(f64, @floatFromInt(ms)) / 1000;
     return if (ms < 10_000) std.fmt.bufPrint(buf, "{d:.1}s", .{seconds}) catch "" else std.fmt.bufPrint(buf, "{d:.0}s", .{seconds}) catch "";

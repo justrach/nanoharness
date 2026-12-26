@@ -2135,7 +2135,6 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
         slot.end();
         const max_title_w = @import("motion_rules.zig").toolGroupTitleCap(at.col, 28, 8);
         const title_slot = ui.div(c).row().grow().w(0).clip();
-        defer title_slot.end();
         const ink = workedForInk(k, hot);
         const st = kit.style(c, ink.size, ink.line, .{ .color = ink.color });
         if (settled != null) {
@@ -2147,6 +2146,13 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             } else false;
             @import("view_tool_rows.zig").title(c, k, label, work, active, hot, max_title_w);
         }
+        title_slot.end();
+        if (open and !live and !default_open) if (e.first_text_ms) |ms| {
+            var buf: [32]u8 = undefined;
+            const detail = c.print("First text {s}", .{@import("tool_rows.zig").workTime(&buf, ms)});
+            const style = kit.style(c, kit.type_caption, 18, .{ .tabular = true, .color = k.muted });
+            if (c.text.width(label, st) + 6 + c.text.width(detail, style) <= max_title_w) ui.text(c, detail, style);
+        };
     }
     const fold_id = state.key(at.chat_id, key, "compact-fold");
     if (settle) |s| if (!open) {

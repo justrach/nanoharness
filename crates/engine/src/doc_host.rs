@@ -972,6 +972,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: prompt_quotes.to_vec(),
         })
     }
@@ -7093,6 +7094,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    work_timings: None,
                     prompt_quotes: Vec::new(),
                 })
                 .unwrap();
@@ -7175,6 +7177,7 @@ mod transfer_progress_tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();

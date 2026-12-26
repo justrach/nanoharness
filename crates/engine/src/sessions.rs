@@ -27,7 +27,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use harness_adapters::{CancellationToken, Harness, RunControls, SteerMessage};
 use harness_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, QueuedMessage, STREAM_COMMIT_MS,
-    SegmentWriter, SessionDoc, SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
+    SegmentWriter, SessionDoc, SessionMessageEntry, WorkTimings, fold_event_into_parts,
+    sanitize_tool_call,
 };
 use harness_proto::{
     AgentEvent, ChatConfig, DoneStatus, HarnessId, ReasoningLevel, RunRequest, Session,
@@ -3121,6 +3122,7 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         if let Err(err) = self.doc.push_message(&entry) {
@@ -3300,6 +3302,52 @@ fn open_tool(folded: &[MessagePart]) -> bool {
     })
 }
 
+/// Tracks only parent events. Tool calls may overlap and some adapters refresh
+/// the same call as its arguments arrive. Only the first call starts its clock.
+struct SegmentClock {
+    started: tokio::time::Instant,
+    pending: HashMap<String, tokio::time::Instant>,
+    timings: WorkTimings,
+}
+
+impl SegmentClock {
+    fn start() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            pending: HashMap::new(),
+            timings: WorkTimings::default(),
+        }
+    }
+
+    fn elapsed_ms(&self) -> i64 {
+        self.started.elapsed().as_millis().min(i64::MAX as u128) as i64
+    }
+
+    fn observe(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::TextDelta { text }
+                if self.timings.first_text_ms.is_none() && !text.trim().is_empty() =>
+            {
+                self.timings.first_text_ms = Some(self.elapsed_ms() as u64);
+            }
+            AgentEvent::ToolCall { id, .. } if !self.timings.tool_ms.contains_key(id) => {
+                self.pending
+                    .entry(id.clone())
+                    .or_insert_with(tokio::time::Instant::now);
+            }
+            AgentEvent::ToolResult { id, .. } => {
+                if let Some((id, started)) = self.pending.remove_entry(id) {
+                    self.timings.tool_ms.insert(
+                        id,
+                        started.elapsed().as_millis().min(i64::MAX as u128) as u64,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
@@ -3307,16 +3355,16 @@ fn finish_segment<'a>(
     device_id: &str,
     started_at: i64,
     duration_ms: i64,
+    timings: &WorkTimings,
     folded: &[MessagePart],
     status: MessageStatus,
 ) -> Result<(), DocError> {
-    let rendered = render_parts(folded);
-    match writer {
-        Some(w) => w.finish_cows_with_duration(&rendered, status, Some(duration_ms)),
-        None if !folded.is_empty() => SegmentWriter::begin(doc, entry_id, device_id, started_at)?
-            .finish_cows_with_duration(&rendered, status, Some(duration_ms)),
-        None => Ok(()),
-    }
+    let writer = match writer {
+        Some(writer) => writer,
+        None if !folded.is_empty() => SegmentWriter::begin(doc, entry_id, device_id, started_at)?,
+        None => return Ok(()),
+    };
+    writer.finish_cows_with_timings(&render_parts(folded), status, duration_ms, timings)
 }
 
 /// Resume bookkeeping for one run task: which user entry the run answers (so
@@ -3786,6 +3834,7 @@ async fn drive_run(
                     .elapsed()
                     .as_millis()
                     .min(i64::MAX as u128) as i64,
+                &WorkTimings::default(),
                 &folded,
                 MessageStatus::Complete,
             ) {
@@ -3860,7 +3909,7 @@ async fn drive_run(
     let mut pending_show_artifacts: HashMap<String, PendingShowArtifact> = HashMap::new();
     let mut entry_id = new_id();
     let mut segment_started = now_ms();
-    let mut segment_started_instant = std::time::Instant::now();
+    let mut clock = SegmentClock::start();
     let mut writer: Option<SegmentWriter<'_>> = None;
     let mut flush = SegmentFlush::default();
     // Set when the engine interrupts the run: the harness gets this long to end its own
@@ -4455,7 +4504,8 @@ async fn drive_run(
                             &entry_id,
                             &device_id,
                             segment_started,
-                            segment_started_instant.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                            clock.elapsed_ms(),
+                            &clock.timings,
                             &folded,
                             MessageStatus::Complete,
                         ) {
@@ -4467,7 +4517,7 @@ async fn drive_run(
                     flush.clear_parent();
                     entry_id = new_id();
                     segment_started = now_ms();
-                    segment_started_instant = std::time::Instant::now();
+                    clock = SegmentClock::start();
                     let parked_at = tokio::time::Instant::now();
                     idle_since = Some(parked_at);
                     self_chain.pause(parked_at);
@@ -4969,7 +5019,7 @@ async fn drive_run(
                     // fall through — this event is the new segment's first part.
                     entry_id = new_id();
                     segment_started = now_ms();
-                    segment_started_instant = std::time::Instant::now();
+                    clock = SegmentClock::start();
                     inner.clear_tool_progress(&chat_id, Some(harness_proto::GRAFF_WAITING_TOOL_ID));
                     inner.set_status(&chat_id, SessionStatus::Working, true);
                 }
@@ -5229,10 +5279,8 @@ async fn drive_run(
                 &entry_id,
                 &device_id,
                 segment_started,
-                segment_started_instant
-                    .elapsed()
-                    .as_millis()
-                    .min(i64::MAX as u128) as i64,
+                clock.elapsed_ms(),
+                &clock.timings,
                 &folded,
                 MessageStatus::Complete,
             ) {
@@ -5243,7 +5291,7 @@ async fn drive_run(
             flush.clear_parent();
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
             segment_started = now_ms();
-            segment_started_instant = std::time::Instant::now();
+            clock = SegmentClock::start();
             // The elapsed timer is per user message, not per child process: a
             // steer boundary restarts it (matches the parked-resume path and
             // the composer's optimistic overlay, which already reads 0:00).
@@ -5323,6 +5371,7 @@ async fn drive_run(
         // background re-invocations) must not wipe the segment being written.
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
+            clock.observe(&event);
             fold_event_into_parts(&mut folded, &event);
             if let AgentEvent::ToolCall {
                 id,
@@ -5512,10 +5561,8 @@ async fn drive_run(
                     &entry_id,
                     &device_id,
                     segment_started,
-                    segment_started_instant
-                        .elapsed()
-                        .as_millis()
-                        .min(i64::MAX as u128) as i64,
+                    clock.elapsed_ms(),
+                    &clock.timings,
                     &folded,
                     message_status,
                 ) {
@@ -5566,7 +5613,7 @@ async fn drive_run(
                 flush.clear_parent();
                 entry_id = new_id();
                 segment_started = now_ms();
-                segment_started_instant = std::time::Instant::now();
+                clock = SegmentClock::start();
                 // Resume-retry is strictly a first-turn concern.
                 saw_session_started = true;
                 idle_since = Some(tokio::time::Instant::now());
@@ -5935,6 +5982,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -5981,6 +6029,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             })
             .unwrap();
@@ -6956,6 +7005,7 @@ mod tests {
             "dev-1",
             skewed_started_at,
             12_345,
+            &harness_doc::WorkTimings::default(),
             &folded,
             harness_doc::MessageStatus::Complete,
         )
@@ -6970,6 +7020,7 @@ mod tests {
             "dev-1",
             skewed_started_at,
             4_567,
+            &harness_doc::WorkTimings::default(),
             &folded,
             harness_doc::MessageStatus::Complete,
         )

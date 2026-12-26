@@ -535,6 +535,7 @@ fn manufacture_crash(
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         },
         SessionMessageEntry {
@@ -546,6 +547,7 @@ fn manufacture_crash(
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         },
     ] {

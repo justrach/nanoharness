@@ -200,6 +200,8 @@ fn try_text_append(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> Op
         || prev.device_id != next.device_id
         || prev.status != next.status
         || prev.continuation_of != next.continuation_of
+        || prev.duration_ms != next.duration_ms
+        || prev.work_timings != next.work_timings
         || prev.prompt_quotes != next.prompt_quotes
         || prev.parts.len() != next.parts.len()
     {
@@ -588,6 +590,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         }
     }
@@ -620,6 +623,19 @@ mod tests {
         apply(&[a.clone(), b.clone(), c.clone()], &[a.clone(), c.clone()]);
         // Remote merge lands b between a and c.
         apply(&[a.clone(), c.clone()], &[a, b, c]);
+    }
+
+    #[test]
+    fn work_timings_survive_a_concurrent_text_append() {
+        // A peer may merge the last tokens and timing metadata together
+        // without changing a status that is already complete.
+        let before = entry("reply", "Hello");
+        let mut after = entry("reply", "Hello there");
+        after.work_timings = Some(Box::new(crate::WorkTimings {
+            first_text_ms: Some(220),
+            tool_ms: Default::default(),
+        }));
+        apply(&[before], &[after]);
     }
 
     #[test]
@@ -800,6 +816,7 @@ mod context_update_tests {
             status: Some(crate::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         let baseline = TranscriptBaseline::capture(&[entry.clone()]);
@@ -850,6 +867,7 @@ mod context_update_tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         });
         let b0 = Arc::new(SessionMessageEntry {
@@ -864,6 +882,7 @@ mod context_update_tests {
             status: Some(crate::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         });
         let b1 = Arc::new(SessionMessageEntry {
@@ -878,6 +897,7 @@ mod context_update_tests {
             status: Some(crate::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         });
 
@@ -925,6 +945,7 @@ mod context_update_tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         let mut held: Vec<SessionMessageEntry> =

@@ -58,6 +58,7 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
         status: None,
         continuation_of: None,
         duration_ms: None,
+        work_timings: None,
         prompt_quotes: Vec::new(),
     })
     .expect("push message");

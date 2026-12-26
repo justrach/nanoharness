@@ -814,6 +814,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();

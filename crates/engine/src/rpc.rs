@@ -6444,6 +6444,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             })
             .unwrap();
@@ -6895,6 +6896,7 @@ mod context_usage_tests {
                     status: Some(harness_doc::MessageStatus::Streaming),
                     continuation_of: None,
                     duration_ms: None,
+                    work_timings: None,
                     prompt_quotes: Vec::new(),
                 })
                 .unwrap()
@@ -7017,6 +7019,7 @@ mod context_usage_tests {
             status: Some(harness_doc::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         handle.doc().push_message(&entry("local-before")).unwrap();
@@ -7282,6 +7285,7 @@ mod context_usage_tests {
                 status: Some(harness_doc::MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             };
             doc.push_message(&entry).unwrap();
@@ -7304,6 +7308,7 @@ mod context_usage_tests {
             status: Some(harness_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         doc.push_message(&newest).unwrap();

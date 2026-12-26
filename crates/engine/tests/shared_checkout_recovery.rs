@@ -298,6 +298,7 @@ fn seed_saved_question(core: &EngineCore, branch: &str) -> String {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();

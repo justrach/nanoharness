@@ -4,7 +4,7 @@
 //! - `meta`:     LoroMap  { chatId: string, schemaVersion: number }         (host-only writer)
 //! - `messages`: LoroList of LoroMap {
 //!   id, role, parts: LoroList<part map>, createdAt, deviceId, status?,
-//!   continuationOf?, durationMs? }
+//!   continuationOf?, durationMs?, workTimings? }
 //! - `commands`: LoroList of LoroMap {
 //!   id, kind, payload(json), issuedBy, issuedAt, basedOn?, expiresAt?, status, resolution? }
 //! - `queue`:    LoroMovableList of LoroMap {
@@ -43,6 +43,29 @@ pub enum MessageRole {
     System,
 }
 
+/// Optional elapsed times observed by the engine within one assistant segment.
+/// Tool IDs refer to parts of this entry. No command text or output lives here.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTimings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_text_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_ms: std::collections::BTreeMap<String, u64>,
+}
+
+impl WorkTimings {
+    fn write(&self, map: &LoroMap) -> Result<(), DocError> {
+        if self.first_text_ms.is_some() || !self.tool_ms.is_empty() {
+            map.insert(
+                "workTimings",
+                loro_value_from_json(&serde_json::to_value(self)?),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// One entry in the doc's `messages` list (`SessionMessageEntry` in TS).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +86,8 @@ pub struct SessionMessageEntry {
     /// Absent on user rows, live streams, and docs written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_timings: Option<Box<WorkTimings>>,
     /// Source links for blockquotes in this user's prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_quotes: Vec<PromptQuote>,
@@ -1204,6 +1229,9 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(duration_ms) = entry.duration_ms {
         map.insert("durationMs", duration_ms)?;
     }
+    if let Some(timings) = &entry.work_timings {
+        timings.write(map)?;
+    }
     if !entry.prompt_quotes.is_empty() {
         map.insert(
             "promptQuotes",
@@ -1356,6 +1384,8 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         #[serde(default)]
         duration_ms: Option<i64>,
         #[serde(default)]
+        work_timings: Option<Box<WorkTimings>>,
+        #[serde(default)]
         prompt_quotes: Vec<PromptQuote>,
     }
     match RawEntry::deserialize(&v) {
@@ -1368,6 +1398,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             status: raw.status,
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
+            work_timings: raw.work_timings,
             prompt_quotes: raw.prompt_quotes,
         }),
         // 2026-08-10 incident rule: a missing field must cost AT MOST what
@@ -1434,6 +1465,9 @@ fn salvage_entry(
             .and_then(|s| serde_json::from_value(s.clone()).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        work_timings: obj
+            .get("workTimings")
+            .and_then(|x| serde_json::from_value(x.clone()).ok()),
         prompt_quotes: obj
             .get("promptQuotes")
             .and_then(|x| serde_json::from_value(x.clone()).ok())
@@ -1553,6 +1587,9 @@ pub fn join_continuation_entries(entries: Vec<SessionMessageEntry>) -> Vec<Sessi
                     if entry.duration_ms.is_some() {
                         out[at].duration_ms = entry.duration_ms;
                     }
+                    if entry.work_timings.is_some() {
+                        out[at].work_timings = entry.work_timings;
+                    }
                 } else {
                     // Orphan continuation — surface as its own entry rather than dropping.
                     out.push(entry);
@@ -1586,6 +1623,9 @@ pub fn join_continuation_entries_shared(
                     root.parts.extend(entry.parts.iter().cloned());
                     if entry.duration_ms.is_some() {
                         root.duration_ms = entry.duration_ms;
+                    }
+                    if entry.work_timings.is_some() {
+                        root.work_timings = entry.work_timings.clone();
                     }
                 } else {
                     out.push(entry);
@@ -1643,6 +1683,7 @@ impl<'a> SegmentWriter<'a> {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             },
         )?;
@@ -1791,7 +1832,7 @@ impl<'a> SegmentWriter<'a> {
     /// record how long the turn ran (preferring monotonic awake duration over
     /// wall-clock `now - createdAt`).
     pub fn finish(self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
-        self.finish_slice(folded, status, None)
+        self.finish_slice(folded, status, None, None)
     }
 
     /// Finish the stream with an explicit awake duration in milliseconds
@@ -1802,7 +1843,7 @@ impl<'a> SegmentWriter<'a> {
         status: MessageStatus,
         duration_ms: Option<i64>,
     ) -> Result<(), DocError> {
-        self.finish_slice(folded, status, duration_ms)
+        self.finish_slice(folded, status, duration_ms, None)
     }
 
     pub fn finish_cows(
@@ -1810,7 +1851,7 @@ impl<'a> SegmentWriter<'a> {
         folded: &[std::borrow::Cow<'_, MessagePart>],
         status: MessageStatus,
     ) -> Result<(), DocError> {
-        self.finish_slice(folded, status, None)
+        self.finish_slice(folded, status, None, None)
     }
 
     pub fn finish_cows_with_duration(
@@ -1819,7 +1860,18 @@ impl<'a> SegmentWriter<'a> {
         status: MessageStatus,
         duration_ms: Option<i64>,
     ) -> Result<(), DocError> {
-        self.finish_slice(folded, status, duration_ms)
+        self.finish_slice(folded, status, duration_ms, None)
+    }
+
+    /// Commit the work details with the same status change that ends the stream.
+    pub fn finish_cows_with_timings(
+        self,
+        folded: &[std::borrow::Cow<'_, MessagePart>],
+        status: MessageStatus,
+        duration_ms: i64,
+        timings: &WorkTimings,
+    ) -> Result<(), DocError> {
+        self.finish_slice(folded, status, Some(duration_ms), Some(timings))
     }
 
     fn finish_slice<P: std::borrow::Borrow<MessagePart>>(
@@ -1827,6 +1879,7 @@ impl<'a> SegmentWriter<'a> {
         folded: &[P],
         status: MessageStatus,
         duration_ms: Option<i64>,
+        timings: Option<&WorkTimings>,
     ) -> Result<(), DocError> {
         self.sync_slice(folded)?;
         let map = self.entry_map()?;
@@ -1848,6 +1901,9 @@ impl<'a> SegmentWriter<'a> {
             });
         if let Some(ms) = elapsed {
             map.insert("durationMs", ms)?;
+        }
+        if let Some(timings) = timings {
+            timings.write(&map)?;
         }
         self.doc.doc.commit();
         Ok(())
@@ -2082,6 +2138,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             })
             .unwrap();
@@ -2144,6 +2201,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -2247,6 +2305,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             })
             .unwrap();
@@ -2288,6 +2347,7 @@ mod tests {
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         for index in 0..20 {
@@ -2513,6 +2573,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         }
     }
@@ -2983,6 +3044,7 @@ mod tests {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -3254,6 +3316,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -3603,6 +3666,7 @@ mod context_usage_tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             })
             .unwrap();
@@ -3620,6 +3684,7 @@ mod context_usage_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: Some("m5".into()),
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();

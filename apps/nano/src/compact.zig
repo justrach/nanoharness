@@ -53,14 +53,15 @@ pub fn isView(p: *const tr.Part) bool {
 
 /// A short list of ordinary steps needs no second disclosure. Count the
 /// entire reply, even when narration splits the calls into several runs.
-/// Failed calls, plans, agents and embedded views keep their own controls.
+/// A timed failure shows its status on the row itself. Legacy failures,
+/// plans, agents and embedded views keep their own controls.
 pub fn shortWork(e: *const tr.Entry) bool {
     if (e.status != .complete) return false;
     var calls: usize = 0;
     for (e.parts.items) |*p| switch (p.kind) {
         .text, .reasoning => {},
         .tool => {
-            if (!p.resolved or p.is_error or p.agent or p.agent_communication or isView(p) or p.compaction != null) return false;
+            if (!p.resolved or (p.is_error and p.tool_ms == null) or p.agent or p.agent_communication or isView(p) or p.compaction != null) return false;
             switch (p.tool) {
                 .exec, .readFile, .writeFile, .editFile, .applyPatch, .search, .glob, .webFetch, .webSearch => {},
                 .todo, .mcp, .unknown => return false,
