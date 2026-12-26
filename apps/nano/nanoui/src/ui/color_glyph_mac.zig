@@ -68,10 +68,15 @@ pub const RunFont = struct { ref: cf.CTFontRef, stroke: f32, color: bool };
 
 /// The same with `stroke` points of outline added, for a bold it lacks.
 pub fn fontId(self: *text.TextSystem, f: cf.CTFontRef, stroke: f32) u16 {
+    // Most runs reuse an existing CoreText object. Check identity first to
+    // avoid hashing or comparing any fonts on that path.
+    for (self.run_fonts.items, 0..) |known, i| {
+        if (known.ref == f and known.stroke == stroke) return @intCast(i);
+    }
     const h = CFHash(f);
     for (self.run_fonts.items, 0..) |known, i| {
         if (known.stroke != stroke) continue;
-        if (known.ref == f or (CFHash(known.ref) == h and CFEqual(known.ref, f))) return @intCast(i);
+        if (CFHash(known.ref) == h and CFEqual(known.ref, f)) return @intCast(i);
     }
     self.run_fonts.append(self.gpa, .{
         .ref = f,

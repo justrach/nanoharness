@@ -9,6 +9,7 @@ const types = @import("types.zig");
 const shader_source = @embedFile("shader.metal") ++ @embedFile("glass.metal") ++ @embedFile("texture_post.metal");
 
 const gpu = @import("gpu.zig");
+const metal4 = @import("metal4.zig");
 const metal_glass = @import("metal_glass.zig");
 const metal_hdr = @import("metal_hdr.zig");
 const metal_images = @import("metal_images.zig");
@@ -52,6 +53,7 @@ pub const Renderer = struct {
     layer_h: usize = 0,
     device: objc.Object,
     queue: objc.Object,
+    modern: ?metal4.Queue,
     pipeline: objc.Object,
     hole: objc.Object,
     glass: metal_glass.Glass,
@@ -155,7 +157,7 @@ pub const Renderer = struct {
             defer cf.CGColorSpaceRelease(srgb);
             objc.msg(void, layer, "setColorspace:", .{srgb});
         };
-        return .{ .device = device, .queue = queue, .pipeline = pipeline, .hole = hole, .glass = glass, .layer = layer, .presents = presents, .in_flight = objc.dispatch_semaphore_create(frames_in_flight), .frame_textures = frame_textures, .library = library };
+        return .{ .device = device, .queue = queue, .modern = metal4.Queue.init(device, layer), .pipeline = pipeline, .hole = hole, .glass = glass, .layer = layer, .presents = presents, .in_flight = objc.dispatch_semaphore_create(frames_in_flight), .frame_textures = frame_textures, .library = library };
     }
 
     /// The picture atlas on the GPU (`metal_images.zig`).
@@ -164,11 +166,11 @@ pub const Renderer = struct {
     pub const syncImages = metal_images.syncImages;
 
     pub fn deinit(self: *Renderer) void {
+        self.waitIdle();
+        if (self.modern) |*q| q.deinit();
         if (self.images_texture) |t| objc.release(t);
         self.releaseLayers();
         self.layer_textures.deinit(std.heap.page_allocator);
-        // Wait for the frames in flight: their handlers signal this renderer.
-        self.waitIdle();
         for (&self.held) |*h| {
             self.frame_textures.release(h);
             h.deinit(self.frame_textures.gpa);
@@ -189,6 +191,7 @@ pub const Renderer = struct {
     }
 
     pub fn waitIdle(self: *Renderer) void {
+        if (self.modern) |*q| q.drain();
         for (0..frames_in_flight) |_| _ = objc.dispatch_semaphore_wait(self.in_flight, objc.DISPATCH_TIME_FOREVER);
         for (0..frames_in_flight) |_| _ = objc.dispatch_semaphore_signal(self.in_flight);
     }
@@ -221,23 +224,20 @@ pub const Renderer = struct {
         const given = self.given_drawable;
         self.given_drawable = null;
         const t0 = cf.CACurrentMediaTime();
-        if (objc.dispatch_semaphore_wait(self.in_flight, dispatch_time(0, std.time.ns_per_s)) != 0) {
-            return .{ .drawable_wait_ms = (cf.CACurrentMediaTime() - t0) * 1000, .sync = self.live_resize };
-        }
-        const drawable = given orelse {
-            _ = objc.dispatch_semaphore_signal(self.in_flight);
-            return .{ .drawable_wait_ms = (cf.CACurrentMediaTime() - t0) * 1000, .sync = self.live_resize };
-        };
         const sync = self.live_resize;
+        const drawable = given orelse return .{ .sync = sync };
+        const texture = objc.msg(?objc.Object, drawable, "texture", .{}) orelse return .{ .sync = sync };
+        if (metal4.submit(self, drawable, texture, instances, atlas, size, clear, log != null)) |timing| {
+            return .{ .encode_ms = timing.encode_ms, .presented = true };
+        }
+        if (objc.dispatch_semaphore_wait(self.in_flight, dispatch_time(0, std.time.ns_per_s)) != 0) {
+            return .{ .drawable_wait_ms = (cf.CACurrentMediaTime() - t0) * 1000, .sync = sync };
+        }
         const t1 = cf.CACurrentMediaTime();
-        const texture = objc.msg(?objc.Object, drawable, "texture", .{}) orelse {
-            _ = objc.dispatch_semaphore_signal(self.in_flight);
-            return .{ .drawable_wait_ms = (t1 - t0) * 1000, .sync = sync };
-        };
         // The slot's last frame is done: its pixel buffers can go.
         const held = &self.held[self.next_buffer];
         self.frame_textures.release(held);
-        const buffer = self.upload(instances);
+        const buffer = self.upload(instances, null);
         const cmd = self.encode(texture, buffer, instances, atlas, size, clear, held);
         const slot_idx = self.next_done;
         self.next_done = (slot_idx + 1) % frames_in_flight;
@@ -282,11 +282,12 @@ pub const Renderer = struct {
 
     /// Copies `instances`, then the frame's gradients, into the next
     /// buffer of the ring, grown as needed.
-    pub fn upload(self: *Renderer, instances: []const Instance) ?objc.Object {
-        if (instances.len == 0) return null;
+    pub fn upload(self: *Renderer, instances: []const Instance, viewport: ?types.Size) ?objc.Object {
+        if (instances.len == 0 and viewport == null) return null;
         const i = self.next_buffer;
         self.next_buffer = (i + 1) % frames_in_flight;
-        const len = self.packedLen(instances);
+        const bytes = self.packedLen(instances);
+        const len = if (viewport == null) bytes else std.mem.alignForward(usize, bytes, 256) + 12;
         if (self.capacities[i] < len) {
             if (self.buffers[i]) |old| objc.release(old);
             const cap = @max(len * 3 / 2, 64 * 1024);
@@ -294,7 +295,9 @@ pub const Renderer = struct {
             self.capacities[i] = cap;
         }
         const buf = self.buffers[i].?;
-        self.pack(@ptrCast(objc.msg(*anyopaque, buf, "contents", .{})), instances);
+        const dst: [*]u8 = @ptrCast(objc.msg(*anyopaque, buf, "contents", .{}));
+        self.pack(dst, instances);
+        if (viewport) |v| @memcpy(dst[metal4.viewportOffset(buf)..][0..12], std.mem.asBytes(&[3]f32{ v.w, v.h, self.time }));
         return buf;
     }
 
@@ -540,6 +543,8 @@ pub const Renderer = struct {
             objc.msg(void, cenc, "setVertexBytes:length:atIndex:", .{ @as(*const anyopaque, &viewport), @as(objc.NSUInteger, 8), @as(objc.NSUInteger, 1) });
             objc.msg(void, cenc, "setVertexBytes:length:atIndex:", .{ @as(*const anyopaque, &self.time), @as(objc.NSUInteger, 4), @as(objc.NSUInteger, 2) });
             objc.msg(void, cenc, "setFragmentBytes:length:atIndex:", .{ @as(*const anyopaque, &comp_inst), @as(objc.NSUInteger, @sizeOf(Instance)), @as(objc.NSUInteger, 0) });
+            // The shared shader declares a gradient resource even for a flat composite.
+            objc.msg(void, cenc, "setFragmentBuffer:offset:atIndex:", .{ buffer, @as(objc.NSUInteger, self.grad_offset), @as(objc.NSUInteger, 3) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ atlas, @as(objc.NSUInteger, 0) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ self.images_texture orelse atlas, @as(objc.NSUInteger, 1) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ ltex, @as(objc.NSUInteger, 2) });

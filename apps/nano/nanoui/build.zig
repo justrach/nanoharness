@@ -227,6 +227,8 @@ pub fn build(b: *std.Build) void {
     tests.use_new_linker = new_linker;
     // A package-only gate: upstream examples aren't in its distribution paths.
     // Runs both on native Metal and with -Dportable=true (CPU reference path).
+    const render_tests = b.addTest(.{ .root_module = nanoui, .use_llvm = true, .filters = &.{ "harness render", "encodeInto", "a view encoded into", "HDR surface:" } });
+    b.step("test-harness-render", "Test the desktop renderer and text caches offscreen").dependOn(&b.addRunArtifact(render_tests).step);
     const fade_tests = b.addTest(.{ .root_module = nanoui, .use_llvm = true, .filters = &.{"scroll fade"} });
     b.step("test-scroll-fade", "Test grouped scrolling alpha masks").dependOn(&b.addRunArtifact(fade_tests).step);
     b.step("check-scroll-fade", "Compile scrolling masks and GPU backends for the target").dependOn(&fade_tests.step);
