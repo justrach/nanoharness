@@ -13,7 +13,8 @@ const same = std.mem.eql;
 
 const Key = struct { device_id: []const u8, public_key: []const u8 };
 const Candidate = struct { key: Key, code: []const u8 };
-const poll_every_s = 1;
+const waiting_poll_s = 0.15;
+const comparison_poll_s = 1.0;
 
 const Snapshot = struct {
     arena: std.heap.ArenaAllocator,
@@ -123,6 +124,7 @@ pub const State = struct {
     needs_status: bool = true,
     fresh: bool = false,
     poll_at: f64 = 0,
+    qr: @import("pairing_qr.zig").Symbol = .{},
     ended: bool = false,
     /// An index into this exact snapshot; never carried to a replacement.
     confirming_revoke: ?usize = null,
@@ -262,7 +264,11 @@ fn acceptSnapshot(a: *App, op: Op, value: Value) !void {
     s.confirming_revoke = null;
     s.status_error.clearRetainingCapacity();
     s.fresh = !s.needs_status;
-    s.poll_at = a.now + poll_every_s;
+    // Only a visible invitation waiting for a phone needs a quick local
+    // refresh. Keep the normal expiry check while comparing, and idle at rest.
+    const waiting = next.pairing_id != null and next.candidate == null;
+    if (!waiting) s.qr = .{};
+    s.poll_at = a.now + (if (waiting) @as(f64, waiting_poll_s) else comparison_poll_s);
 }
 
 fn failed(a: *App, op: Op, why: []const u8) void {
@@ -378,9 +384,8 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors) void {
                 codeText(c, k, offer.code);
                 note(c, k, c.print("Device ID: {s}", .{offer.key.device_id}));
                 note(c, k, "Confirm only if your phone or other device shows the same code. If it doesn't match, cancel pairing.");
-            } else if (pairing_id != null) {
-                set.fieldLabel(c, k, "Waiting for your device…");
-                note(c, k, "On your phone, open Settings → Devices → Pair a device and select this computer. Then choose Send pairing offer. On another computer, use Send pairing offer next to this computer in its Devices settings.");
+            } else if (pairing_id) |id| {
+                invitation(c, a, k, id);
             } else if (s.ended) {
                 note(c, k, "The pairing invitation expired or ended. Choose Pair a device to start again.");
             }
@@ -485,6 +490,41 @@ pub fn offerPanel(c: *ui.Context, a: *App, k: theme.Colors, d: Device) void {
     if (s.mutation() != .offer and word(c, k, "Close pairing offer", false, false)) s.clearOffer(a.gpa);
 }
 
-pub fn pairingLink(_: []u8, _: []const u8, _: []const u8) ?[]const u8 {
-    return null;
+/// The phone resolves the host in its own workspace and verifies the
+/// invitation against a fresh challenge. No credentials or addresses here.
+pub fn pairingLink(buf: []u8, host: []const u8, invite: []const u8) ?[]const u8 {
+    for ([_][]const u8{ host, invite }) |id| {
+        if (id.len == 0 or id.len > 64) return null;
+        for (id) |b| if (!std.ascii.isAlphanumeric(b) and b != '-' and b != '_') return null;
+    }
+    return std.fmt.bufPrint(buf, "harness://pair?host={s}&invite={s}", .{ host, invite }) catch null;
+}
+
+fn invitation(c: *ui.Context, a: *App, k: theme.Colors, id: []const u8) void {
+    const qr = &state(a).qr;
+    var buf: [160]u8 = undefined;
+    const link = pairingLink(&buf, a.device_id orelse "", id);
+    const width = rows.rowInner();
+    const stacked = width < 440;
+    const layout = if (stacked) ui.div(c).column().gap(12) else ui.div(c).row().itemsCenter().gap(18);
+    defer layout.end();
+    const show = a.account.scope != .local and link != null and qr.prepare(link.?);
+    const size = if (show) qr.draw(c) else 0;
+    const copy = ui.div(c).column().gap(6).w(@max(80, width - (if (show and !stacked) size + 18 else 0)));
+    defer copy.end();
+    const hint = set.st(c, 12, .{ .wrap = true, .color = k.muted });
+    set.fieldLabel(c, k, "Waiting for your device…");
+    if (show) {
+        ui.text(c, "Scan with your iPhone camera, then tap Send pairing offer. Compare the codes on both devices.", hint);
+        ui.key(c, c.print("copy-{s}", .{link.?}));
+        const copied = qr.copied_until > a.now;
+        if (rows.word(c, k, if (copied) "Copied" else "Copy pairing link", "Copy pairing link", true, false)) {
+            c.clipboard.write(c.clipboard.ctx, link.?);
+            qr.copied_until = a.now + 2;
+        }
+        ui.text(c, "Or open Settings → Devices → Pair a device on your phone and paste the link or select this computer.", hint);
+    } else {
+        ui.text(c, "On your phone, open Settings → Devices → Pair a device, select this computer and tap Send pairing offer.", hint);
+    }
+    ui.text(c, "On another computer, choose Send pairing offer in Settings → Devices.", hint);
 }

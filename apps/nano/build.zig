@@ -383,6 +383,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .macos) gh_runners.root_module.link_libc = true;
     if (target.result.os.tag == .windows and target.result.abi == .msvc) gh_runners.linkage = .static;
     b.installArtifact(gh_runners);
+    const qr = b.dependency("qrcodegen", .{});
     // Large UI artifacts must never use Zig's self-hosted backend.
     inline for (.{ exe, tests, snap, profile, vectors }) |artifact| {
         artifact.use_llvm = true;
@@ -391,6 +392,7 @@ pub fn build(b: *std.Build) void {
         // mixing CRTs breaks allocation/exception ownership.
         if (target.result.os.tag == .windows and target.result.abi == .msvc) artifact.linkage = .static;
         artifact.root_module.addObjectFile(linked_math);
+        artifact.root_module.addCSourceFile(.{ .file = qr.path("c/qrcodegen.c") });
         if (math_index) |index| artifact.step.dependOn(&index.step);
         // Rust's catch_unwind boundary needs the platform unwinder. Zig
         // supplies libunwind on Linux; libc alone does not export _Unwind_*.

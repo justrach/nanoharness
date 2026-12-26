@@ -16,6 +16,10 @@
             .url = "https://github.com/luau-lang/luau/archive/refs/tags/0.740.tar.gz",
             .hash = "N-V-__8AAJStHwHBMyJpk0Co2z_LW7obT2wCMdyGdJZ6LYHH",
         },
+        .qrcodegen = .{
+            .url = "git+https://github.com/nayuki/QR-Code-generator?ref=v1.8.0#720f62bddb7226106071d4728c292cb1df519ceb",
+            .hash = "N-V-__8AAAUNCgASJ_dmT6fMkp5FaScvuePW99OrKCHaieoN",
+        },
         // On-device dictation: nanoattention's Parakeet, Cohere Transcribe 2.0
         // Nano, and Cohere Transcribe 2.0 (2B) speech engines (Metal), linked
         // in on Apple Silicon Macs only. Lazy, so other targets never fetch it:

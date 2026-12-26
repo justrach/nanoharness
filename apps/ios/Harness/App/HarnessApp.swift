@@ -107,6 +107,18 @@ struct RootView: View {
         }
         .task { model.restore() }
         .onOpenURL { model.openDeepLink($0) }
+        .sheet(item: Bindable(model).pairingReview) { review in
+            NavigationStack {
+                DirectControlPairingView(review: review)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { model.pairingReview = nil }
+                        }
+                    }
+            }
+            .harnessAppearance()
+            .tint(Theme.text)
+        }
         .sheet(isPresented: Bindable(model).showKeyboardSetup) {
             KeyboardSetupSheet()
                 .harnessAppearance()
