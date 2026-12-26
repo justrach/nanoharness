@@ -86,9 +86,9 @@ pub const Settle = struct {
     words: u64 = 0,
     top: u64 = 0,
     steps: u64 = 0,
-    /// The chat has less above than the steps are tall: they stay open until
-    /// the page moves on to a later message, since folding them would move
-    /// the words.
+    /// The reader scrolled while this reply was streaming.
+    scrolled: bool = false,
+    /// Steps being read stay open until the page moves to a later message.
     kept: bool = false,
     /// Replies before the last whose steps stay open for the same reason:
     /// the message after them came from elsewhere, and the page stayed.
@@ -162,10 +162,11 @@ pub const Settle = struct {
     }
 };
 
-/// Whether steps `steps` tall above the words being read may fold: the page
-/// must be scrolled at least that far, or the words would move up.
-pub fn roomToFold(scrolled: f32, steps: f32) bool {
-    return scrolled >= steps;
+/// Fold when the steps and the answer start in view, even on a first
+/// turn with no scroll space. Further into the work, protect the reader's
+/// place if the page can't scroll back enough to hold the answer still.
+pub fn keepStepsAboveAnswer(steps_top: f32, scrolled: f32, steps_h: f32) bool {
+    return steps_top < 0 and scrolled < steps_h;
 }
 
 test "steps kept open stay so until the page moves on to a later message" {
@@ -217,11 +218,12 @@ test "words are held through the first frame after the hold, however late" {
     try std.testing.expect(13.008 >= s.until);
 }
 
-test "steps fold only when the page can scroll back by their height" {
-    try std.testing.expect(roomToFold(300, 240));
-    try std.testing.expect(roomToFold(240, 240));
-    try std.testing.expect(!roomToFold(239, 240));
-    try std.testing.expect(!roomToFold(0, 40));
+test "visible work folds above the answer unless the reader is partway through it with no room to scroll back" {
+    try std.testing.expect(!keepStepsAboveAnswer(80, 0, 240));
+    try std.testing.expect(!keepStepsAboveAnswer(0, 60, 240));
+    try std.testing.expect(!keepStepsAboveAnswer(-20, 300, 240));
+    try std.testing.expect(!keepStepsAboveAnswer(-20, 240, 240));
+    try std.testing.expect(keepStepsAboveAnswer(-20, 239, 240));
 }
 
 pub const State = struct {
