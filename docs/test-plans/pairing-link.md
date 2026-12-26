@@ -16,6 +16,7 @@ and confirming it on the computer remain separate user actions.
 | PL-7 | Sends after the computer replaced the invitation, then retries with the current link | A mismatch stops before key access. A matching challenge results in one signed offer on the selected relay. | Swift fake relay | `RelayCallerTests.testPairingLinkBindsTheFreshChallengeBeforeReadingTheKey` |
 | PL-8 | Leaves the invitation open as an offer arrives, then sees the invitation end | The comparison appears at least five times faster than the one-second comparison refresh. The shortcut disappears at comparison and stays gone after expiry. | Desktop UI, simulated time | `direct control pairing detects offers at least five times faster than the comparison refresh` |
 | PL-9 | Opens the phone’s Pair a device list | A paste option sits alongside manual host selection without presenting Send. | iOS UI | `DirectControlPairingUITests.testPairingOffersPasteAlongsideManualHostSelection` |
+| PL-10 | Uses a 64-byte host ID and a 64-byte invitation ID together | The entire 156-byte link round-trips at the inclusive upper bound. | Shared vectors | `direct control pairing links match the phone's shared vectors` and `ParityTests.testPairingLinks` |
 
 Keep the existing pairing tests for manual selection, idle polling, cancellation,
 replacement during a press, status failure, code mismatch, revocation and
