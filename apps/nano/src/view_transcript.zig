@@ -1601,17 +1601,21 @@ const Lane = struct {
     right: bool = false,
     interrupted: bool = false,
     answer_start: ?usize = null,
+    last: bool = false,
     width: f32 = 0,
 };
 
 /// Reserve the same 32 points even when hovering reveals a timestamp.
 fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: bool, opts: Lane) void {
     var l = ui.div(c).row().wFull().h(32).pt(8).gap(8).itemsCenter().control();
+    defer l.end();
     if (replyElapsed(c, a, e)) |ms| {
-        l = l.opacity(veil.veilOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms));
+        const alpha = veil.veilOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms);
+        // Reserve the row, but keep its controls out of the tab order until visible.
+        if (alpha <= 0.01) return;
+        l = l.opacity(alpha);
     }
     if (opts.right) l = l.justifyEnd();
-    defer l.end();
     if (opts.interrupted) {
         const status = ui.div(c).row().gap(6).itemsCenter();
         defer status.end();
@@ -1620,14 +1624,16 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
         mark.end();
         ui.text(c, "Response interrupted", kit.style(c, 12, 18, .{ .color = k.muted }));
     }
-    const latest = opts.answer_start != null;
+    // A follow-up changes where the button appears, never what it copies.
+    const answer = opts.answer_start != null;
+    const latest = opts.last and answer;
     if (!hovered and !latest) return;
     if (e.created_ms != 0 and !opts.interrupted and (!latest or opts.width >= 260)) {
         const buf = c.alloc().alloc(u8, 32) catch return;
         ui.text(c, formatTimestamp(buf, e.created_ms, @import("accounts.zig").localOffset(e.created_ms)), .{ .size = 12, .line_height = 12 * 1.618, .color = k.metadata(0.55) });
     }
     const parts = e.parts.items[opts.answer_start orelse 0 ..];
-    if (!latest) {
+    if (!answer) {
         for (parts) |*p| {
             if (p.kind == .text and std.mem.trim(u8, p.text.items, " \t\r\n").len > 0) break;
         } else return;
@@ -1635,7 +1641,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
     const clicked = if (latest and opts.width >= 120)
         copyAnswerButton(c, k, &a.view.copy_feedback)
     else
-        kit.copyButton(c, k, &a.view.copy_feedback, .{ .icon = 14, .tip = .{ .text = if (latest) "Copy answer" else "Copy message" } });
+        kit.copyButton(c, k, &a.view.copy_feedback, .{ .icon = 14, .tip = .{ .text = if (answer) "Copy answer" else "Copy message" } });
     if (!clicked) return;
     var text: std.ArrayList(u8) = .empty;
     for (parts) |*p| if (p.kind == .text and p.text.items.len != 0) {
@@ -1710,7 +1716,8 @@ fn assistant(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, at: A
         @import("view_turn_work.zig").line(c, a, k, at.entries, at.index, at.chat_id);
         lane(c, a, k, e, hovered, .{
             .interrupted = interrupted(&at.entries[at.index]),
-            .answer_start = if (last) start else null,
+            .answer_start = start,
+            .last = last,
             .width = at.col,
         });
     }

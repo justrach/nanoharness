@@ -84,6 +84,33 @@ test "short reply motion reveals a complete answer once without reflow" {
     try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
 }
 
+test "answer copy: short reply motion keeps invisible actions out of the tab order" {
+    for ([_]bool{ false, true }) |reduced| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.t.ctx.reduced_motion = reduced;
+        try liveFrame(&h, prompt_reset);
+        const start = h.t.time;
+        try liveFrame(&h, answer_delta);
+        const rect = h.t.findText("Hey there!") orelse return error.MissingLiveText;
+        for ([_]f64{ 0.05, 0.2, 0.4 }) |elapsed| {
+            h.t.time = start + elapsed;
+            h.t.frame();
+            const alpha = textOpacity(&h.t, "Copy answer") catch 0;
+            const shown = reduced or elapsed > 0.05;
+            try testing.expectEqual(shown, alpha > 0);
+            const focusable = for (h.t.ctx.a11y_items.items) |item| {
+                if (!item.enabled or !std.mem.eql(u8, "Copy answer", item.label)) continue;
+                const id = h.t.ctx.node(item.node_index).id;
+                break std.mem.indexOfScalar(u64, h.t.ctx.last_focusable_ids.items, id) != null;
+            } else false;
+            try testing.expectEqual(shown, focusable);
+            try testing.expectEqual(rect, h.t.findText("Hey there!").?);
+        }
+    }
+}
+
 test "short reply motion skips history and stops on reset" {
     var h: Harness = undefined;
     try h.init(true);

@@ -247,6 +247,53 @@ test "journey: Copy answer is reachable without hovering and excludes pre-tool n
     }
 }
 
+test "answer copy: an earlier answer copies the same text on hover after a follow-up" {
+    const follow =
+        \\{"upsert":[{"after":"a","entry":{"id":"u2","role":"user","parts":[{"id":"p","kind":"text","text":"What should I try next?"}]}},
+        \\{"after":"u2","entry":{"id":"a2","role":"assistant","status":"complete","parts":[{"id":"t","kind":"text","text":"Try a second fixture."}]}}],"count":4}
+    ;
+    for ([_]bool{ true, false }) |compact| {
+        var h: Harness = undefined;
+        try h.init(compact);
+        defer h.deinit();
+        try h.t.clickText("Copy answer");
+        const expected = "The synthetic fixtures are tidy now.";
+        try testing.expectEqualStrings(expected, h.t.clipboard.items);
+        h.t.clipboard.clearRetainingCapacity();
+        h.t.moveTo(0, 0);
+        try h.apply(follow);
+        try testing.expectEqual(1, buttons(&h.t, "Copy answer"));
+        try h.t.hoverText("Worked for 2m 5s");
+        h.t.settle(0.12);
+        if (compact) try testing.expect(!h.t.containsText("Looking at the synthetic fixtures first."));
+        const next = h.t.findText("What should I try next?") orelse return error.MissingPrompt;
+        const previous = for (h.t.ctx.a11y_items.items) |item| {
+            if (!item.enabled or (!std.mem.eql(u8, "Copy message", item.label) and !std.mem.eql(u8, "Copy answer", item.label))) continue;
+            const r = h.t.ctx.node(item.node_index).rect;
+            if (r.y < next.y) break r;
+        } else return error.MissingPreviousCopy;
+        h.t.click(previous.x + previous.w / 2, previous.y + previous.h / 2);
+        try testing.expectEqualStrings(expected, h.t.clipboard.items);
+        try testing.expectEqual(2, buttons(&h.t, "Copy answer"));
+    }
+}
+
+test "answer copy: prompts and interrupted replies still offer Copy message on hover" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    for ([_][]const u8{ "Tidy the synthetic fixtures", "I checked the first two fixtures." }, 0..) |text, i| {
+        if (i == 1) try h.apply(interrupted);
+        try h.t.hoverText(text);
+        h.t.settle(0.12);
+        const rect = for (h.t.ctx.a11y_items.items) |item| {
+            if (item.enabled and std.mem.eql(u8, "Copy message", item.label)) break h.t.ctx.node(item.node_index).rect;
+        } else return error.MissingMessageCopy;
+        h.t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        try testing.expectEqualStrings(text, h.t.clipboard.items);
+    }
+}
+
 test "journey: invite a follow-up only for a connected chat with a completed answer" {
     var h: Harness = undefined;
     try h.init(false);
