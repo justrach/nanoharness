@@ -70,6 +70,8 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
+    if (a.wizard == null and a.queue_edit == null)
+        @import("view_inline_preview.zig").draw(c, a, k, w, queued);
     // The session footer clips to its own budget. Reserve the full Stop
     // target outside it, and keep the draft's project pickers intact.
     const computer = @import("view_cua_chip.zig").measure(c, a, k, w);

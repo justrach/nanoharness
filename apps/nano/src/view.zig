@@ -1395,6 +1395,8 @@ fn keys(c: *ui.Context, a: *App) void {
             .agent_busy = a.settings.get(.escape_stops_active_agent) and a.selected != null and @import("workspace.zig").statusOf(a.sessions.items, a.selected.?) == .working,
         };
         const action = esc_rules.escAction(esc_state);
+        if ((action == .noop or action == .interrupt_agent) and a.previews.request != null)
+            return @import("view_inline_preview.zig").cancel(a);
         // WebKit handles Escape while editing a note or drawing. When
         // the toolbar has focus, leave its tool before interrupting a turn.
         if ((action == .noop or action == .interrupt_agent) and strip.hasHost(a) and (strip.layoutExpanded(a) orelse .host) == .host) {

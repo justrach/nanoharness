@@ -1456,3 +1456,63 @@ test "inline preview requires an accepted local request for the selected chat" {
         if (kind == .valid) try expectInline(&h, preview_question) else try noInline(&h);
     }
 }
+
+test "inline preview keyboard chooses a service without sending the draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, multiple_sites);
+    try accepted(&h);
+    h.a.composer.set("A draft to keep");
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    const before = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.tab });
+    const docs = try inlineButton(&h, "Docs");
+    try testing.expectEqual(h.t.ctx.node(docs.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.down });
+    const market = try inlineButton(&h, "Market");
+    try testing.expectEqual(h.t.ctx.node(market.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try expectPreview(&h, "http://localhost:5173/");
+    try testing.expectEqualStrings("A draft to keep", h.a.composer.text());
+    try testing.expectEqual(before, h.a.engine.sent.items.len);
+}
+
+test "inline preview drops a superseded acknowledgment from the same frame" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const older = try feedback.begin(&h.a, "a", "first", "Show me the app", &.{});
+    const newer = try feedback.begin(&h.a, "a", "second", "Describe the layout", &.{});
+    newer.onReply(2, .{ .ok = .null });
+    older.onReply(1, .{ .ok = .null });
+    try snapshot(&h, h.a.previews.watch_id.?, local_service);
+    try noInline(&h);
+    try expectClosed(&h);
+}
+
+test "inline preview ignores an old accessible button after all sites change" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try accepted(&h);
+    const button = try inlineButton(&h, "Docs");
+    const old_id = h.t.ctx.node(button.node_index).id;
+    try snapshot(&h, id, "{\"services\":[]}");
+    try expectInline(&h, preview_waiting);
+    try snapshot(&h, id, local_service);
+    try expectInline(&h, preview_question);
+    h.t.ctx.a11yPress(old_id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectInline(&h, preview_question);
+    try h.t.clickText("Orchard");
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:5173/");
+}

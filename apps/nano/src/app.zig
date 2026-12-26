@@ -1098,6 +1098,7 @@ pub const App = struct {
             next = if (next) |n| @min(n, deadline) else deadline;
         }
         if (queue_mod.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_previews.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_progress.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (account.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_reauth.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
