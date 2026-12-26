@@ -1106,3 +1106,70 @@ test "design preview source leaves another active editor alone through a late ch
     try testing.expectEqual(1, calls);
     try testing.expectEqual(2, h.a.panels.tabs.items.len);
 }
+
+test "design preview defers a hidden page or editor update until its tab returns" {
+    for ([_]bool{ true, false }) |source| {
+        var h: Harness = undefined;
+        try init(&h);
+        defer deinit(&h);
+        const pair = try sourceOfMobilePreview(&h);
+        if (!source) {
+            try h.t.clickText("Preview");
+            pump(&h);
+        }
+        const grants = calls;
+        const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+        const loads = pair.page.loads;
+        try accept(&h, "edit", change_headline);
+        panels.toggleHost(&h.a);
+        updateDisk(&h);
+        try turn(&h, changeTurn());
+        pump(&h);
+        try testing.expect(!h.a.panels.host_open);
+        try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+        try testing.expectEqual(grants, calls);
+        try testing.expectEqual(loads, pair.page.loads);
+
+        panels.toggleHost(&h.a);
+        pump(&h);
+        if (source) {
+            try testing.expectEqualStrings(revised_headline, pair.editor.buffer.text());
+            try testing.expectEqual(reads + 1, try fileRequestCount(&h, "ReadWorkspaceFile"));
+            try testing.expectEqual(loads, pair.page.loads);
+            try h.t.clickText("Preview");
+            pump(&h);
+        } else {
+            try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+        }
+        try testing.expectEqual(loads + 1, pair.page.loads);
+        try testing.expectEqual(.mobile, pair.page.viewport);
+        try frame(&h, .{ .count = 4 });
+        pump(&h);
+        try testing.expectEqual(loads + 1, pair.page.loads);
+    }
+}
+
+test "design preview updates a parked source only after leaving another file" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    const poster = h.a.panels.active;
+    try accept(&h, "edit", change_headline);
+    const read = h.a.engine.scene.?.value.object.get("ReadWorkspaceFile").?.object;
+    read.getPtr("path").?.* = .{ .string = "notes.txt" };
+    @import("app_files.zig").openFile(&h.a, "notes.txt");
+    pump(&h);
+    const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+    read.getPtr("path").?.* = .{ .string = "poster.html" };
+    updateDisk(&h);
+    try turn(&h, changeTurn());
+    pump(&h);
+    try testing.expectEqualStrings("notes.txt", h.a.panels.activeTab().?.path);
+    try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+    panels.showTab(&h.a, poster);
+    pump(&h);
+    try testing.expectEqualStrings(revised_headline, pair.editor.buffer.text());
+    try testing.expectEqual(reads + 1, try fileRequestCount(&h, "ReadWorkspaceFile"));
+    try testing.expectEqual(1, calls);
+}
