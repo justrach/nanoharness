@@ -707,6 +707,14 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const quote_rows: ?*quote_view.Rows = if (subagent == null and t == &a.transcript) &quotable else null;
     if (streaming) if (chat_id) |id| a.graff_worktree.turnRuns(a.gpa, id);
     const settle = if (subagent == null) settleTurn(c, a, drawn.box, entries_, own != null, turn_end, anchor) else null;
+    if (settle) |s| if (s.inset > 0) {
+        // Treat used-up space just like a row above the viewport that
+        // measured shorter. The scroll and the text move only once.
+        const used = s.consumeInset(offset);
+        remeasure.above -= used;
+        remeasure.total -= used;
+        c.node(body.index).style.padding.top = s.inset;
+    };
     var place: ?Place = if (settle) |x| (if (replyIn(entries_, x.reply)) |e| .{ .settle = x, .entry = e, .view = scroll_rect } else null) else null;
     var restore_entry_exists = false;
     var restore_entry_rect: ?ui.Rect = null;
@@ -1121,6 +1129,7 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
         // be reading it.
         if (s.box == 0) return s;
         const reading: ?ui.Rect = if (c.rects.get(s.box)) |r| (if (r.y < view.y + view.h and r.y + r.h > view.y) r else null) else null;
+        s.follow = c.scroll_follow.get(box) orelse true;
         const compact_mode = a.settings.get(.transcript_compact_mode);
         if (compact_mode and !compact.defaultWorkOpen(e.parts.items, false)) {
             // What was read is not the reply but text before more steps: it
@@ -1134,11 +1143,16 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
                 else
                     s.scrolled and steps.y < view.y + view.h;
                 s.folds_in = c.frame;
-                s.steps_h = if (c.rects.get(s.steps)) |own| @max(0, first.y - own.y - part_gap - answer_rule) else 0;
+                const before_heading = first.y - part_gap - answer_rule;
+                s.steps_h = if (c.rects.get(s.steps)) |own| @max(0, before_heading - own.y) else 0;
+                // Hold the paragraph after a deliberate scroll, even in a
+                // first turn. The anchor can now scroll back the full fold.
+                if (s.scrolled and !s.follow and at > 0 and !s.kept and reading != null) {
+                    s.inset += @max(0, before_heading - steps.y - at);
+                }
             };
         }
         const words_at = reading orelse return s;
-        s.follow = c.scroll_follow.get(box) orelse true;
         const end = c.rects.get(turn_end);
         // At the very end the end stays, as it does for any chat that
         // follows it; without an end to hold, following it is enough.
