@@ -449,7 +449,7 @@ fn reviewActions(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, compact:
             .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
             .control();
         annotate_btn = @import("view_tooltip.zig").on(annotate_btn, k, .{
-            .text = if (active) "Hide annotation tools" else "Mark up this local page and add it to the chat",
+            .text = if (active) "Hide annotation tools (Esc)" else "Mark up this local page and add it to the chat",
         });
         if (!compact) icons.icon(c, .pen, 12, if (active) k.accent else k.muted, 0);
         ui.text(c, "Annotate", .{

@@ -281,6 +281,39 @@ test "design preview integrated Escape cancels Inspect from the toolbar" {
     try testing.expect(h.a.panels.host_open);
 }
 
+test "design preview integrated Escape hides annotations before stopping an agent" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    try accept(&h, "mine", prompt);
+    try turn(&h, .{});
+    const b = try opened(&h, 1);
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"QueueCommand\":{}}", .{});
+    const sessions = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"a","status":"working","updatedAt":1000}]
+    , .{});
+    defer sessions.deinit();
+    try h.a.sessions.replace(sessions.value);
+    h.a.settings.set(.escape_stops_active_agent, true);
+    h.a.composer.set("Keep the margin");
+    try h.t.clickText("390");
+    h.t.settle(1);
+    try h.t.clickText("Annotate");
+    h.t.settle(1);
+    try testing.expect(b.annotating and h.t.hasText("Add to chat"));
+    const escape = @import("nanoui").ui.Shortcut.escape;
+    h.press(.{ .key = escape });
+    try testing.expect(!h.a.optimistic.isStopping("a"));
+    try testing.expect(!b.annotating and !h.t.hasText("Add to chat") and h.t.hasText("Inspect"));
+    try testing.expect(h.a.panels.host_open and h.a.panels.activeTab().?.browser == b);
+    try testing.expectEqual(.mobile, b.viewport);
+    try testing.expectEqualStrings("Keep the margin", h.a.composer.text());
+    try testing.expectEqual(@as(usize, 0), h.a.attachments.items.items.len);
+    // The user's existing stop shortcut still works once the tools are gone.
+    h.press(.{ .key = escape });
+    try testing.expect(h.a.optimistic.isStopping("a"));
+}
+
 test "design preview opens once for a write and reuses the browser on revision" {
     var h: Harness = undefined;
     try init(&h);

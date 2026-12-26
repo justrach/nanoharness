@@ -1394,11 +1394,12 @@ fn keys(c: *ui.Context, a: *App) void {
             .agent_busy = a.settings.get(.escape_stops_active_agent) and a.selected != null and @import("workspace.zig").statusOf(a.sessions.items, a.selected.?) == .working,
         };
         const action = esc_rules.escAction(esc_state);
-        // The page handles Escape inside WebKit. A toolbar click keeps
-        // native focus here, so end picking before interrupting a turn.
+        // WebKit handles Escape while editing a note or drawing. When
+        // the toolbar has focus, leave its tool before interrupting a turn.
         if ((action == .noop or action == .interrupt_agent) and strip.hasHost(a) and (strip.layoutExpanded(a) orelse .host) == .host) {
             if (a.panels.activeTab()) |tab| if (tab.browser) |b| {
                 if (b.inspecting and b.isLocalPreview()) return @import("dom_inspector.zig").toggle(a, b);
+                if (b.annotating and b.isLocalPreview()) return @import("preview_feedback.zig").setAnnotating(a, b, false);
             };
         }
         switch (action) {
