@@ -622,7 +622,14 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                     ui.jump(c, drawn.box, glide_salt, max_s);
                 }
                 a.view.stream_repin = false;
-                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.09, .damping = 1.0 });
+                var cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.09, .damping = 1.0 });
+                // In a long transcript the last few spring steps can round
+                // back to the same f32 while velocity keeps requesting frames.
+                const tolerance = @max(0.05, 4 * std.math.floatEpsAt(f32, max_s));
+                if (cap != max_s and @abs(cap - max_s) <= tolerance) {
+                    ui.jump(c, drawn.box, glide_salt, max_s);
+                    cap = max_s;
+                }
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
                 // The new height is known after layout. Only the spring needs
                 // to keep drawing after that, and only while it's moving.

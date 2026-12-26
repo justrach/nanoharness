@@ -279,6 +279,10 @@ fn followGrowingTurn(initial_lines: usize) !void {
     try testing.expect(edge > offset + 10);
     t.advance(0.1);
     try testing.expectApproxEqAbs(edge, t.ctx.scroll.get(f.box).?, 1);
+    // At large offsets a subpixel remainder can keep the spring drawing
+    // forever. The cap itself must reach the edge before the next gesture.
+    t.advance(0.9);
+    try testing.expectEqual(edge, t.ctx.scroll_cap.get(f.box).?);
 
     // A second pull reaches the new bottom before the glide does. The
     // spring must not take that travel back, even one frame later.
