@@ -66,10 +66,9 @@ fn project(a: *const App, chat_id: []const u8) ?[]const u8 {
     return root;
 }
 
-fn visible(a: *App, chat: []const u8) ?*browser.Browser {
-    if (!a.panels.host_open) return null;
+fn activePage(a: *App, chat: []const u8) ?*browser.Browser {
     const b = (a.panels.activeTab() orelse return null).browser orelse return null;
-    if (!b.isLocalPreview() or !eql(u8, b.parent, chat) or b.design_path == null) return null;
+    if (!eql(u8, b.parent, chat) or !canViewSource(a, b)) return null;
     return b;
 }
 
@@ -87,7 +86,6 @@ fn localEditor(a: *App, e: *Editor, chat: []const u8) bool {
 }
 
 fn activeSource(a: *App, chat: []const u8) ?*Editor {
-    if (!a.panels.host_open) return null;
     const e = (a.panels.activeTab() orelse return null).editor orelse return null;
     if (!localEditor(a, e, chat)) return null;
     const tab = a.panels.tabs.items[a.panels.active];
@@ -178,7 +176,9 @@ pub fn accepted(send: *const @import("app_send_feedback.zig").Pending) void {
         }
     }
     const explicit = requestedFile(send.part.text.items);
-    const name = explicit orelse if (activeSource(a, chat)) |e| e.path else std.fs.path.basename((visible(a, chat) orelse return).design_path.?);
+    // Hiding the host keeps its active tab. Remember that file for
+    // invalidation only. updateDesign checks visibility at write time.
+    const name = explicit orelse if (activeSource(a, chat)) |e| e.path else std.fs.path.basename((activePage(a, chat) orelse return).design_path.?);
     if (name.len > 255) return;
     // CreateChat, the first doc snapshot and the Run acknowledgment race.
     // No filesystem operation is allowed until the local owner is known.
@@ -217,7 +217,7 @@ fn show(a: *App, chat: []const u8, name: []const u8, intent: enum { open, refres
     const root = project(a, chat) orelse return false;
     const path = std.fs.path.join(a.gpa, &.{ root, name }) catch return false;
     defer a.gpa.free(path);
-    const current = visible(a, chat);
+    const current = if (a.panels.host_open) activePage(a, chat) else null;
     if (intent == .refresh and (current == null or !eql(u8, current.?.design_path.?, path))) return false;
     const slot = editorSlot(a, chat, name);
     if (slot) |i| {
@@ -265,7 +265,7 @@ fn show(a: *App, chat: []const u8, name: []const u8, intent: enum { open, refres
 pub fn previewEditor(a: *App, editor: *Editor) bool {
     const chat = editor.target.chatId orelse return false;
     if (!localEditor(a, editor, chat)) return false;
-    if (activeSource(a, chat) != editor or editor.loading or !editor.editable) return true;
+    if (!a.panels.host_open or activeSource(a, chat) != editor or editor.loading or !editor.editable) return true;
     _ = show(a, chat, editor.path, .from_source);
     return true;
 }
