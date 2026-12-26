@@ -315,6 +315,49 @@ test "transcript scroll bounce keeps following when a short streaming reply fill
     try followGrowingTurn(0);
 }
 
+fn lastReplyLine(t: *ui.Tester) !f32 {
+    var y: ?f32 = null;
+    for (t.ctx.nodes.items) |n| {
+        if (n.content != .text) continue;
+        if (std.mem.indexOf(u8, n.content.text.str, "Another line") != null) y = n.rect.y;
+    }
+    return y orelse error.MissingLastLine;
+}
+
+test "finishing a followed streaming reply holds the last line in place" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    try appendLines(&f, 32);
+    var sessions = [_]@import("workspace.zig").Session{.{
+        .chat_id = "synthetic-bounce",
+        .status = .working,
+        .updated_ms = f.a.nowMs(),
+    }};
+    f.a.sessions.items = &sessions;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 1000, .height = 700, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+    t.scroll(500, 350, -9000);
+    t.advance(1);
+    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    const y = try lastReplyLine(&t);
+
+    // The copy row replaces the running indicator without changing the text.
+    sessions[0].status = .idle;
+    entries[entries.len - 1].status = .complete;
+    t.frame();
+    try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
+    t.advance(1);
+    try testing.expect(t.containsText("Copy answer"));
+    try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
+}
+
 test "transcript scroll bounce responds once when momentum reaches the bottom" {
     for ([_]bool{ false, true }) |reduced| {
         var f: Fixture = undefined;

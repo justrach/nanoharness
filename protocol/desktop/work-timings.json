@@ -1,0 +1,28 @@
+{
+  "events": [
+    [0, {"type": "reasoningDelta", "text": "Checking the two sources."}],
+    [10, {"type": "textDelta", "text": "  "}],
+    [30, {"type": "toolCall", "id": "x", "call": {"kind": "exec", "command": "check"}}],
+    [80, {"type": "toolCall", "id": "x", "call": {"kind": "exec", "command": "check links"}}],
+    [90, {"type": "toolCall", "id": "r", "call": {"kind": "readFile", "path": "guide.md"}}],
+    [215, {"type": "toolResult", "id": "r", "isError": false, "output": "Synthetic guide"}],
+    [320, {"type": "textDelta", "text": "I found the guide."}],
+    [650, {"type": "toolResult", "id": "x", "isError": true, "output": "private error detail"}],
+    [800, {"type": "textDelta", "text": "The guide is ready. One check failed."}],
+    [4000, {"type": "steered", "nextAssistantMessageId": "next"}],
+    [4011, {"type": "textDelta", "text": "Done."}],
+    [4300, {"type": "done", "status": "completed"}]
+  ],
+  "frame": {"reset": [
+    {"id": "reply", "role": "assistant", "status": "complete", "durationMs": 4000,
+      "workTimings": {"firstTextMs": 320, "toolMs": {"x": 620, "r": 125}},
+      "parts": [
+        {"id": "x", "kind": "tool", "resolved": true, "isError": true, "outputBytes": 20, "call": {"kind": "exec", "command": "check links"}},
+        {"id": "r", "kind": "tool", "resolved": true, "outputBytes": 15, "call": {"kind": "readFile", "path": "guide.md"}},
+        {"id": "t", "kind": "text", "text": "The guide is ready. One check failed."}
+      ]},
+    {"id": "next", "role": "assistant", "status": "complete", "durationMs": 300,
+      "workTimings": {"firstTextMs": 11},
+      "parts": [{"id": "t", "kind": "text", "text": "Done."}]}
+  ]}
+}

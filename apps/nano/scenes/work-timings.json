@@ -1,0 +1,27 @@
+{
+  "width": 1180, "height": 830, "scale": 2, "dark": false, "surface": "opaque",
+  "transcriptCompactMode": true,
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/work/Fieldnotes"}],
+  "chats": [{"id": "a", "spaceId": "s", "deviceId": "local", "title": "Guide review", "harness": "graff"}],
+  "open": "a",
+  "transcripts": {"a": [
+    {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Check the links in the guide."}]},
+    {"id": "reply", "role": "assistant", "status": "complete", "durationMs": 4000,
+      "workTimings": {"firstTextMs": 320, "toolMs": {"x": 620, "r": 125}},
+      "parts": [
+        {"id": "r", "kind": "tool", "resolved": true, "outputBytes": 15, "call": {"kind": "readFile", "path": "guide.md"}},
+        {"id": "x", "kind": "tool", "resolved": true, "isError": true, "outputBytes": 20, "call": {"kind": "exec", "command": "check links"}},
+        {"id": "t", "kind": "text", "text": "The guide is ready. One check failed."}
+      ]}
+  ]},
+  "steps": [
+    {"expect": "Worked for 4s"}, {"expectNot": "First text"}, {"snap": "closed"},
+    {"click": "Worked for 4s"}, {"wait": 0.5}, {"snap": "open"},
+    {"press": "ctrl+cmd+f"}, {"wait": 0.8}, {"snap": "fullscreen"},
+    {"expect": "First text"}, {"expect": "320 ms"}, {"expect": "620 ms"}, {"expect": "125 ms"},
+    {"expect": "Failed"}, {"expect": "20 B"}, {"expect": "15 B"},
+    {"click": "Worked for 4s"}, {"wait": 0.5}, {"expectNot": "First text"},
+    {"expectNot": "620 ms"}, {"expect": "The guide is ready."}
+  ]
+}

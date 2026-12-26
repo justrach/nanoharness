@@ -36,6 +36,7 @@ fn entry(
         status,
         continuation_of: None,
         duration_ms: None,
+        work_timings: None,
         prompt_quotes: Vec::new(),
     }
 }

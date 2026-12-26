@@ -92,6 +92,7 @@ fn entry(role: MessageRole, text: &str, id: &str) -> SessionMessageEntry {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        work_timings: None,
         prompt_quotes: Vec::new(),
     }
 }

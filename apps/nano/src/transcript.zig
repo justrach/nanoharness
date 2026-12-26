@@ -106,6 +106,8 @@ pub const Part = struct {
     /// Lazy full output's owned sidecar reference and optional byte count.
     output_ref: []u8 = &.{},
     output_bytes: ?u64 = null,
+    /// Elapsed time between the first call and the matching terminal result.
+    tool_ms: ?u64 = null,
     /// Spawn links retain their engine document and lifecycle independently
     /// of the RPC frame. Ordinary tools never become agents from a stray ref.
     agent: bool = false,
@@ -195,6 +197,7 @@ pub const Entry = struct {
     prompt_quotes: []requests.PromptQuote = &.{},
     /// How long the turn worked (`durationMs`), once it has said.
     duration_ms: ?i64 = null,
+    first_text_ms: ?u64 = null,
     /// When it was made (`createdAt`); 0 for one that hasn't said.
     created_ms: i64 = 0,
     /// Last laid-out height and column width for offscreen culling.
@@ -253,6 +256,9 @@ const UsageSeries = struct {
 pub const Transcript = struct {
     gpa: Allocator,
     entries: std.ArrayList(Entry) = .empty,
+    /// Stays set across appends until the Artifacts pane reads this
+    /// transcript. A split pane can collect changes before it gains focus.
+    artifacts_dirty: bool = true,
     /// A reset has come that holds the whole history (not only the tail an
     /// `openingTail` watch sends first).
     complete: bool = false,
@@ -278,6 +284,7 @@ pub const Transcript = struct {
     pub fn clear(t: *Transcript) void {
         for (t.entries.items) |*e| e.deinit(t.gpa);
         t.entries.clearRetainingCapacity();
+        t.artifacts_dirty = true;
         t.complete = false;
         t.tokens = null;
         t.window = null;
@@ -406,11 +413,14 @@ pub const Transcript = struct {
                 }
             }
         }
-        for (array(o.get("remove"))) |v| if (v == .string) if (t.find(v.string)) |i| {
+        const removals = array(o.get("remove"));
+        const upserts = array(o.get("upsert"));
+        const appends = array(o.get("append"));
+        for (removals) |v| if (v == .string) if (t.find(v.string)) |i| {
             try undo.append(temp, .{ .removed = .{ .index = i, .entry = t.entries.items[i] } });
             _ = t.entries.orderedRemove(i);
         };
-        for (array(o.get("upsert"))) |u| {
+        for (upserts) |u| {
             if (u != .object) return error.Desync;
             var entry = try parseEntry(t.gpa, u.object.get("entry") orelse return error.Desync);
             errdefer entry.deinit(t.gpa);
@@ -426,7 +436,7 @@ pub const Transcript = struct {
             t.entries.insertAssumeCapacity(at, entry);
             undo.appendAssumeCapacity(.{ .inserted = at });
         }
-        for (array(o.get("append"))) |a| {
+        for (appends) |a| {
             if (a != .object) return error.Desync;
             const entry_id = string(a.object.get("entry")) orelse return error.Desync;
             const part_id = string(a.object.get("part")) orelse return error.Desync;
@@ -442,6 +452,8 @@ pub const Transcript = struct {
             t.entries.items[i].measured_w = 0;
         }
         if (o.get("count")) |n| if (t.entries.items.len != uint(n) orelse return error.Desync) return error.Desync;
+        // Only validated text and reasoning appends leave the pane alone.
+        if (removals.len != 0 or upserts.len != 0 or appends.len == 0) t.artifacts_dirty = true;
         // Only an accepted frame releases the entries it replaced/removed.
         for (undo.items) |*u| if (u.* == .removed) u.removed.entry.deinit(t.gpa);
     }
@@ -519,6 +531,17 @@ fn parseEntry(gpa: Allocator, v: json.Value) !Entry {
         e.prompt_quotes = try quotes.toOwnedSlice(gpa);
     };
     for (array(o.get("parts"))) |p| if (p == .object) try e.parts.append(gpa, try parsePart(gpa, p.object));
+    // Match within this entry only. Old entries and malformed optional fields
+    // keep their original rendering, including after a transcript reset.
+    if (role == .assistant and status != .streaming) {
+        const timings = o.get("workTimings") orelse return e;
+        if (timings != .object) return e;
+        e.first_text_ms = uint(timings.object.get("firstTextMs"));
+        const times = timings.object.get("toolMs") orelse return e;
+        if (times == .object) for (e.parts.items) |*p| {
+            if (p.kind == .tool and p.resolved) p.tool_ms = uint(times.object.get(p.id));
+        };
+    }
     return e;
 }
 

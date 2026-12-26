@@ -342,6 +342,7 @@ fn seed_old_question(core: &EngineCore, held: &str, options: &[&str]) -> String 
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();

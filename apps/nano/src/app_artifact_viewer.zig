@@ -172,9 +172,11 @@ fn paneState(a: *const App, chat: []const u8) viewer.Pane {
 pub fn onTranscriptFrame(a: *App, was_reset: bool) void {
     const chat = a.selected orelse return;
     const st = ensureChat(a, chat) orelse return;
+    if (!was_reset and st.primed and !st.stale and !a.transcript.artifacts_dirty) return;
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const list = viewer.collect(arena.allocator(), a.gpa, &a.artifact_viewer.titles, a.transcript.entries.items, true) catch return;
+    a.transcript.artifacts_dirty = false;
     const record_only = was_reset or !st.primed;
     st.primed = true;
     for (list) |item| {

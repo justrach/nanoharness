@@ -371,6 +371,16 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
             metas.append(c.alloc(), .{ .text = kit.ellipsized(c, line, st, 180), .color = k.muted, .tabular = false }) catch {};
         }
     }
+    const timing_start = metas.items.len;
+    if (!live) if (p.tool_ms) |ms| {
+        var buf: [32]u8 = undefined;
+        metas.append(c.alloc(), .{ .text = c.print("{s}", .{rules.workTime(&buf, ms)}), .color = k.muted }) catch {};
+        if (p.output_bytes) |bytes| {
+            const size = if (bytes < 1000) c.print("{d} B", .{bytes}) else c.print("{s}", .{@import("file_preview.zig").sizeLabel(&buf, bytes)});
+            metas.append(c.alloc(), .{ .text = size, .color = k.muted }) catch {};
+        }
+    };
+    var timing_end = metas.items.len;
     if (status != .none and status != .running) {
         metas.append(c.alloc(), .{ .text = card.statusWord(status), .color = if (card.statusTone(status) == .danger) k.danger else k.muted, .tabular = false }) catch {};
     }
@@ -383,16 +393,22 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, p: *con
 
     const verb_w = c.text.width(words.verb, verb_st);
     const obj_w = c.text.width(words.object, obj_st);
-    const meta_w = metaWidth(c, metas.items);
+    var meta_w = metaWidth(c, metas.items);
     const thumb_room: f32 = if (thumb != null) card.thumb_w + card.meta_gap else 0;
     // The room the object has with a chevron at the end: a conservative
     // measure of whether its header says everything.
     const chevron_room = chevron_slot + card.meta_gap;
     const fixed = verb_w + (if (words.object.len > 0) card.verb_gap else 0) + thumb_room + app_w;
-    const with_meta = inner - fixed - chevron_room - (if (meta_w > 0) meta_w + card.meta_gap else 0);
     // Metadata gives way before the object does: the object keeps at least
     // its first few characters.
     const keep = @min(obj_w, c.text.width(firstChars(words.object, 4), obj_st) + c.text.width("…", obj_st));
+    // Give up size, then timing, before sacrificing a failure or result.
+    while (timing_end > timing_start and inner - fixed - chevron_room - meta_w - card.meta_gap < keep) {
+        timing_end -= 1;
+        _ = metas.orderedRemove(timing_end);
+        meta_w = metaWidth(c, metas.items);
+    }
+    const with_meta = inner - fixed - chevron_room - (if (meta_w > 0) meta_w + card.meta_gap else 0);
     const show_meta = meta_w > 0 and with_meta >= keep;
     const header_fits = obj_w <= (if (show_meta) with_meta else inner - fixed - chevron_room);
 

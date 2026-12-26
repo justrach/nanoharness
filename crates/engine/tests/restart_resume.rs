@@ -347,6 +347,7 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -362,6 +363,7 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -609,6 +611,7 @@ async fn fresh_crash_auto_resumes_and_notes_the_interruption() {
                     status: Some(MessageStatus::Complete),
                     continuation_of: None,
                     duration_ms: None,
+                    work_timings: None,
                     prompt_quotes: Vec::new(),
                 })
                 .unwrap();
@@ -624,6 +627,7 @@ async fn fresh_crash_auto_resumes_and_notes_the_interruption() {
                     status: Some(MessageStatus::Streaming),
                     continuation_of: None,
                     duration_ms: None,
+                    work_timings: None,
                     prompt_quotes: Vec::new(),
                 })
                 .unwrap();

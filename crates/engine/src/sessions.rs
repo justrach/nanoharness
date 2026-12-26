@@ -1,10 +1,10 @@
 //! SessionsEngine — per-chat agent runs: dispatch, steering, interrupts, input bridging,
-//! journal + broadcast fan-out, and 120ms coalesced doc streaming.
+//! journal + broadcast fan-out, and coalesced doc streaming.
 //!
 //! Pragmatic port of harness's `sessions.ts` (spec: feature-inventory §3.2):
 //! - every `AgentEvent` is (a) appended to the on-disk run journal, (b) broadcast to
 //!   in-process subscribers, (c) folded via `fold_event_into_parts` and diffed into the
-//!   chat's `SessionDoc` through `SegmentWriter` on a coalesced `STREAM_COMMIT_MS` timer;
+//!   chat's `SessionDoc` through `SegmentWriter` on the `SegmentFlush` schedule;
 //! - the user message entry is pushed to the doc immediately on dispatch (id = the
 //!   command's client-minted message id, so optimistic echoes never flicker);
 //! - a `Steered` event splits the assistant entry at the exact boundary;
@@ -27,7 +27,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use harness_adapters::{CancellationToken, Harness, RunControls, SteerMessage};
 use harness_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, QueuedMessage, STREAM_COMMIT_MS,
-    SegmentWriter, SessionDoc, SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
+    SegmentWriter, SessionDoc, SessionMessageEntry, WorkTimings, fold_event_into_parts,
+    sanitize_tool_call,
 };
 use harness_proto::{
     AgentEvent, ChatConfig, DoneStatus, HarnessId, ReasoningLevel, RunRequest, Session,
@@ -1214,6 +1215,7 @@ impl SessionsEngine {
             harness,
             request,
             handle.writer(),
+            Arc::downgrade(&handle),
             controls,
             engine_rx,
             image_rx,
@@ -3120,6 +3122,7 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         };
         if let Err(err) = self.doc.push_message(&entry) {
@@ -3299,6 +3302,52 @@ fn open_tool(folded: &[MessagePart]) -> bool {
     })
 }
 
+/// Tracks only parent events. Tool calls may overlap and some adapters refresh
+/// the same call as its arguments arrive. Only the first call starts its clock.
+struct SegmentClock {
+    started: tokio::time::Instant,
+    pending: HashMap<String, tokio::time::Instant>,
+    timings: WorkTimings,
+}
+
+impl SegmentClock {
+    fn start() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            pending: HashMap::new(),
+            timings: WorkTimings::default(),
+        }
+    }
+
+    fn elapsed_ms(&self) -> i64 {
+        self.started.elapsed().as_millis().min(i64::MAX as u128) as i64
+    }
+
+    fn observe(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::TextDelta { text }
+                if self.timings.first_text_ms.is_none() && !text.trim().is_empty() =>
+            {
+                self.timings.first_text_ms = Some(self.elapsed_ms() as u64);
+            }
+            AgentEvent::ToolCall { id, .. } if !self.timings.tool_ms.contains_key(id) => {
+                self.pending
+                    .entry(id.clone())
+                    .or_insert_with(tokio::time::Instant::now);
+            }
+            AgentEvent::ToolResult { id, .. } => {
+                if let Some((id, started)) = self.pending.remove_entry(id) {
+                    self.timings.tool_ms.insert(
+                        id,
+                        started.elapsed().as_millis().min(i64::MAX as u128) as u64,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
@@ -3306,16 +3355,16 @@ fn finish_segment<'a>(
     device_id: &str,
     started_at: i64,
     duration_ms: i64,
+    timings: &WorkTimings,
     folded: &[MessagePart],
     status: MessageStatus,
 ) -> Result<(), DocError> {
-    let rendered = render_parts(folded);
-    match writer {
-        Some(w) => w.finish_cows_with_duration(&rendered, status, Some(duration_ms)),
-        None if !folded.is_empty() => SegmentWriter::begin(doc, entry_id, device_id, started_at)?
-            .finish_cows_with_duration(&rendered, status, Some(duration_ms)),
-        None => Ok(()),
-    }
+    let writer = match writer {
+        Some(writer) => writer,
+        None if !folded.is_empty() => SegmentWriter::begin(doc, entry_id, device_id, started_at)?,
+        None => return Ok(()),
+    };
+    writer.finish_cows_with_timings(&render_parts(folded), status, duration_ms, timings)
 }
 
 /// Resume bookkeeping for one run task: which user entry the run answers (so
@@ -3627,6 +3676,52 @@ fn start_failure(err: &harness_adapters::HarnessError) -> AgentEvent {
     }
 }
 
+/// A reader sees the first text or tool immediately. While more arrives, commit
+/// at most once per 40 ms, even if the adapter is always ready. Background
+/// transcripts and child documents keep their separate 120 ms budget.
+const LIVE_UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+const COMMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(STREAM_COMMIT_MS);
+
+#[derive(Default)]
+struct SegmentFlush {
+    parent: Option<tokio::time::Instant>,
+    children: Option<tokio::time::Instant>,
+    next_live: Option<tokio::time::Instant>,
+}
+
+impl SegmentFlush {
+    fn parent_changed(&mut self, now: tokio::time::Instant, live_update: bool) {
+        let at = if live_update {
+            self.next_live.unwrap_or(now).max(now)
+        } else {
+            now + COMMIT_INTERVAL
+        };
+        // A live update can bring a pending commit forward. Never postpone
+        // already scheduled work when another delta arrives.
+        self.parent = Some(self.parent.map_or(at, |old| old.min(at)));
+    }
+
+    fn child_changed(&mut self) {
+        self.children
+            .get_or_insert_with(|| tokio::time::Instant::now() + COMMIT_INTERVAL);
+    }
+
+    fn clear_parent(&mut self) {
+        self.parent = None;
+        self.next_live = None;
+    }
+
+    async fn wait(&self) {
+        let Some(at) = self.parent.into_iter().chain(self.children).min() else {
+            return std::future::pending().await;
+        };
+        // An already-due commit must not yield to the next adapter read.
+        if at > tokio::time::Instant::now() {
+            tokio::time::sleep_until(at).await;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive_run(
     inner: Arc<Inner>,
@@ -3635,6 +3730,7 @@ async fn drive_run(
     harness: Arc<dyn Harness>,
     mut request: RunRequest,
     doc: crate::doc_host::DocWriter,
+    transcript: std::sync::Weak<ChatDocHandle>,
     mut controls: RunControls,
     mut engine_rx: mpsc::UnboundedReceiver<AgentEvent>,
     mut image_rx: mpsc::Receiver<ShowImageRequest>,
@@ -3738,6 +3834,7 @@ async fn drive_run(
                     .elapsed()
                     .as_millis()
                     .min(i64::MAX as u128) as i64,
+                &WorkTimings::default(),
                 &folded,
                 MessageStatus::Complete,
             ) {
@@ -3812,10 +3909,9 @@ async fn drive_run(
     let mut pending_show_artifacts: HashMap<String, PendingShowArtifact> = HashMap::new();
     let mut entry_id = new_id();
     let mut segment_started = now_ms();
-    let mut segment_started_instant = std::time::Instant::now();
+    let mut clock = SegmentClock::start();
     let mut writer: Option<SegmentWriter<'_>> = None;
-    let mut dirty = false;
-    let mut flush_at = tokio::time::Instant::now();
+    let mut flush = SegmentFlush::default();
     // Set when the engine interrupts the run: the harness gets this long to end its own
     // stream (its token was cancelled); past it, a terminal Done is synthesized.
     let mut interrupt_deadline: Option<tokio::time::Instant> = None;
@@ -4283,6 +4379,27 @@ async fn drive_run(
                     );
                     continue;
                 }
+                _ = flush.wait() => {
+                    #[cfg(test)]
+                    FLUSH_TICKS.with(|t| t.set(t.get() + 1));
+                    let now = tokio::time::Instant::now();
+                    if flush.parent.is_some_and(|at| at <= now) {
+                        if let Err(err) = sync_segment(
+                            doc_ref, &mut writer, &entry_id, &device_id, segment_started, &folded,
+                        ) {
+                            tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
+                        }
+                        flush.parent = None;
+                        flush.next_live = Some(now + LIVE_UPDATE_INTERVAL);
+                    }
+                    if flush.children.is_some_and(|at| at <= now) {
+                        for sink in subagents.values_mut() {
+                            sink.flush(&device_id);
+                        }
+                        flush.children = None;
+                    }
+                    continue;
+                }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
                     Some(Ok(event)) => event,
@@ -4318,24 +4435,6 @@ async fn drive_run(
                         session_id: None,
                     },
                 },
-                _ = tokio::time::sleep_until(flush_at), if dirty || subagents.values().any(|s| s.dirty) => {
-                    #[cfg(test)]
-                    FLUSH_TICKS.with(|t| t.set(t.get() + 1));
-                    // Coalesced STREAM_COMMIT_MS tick: one doc commit per window
-                    // (parent + any dirty subagent docs).
-                    if dirty {
-                        if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &device_id, segment_started, &folded,
-                        ) {
-                            tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
-                        }
-                        dirty = false;
-                    }
-                    for sink in subagents.values_mut() {
-                        sink.flush(&device_id);
-                    }
-                    continue;
-                }
                 // A held run of deltas reaches the journal within its window
                 // even when the stream then goes quiet.
                 _ = tokio::time::sleep_until(
@@ -4405,7 +4504,8 @@ async fn drive_run(
                             &entry_id,
                             &device_id,
                             segment_started,
-                            segment_started_instant.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                            clock.elapsed_ms(),
+                            &clock.timings,
                             &folded,
                             MessageStatus::Complete,
                         ) {
@@ -4414,10 +4514,10 @@ async fn drive_run(
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
                     folded.clear();
-                    dirty = false;
+                    flush.clear_parent();
                     entry_id = new_id();
                     segment_started = now_ms();
-                    segment_started_instant = std::time::Instant::now();
+                    clock = SegmentClock::start();
                     let parked_at = tokio::time::Instant::now();
                     idle_since = Some(parked_at);
                     self_chain.pause(parked_at);
@@ -4543,11 +4643,7 @@ async fn drive_run(
             if let AgentEvent::SubagentProgress { summary } = sub_event.as_ref() {
                 if chip_streaming {
                     harness_doc::fold_event_into_parts(&mut folded, &event);
-                    if !dirty {
-                        dirty = true;
-                        flush_at = tokio::time::Instant::now()
-                            + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                    }
+                    flush.parent_changed(tokio::time::Instant::now(), false);
                 } else {
                     let _ =
                         doc_ref.update_subagent_chip(parent_tool_use_id, None, None, Some(summary));
@@ -4602,12 +4698,8 @@ async fn drive_run(
                         }
                     }
                     harness_doc::fold_event_into_parts(&mut owner_sink.folded, &event);
-                    let was_clean = !owner_sink.dirty;
                     owner_sink.dirty = true;
-                    if was_clean && !dirty && flush_at <= tokio::time::Instant::now() {
-                        flush_at = tokio::time::Instant::now()
-                            + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                    }
+                    flush.child_changed();
                 }
             }
             if chip_streaming {
@@ -4631,11 +4723,7 @@ async fn drive_run(
                     }
                 }
                 harness_doc::fold_event_into_parts(&mut folded, &event);
-                if !dirty {
-                    dirty = true;
-                    flush_at = tokio::time::Instant::now()
-                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                }
+                flush.parent_changed(tokio::time::Instant::now(), false);
             }
             // Open the sink lazily; an open failure degrades to chip-only.
             if !sink_known && !done_only {
@@ -4693,7 +4781,6 @@ async fn drive_run(
                     sink.push_user(&device_id, text);
                     continue;
                 }
-                let was_clean = !sink.dirty;
                 harness_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 sink.dirty = true;
                 if parent_tool_use_id.starts_with("acp2-child:") {
@@ -4742,22 +4829,10 @@ async fn drive_run(
                             {
                                 *subagent_ref = Some(doc_id.clone());
                                 *subagent_status = Some(*status);
-                                if !dirty {
-                                    flush_at = tokio::time::Instant::now()
-                                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
-                                }
-                                dirty = true;
+                                flush.parent_changed(tokio::time::Instant::now(), false);
                             }
                         }
                     }
-                }
-                // `flush_at` is otherwise only rescheduled when the parent
-                // turns dirty. A child streaming under an idle parent would
-                // find the deadline already past and commit its doc on every
-                // event instead of once per STREAM_COMMIT_MS window.
-                if was_clean && !dirty && flush_at <= tokio::time::Instant::now() {
-                    flush_at = tokio::time::Instant::now()
-                        + std::time::Duration::from_millis(STREAM_COMMIT_MS);
                 }
                 // A nested chip's lifecycle folded into its owner above.
                 if !chip_streaming && !nested && done {
@@ -4776,6 +4851,9 @@ async fn drive_run(
                         _ => MessageStatus::Complete,
                     };
                     let sink = subagents.remove(parent_tool_use_id).expect("checked");
+                    if !subagents.values().any(|child| child.dirty) {
+                        flush.children = None;
+                    }
                     let doc_id = sink.doc_id.clone();
                     // FREEZE: the finished transcript uploads as a static R2
                     // blob (`blob/{chatId}/{subDocId}`) so viewers of
@@ -4794,6 +4872,8 @@ async fn drive_run(
                             },
                         );
                     }
+                } else {
+                    flush.child_changed();
                 }
             }
             continue;
@@ -4939,7 +5019,7 @@ async fn drive_run(
                     // fall through — this event is the new segment's first part.
                     entry_id = new_id();
                     segment_started = now_ms();
-                    segment_started_instant = std::time::Instant::now();
+                    clock = SegmentClock::start();
                     inner.clear_tool_progress(&chat_id, Some(harness_proto::GRAFF_WAITING_TOOL_ID));
                     inner.set_status(&chat_id, SessionStatus::Working, true);
                 }
@@ -5199,10 +5279,8 @@ async fn drive_run(
                 &entry_id,
                 &device_id,
                 segment_started,
-                segment_started_instant
-                    .elapsed()
-                    .as_millis()
-                    .min(i64::MAX as u128) as i64,
+                clock.elapsed_ms(),
+                &clock.timings,
                 &folded,
                 MessageStatus::Complete,
             ) {
@@ -5210,10 +5288,10 @@ async fn drive_run(
             }
             inner.note_message(&chat_id, &folded_text(&folded));
             folded.clear();
-            dirty = false;
+            flush.clear_parent();
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
             segment_started = now_ms();
-            segment_started_instant = std::time::Instant::now();
+            clock = SegmentClock::start();
             // The elapsed timer is per user message, not per child process: a
             // steer boundary restarts it (matches the parked-resume path and
             // the composer's optimistic overlay, which already reads 0:00).
@@ -5293,6 +5371,7 @@ async fn drive_run(
         // background re-invocations) must not wipe the segment being written.
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
+            clock.observe(&event);
             fold_event_into_parts(&mut folded, &event);
             if let AgentEvent::ToolCall {
                 id,
@@ -5346,7 +5425,7 @@ async fn drive_run(
                 })
                 .is_ok();
             let result = if synced {
-                dirty = false;
+                flush.clear_parent();
                 seen_show_images.insert(pending.request_id.clone(), pending.image.clone());
                 Ok(pending.image)
             } else {
@@ -5369,7 +5448,7 @@ async fn drive_run(
                 )
                 .is_ok();
             let result = if synced {
-                dirty = false;
+                flush.clear_parent();
                 seen_show_visuals.insert(pending.request_id, (pending.title, pending.script));
                 Ok(())
             } else {
@@ -5394,7 +5473,7 @@ async fn drive_run(
                 )
                 .is_ok();
             let result = if synced {
-                dirty = false;
+                flush.clear_parent();
                 seen_show_artifacts.insert(
                     pending.request_id,
                     (
@@ -5482,10 +5561,8 @@ async fn drive_run(
                     &entry_id,
                     &device_id,
                     segment_started,
-                    segment_started_instant
-                        .elapsed()
-                        .as_millis()
-                        .min(i64::MAX as u128) as i64,
+                    clock.elapsed_ms(),
+                    &clock.timings,
                     &folded,
                     message_status,
                 ) {
@@ -5533,10 +5610,10 @@ async fn drive_run(
             // resets for it.
             if (*status == DoneStatus::Completed || turn_interrupted) && steerable && !interrupted {
                 folded.clear();
-                dirty = false;
+                flush.clear_parent();
                 entry_id = new_id();
                 segment_started = now_ms();
-                segment_started_instant = std::time::Instant::now();
+                clock = SegmentClock::start();
                 // Resume-retry is strictly a first-turn concern.
                 saw_session_started = true;
                 idle_since = Some(tokio::time::Instant::now());
@@ -5557,10 +5634,15 @@ async fn drive_run(
             };
         }
 
-        if !folded.is_empty() && !dirty {
-            dirty = true;
-            flush_at =
-                tokio::time::Instant::now() + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+        if !folded.is_empty() {
+            let live_update = match &event {
+                AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text } => {
+                    !text.is_empty()
+                }
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. } => true,
+                _ => false,
+            } && transcript.upgrade().is_some_and(|h| h.transcript_watched());
+            flush.parent_changed(tokio::time::Instant::now(), live_update);
         }
     };
 
@@ -5900,6 +5982,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            work_timings: None,
             prompt_quotes: Vec::new(),
         })
         .unwrap();
@@ -5946,6 +6029,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                work_timings: None,
                 prompt_quotes: Vec::new(),
             })
             .unwrap();
@@ -6192,6 +6276,251 @@ mod tests {
             let mut feed = self.feed.lock().unwrap().take().expect("one run per test");
             Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_timings_follow_visible_text_and_overlapping_calls_across_a_steer() {
+        use super::AgentEvent;
+        use harness_doc::MessageRole;
+        use std::time::Duration;
+
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/desktop/work-timings.json"))
+                .unwrap();
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: true,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "synthetic-timings";
+        let parent = core.doc_host.open(chat).unwrap();
+        let (_, mut events) = core.sessions.subscribe(chat, 0).unwrap();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let mut now = 0;
+        for row in vector["events"].as_array().unwrap() {
+            let at = row[0].as_u64().unwrap();
+            tokio::time::advance(Duration::from_millis(at - now)).await;
+            now = at;
+            let event: AgentEvent = serde_json::from_value(row[1].clone()).unwrap();
+            feed.send(event.clone()).unwrap();
+            // The journal coalesces text. A boundary after each delta lets us
+            // wait for its consumption before advancing the injected clock.
+            if super::delta_text(&event).is_some() {
+                feed.send(AgentEvent::AssistantMessageCompleted {
+                    assistant_message_id: "synthetic".into(),
+                })
+                .unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while events.recv().await.unwrap().event != event {}
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing event at {at} ms"));
+        }
+        let rows: Vec<_> = parent
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.role == MessageRole::Assistant)
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect();
+        core.shutdown().await;
+        let expected = vector["frame"]["reset"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        assert!(!rows[0].to_string().contains("private error detail"));
+        for (entry, want) in rows.iter().zip(expected) {
+            assert_eq!(entry["workTimings"], want["workTimings"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watched_stream_publishes_first_text_before_draining_a_burst() {
+        use super::{AgentEvent, DoneStatus, FLUSH_TICKS, STREAM_COMMIT_MS};
+        use harness_doc::{MessagePart, MessageRole};
+        use std::time::Duration;
+
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: false,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "synthetic-live-text";
+        let parent = core.doc_host.open(chat).unwrap();
+        let child = core
+            .doc_host
+            .open(&super::subagent_doc_id(chat, "worker"))
+            .unwrap();
+        let watch = parent.watch_messages();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let send = |s: &str| feed.send(AgentEvent::TextDelta { text: s.into() }).unwrap();
+        let text = || {
+            parent
+                .doc()
+                .read_entries()
+                .unwrap()
+                .into_iter()
+                .filter(|entry| entry.role == MessageRole::Assistant)
+                .flat_map(|entry| entry.parts)
+                .filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        // Queue a whole burst before the engine runs. A ready adapter must
+        // not win over a due first paint, nor force a commit per token.
+        FLUSH_TICKS.with(|n| n.set(0));
+        feed.send(AgentEvent::Subagent {
+            parent_tool_use_id: "worker".into(),
+            event: Box::new(AgentEvent::TextDelta {
+                text: "background".into(),
+            }),
+        })
+        .unwrap();
+        send("A");
+        for _ in 0..60 {
+            send("b");
+        }
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        assert_eq!(
+            text(),
+            "A",
+            "show the leading text without waiting for a batch"
+        );
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), 1);
+        tokio::time::sleep(Duration::from_millis(18)).await;
+        send("c");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let burst = format!("A{}c", "b".repeat(60));
+        assert_eq!(text(), burst, "a new chunk must not slide the deadline");
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), 2);
+        assert!(
+            child.doc().read_entries().unwrap().is_empty(),
+            "the live parent must not accelerate its child"
+        );
+
+        // Dropping the view restores the normal background commit budget.
+        drop(watch);
+        send("d");
+        tokio::time::sleep(Duration::from_millis(64)).await;
+        assert_eq!(text(), burst);
+        tokio::time::sleep(Duration::from_millis(STREAM_COMMIT_MS)).await;
+        assert_eq!(text(), format!("{burst}d"));
+        assert!(!child.doc().read_entries().unwrap().is_empty());
+        let done = || AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        // Finishing an already flushed child is synchronous. There should
+        // be no empty timer firing while the parent is silent.
+        let ticks = FLUSH_TICKS.with(|n| n.get());
+        feed.send(AgentEvent::Subagent {
+            parent_tool_use_id: "worker".into(),
+            event: Box::new(done()),
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(STREAM_COMMIT_MS + 10)).await;
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), ticks);
+        feed.send(done()).unwrap();
+        core.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watched_stream_shows_tool_boundaries_without_a_text_delta() {
+        use super::{AgentEvent, DoneStatus, FLUSH_TICKS};
+        use harness_doc::MessagePart;
+        use std::time::Duration;
+
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: false,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "synthetic-tool-burst";
+        let parent = core.doc_host.open(chat).unwrap();
+        let _watch = parent.watch_messages();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let resolved = || {
+            parent
+                .doc()
+                .read_entries()
+                .unwrap()
+                .into_iter()
+                .flat_map(|entry| entry.parts)
+                .find_map(|part| match part {
+                    MessagePart::Tool { id, resolved, .. } if id == "read" => Some(resolved),
+                    _ => None,
+                })
+        };
+        FLUSH_TICKS.with(|n| n.set(0));
+        feed.send(AgentEvent::ToolCall {
+            id: "read".into(),
+            call: harness_proto::ToolCall::ReadFile {
+                path: "notes.txt".into(),
+            },
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        assert_eq!(resolved(), Some(false), "show the first tool immediately");
+        feed.send(AgentEvent::ToolResult {
+            id: "read".into(),
+            is_error: false,
+            output: Some("example".into()),
+            diff: None,
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        assert_eq!(resolved(), Some(false), "share the live commit budget");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(resolved(), Some(true), "do not wait for text or Done");
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), 2);
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        })
+        .unwrap();
+        core.shutdown().await;
     }
 
     #[tokio::test]
@@ -6676,6 +7005,7 @@ mod tests {
             "dev-1",
             skewed_started_at,
             12_345,
+            &harness_doc::WorkTimings::default(),
             &folded,
             harness_doc::MessageStatus::Complete,
         )
@@ -6690,6 +7020,7 @@ mod tests {
             "dev-1",
             skewed_started_at,
             4_567,
+            &harness_doc::WorkTimings::default(),
             &folded,
             harness_doc::MessageStatus::Complete,
         )
