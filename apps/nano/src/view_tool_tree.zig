@@ -120,8 +120,12 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
             if (arrival.progress < 1 and !c.reduced_motion) c.animationFrame();
         }
     }
-    // Outside the card: what the group's files add up to while the turn
-    // runs, and the access map.
+    groupFooter(c, a, k, e, parts, parent);
+}
+
+/// Outside the card, keep the access map available even when compact
+/// mode skips the group summary. Only live turns need a diff summary.
+pub fn groupFooter(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts: []const tr.Part, parent: ?[]const u8) void {
     const footer = ui.div(c).row().wFull().h(rules.footer_height + rules.footer_gap).pt(rules.footer_gap).gap(12).itemsCenter();
     defer footer.end();
     {

@@ -90,7 +90,7 @@
       "click": "Worked for 2s"
     },
     {
-      "click": "Read 1 file"
+      "expectExact": "archive.bin"
     },
     {
       "click": "archive.bin"

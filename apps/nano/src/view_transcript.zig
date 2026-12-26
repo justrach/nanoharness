@@ -2068,7 +2068,8 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     const default_open = kept or (compact.defaultWorkOpen(e.parts.items, live) and
         // Steps a message came after have their answer under it.
         (at.closes or compact.defaultWorkOpen(at.entries[at.index].parts.items, live)));
-    var open = a.view.groups.get(override) orelse if (live) true else (a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse default_open);
+    const choice = a.view.groups.get(override);
+    var open = choice orelse if (live) true else (a.view.groups.get(key) orelse a.view.groups.get(legacy) orelse default_open);
     if (!open and at.quotes != null and quote_view.opens(a, at.entries[at.index].id, work)) {
         a.view.toggleGroup(a.gpa, override, open);
         open = true;
@@ -2088,14 +2089,15 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     } else {
         const h = kit.pressFeedback(ui.div(c).row().wFull().h(26).gap(6).pr(4).itemsCenter().rounded(4).clip().control().hover(k.wash(0.04)));
         defer h.end();
-        if (h.clicked()) a.view.toggleGroup(a.gpa, override, open);
+        const hot = h.hovered();
+        if (@import("control_behavior.zig").activate(c, h, k, label, true, open)) a.view.toggleGroup(a.gpa, override, open);
         const slot = ui.div(c).row().size(22, 18).center();
         @import("view_tool_rows.zig").chevron(c, k, open, 14);
         slot.end();
         const max_title_w = @import("motion_rules.zig").toolGroupTitleCap(at.col, 28, 8);
         const title_slot = ui.div(c).row().grow().w(0).clip();
         defer title_slot.end();
-        const ink = workedForInk(k, h.hovered());
+        const ink = workedForInk(k, hot);
         const st = kit.style(c, ink.size, ink.line, .{ .color = ink.color });
         if (settled != null) {
             kit.fadeText(c, label, st, max_title_w);
@@ -2104,7 +2106,7 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             const active = live and for (work) |p| {
                 if ((p.kind == .reasoning and at.closes) or (p.kind == .tool and !p.resolved)) break true;
             } else false;
-            @import("view_tool_rows.zig").title(c, k, label, work, active, h.hovered(), max_title_w);
+            @import("view_tool_rows.zig").title(c, k, label, work, active, hot, max_title_w);
         }
     }
     const fold_id = state.key(at.chat_id, key, "compact-fold");
@@ -2133,7 +2135,11 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     @import("view_tool_tree.zig").rememberHeight(c, a, fold_id, body.index);
     if (is_animating) c.animationFrame();
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = if (bare) null else k.border }, .none, null);
-    workRows(c, a, k, e, work, at, live or (if (settle) |s| s.asLive(at.reply(), c.time) else false));
+    // Retain the rows throughout a manual close, including the frames
+    // after the disclosure has switched to its closed state.
+    const as_live = live or (if (settle) |s| s.asLive(at.reply(), c.time) else false);
+    const mode: WorkRows = if (as_live) .live else if (!default_open and choice != null and compact.shortWork(e)) .details else .grouped;
+    workRows(c, a, k, e, work, at, mode);
 }
 
 /// The settled work line, "Worked for 17m 31s": it closes the work above a
@@ -2168,8 +2174,9 @@ fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part, live: bool) []cons
     return tools.desktopLabel(lb, filtered.items, live);
 }
 
-/// `live`: its steps look as they do while the turn runs, one card of rows.
-fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, live: bool) void {
+const WorkRows = enum { live, grouped, details };
+
+fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, mode: WorkRows) void {
     const buf = c.alloc().alloc(tools.Run, work.len) catch {
         ui.text(c, "Unable to render reply: out of memory", .{ .size = 12, .color = k.danger });
         return;
@@ -2212,14 +2219,15 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             }
             continue;
         }
-        if (live and tool_run_count == 1) {
-            // One card for the live steps, newest last as they arrive.
+        if (mode == .details or (mode == .live and tool_run_count == 1)) {
+            // Show reopened steps in the same order as when they arrived.
             ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, tool_parts.items[0].id }));
             @import("view_tool_tree.zig").rows(c, a, k, e, tool_parts.items, at.chat_id);
         } else {
             group(c, a, k, e, tool_parts.items, false, at.chat_id);
         }
     }
+    if (mode == .details) @import("view_tool_tree.zig").groupFooter(c, a, k, e, work, at.chat_id);
 }
 
 /// The current desktop renders expanded results in the task tree itself.

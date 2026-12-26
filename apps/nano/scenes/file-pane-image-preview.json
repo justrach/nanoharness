@@ -99,7 +99,7 @@
       "click": "Worked for 2s"
     },
     {
-      "click": "Read 1 file"
+      "expectExact": "07_end_card.png"
     },
     {
       "click": "07_end_card.png"
