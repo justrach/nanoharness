@@ -9,7 +9,10 @@ const feedback = @import("app_send_feedback.zig");
 
 const prompt = "Design a bold type-only farmers market poster with an enormous orange 07 and a black headline. Create only poster.html in this folder, under 15 lines of inline HTML and CSS. No shell, other files, installs, network or external assets. Open poster.html in the built-in browser.";
 const revision = "Adjust it. Preview poster.html.";
+// Tool and Markdown inputs use forward slashes on every platform. The
+// preview joins the filename to the project root with the host separator.
 const file = "/synthetic/fieldnotes/poster.html";
+const native_file = "/synthetic/fieldnotes" ++ std.fs.path.sep_str ++ "poster.html";
 const url = "http://127.0.0.1:7334/00000000000000000000000000000000/poster.html";
 
 test "design preview requires an explicit final sentence naming one HTML file" {
@@ -30,7 +33,7 @@ test "design preview requires an explicit final sentence naming one HTML file" {
 var calls: usize = 0;
 fn fakeUrl(a: *App, path: []const u8) ![]u8 {
     calls += 1;
-    try testing.expectEqualStrings(file, path);
+    try testing.expectEqualStrings(native_file, path);
     return a.gpa.dupe(u8, url);
 }
 
@@ -103,7 +106,7 @@ fn opened(h: *Harness, count: usize) !*@import("app_browser.zig").Browser {
     const b = tab.browser orelse return error.MissingDesignBrowser;
     try testing.expectEqualStrings("a", b.parent);
     try testing.expectEqualStrings(url, b.url);
-    try testing.expectEqualStrings(file, b.design_path orelse return error.MissingDesignPath);
+    try testing.expectEqualStrings(native_file, b.design_path orelse return error.MissingDesignPath);
     try testing.expect(h.t.hasText("poster.html"));
     try testing.expect(b.isLocalPreview() and b.usesEmbeddedWebView());
     try testing.expect(h.t.hasText(if (@import("builtin").os.tag == .macos) "Integrated browser" else "The integrated browser is available on macOS."));
@@ -557,7 +560,7 @@ test "design preview waits for a fresh chat and a live write after the initial s
         try testing.expectEqual(1, calls);
         const b = (h.a.panels.activeTab() orelse return error.MissingDesignTab).browser orelse return error.MissingDesignBrowser;
         try testing.expectEqualStrings("fresh", b.parent);
-        try testing.expectEqualStrings(file, b.design_path orelse return error.MissingDesignPath);
+        try testing.expectEqualStrings(native_file, b.design_path orelse return error.MissingDesignPath);
     }
 }
 
@@ -636,7 +639,7 @@ test "design preview switches directly from clean HTML source and reuses the bro
         try testing.expectEqual(1, calls);
         try testing.expectEqual(2, h.a.panels.tabs.items.len);
         const b = h.a.panels.activeTab().?.browser orelse return error.MissingDesignBrowser;
-        try testing.expectEqualStrings(file, b.design_path orelse return error.MissingDesignPath);
+        try testing.expectEqualStrings(native_file, b.design_path orelse return error.MissingDesignPath);
         try testing.expectEqualStrings(url, b.url);
         b.viewport = .tablet;
         const r = for (h.t.ctx.a11y_items.items) |item| {
