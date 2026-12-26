@@ -22,3 +22,20 @@ zig-out/bin/test
 ```
 
 On `8e379beb` the Files category displayed an aggregate. Clicking it in the scene left the path hidden, failing the first path check. The rule stub returns an empty slice so the missing estimates are observable as assertion failures.
+
+## Control review
+
+| DESIGN.md rule | Check |
+|---|---|
+| 1. It works | Pin the card and use Files, a file row and Back. CF-3 checks the 32 px minimum targets. CF-4 covers Enter, arrow keys and Escape. The list uses 38 px rows with one selection. |
+| 2. It says what is true | The header identifies estimated tokens. The detail page reports bytes of tool output, with no claim about file size or content. CF-1 and CF-2 check the compaction boundary, attribution and rounding. |
+| 3. One action, one control | The legend owns one accessible Files button and one disclosure chevron. A Files map region at least 32 px in both directions accepts the same gesture. Each distinct path has one list row. Both pages reuse the card's single Back button. |
+| 4. Errors help | The card reads local transcript metadata. There is no request to retry. CF-5 checks that losing the Files share clears the detail and removes the action. An allocation or counting error explains why the list cannot be shown and leaves Back available. |
+| 5. State stays put | CF-3 preserves the draft, preview, viewport and load count. CF-4 verifies that Enter never sends the draft. The detail follows the path if the order changes. The card is transient and closes on a chat switch. |
+| 6. Text behaves natively | Only the controls suppress selection. The detail shows the whole path as wrapping, selectable text. The rows shorten paths in the middle and expose the full path to accessibility. Transcript and composer selection code is unchanged. |
+| 7. Markdown and math render | Paths are literal text, and the tool output is represented by its size. The card uses no Markdown or math renderer and leaves the transcript renderer alone. |
+| 8. Status is honest | Read, edit, write and patch identify the type of call. The card infers no success status. Missing paths show as Unattributed and missing usage clears the estimate. |
+| 9. Window and fullscreen agree | Reviewed the three CF-6 captures in each mode and appearance. The same card, controls, path order, byte counts and draft are visible in each. |
+| 10. Evidence is synthetic | The before and after views use the planting calendar fixture in `apps/nano/scenes/context-files.json`. The UI tests use `context_files_frame`. No personal data is read. |
+
+The focused `context preview` test binary passed all 40 entries in twenty consecutive runs. Both scene runs passed the window and fullscreen checks in CF-6. The review did not exercise a screen reader, OS text services, low-memory conditions or a restart.

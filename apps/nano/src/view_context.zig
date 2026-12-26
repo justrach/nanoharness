@@ -6,6 +6,7 @@ const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
 const kit = @import("view_kit.zig");
 const cw = @import("context_window.zig");
+const files = @import("view_context_files.zig");
 const App = @import("app.zig").App;
 
 pub const State = struct {
@@ -22,6 +23,8 @@ pub const State = struct {
     at: ui.Point = .{ .x = 0, .y = 0 },
     open: bool = false,
     pinned: bool = false,
+    owner: u64 = 0,
+    files: files.State = .{},
     /// The savings meter's part under the pointer.
     saved_hover: ?cw.SavedPart = null,
     usage_hover: ?cw.Slot = null,
@@ -73,6 +76,8 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
         } else {
             s.open = true;
             s.pinned = true;
+            s.owner = std.hash.Wyhash.hash(0, a.selected.?);
+            s.files = .{};
             if (s.opened_at == null) s.opened_at = c.time;
             s.leave_since = null;
             s.at = if (s.anchor) |r| .{ .x = r.x + r.w, .y = r.y } else c.input.mouse;
@@ -193,6 +198,7 @@ fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
         };
         const legend_h = @as(f32, @floatFromInt((count + 1) / 2)) * 24 - 4;
         h += 8 + 20 + 8 + map_height + 8 + legend_h + 8 + 18;
+        if (a.view.context.pinned and b.items[@backingInt(cw.Slot.files)] > 0) h += 12;
     }
     if (cw.fillNote(b) != null) h += 8 + 39;
     if (a.transcript.recent_usage.len > 1) h += 8 + 32;
@@ -203,22 +209,31 @@ fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
     return h;
 }
 
+/// The pinned card gets first refusal before Escape dismisses all popups
+/// or Return sends the draft underneath.
+pub fn keys(c: *ui.Context, a: *App) bool {
+    const s = &a.view.context;
+    if (!s.pinned) return false;
+    if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
+        if (s.files.page == .overview) s.* = .{ .anchor = s.anchor } else s.files.back();
+        c.input.key = null;
+        c.changed = true;
+        return true;
+    }
+    return s.files.keys(c);
+}
+
 /// The card, over everything, above the ring and ending at its right edge.
 pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.view.context;
-    if (!s.open or !hasWindow(a) or a.picker != .none) {
+    if (!s.open or !hasWindow(a) or a.picker != .none or (s.pinned and s.owner != std.hash.Wyhash.hash(0, a.selected.?))) {
         s.card = null;
-        if (a.picker != .none) s.* = .{ .anchor = s.anchor };
+        if (s.pinned or a.picker != .none) s.* = .{ .anchor = s.anchor };
         return;
     }
     const anchor = s.anchor orelse return;
     const b = cw.breakdown(a.transcript.tokens, a.transcript.window, a.transcript.savings, a.transcript.entries.items) orelse return;
     if (s.pinned) {
-        if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
-            s.* = .{ .anchor = s.anchor };
-            c.changed = true;
-            return;
-        }
         const back = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(5);
         defer back.end();
         if (back.clicked()) {
@@ -230,9 +245,12 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (s.card_id != 0) if (c.rects.get(s.card_id)) |r| {
         s.card = r;
     };
-    const w = cw.bar_width + 2 * 12 + 2;
+    const budget = b.items[@backingInt(cw.Slot.files)];
+    const page = if (s.pinned) s.files.resolve(c.alloc(), a.transcript.entries.items, budget) else null;
+    const width = cw.bar_width + 2 * 12 + 2;
+    const w = if (page != null) @min(width, c.size.w - 16) else width;
     const max_h = @max(80, c.size.h - 16);
-    const h = @min(max_h, estimateCardHeight(a, b));
+    const h = @min(max_h, if (page) |p| p.height(c, k, w) else estimateCardHeight(a, b));
     var at = tooltipAt(s.at, .{ .w = w, .h = h }, c.size);
     if (at.y < s.at.y) at.y = @min(at.y, @max(8, anchor.y - h - 6));
     at.x = std.math.clamp(at.x, 8, @max(8, c.size.w - w - 8));
@@ -244,7 +262,11 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         hero.opacity = 0.35 + 0.65 * eased;
         c.animationFrame();
     }
-    ui.key(c, "context-usage-card");
+    ui.key(c, switch (s.files.page) {
+        .overview => "context-usage-card",
+        .list => "context-file-list",
+        .detail => "context-file-detail",
+    });
     const card = kit.shadowLg(ui.div(c).fixed().offset(at.x, at.y).motion(hero).w(w).maxH(max_h).layer(6).column().p(13).gap(8).scrollY().scrollbar(.{ .overlay = k.muted.alpha(0.45) })
         .bg(k.composer).border(k.border).borderW(1).rounded(12));
     defer card.end();
@@ -252,6 +274,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (c.rects.get(s.card_id)) |r| {
         s.card = r;
     }
+    if (page) |p| return p.draw(c, k, &s.files, a.transcript.entries.items, budget, card, w);
     windowCard(c, a, k, b, eased);
     if (!s.pinned) return;
     // The exact numbers, a line each.
@@ -370,6 +393,10 @@ fn usageMap(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown, progress:
         pane = if (roomy) pane.p(8) else pane.center();
         defer pane.end();
         if (pane.hovered()) hovered = slot;
+        if (state.pinned and slot == .files and w >= 32 and h >= 32) {
+            _ = pane.control();
+            if (pane.clicked()) state.files = .{ .page = .list };
+        }
         const count = b.items[@backingInt(slot)];
         const share = @as(f32, @floatFromInt(count)) * 100 / @as(f32, @floatFromInt(b.tokens));
         const percentage = if (share < 1) "<1%" else c.print("{d:.0}%", .{share});
@@ -447,15 +474,22 @@ fn legend(c: *ui.Context, a: *App, k: theme.Colors, b: cw.Breakdown) void {
         if (tokens == 0) continue;
         if (n % 2 == 0) {
             if (row) |r| r.end();
-            row = ui.div(c).row().gap(12);
+            row = ui.div(c).row().gap(12).itemsCenter();
         }
         n += 1;
-        const e = ui.div(c).row().w(col).h(20).gap(6).itemsCenter().clip();
+        const inspect = a.view.context.pinned and slot == .files;
+        const e = ui.div(c).row().w(col).h(if (inspect) 32 else 20).gap(6).itemsCenter().clip();
+        if (inspect) {
+            _ = e.control().rounded(6).hover(k.hover);
+            c.addA11y(e.index, .button, "Files", "Show estimated tokens by file", false, true);
+            if (e.clicked()) a.view.context.files = .{ .page = .list };
+        }
         const active = a.view.context.usage_hover == slot;
         defer e.end();
         marker(c, if (slot == .history) b.history else .chat, slotColor(k, slot, b.history));
 
         ui.text(c, slot.label(b.history), .{ .size = body, .weight = if (active) .medium else .regular, .color = k.text });
+        if (inspect) @import("icons.zig").icon(c, .@"alt-arrow-right", 13, k.muted, 0);
         ui.spacer(c);
         var buf: [16]u8 = undefined;
         ui.text(c, c.print("{s}", .{cw.compactCount(&buf, tokens)}), .{ .tabular = true, .size = body, .color = if (active) k.text else k.muted });

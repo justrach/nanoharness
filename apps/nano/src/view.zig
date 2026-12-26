@@ -1081,6 +1081,7 @@ fn keys(c: *ui.Context, a: *App) void {
     // A shortcut being rebound takes the keys first.
     const rebinding = @import("view_settings_shortcuts.zig");
     if (rebinding.recording(a)) return rebinding.capture(c, a);
+    if (@import("view_context.zig").keys(c, a)) return;
     if (@import("app_file_editor.zig").keys(c, a)) return;
     // First-run setup covers the window and has every key.
     if (@import("view_setup.zig").keys(c, a)) return;
