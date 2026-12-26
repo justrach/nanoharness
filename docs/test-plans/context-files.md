@@ -47,12 +47,13 @@ The focused `context preview` test binary passed all 40 entries in twenty consec
 
 ## Breaker checks
 
-Two mutations were tried, both were caught, and none survived. Each was restored before the next build.
+Three mutations were tried, all three were caught, and none survived. Each was restored after its focused run.
 
 | Deliberate change | Result |
 |---|---|
 | Group files by basename alone | CF-1 found two rows instead of three. |
 | Give the spare token to the smallest remainder | CF-2 assigned two tokens to the large file instead of three. |
+| Remove native Return from the card’s accepted editing commands after the fix | CF-9 and CF-10 failed to open the expected evidence. The other 28 checks passed. |
 
 CF-7 and CF-8 exercise a 24-file list with non-ASCII paths, a short window, keyboard wraparound, changing estimates and replacement evidence. CF-9 uses the native text command path, which differs from the shortcut event used in CF-4.
 
