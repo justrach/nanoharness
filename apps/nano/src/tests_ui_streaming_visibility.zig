@@ -444,6 +444,47 @@ test "live streaming reply dissolves incoming words with a 120Hz veil and balanc
     try testing.expect(!a.view.tool_ui.veils.isFading(part_id));
 }
 
+test "live streaming reply matches short-answer timing without resetting visible words" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var veil: @import("veil.zig").ElemVeil = .{};
+    defer veil.deinit(testing.allocator);
+    const a = arena.allocator();
+    const gpa = testing.allocator;
+    _ = veil.advance(gpa, a, "Hello ", 0);
+    const half = veil.advance(gpa, a, "Hello ", 90);
+    try testing.expectApproxEqAbs(@as(f32, 0.875), half[0].alpha, 0.001);
+    const text = "Hello there, this longer burst should not flash the first word.";
+    const burst = veil.advance(gpa, a, text, 90);
+    try testing.expectApproxEqAbs(half[0].alpha, burst[0].alpha, 0.001);
+    try testing.expectEqual(@as(usize, 0), veil.advance(gpa, a, text, 90 + 230).len);
+}
+
+test "live streaming reply never dims a word as earlier words finish fading" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var veil: @import("veil.zig").ElemVeil = .{};
+    defer veil.deinit(testing.allocator);
+
+    // Follow the same word at 120 Hz, including the frame on which the
+    // first word settles and the number of active fades drops.
+    const burst = "one two three";
+    var previous: f32 = 0;
+    for (0..61) |frame| {
+        const ms = @as(f64, @floatFromInt(frame)) * 1000 / 120;
+        const spans = veil.advance(testing.allocator, arena.allocator(), burst, ms);
+        const alpha: f32 = for (spans) |span| {
+            if (span.end == burst.len) break span.alpha;
+        } else 1;
+        if (frame == 0) try testing.expectEqual(@as(f32, 0), alpha);
+        if (alpha < previous) std.debug.print("word opacity at {d:.2} ms fell from {d:.4} to {d:.4}\n", .{ ms, previous, alpha });
+        try testing.expect(alpha >= previous);
+        previous = alpha;
+    }
+    try testing.expectEqual(@as(f32, 1), previous);
+    try testing.expect(!veil.isFading());
+}
+
 test "current reply stays near the top instead of following growing work to the bottom" {
     @import("theme.zig").registerFonts();
     for ([_]usize{ 0, 24 }) |history_count| {
@@ -571,6 +612,7 @@ fn followStream(dark: bool, full_screen: bool, dir: ?[]const u8) !void {
     t.click(offer.x + offer.w / 2, offer.y + offer.h / 2);
     t.settle(1);
     try testing.expect(t.ctx.scroll_follow.get(box) orelse false);
+    try testing.expectApproxEqAbs(t.ctx.scroll_max.get(box).?, t.ctx.scroll.get(box).?, 0.1);
 
     // Following: each chunk lands below the end before the view glides to
     // it. That is not scrolled away, so the chip never shows.

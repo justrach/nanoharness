@@ -209,6 +209,108 @@ test "transcript scroll bounce keeps a completed turn at the bottom under a held
     try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
 }
 
+fn appendLines(f: *Fixture, lines: usize) !void {
+    const entries = f.a.transcript.entries.items;
+    const tail = &entries[entries.len - 1];
+    const part = &tail.parts.items[0];
+    const line = "\n\nAnother line of the assistant's live answer arrives as the reader scrolls.";
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    for (0..lines) |_| try text.appendSlice(a, line);
+    const frame = try std.json.Stringify.valueAlloc(a, .{ .append = .{.{
+        .entry = tail.id,
+        .part = part.id,
+        .text = text.items,
+        .len = part.text.items.len + text.items.len,
+    }} }, .{});
+    try f.a.transcript.apply(try std.json.parseFromSliceLeaky(std.json.Value, a, frame, .{}));
+}
+
+fn followGrowingTurn(initial_lines: usize) !void {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    if (initial_lines > 0) try appendLines(&f, initial_lines);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 1000, .height = 700, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+    t.scroll(500, 350, 128);
+    t.settle(1);
+    t.scroll(500, 350, -9000);
+    t.advance(1);
+    try testing.expect(f.a.view.reply_anchors.contains(f.box));
+    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    const initial_max = t.ctx.scroll_max.get(f.box).?;
+
+    // A new line raises the maximum before the streaming spring catches up.
+    // Small downward deltas during that gap are still following the reply.
+    gesture(&t, .began, 0);
+    var y = f.bodyY(&t);
+    var detached: usize = 0;
+    for (0..26) |i| {
+        try appendLines(&f, 1 + i % 2);
+        for ([_]f32{ 0, -6, -12, -24 }) |dy| {
+            gesture(&t, .changed, dy);
+            const next = f.bodyY(&t);
+            try testing.expect(next <= y + 0.1);
+            y = next;
+            if (!t.ctx.scroll_follow.get(f.box).?) detached += 1;
+        }
+    }
+    try testing.expect(t.ctx.scroll_max.get(f.box).? > initial_max + 300);
+    try testing.expectEqual(0, detached);
+    gesture(&t, .ended, 0);
+    t.advance(1);
+    try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 0.1);
+
+    // Let one ordinary line arrive with no input. Catch up within a tenth
+    // of a second without overshooting or shifting a settled line back.
+    try appendLines(&f, 1);
+    t.frame();
+    const edge = t.ctx.scroll_max.get(f.box).?;
+    const offset = t.ctx.scroll.get(f.box).?;
+    try testing.expect(edge > offset + 10);
+    t.advance(0.1);
+    try testing.expectApproxEqAbs(edge, t.ctx.scroll.get(f.box).?, 1);
+
+    // A second pull reaches the new bottom before the glide does. The
+    // spring must not take that travel back, even one frame later.
+    try appendLines(&f, 1);
+    t.frame();
+    const max = t.ctx.scroll_max.get(f.box).?;
+    const gap = max - t.ctx.scroll.get(f.box).?;
+    try testing.expect(gap > 10);
+    gesture(&t, .began, -gap);
+    try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
+    t.frame();
+    try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
+
+    // A real reversal must still let the reader move up and stay there.
+    gesture(&t, .changed, -24);
+    gesture(&t, .changed, 96);
+    gesture(&t, .ended, 0);
+    try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+    const reading = f.bodyY(&t);
+    try appendLines(&f, 2);
+    t.advance(0.25);
+    try testing.expectApproxEqAbs(reading, f.bodyY(&t), 0.1);
+}
+
+test "transcript scroll bounce keeps following a long streaming reply during downward pulls" {
+    try followGrowingTurn(32);
+}
+
+test "transcript scroll bounce keeps following when a short streaming reply fills the viewport" {
+    try followGrowingTurn(0);
+}
+
 test "transcript scroll bounce responds once when momentum reaches the bottom" {
     for ([_]bool{ false, true }) |reduced| {
         var f: Fixture = undefined;

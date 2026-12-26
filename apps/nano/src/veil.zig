@@ -8,7 +8,7 @@
 //!    words dissolve in by multiplying a fading alpha into `ui.Span` colors.
 //! 2. **Left-to-right word wave on multi-word bursts**: when a network/IPC
 //!    delta delivers multiple words at once, `wordSubranges` splits the append
-//!    at word boundaries and staggers each word's fade start by up to `22ms` so
+//!    at word boundaries and staggers the whole burst by at most `50ms` so
 //!    words flow in sequentially from left to right at 120Hz instead of flashing
 //!    as a flat block.
 //! 3. **Zero raw-marker flash on in-flight Markdown**: while a reply is actively
@@ -27,8 +27,6 @@ pub const ema_seed_ms: f32 = 160.0;
 pub const min_fade_ms: f32 = 120.0;
 /// Maximum per-chunk fade duration (`VEIL_MAX_FADE_MS`).
 pub const max_fade_ms: f32 = 400.0;
-/// Dissolve exponent (`VEIL_CURVE_POW`: `alpha = 1 - (1 - p)^1.6`).
-pub const curve_pow: f32 = 1.6;
 /// Maximum inter-append gap feeding the EMA (`VEIL_GAP_CLAMP_MS`).
 pub const gap_clamp_ms: f32 = 1000.0;
 /// Maximum retained row veils per window.
@@ -51,15 +49,6 @@ pub const Chunk = struct {
     started_ms: f64,
     duration_ms: f32,
 };
-
-/// Text alpha for a fade progress `p` in `[0, 1]`: the veil dissolves as
-/// `(1 - p)^1.6`, so the text shows through at `1 - veil`.
-pub fn veilOpacity(p: f32) f32 {
-    const clamped = std.math.clamp(p, 0.0, 1.0);
-    if (clamped <= 0.0) return 0.0;
-    if (clamped >= 1.0) return 1.0;
-    return 1.0 - std.math.pow(f32, 1.0 - clamped, curve_pow);
-}
 
 /// Chunk fade duration for the current inter-append EMA (`clamp(ema * 3, 120, 400)`).
 pub fn veilDurationMs(ema_ms: f32) f32 {
@@ -183,7 +172,7 @@ pub const ElemVeil = struct {
             var write_ix: usize = 0;
             for (self.chunks.items) |c| {
                 const clamped_end = @min(c.end, p);
-                if (c.start < clamped_end) {
+                if (c.start < clamped_end and now_ms - c.started_ms < c.duration_ms) {
                     self.chunks.items[write_ix] = .{
                         .start = c.start,
                         .end = clamped_end,
@@ -204,16 +193,16 @@ pub const ElemVeil = struct {
                 const dur = veilDurationMs(self.ema_ms);
                 var wbuf: [16]Range = undefined;
                 const words = wordSubranges(&wbuf, text, p, text.len);
-                const step_ms: f64 = if (words.len <= 1)
-                    0.0
-                else
-                    @min(14.0, @as(f64, dur) * 0.32 / @as(f64, @floatFromInt(words.len)));
+                // Fix the rate when the burst arrives. Scaling elapsed time
+                // again as neighbors settle can make visible words dim.
+                const fade_ms = @min(word_fade_ms, dur / veilBoost(self.chunks.items.len + words.len));
+                const step_ms: f64 = arrivalStepMs(words.len);
                 for (words, 0..) |w, idx| {
                     self.chunks.append(gpa, .{
                         .start = w.start,
                         .end = w.end,
                         .started_ms = now_ms + @as(f64, @floatFromInt(idx)) * step_ms,
-                        .duration_ms = dur,
+                        .duration_ms = fade_ms,
                     }) catch break;
                 }
             }
@@ -221,11 +210,9 @@ pub const ElemVeil = struct {
             self.prev.appendSlice(gpa, text) catch {};
         }
 
-        const boost_initial = veilBoost(self.chunks.items.len);
         var keep_ix: usize = 0;
         for (self.chunks.items) |c| {
-            const elapsed: f32 = if (now_ms > c.started_ms) @floatCast(now_ms - c.started_ms) else 0.0;
-            if (now_ms <= c.started_ms or elapsed * boost_initial < c.duration_ms) {
+            if (now_ms - c.started_ms < c.duration_ms) {
                 self.chunks.items[keep_ix] = c;
                 keep_ix += 1;
             }
@@ -233,15 +220,13 @@ pub const ElemVeil = struct {
         self.chunks.items.len = keep_ix;
         if (self.chunks.items.len == 0) return &.{};
 
-        const boost = veilBoost(self.chunks.items.len);
         var out = std.ArrayList(VeilSpan).empty;
         for (self.chunks.items) |c| {
             const elapsed: f32 = if (now_ms > c.started_ms) @floatCast(now_ms - c.started_ms) else 0.0;
-            const progress = std.math.clamp(elapsed * boost / c.duration_ms, 0.0, 1.0);
             out.append(arena, .{
                 .start = c.start,
                 .end = c.end,
-                .alpha = veilOpacity(progress),
+                .alpha = arrivalOpacity(elapsed / c.duration_ms),
             }) catch break;
         }
         return out.items;
@@ -254,7 +239,7 @@ pub const actions_start_ms = 90;
 pub const actions_fade_ms = 140;
 pub const arrival_ms = @max(word_fade_ms + stagger_ms, actions_start_ms + actions_fade_ms);
 
-/// Short answers use a cubic ease-out. Live chunks retain their adaptive veil.
+/// A single cubic ease-out for live text, short answers and their actions.
 pub fn arrivalOpacity(progress: f32) f32 {
     const left = 1 - std.math.clamp(progress, 0, 1);
     return 1 - left * left * left;
@@ -663,11 +648,10 @@ test "short reply motion staggers intact words and finishes the last by 230ms" {
     try testing.expectEqual(0, row.elems.count());
 }
 
-test "veil constants and curve match mugen FadePainter and veil.rs" {
+test "veil keeps the adaptive rate and uses a cubic ease-out for word opacity" {
     try testing.expectEqual(@as(f32, 160.0), ema_seed_ms);
     try testing.expectEqual(@as(f32, 120.0), min_fade_ms);
     try testing.expectEqual(@as(f32, 400.0), max_fade_ms);
-    try testing.expectEqual(@as(f32, 1.6), curve_pow);
     try testing.expectEqual(@as(f32, 400.0), veilDurationMs(160.0));
     try testing.expectEqual(@as(f32, 120.0), veilDurationMs(30.0));
     try testing.expectEqual(@as(f32, 180.0), veilDurationMs(60.0));
@@ -677,11 +661,10 @@ test "veil constants and curve match mugen FadePainter and veil.rs" {
     try testing.expectEqual(@as(f32, 1.0), veilBoost(2));
     try testing.expectApproxEqAbs(@as(f32, 1.3), veilBoost(3), 1e-5);
 
-    try testing.expectEqual(@as(f32, 0.0), veilOpacity(0.0));
-    try testing.expectEqual(@as(f32, 1.0), veilOpacity(1.0));
-    const mid = veilOpacity(0.5);
-    try testing.expect(mid > 0.5 and mid < 1.0);
-    try testing.expect(veilOpacity(0.2) < veilOpacity(0.4));
+    try testing.expectEqual(@as(f32, 0.0), arrivalOpacity(0.0));
+    try testing.expectEqual(@as(f32, 1.0), arrivalOpacity(1.0));
+    try testing.expectEqual(@as(f32, 0.875), arrivalOpacity(0.5));
+    try testing.expect(arrivalOpacity(0.2) < arrivalOpacity(0.4));
 }
 
 test "commonPrefix and wordSubranges respect UTF-8 and stagger multi-word bursts" {

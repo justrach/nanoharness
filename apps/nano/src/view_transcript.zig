@@ -597,10 +597,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             const last_e = &entries_[entries_.len - 1];
             var sig: u64 = @as(u64, last_e.parts.items.len) << 32;
             for (last_e.parts.items) |*p| sig +%= @as(u64, p.text.items.len) *% 0x9e3779b97f4a7c15;
-            if (sig != a.view.stream_sig) {
-                a.view.stream_sig = sig;
-                a.view.stream_glide_until = c.time + 0.32;
-            }
+            const appended = sig != a.view.stream_sig;
+            a.view.stream_sig = sig;
             const follow = c.scroll_follow.get(drawn.box) orelse true;
             if (follow and hold == .end) {
                 // Uncapped, this layout pins the re-broken end; the glide
@@ -610,13 +608,25 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 c.animationFrame();
             } else if (follow) {
                 const max_s = follow_to orelse c.scroll_max.get(drawn.box) orelse 0;
-                if (a.view.stream_repin) ui.jump(c, drawn.box, glide_salt, max_s);
-                a.view.stream_repin = false;
-                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.20, .damping = 1.0 });
-                c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
-                if (@abs(cap - max_s) > 0.25 or c.time < a.view.stream_glide_until) {
-                    c.animationFrame();
+                const seen = c.scroll_seen.get(drawn.box) orelse 0;
+                const at = c.scroll.get(drawn.box) orelse seen;
+                if (at > seen) {
+                    // A downward gesture can overtake the glide after an
+                    // append. Keep its travel and the existing follow intent.
+                    // Leave upward input for layout to detach normally.
+                    // The jump button uses floatMax as an end sentinel.
+                    // Only real offsets belong in the spring.
+                    ui.jump(c, drawn.box, glide_salt, @min(at, max_s));
+                    if (at < max_s) c.scroll_seen.put(c.gpa, drawn.box, at) catch {};
+                } else if (a.view.stream_repin) {
+                    ui.jump(c, drawn.box, glide_salt, max_s);
                 }
+                a.view.stream_repin = false;
+                const cap = ui.spring(c, drawn.box, glide_salt, max_s, .{ .response = 0.09, .damping = 1.0 });
+                c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
+                // The new height is known after layout. Only the spring needs
+                // to keep drawing after that, and only while it's moving.
+                if (appended) c.animationFrame();
             } else {
                 ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
                 _ = c.scroll_cap.remove(drawn.box);
@@ -639,9 +649,6 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     drawn.following = c.scroll_follow.get(drawn.box) orelse true;
     var ticks: std.ArrayList(@import("view_rail.zig").Tick) = .empty;
     const body = ui.div(c).column().w(col).clip();
-    if (subagent == null and t == &a.transcript and streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
-        c.node(body.index).style.settle_y = .{ .response = 0.20, .damping = 1.0 };
-    }
     defer body.end();
     // Loading does not itself imply work; the session row does, even when
     // no assistant part has arrived yet.
