@@ -371,7 +371,7 @@ actor DeviceRelayClient {
     }
 
     /// A code to compare in the host's local Settings, not a declaration of enrollment.
-    func offerDirectControlPairing() async throws -> String {
+    func offerDirectControlPairing(expectedPairingId: String? = nil) async throws -> String {
         let link = try await connect()
         let envelope = try await directEnvelope(purpose: .pair, method: DirectControlV1.offerMethod,
                                                 body: Data("{}".utf8), on: link)

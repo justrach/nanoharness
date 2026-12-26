@@ -29,6 +29,34 @@ final class ParityTests: XCTestCase {
 
     private func optionalString(_ value: Any?) -> String? { value as? String }
 
+    func testPairingLinks() throws {
+        let cases = try load("vectors/pairing-links.json")
+        for row in try rows(cases, "links") {
+            let url = try XCTUnwrap(URL(string: try XCTUnwrap(row["url"] as? String)))
+            let link = try XCTUnwrap(DirectControlPairingLink(url: url), url.absoluteString)
+            XCTAssertEqual(link.hostId, row["host"] as? String)
+            XCTAssertEqual(link.pairingId, row["invite"] as? String)
+        }
+        var invalid = strings(cases["invalidUrls"])
+        for id in strings(cases["invalidIds"]) {
+            invalid += ["harness://pair?host=\(id)&invite=one", "harness://pair?host=fixture&invite=\(id)"]
+        }
+        for text in invalid {
+            let url = try XCTUnwrap(URL(string: text))
+            XCTAssertNil(DirectControlPairingLink(url: url), text)
+        }
+    }
+
+    func testPairingLinkResolvesOnlyTheNamedWorkspaceHost() throws {
+        let link = try XCTUnwrap(DirectControlPairingLink(url: URL(string: "harness://pair?host=fixture&invite=one")!))
+        let other = DeviceRow(id: "Fixture", name: "fixture", platform: "macos")
+        let phone = DeviceRow(id: "fixture", name: "Phone", platform: "ios")
+        let host = DeviceRow(id: "fixture", name: "Studio", platform: "linux")
+        XCTAssertNil(link.host(in: []))
+        XCTAssertNil(link.host(in: [other, phone]))
+        XCTAssertEqual(link.host(in: [other, host])?.id, host.id)
+    }
+
     // MARK: Illustration motion
 
     func testArtMotionPlaysOnceUnlessReduced() throws {

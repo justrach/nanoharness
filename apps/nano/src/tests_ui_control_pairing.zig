@@ -99,6 +99,13 @@ const control =
     \\"GetRemoteControl":{"enabled":true},"GetRemoteApprovals":{"items":[]},
 ;
 
+// Stop on the first comparison. Waiting a fixed 1.2s can consume the
+// *next* scripted reply (replacement, expiry, error) before the test acts.
+fn awaitComparison(h: *Harness) void {
+    const deadline = h.t.time + 1.2;
+    while (h.t.time < deadline and !h.t.hasText("Confirm matching code")) h.t.frame();
+}
+
 test "direct control pairing hides controls on older local engines (offscreen before)" {
     for ([_]bool{ false, true }) |dark| {
         var h: Harness = undefined;
@@ -134,7 +141,7 @@ test "direct control pairing compares and confirms the exact displayed key witho
         try expectCall(&h, "BeginControlPairing", "{}");
         try testing.expect(h.t.hasText("Waiting for your device…"));
         try testing.expect(!h.t.hasText("Confirm matching code"));
-        h.t.advance(1.2);
+        awaitComparison(&h);
         try testing.expect(h.t.hasText("348f-12ac-490a"));
         try testing.expect(h.t.containsText("same code"));
         try testing.expect(!h.t.hasText("Approve remote action"));
@@ -189,7 +196,7 @@ test "direct control pairing does not confirm a replacement during the old code'
         \\"BeginControlPairing":
     ++ waiting ++ "}");
     try h.t.clickText("Pair a device");
-    h.t.advance(1.2);
+    awaitComparison(&h);
     try testing.expect(h.t.hasText("348f-12ac-490a"));
     const button = h.t.findText("Confirm matching code") orelse return error.MissingCompareButton;
     h.t.down(button.x + button.w / 2, button.y + button.h / 2);
@@ -218,7 +225,8 @@ test "direct control pairing ignores a late candidate after Cancel and stops pol
         \\,"CancelControlPairing":{"ok":true}}
     );
     try h.t.clickText("Pair a device");
-    h.t.advance(0.2);
+    h.t.advance(0.05);
+    try testing.expect(h.t.hasText("Waiting for your device…"));
     h.a.engine.hold = true;
     h.t.advance(1.1); // The poll found a candidate; its reply hasn't been delivered.
     try h.t.clickText("Cancel pairing");
@@ -245,7 +253,7 @@ test "direct control pairing retains refusal and expiry and never retries a muta
         \\,"ConfirmControlPairing":{"$err":"Synthetic invitation expired."}}
     );
     try h.t.clickText("Pair a device");
-    h.t.advance(1.2);
+    awaitComparison(&h);
     try h.t.clickText("Confirm matching code");
     h.t.advance(2);
     try testing.expect(h.t.containsText("Couldn't confirm pairing: Synthetic invitation expired."));
@@ -270,7 +278,7 @@ test "direct control pairing hides a stale code on status failure and recovers o
         \\"BeginControlPairing":
     ++ waiting ++ "}");
     try h.t.clickText("Pair a device");
-    h.t.advance(1.2);
+    awaitComparison(&h);
     try testing.expect(h.t.hasText("Confirm matching code"));
     h.t.advance(1.1);
     try testing.expect(h.t.containsText("Synthetic status temporarily unavailable"));
@@ -318,4 +326,84 @@ test "direct control pairing sends a peer offer from local IPC and confirms only
     try h.t.clickText("Close pairing offer");
     h.t.advance(0.1);
     try testing.expect(!h.t.hasText("c1a3-005b-97ef"));
+}
+
+test "direct control pairing links match the phone's shared vectors" {
+    const link = @import("view_settings_control_pairing.zig").pairingLink;
+    const dir = @import("parity_options").vectors_dir;
+    const Valid = struct { host: []const u8, invite: []const u8, url: []const u8 };
+    const Cases = struct { links: []const Valid, invalidIds: []const []const u8 };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ dir, "pairing-links.json" });
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(1 << 20));
+    const cases = try std.json.parseFromSliceLeaky(Cases, a, bytes, .{ .ignore_unknown_fields = true });
+    var buf: [160]u8 = undefined;
+    for (cases.links) |v| {
+        try testing.expectEqualStrings(v.url, link(&buf, v.host, v.invite) orelse return error.MissingPairingLink);
+        try testing.expect(link(buf[0 .. v.url.len - 1], v.host, v.invite) == null);
+    }
+    for (cases.invalidIds) |id| {
+        try testing.expect(link(&buf, id, "one") == null);
+        try testing.expect(link(&buf, "fixture", id) == null);
+    }
+}
+
+test "direct control pairing copies only a live invitation (light)" {
+    try checkInvitation(false);
+}
+
+test "direct control pairing copies only a live invitation (dark)" {
+    try checkInvitation(true);
+}
+
+fn checkInvitation(dark: bool) !void {
+    var h: Harness = undefined;
+    try h.init(dark);
+    defer h.deinit();
+    try open(&h, "{" ++ control ++
+        \\"GetControlPairing":{"$seq":[
+    ++ idle ++ "," ++ waiting ++ "]}," ++
+        \\"BeginControlPairing":
+    ++ waiting ++ "}");
+    try testing.expect(!h.t.hasText("Copy pairing link"));
+    try h.t.clickText("Pair a device");
+    h.t.advance(0.1);
+    try capture(&h, "invitation");
+    try testing.expect(h.t.containsText("Pair a device"));
+    try testing.expect(h.t.containsText("Scan"));
+    try h.t.clickText("Copy pairing link");
+    try testing.expectEqualStrings("harness://pair?host=local&invite=invite-a", h.t.clipboard.items);
+    try testing.expectEqual(@as(usize, 1), try callCount(&h, "BeginControlPairing"));
+    try testing.expectEqual(@as(usize, 0), try callCount(&h, "ConfirmControlPairing"));
+    try testing.expectEqual(@as(usize, 0), try callCount(&h, "SetRemoteControl"));
+}
+
+test "direct control pairing detects offers at least five times faster than the comparison refresh" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, "{" ++ control ++
+        \\"GetControlPairing":{"$seq":[
+    ++ idle ++ "," ++ compare ++ "," ++ idle ++ "]}," ++
+        \\"BeginControlPairing":
+    ++ waiting ++ "}");
+    try h.t.clickText("Pair a device");
+    h.t.frame();
+    try testing.expect(h.t.hasText("Waiting for your device…"));
+    const start = h.t.time;
+    awaitComparison(&h);
+    const displayed = h.t.time;
+    try testing.expect(h.t.hasText("348f-12ac-490a"));
+    try testing.expect(!h.t.hasText("Copy pairing link"));
+    while (h.t.time < displayed + 1.2 and h.t.hasText("348f-12ac-490a")) h.t.frame();
+    const refresh = h.t.time - displayed;
+    try testing.expect(refresh >= 0.98 and refresh < 1.1);
+    try testing.expect(h.t.hasText("Pair a device"));
+    try testing.expect(!h.t.hasText("Copy pairing link"));
+    try testing.expectEqual(@as(usize, 3), try callCount(&h, "GetControlPairing"));
+    const wait = displayed - start;
+    if (wait * 5 > refresh) std.debug.print("offer {d:.0} ms, comparison {d:.0} ms\n", .{ wait * 1000, refresh * 1000 });
+    try testing.expect(wait * 5 <= refresh);
 }

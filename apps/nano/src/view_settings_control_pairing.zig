@@ -484,3 +484,7 @@ pub fn offerPanel(c: *ui.Context, a: *App, k: theme.Colors, d: Device) void {
     }
     if (s.mutation() != .offer and word(c, k, "Close pairing offer", false, false)) s.clearOffer(a.gpa);
 }
+
+pub fn pairingLink(_: []u8, _: []const u8, _: []const u8) ?[]const u8 {
+    return null;
+}

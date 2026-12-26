@@ -1,0 +1,19 @@
+{
+  "width": 1200, "height": 1400, "dark": false, "scale": 2,
+  "surface": "opaque", "workspaceScope": "synced", "openSettings": "devices",
+  "devices": [{"id":"fixture","name":"Field Notes Linux","platform":"linux"}],
+  "replies": {
+    "GetRemoteControl": {"enabled":true},
+    "GetRemoteApprovals": {"items":[]},
+    "GetControlPairing": {"pairingId":"fixture-invitation","candidate":null,"pairedDevices":[]}
+  },
+  "steps": [
+    {"wait":0.2},
+    {"expect":"Waiting for your device…"},
+    {"snap":"pairing-windowed"},
+    {"expect":"Copy pairing link"},
+    {"expectNot":"Confirm matching code"},
+    {"press":"ctrl+cmd+f"},
+    {"snap":"pairing-fullscreen"}
+  ]
+}

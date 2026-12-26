@@ -1,5 +1,14 @@
 import SwiftUI
 
+struct DirectControlPairingLink {
+    let hostId: String
+    let pairingId: String
+
+    init?(url: URL) { return nil }
+
+    func host(in devices: [DeviceRow]) -> DeviceRow? { nil }
+}
+
 /// Only the target host can start the invitation or confirm the offered key.
 struct DirectControlPairingView: View {
     @Environment(AppModel.self) private var model
