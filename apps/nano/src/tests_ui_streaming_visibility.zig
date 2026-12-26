@@ -27,6 +27,122 @@ fn visible(t: *ui.Tester, text: []const u8) !void {
     }
 }
 
+const Harness = @import("tests_ui_tab_strip.zig").Harness;
+const prompt =
+    \\{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Hello!"}]}
+;
+const answer =
+    \\{"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"Hey there!"}]}
+;
+const prompt_reset = "{\"reset\":[" ++ prompt ++ "]}";
+const answer_reset = "{\"reset\":[" ++ prompt ++ "," ++ answer ++ "]}";
+const answer_delta = "{\"upsert\":[{\"after\":\"u\",\"entry\":" ++ answer ++ "}],\"count\":2}";
+
+fn liveFrame(h: *Harness, text: []const u8) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, text, .{});
+    defer parsed.deinit();
+    try h.a.transcript.applyLive(parsed.value, h.t.time);
+    h.t.frame();
+}
+
+// A text node can inherit its fade from any enclosing box.
+fn textOpacity(t: *ui.Tester, label: []const u8) !f32 {
+    const nodes = t.ctx.nodes.items;
+    for (nodes, 0..) |node, i| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, label)) continue;
+        var alpha: f32 = 1;
+        var at: usize = i;
+        while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) alpha *= nodes[at].style.opacity;
+        return alpha;
+    }
+    return error.MissingLiveText;
+}
+
+test "short reply motion reveals a complete answer once without reflow" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try liveFrame(&h, prompt_reset);
+    const started = h.t.time;
+    try liveFrame(&h, answer_delta);
+    try visible(&h.t, "Hey there!");
+    const rect = h.t.findText("Hey there!").?;
+    const first = try textOpacity(&h.t, "Hey there!");
+    try testing.expect(first < 1);
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hello!"));
+    try testing.expect(h.t.ctx.animating or (h.t.ctx.frame_in orelse 1) <= h.t.dt);
+
+    try liveFrame(&h, "{\"count\":2}");
+    h.t.frame();
+    const next = try textOpacity(&h.t, "Hey there!");
+    try testing.expect(next > first and next < 1);
+    h.t.time = started + 0.4;
+    h.t.frame();
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectEqual(rect, h.t.findText("Hey there!").?);
+    try liveFrame(&h, "{\"count\":2}");
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+}
+
+test "short reply motion skips history and stops on reset" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try liveFrame(&h, answer_reset);
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectError(error.Desync, liveFrame(&h,
+        \\{"append":[{"entry":"a","part":"p","text":"?","len":99}],"count":2}
+    ));
+    h.t.frame();
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try liveFrame(&h, prompt_reset);
+    try liveFrame(&h, answer_delta);
+    try testing.expect(try textOpacity(&h.t, "Hey there!") < 1);
+    try liveFrame(&h, answer_reset);
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+}
+
+test "short reply motion reveals the first text in an empty row once" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try liveFrame(&h, prompt_reset);
+    try liveFrame(&h,
+        \\{"upsert":[{"after":"u","entry":{"id":"a","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":""}]}}],"count":2}
+    );
+    try testing.expect(h.a.transcript.arrival == null);
+    h.t.time += 1;
+    const done =
+        \\{"upsert":[{"after":"u","entry":{"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"مرحبا 👋"}]}}],"count":2}
+    ;
+    try liveFrame(&h, done);
+    const first = try textOpacity(&h.t, "مرحبا 👋");
+    try testing.expect(first > 0 and first < 1);
+    h.t.time += 0.4;
+    try liveFrame(&h, done);
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "مرحبا 👋"));
+    try liveFrame(&h,
+        \\{"upsert":[{"after":"a","entry":{"id":"next","role":"user","parts":[{"id":"p","kind":"text","text":"Again?"}]}}],"count":3}
+    );
+    try liveFrame(&h,
+        \\{"remove":["next"],"count":2}
+    );
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "مرحبا 👋"));
+}
+
+test "short reply motion respects reduced motion on arrival" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    for ([_]bool{ true, false }) |reduced| {
+        h.t.ctx.reduced_motion = reduced;
+        try liveFrame(&h, prompt_reset);
+        try liveFrame(&h, answer_delta);
+        const alpha = try textOpacity(&h.t, "Hey there!");
+        if (reduced) try testing.expectEqual(@as(f32, 1), alpha) else try testing.expect(alpha < 1);
+    }
+}
+
 test "a short live turn stays visible when its expanded reasoning shrinks to tool rows" {
     @import("theme.zig").registerFonts();
     var a: App = .init(testing.allocator, testing.io, 1);

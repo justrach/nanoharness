@@ -100,6 +100,75 @@ pub const Breakdown = struct {
     }
 };
 
+pub const Tile = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    w: f32 = 0,
+    h: f32 = 0,
+
+    fn partition(area: Tile, b: *const Breakdown, slots: []const Slot, total: u64, out: *[Slot.all.len]Tile) void {
+        if (slots.len == 1) {
+            out[@backingInt(slots[0])] = area;
+            return;
+        }
+        // Cut the longer edge at the group nearest half of the tokens.
+        var split: usize = 1;
+        var left = b.items[@backingInt(slots[0])];
+        while (split + 1 < slots.len and left < total - left) : (split += 1) {
+            const next = left + b.items[@backingInt(slots[split])];
+            if (next - left > total - left - left) break;
+            left = next;
+        }
+        const ratio = @as(f32, @floatFromInt(left)) / @as(f32, @floatFromInt(total));
+        var first = area;
+        var second = area;
+        if (area.w >= area.h) {
+            first.w *= ratio;
+            second.x += first.w;
+            second.w -= first.w;
+        } else {
+            first.h *= ratio;
+            second.y += first.h;
+            second.h -= first.h;
+        }
+        first.partition(b, slots[0..split], left, out);
+        second.partition(b, slots[split..], total - left, out);
+    }
+};
+
+/// Areas show shares of *used* context. Free space only belongs on the
+/// capacity gauge. Sort stably, so ties keep their legend order.
+pub fn usageMap(b: *const Breakdown, width: f32, height: f32) [Slot.all.len]Tile {
+    var tiles: [Slot.all.len]Tile = @splat(.{});
+    var order: [Slot.all.len]Slot = undefined;
+    var n: usize = 0;
+    for (Slot.all, b.items) |slot, count| {
+        if (count == 0) continue;
+        var i = n;
+        while (i > 0 and b.items[@backingInt(order[i - 1])] < count) : (i -= 1)
+            order[i] = order[i - 1];
+        order[i] = slot;
+        n += 1;
+    }
+    if (n != 0) (Tile{ .w = width, .h = height }).partition(b, order[0..n], b.tokens, &tiles);
+    return tiles;
+}
+
+test "context preview map divides used tokens proportionally without overlaps" {
+    var b: Breakdown = .{ .tokens = 0, .window = 40000 };
+    for (usageMap(&b, 370, 96)) |r| try std.testing.expectEqual(0, r.w);
+    b.items = .{ 1, 0, 3500, 2000, 1800, 699, 2000 };
+    b.tokens = 10000;
+    const boxes = usageMap(&b, 370, 96);
+    for (boxes, b.items, 0..) |r, n, i| {
+        try std.testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= 370.001 and r.y + r.h <= 96.001);
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(n)) / 10000, r.w * r.h / (370 * 96), 0.00001);
+        for (boxes[0..i]) |prev| {
+            try std.testing.expect(prev.x + prev.w <= r.x or r.x + r.w <= prev.x or prev.y + prev.h <= r.y or r.y + r.h <= prev.y);
+        }
+    }
+}
+
 fn toolSlot(kind: tr.ToolKind) Slot {
     return switch (kind) {
         .readFile, .writeFile, .editFile, .applyPatch => .files,
@@ -261,6 +330,20 @@ pub fn fillNote(b: Breakdown) ?[]const u8 {
     const f = fraction(b.tokens, b.window) orelse return null;
     if (b.compacting or f < 0.75) return null;
     return "When this fills up, the agent summarizes older messages to make room and carries on.";
+}
+
+/// Exact usage and remaining capacity for the pinned card.
+pub fn details(a: std.mem.Allocator, tokens: ?u64, window: ?u64) []const u8 {
+    var x: [32]u8 = undefined;
+    var y: [32]u8 = undefined;
+    var z: [32]u8 = undefined;
+    const w = window orelse 0;
+    if (tokens) |t| {
+        if (w > 0) return std.fmt.allocPrint(a, "{s} / {s} tokens\n{s} tokens remaining", .{ withSeparators(&x, t), withSeparators(&y, w), withSeparators(&z, w -| t) }) catch "";
+        return std.fmt.allocPrint(a, "{s} tokens used\nContext limit not reported", .{withSeparators(&x, t)}) catch "";
+    }
+    if (w > 0) return std.fmt.allocPrint(a, "{s} token capacity\nWaiting for context usage", .{withSeparators(&x, w)}) catch "";
+    return "Context usage not reported by this harness yet";
 }
 
 /// The ring's fill, when there's a total to measure (`ContextUsage::fraction`).
@@ -462,6 +545,17 @@ test "counts read as GPUI's (compact_count, with_separators)" {
     try testing.expectEqualStrings("0", withSeparators(&b, 0));
     try testing.expectEqualStrings("5,417", withSeparators(&b, 5417));
     try testing.expectEqualStrings("1,048,576", withSeparators(&b, 1_048_576));
+}
+
+test "the pinned context card shows exact counts and distinguishes unavailable usage" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("5,417 / 1,048,576 tokens\n1,043,159 tokens remaining", details(a, 5417, 1_048_576));
+    try testing.expectEqualStrings("250 / 200 tokens\n0 tokens remaining", details(a, 250, 200));
+    try testing.expect(std.mem.indexOf(u8, details(a, 10, 0), "limit not reported") != null);
+    try testing.expect(std.mem.indexOf(u8, details(a, null, null), "not reported") != null);
+    try testing.expectEqualStrings("200,000 token capacity\nWaiting for context usage", details(a, null, 200_000));
 }
 
 test "the card says the count once, and from 75% what happens when it fills up" {

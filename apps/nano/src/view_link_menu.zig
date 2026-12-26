@@ -70,7 +70,16 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const artifact_links = @import("artifact_links.zig");
     const local = artifact_links.isLocal(m.url.items);
     // A file reference is a path on the chat's host, not a web address.
-    const labels: []const []const u8 = if (local) &.{ "Open file", "Copy file path" } else &.{ "Open in CodeGraff", "Open in browser", "Copy link" };
+    const design = @import("design_preview.zig");
+    var path_buf: [artifact_links.max_path]u8 = undefined;
+    const preview = if (local) design.referenceName(a, m.parent.items, m.url.items, &path_buf) else null;
+    const labels: []const []const u8 = if (!local)
+        &.{ "Open in CodeGraff", "Open in browser", "Copy link" }
+    else if (preview != null)
+        &.{ "Open file", "Preview", "Copy file path" }
+    else
+        &.{ "Open file", "Copy file path" };
+    if (m.selected >= labels.len) m.selected = 0;
     if (c.shortcut(.{ .key = ui.Shortcut.down })) m.selected = (m.selected + 1) % labels.len;
     if (c.shortcut(.{ .key = ui.Shortcut.up })) m.selected = (m.selected + labels.len - 1) % labels.len;
     const rules = @import("rules.zig");
@@ -90,7 +99,11 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (row.clicked() or (m.selected == action and c.shortcut(.{ .key = ui.Shortcut.enter }))) {
             m.open = false;
             if (local) {
-                if (action == 0) artifact_links.openReference(a, m.parent.items, m.url.items) else {
+                if (action == 0) {
+                    artifact_links.openReference(a, m.parent.items, m.url.items);
+                } else if (action == 1 and preview != null) {
+                    design.open(a, m.parent.items, preview.?);
+                } else {
                     var buf: [artifact_links.max_path]u8 = undefined;
                     if (artifact_links.localPath(m.url.items, &buf)) |path| c.clipboard.write(c.clipboard.ctx, path) else |_| {}
                 }

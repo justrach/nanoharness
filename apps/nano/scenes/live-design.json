@@ -1,0 +1,23 @@
+{
+  "width": 1240, "height": 820, "scale": 2, "dark": false, "surface": "opaque", "uiMode": "developer",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "harnesses": [{"id": "graff", "name": "Graff", "enabled": true}],
+  "models": [{"id": "auto", "label": "Auto", "maker": "graff"}],
+  "replies": {"ListCommands": [], "ListSkills": [], "FocusChat": {}},
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "market", "deviceId": "local", "path": "/synthetic/fieldnotes"}],
+  "chats": [{"id": "poster", "deviceId": "local", "title": "Market poster", "spaceId": "market", "config": {"harness": "graff", "model": "auto"}}],
+  "open": "poster",
+  "transcripts": {"poster": [
+    {"id": "ask", "role": "user", "parts": [{"id": "prompt", "kind": "text", "text": "Design a market poster with an orange 07 and a black headline. Open poster.html in the built-in browser."}]},
+    {"id": "work", "role": "assistant", "status": "complete", "parts": [
+      {"id": "file", "kind": "tool", "resolved": true, "call": {"kind": "writeFile", "path": "poster.html"}},
+      {"id": "check", "kind": "text", "text": "::browser-complete{title=\"Checked built-in browser access\"}"},
+      {"id": "result", "kind": "text", "text": "I saved [poster.html](poster.html)."}
+    ]}
+  ]},
+  "steps": [
+    {"wait": 0.5}, {"snap": "poster"}, {"expect": "Checked built-in browser access"}, {"expectNot": "::browser-complete"},
+    {"press": "ctrl+cmd+f"}, {"wait": 0.5}, {"snap": "poster-fullscreen"}, {"expect": "Checked built-in browser access"}, {"expectNot": "::browser-complete"}
+  ]
+}

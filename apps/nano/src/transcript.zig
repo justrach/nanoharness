@@ -229,6 +229,27 @@ pub const Entry = struct {
     }
 };
 
+/// A bounded series of actual usage changes, scoped to one loaded transcript.
+/// A reset replaces this along with the entries. Equal reports aren't turns.
+const UsageSeries = struct {
+    values: [24]u64 = @splat(0),
+    len: usize = 0,
+
+    pub fn samples(s: *const UsageSeries) []const u64 {
+        return s.values[0..s.len];
+    }
+
+    fn record(s: *UsageSeries, n: u64) void {
+        if (s.len != 0 and s.values[s.len - 1] == n) return;
+        if (s.len == s.values.len) {
+            std.mem.copyForwards(u64, s.values[0 .. s.len - 1], s.values[1..]);
+            s.len -= 1;
+        }
+        s.values[s.len] = n;
+        s.len += 1;
+    }
+};
+
 pub const Transcript = struct {
     gpa: Allocator,
     entries: std.ArrayList(Entry) = .empty,
@@ -238,10 +259,16 @@ pub const Transcript = struct {
     /// The context window used, from the last frame that said.
     tokens: ?u64 = null,
     window: ?u64 = null,
+    recent_usage: UsageSeries = .{},
     savings: ?Savings = null,
     /// Latest turn's prompt-cache delta and input tokens, for live hit rate %.
     turn_cache_read_tokens: ?u64 = null,
     turn_input_tokens: ?u64 = null,
+    /// Transient and only for the current tail. A reset replaces this along
+    /// with the entries, so loading history can't replay an arrival.
+    arrival: ?Arrival = null,
+
+    pub const Arrival = struct { started: f64, streamed: bool = false };
 
     pub fn deinit(t: *Transcript) void {
         t.clear();
@@ -254,9 +281,43 @@ pub const Transcript = struct {
         t.complete = false;
         t.tokens = null;
         t.window = null;
+        t.recent_usage = .{};
         t.savings = null;
         t.turn_cache_read_tokens = null;
         t.turn_input_tokens = null;
+        t.arrival = null;
+    }
+
+    // Capture values, not pointers: applying an upsert can free the old tail.
+    const Tail = struct { id: u64, has_text: bool, short: bool };
+
+    fn assistantTail(t: *const Transcript) ?Tail {
+        const e = t.entries.getLastOrNull() orelse return null;
+        if (e.role != .assistant or e.status == .aborted) return null;
+        const text = if (e.parts.getLastOrNull()) |p| (if (p.kind == .text) p.text.items else "") else "";
+        const long = text.len > 240;
+        const short = !long and std.mem.trim(u8, text, " \t\r\n").len > 0;
+        return .{ .id = std.hash.Wyhash.hash(0, e.id), .has_text = long or short, .short = short };
+    }
+
+    pub fn applyLive(t: *Transcript, v: json.Value, now: f64) !void {
+        const count = t.entries.items.len;
+        const before = t.assistantTail();
+        try t.apply(v);
+        if (v.object.contains("reset")) {
+            t.arrival = null;
+            return;
+        }
+        const after = t.assistantTail();
+        if (after == null or !after.?.short) {
+            t.arrival = null;
+            return;
+        }
+        const same = before != null and before.?.id == after.?.id;
+        if (same and before.?.has_text) return;
+        // A removal may expose a previous answer. Only a new row or
+        // the first text of the existing assistant row gets a reveal.
+        t.arrival = if (same or t.entries.items.len > count) .{ .started = now } else null;
     }
 
     /// Applies one `TranscriptUpdate`, retaining the last verified state on
@@ -272,8 +333,11 @@ pub const Transcript = struct {
         const prev_savings = t.savings;
         try t.applyFrame(o);
         if (o.get("contextUsage")) |u| if (u == .object) {
+            const prev_window = t.window;
             t.tokens = uint(u.object.get("tokens"));
             t.window = uint(u.object.get("window"));
+            if (prev_window != t.window or t.tokens == null) t.recent_usage = .{};
+            if ((t.window orelse 0) > 0) if (t.tokens) |n| t.recent_usage.record(n);
             t.savings = null;
             if (u.object.get("savings")) |s| if (s == .object) {
                 const next_savings: Savings = .{
@@ -671,6 +735,19 @@ fn todoItems(gpa: Allocator, o: json.ObjectMap) ![]TodoItem {
 }
 
 const testing = std.testing;
+
+test "context preview recent series keeps distinct reports in order and clears with a chat" {
+    var t: Transcript = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    for (0..30) |n| {
+        t.recent_usage.record(n);
+        t.recent_usage.record(n);
+    }
+    try testing.expectEqual(24, t.recent_usage.samples().len);
+    for (t.recent_usage.samples(), 6..) |value, i| try testing.expectEqual(i, value);
+    t.clear();
+    try testing.expectEqual(0, t.recent_usage.samples().len);
+}
 
 fn applyText(t: *Transcript, text: []const u8) !void {
     var parsed = try json.parseFromSlice(json.Value, testing.allocator, text, .{});

@@ -102,6 +102,10 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_transcript.zig").column_w = @import("view_settings_appearance.zig").transcriptWidth(a);
     a.ansi = k.ansi;
     if (a.tick(c.time)) |wait| c.frameIn(wait);
+    if (a.transcript.arrival) |r| {
+        if (c.reduced_motion or c.reduce_motion or (c.time - r.started) * 1000 >= @import("veil.zig").arrival_ms)
+            a.transcript.arrival = null;
+    }
     // A loader or a once-a-second clock must not become the display-link
     // rate in the middle of a scroll. The link takes the soonest request.
     if (c.scroll_moved.count() > 0) c.frameIn(1.0 / 120.0);
@@ -336,7 +340,11 @@ pub fn view(a: *App, c: *ui.Context) void {
                 } else chatPanel(c, a, k);
             }
             if (strip.hasHost(a) and !githubChildInSplit(a) and (expanded == null or expanded.? == .host)) {
-                if (expanded == null) ui.div(c).w(ws_gutter).hFull().end();
+                if (expanded == null) {
+                    if (strip.joinedPreview(a)) {
+                        previewSeam(c, k, ws_gutter, fs);
+                    } else ui.div(c).w(ws_gutter).hFull().end();
+                }
                 if (expanded != null) a.view.chrome.host_width = a.view.chrome.width;
                 hostPanel(c, a, k);
             }
@@ -447,7 +455,7 @@ pub fn closeTransientPopovers(a: *App) void {
     v.menus.ctx_at = null;
     v.account_usage.open = false;
     v.agent_work.pinned = false;
-    v.context.pinned = false;
+    v.context = .{ .anchor = v.context.anchor };
     v.theme_menu = null;
     a.actions.menu = false;
     a.panels.scope_menu = false;
@@ -497,6 +505,7 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
         @import("view_fullscreen_chrome.zig").chatHeader(c, a, k, pane_ix, a.selected, pane_w, true, false);
     }
     const panel = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
+    if (strip.joinedPreview(a)) _ = panel.roundedCorners(c.node(panel.index).style.radius, 0b1001);
     defer panel.end();
     @import("view_attachment_drop.zig").target(c, a, panel.index, if (a.tabs.layout()) |s| s.focus else null);
     @import("view_attachment_drop.zig").shade(c, a, k, panel.index);
@@ -509,6 +518,7 @@ fn chatPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     // writing subtree must keep its identity and keyboard focus.
     ui.key(c, "chat-panel-content");
     const content = ui.div(c).column().grow().wFull().h(0).rounded(@max(0, c.node(panel.index).style.radius - 1)).clip();
+    if (strip.joinedPreview(a)) _ = content.roundedCorners(c.node(content.index).style.radius, 0b1001);
     defer content.end();
     focused(c, a, k);
 }
@@ -682,6 +692,20 @@ fn workspaceFrame(a: *const App, w: f32, h: f32, side_open: f32, side_width: f32
     return chrome.zenGithubFrame(w, h, side_open, side_width, mode, strip.chatCount(a), across, strip.hasFiles(a), preferred, parent, focus);
 }
 
+// Keep the layout shares and the WebKit mount rect stable. In fullscreen
+// both captions sit on the black window above the joined page.
+fn previewSeam(c: *ui.Context, k: theme.Colors, gap: f32, fs: bool) void {
+    const slot = ui.div(c).column().w(gap).hFull().pt(if (fs) chrome.fs_pane_header_h else 0);
+    defer slot.end();
+    const seam = ui.div(c).wFull().grow().bg(panel_chrome.zenPageBg(k));
+    defer seam.end();
+    ui.div(c).absolute().offset((gap - 1) / 2, 0).w(1).hFull().bg(panel_chrome.zenEdge(k)).end();
+    // Mask the two facing strokes, ending at the native content inset.
+    for ([_]f32{ -1, gap }) |x| {
+        ui.div(c).absolute().offset(x, 0).w(1).hFull().bg(panel_chrome.zenPageBg(k)).layer(1).end();
+    }
+}
+
 fn githubChildInSplit(a: *const App) bool {
     const s = a.tabs.layout() orelse return false;
     return s.panes.items.len > 1 and !s.zoomed and strip.layoutExpanded(a) == null and strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
@@ -695,6 +719,7 @@ fn hostPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (fs) @import("view_fullscreen_chrome.zig").hostHeader(c, a, a.view.strip.focused == .host);
     ui.key(c, "workspace-host-body");
     const host = panel_chrome.workspaceBody(c, k, fs, a.view.chrome.outer).grow().wFull().h(0);
+    if (strip.joinedPreview(a)) _ = host.roundedCorners(c.node(host.index).style.radius, 0b0110);
     defer host.end();
     const host_hit = host.interaction();
     if (c.input.pressed and host_hit.hovered) a.view.strip.focused = .host;
@@ -710,6 +735,7 @@ fn hostPanel(c: *ui.Context, a: *App, k: theme.Colors) void {
     // Clip content, not the cap/shoulders extending above the body.
     ui.key(c, "workspace-host-content");
     const content = ui.div(c).column().wFull().hFull().rounded(@max(0, c.node(host.index).style.radius - 1)).clip();
+    if (strip.joinedPreview(a)) _ = content.roundedCorners(c.node(content.index).style.radius, 0b0110);
     defer content.end();
     @import("view_host.zig").host(c, a, k);
 }
@@ -814,6 +840,10 @@ fn panes(c: *ui.Context, a: *App, k: theme.Colors, s: *tabs.Split, widths: *[tab
             ui.key(c, c.print("pane-body-{d}", .{ix}));
             var pane = panel_chrome.workspaceBody(c, k, a.view.full_screen, a.view.chrome.outer).clip().grow().wFull().h(0);
             if (across) pane = pane.roundedCorners(chrome.zen_radius, panel_chrome.paneBodyCorners(ix, s.panes.items.len, a.view.full_screen));
+            if (strip.joinedPreview(a) and (!across or ix + 1 == s.panes.items.len)) {
+                const corners: u4 = if (across) 0 else 0b1001;
+                pane = pane.roundedCorners(c.node(pane.index).style.radius, corners);
+            }
             if (ix < tabs.max_panes) a.view.strip.panes[ix].body_rect = c.rects.get(c.node(pane.index).id);
             // While focus moves, one border glides between the panes (below);
             // at rest the focused pane draws its own.
@@ -1363,7 +1393,15 @@ fn keys(c: *ui.Context, a: *App) void {
             .settings_open = a.view.settings_open,
             .agent_busy = a.settings.get(.escape_stops_active_agent) and a.selected != null and @import("workspace.zig").statusOf(a.sessions.items, a.selected.?) == .working,
         };
-        switch (esc_rules.escAction(esc_state)) {
+        const action = esc_rules.escAction(esc_state);
+        // The page handles Escape inside WebKit. A toolbar click keeps
+        // native focus here, so end picking before interrupting a turn.
+        if ((action == .noop or action == .interrupt_agent) and strip.hasHost(a) and (strip.layoutExpanded(a) orelse .host) == .host) {
+            if (a.panels.activeTab()) |tab| if (tab.browser) |b| {
+                if (b.inspecting and b.isLocalPreview()) return @import("dom_inspector.zig").toggle(a, b);
+            };
+        }
+        switch (action) {
             .dismiss_popup_menu => closeTransientPopovers(a),
             .dismiss_dialog => {
                 if (a.view.custom_theme_open) @import("view_custom_theme_studio.zig").close(a) else if (a.view.theme_import != null) _ = @import("view_settings_theme_import.zig").escape(c, a) else if (a.view.dialogs.rename != null or a.view.dialogs.delete != null) @import("view_chat_menu.zig").dismiss(a) else if (a.actions.editor != null) @import("app_actions.zig").closeEditor(a) else if (a.actions.command_review != null) @import("app_actions.zig").dismissCommand(a);
@@ -1373,14 +1411,7 @@ fn keys(c: *ui.Context, a: *App) void {
                 a.view.focus_composer = true;
             },
             .interrupt_agent => a.interrupt(),
-            else => {
-                closeTransientPopovers(a);
-                if (a.view.context.pinned) {
-                    a.view.context.open = false;
-                    a.view.context.pinned = false;
-                    a.view.context.card = null;
-                }
-            },
+            else => closeTransientPopovers(a),
         }
     }
 }

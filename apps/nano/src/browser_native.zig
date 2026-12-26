@@ -54,6 +54,7 @@ pub const Native = struct {
     saved_view: ?saved.View = null,
     profile: Profile = .standard,
     loading: bool = false,
+    reveal: f32 = 1,
     visible: bool = false,
     attached: bool = false,
     allow_blank: bool = false,
@@ -181,6 +182,13 @@ pub const Native = struct {
             s.rect = rect;
         }
         s.show(true);
+    }
+
+    /// Keep WebKit's layout viewport fixed across the opening transition.
+    pub fn setReveal(s: *Native, progress: f32) void {
+        if (s.reveal == progress) return;
+        s.reveal = progress;
+        objc.msg(void, s.view, "setAlphaValue:", .{@as(f64, progress)});
     }
 
     pub fn show(s: *Native, visible: bool) void {
