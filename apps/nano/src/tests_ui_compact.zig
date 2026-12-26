@@ -564,3 +564,47 @@ test "work timings skip invalid values and never leak to an older entry on reset
     try testing.expect(!h.t.containsText("First text"));
     try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
 }
+
+test "work timings survive repeat opens and keep failure visible in a narrow chat" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try h.apply(
+        \\{"reset":[{"id":"a","role":"assistant","status":"complete","durationMs":6000,
+        \\ "workTimings":{"firstTextMs":0,"toolMs":{"🔎-فحص":999,"missing":42}},
+        \\ "parts":[
+        \\ {"id":"🔎-فحص","kind":"tool","resolved":true,"isError":true,"outputBytes":9223372036854775807,
+        \\  "call":{"kind":"exec","command":"check ملفات/دليل.md"}},
+        \\ {"id":"t","kind":"text","text":"Could not finish the check."}]}]}
+    );
+    for (0..2) |_| {
+        try h.t.clickText("Worked for 6s");
+        h.t.advance(0.5);
+        try testing.expect(h.t.containsText("First text 0 ms"));
+        try testing.expect(h.t.containsText("999 ms"));
+        try testing.expect(h.t.hasText("Failed"));
+        try testing.expect(!h.t.containsText("42 ms"));
+        h.t.resize(530, 720);
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Failed"));
+        h.t.resize(1200, 900);
+        h.t.settle(1);
+        try h.t.clickText("Worked for 6s");
+        h.t.advance(0.5);
+        try testing.expect(!h.t.containsText("999 ms"));
+        try testing.expect(!h.t.containsText("First text"));
+    }
+    // Reopening an incomplete transcript with the same IDs must never
+    // show completion metadata supplied by a stale or mixed-version frame.
+    try h.apply(
+        \\{"reset":[{"id":"a","role":"assistant","status":"streaming",
+        \\ "workTimings":{"firstTextMs":0,"toolMs":{"🔎-فحص":999}},
+        \\ "parts":[
+        \\ {"id":"🔎-فحص","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check"}},
+        \\ {"id":"t","kind":"text","text":""}]}]}
+    );
+    const pending = h.a.transcript.entries.items[0];
+    try testing.expectEqual(null, pending.first_text_ms);
+    try testing.expectEqual(null, pending.parts.items[0].tool_ms);
+    try testing.expect(!h.t.containsText("999 ms"));
+}
