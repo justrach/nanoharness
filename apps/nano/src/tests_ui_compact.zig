@@ -406,3 +406,59 @@ test "work details open by keyboard and close by accessibility only in compact m
     try testing.expect(!h.t.containsText("zig build test"));
     try testing.expect(h.t.containsText("The synthetic fixtures are tidy now."));
 }
+
+test "work details preserve one Tool access link after steps split by narration" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.t.resize(740, 880);
+    try h.apply(
+        \\{"reset":[
+        \\ {"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Review the sample."}]},
+        \\ {"id":"a","role":"assistant","status":"complete","durationMs":27000,"parts":[
+        \\  {"id":"r","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"café.md"}},
+        \\  {"id":"n","kind":"text","text":"Checking the next step."},
+        \\  {"id":"x","kind":"tool","resolved":true,"call":{"kind":"exec","command":"git status"},"output":"Synthetic output."},
+        \\  {"id":"t","kind":"text","text":"Review complete."}]}]}
+    );
+    try testing.expect(!h.t.hasText("Tool access"));
+    try h.t.clickText("Worked for 27s");
+    h.t.settle(1);
+    const read = h.t.findText("café.md") orelse return error.MissingRead;
+    const note = h.t.findText("Checking the next step.") orelse return error.MissingNarration;
+    const command = h.t.findText("git status") orelse return error.MissingCommand;
+    const access = h.t.findText("Tool access") orelse return error.MissingAccess;
+    try testing.expect(read.y < note.y and note.y < command.y and command.y < access.y);
+    try testing.expect(!h.t.containsText("Synthetic output."));
+    var links: usize = 0;
+    for (h.t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| links += @intFromBool(std.mem.eql(u8, tx.str, "Tool access")),
+        else => {},
+    };
+    try testing.expectEqual(1, links);
+    h.t.resize(1200, 900);
+    h.t.settle(1);
+    try h.t.clickText("Tool access");
+    h.t.settle(1);
+    try testing.expect(h.a.panels.host_open);
+    const tab = h.a.panels.activeTab() orelse return error.MissingAccessTab;
+    try testing.expect(tab.kind == .tool_access);
+    try testing.expectEqualStrings("synthetic-compact", tab.path);
+}
+
+test "work details leave work-only groups unchanged on repeated reopening" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try h.apply(work_only_turn);
+    for (0..2) |_| {
+        try h.t.clickText("Worked for 3m 58s");
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText("Ran 1 command"));
+        try h.t.clickText("Worked for 3m 58s");
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Ran 1 command"));
+        try testing.expect(!h.t.containsText("zig build test"));
+        try testing.expect(!h.t.containsText("Checking synthetic module outputs"));
+    }
+}

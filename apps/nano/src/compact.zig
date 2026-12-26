@@ -279,3 +279,19 @@ test "an app call stays a row after the compact fold, and the fold starts closed
     // over a saved view, and the app's row shows below it.
     try testing.expect(!defaultWorkOpen(e.parts.items, false));
 }
+
+test "work details preserve specialized metadata on otherwise ordinary calls" {
+    var e = try entry(.complete, &.{ .{ .tool, "" }, .{ .text, "Done" } });
+    defer e.deinit(testing.allocator);
+    const p = &e.parts.items[0];
+    p.tool = .exec;
+    try testing.expect(shortWork(&e));
+    p.saved_view = .{ .kind = .html, .id = @splat('a') };
+    try testing.expect(!shortWork(&e));
+    p.saved_view = null;
+    p.agent_communication = true;
+    try testing.expect(!shortWork(&e));
+    p.agent_communication = false;
+    p.compaction = .{};
+    try testing.expect(!shortWork(&e));
+}
