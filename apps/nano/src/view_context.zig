@@ -30,11 +30,10 @@ pub const State = struct {
     usage_hover: ?cw.Slot = null,
 };
 
-/// How long the pointer rests on the ring before the card opens, and how
-/// long the card stays once it has left both (gpui's tooltip show delay
-/// and `HOVERABLE_TOOLTIP_HIDE_DELAY`).
-const open_delay: f64 = 0.5;
-const hide_delay: f64 = 0.5;
+/// Ignore flyovers, then allow a short crossing from the ring to its card.
+const open_delay: f64 = 0.220;
+const reveal_duration: f64 = 0.120;
+const hide_delay: f64 = 0.160;
 
 pub fn hasWindow(a: *const App) bool {
     return a.selected != null and (a.transcript.window orelse 0) > 0;
@@ -102,7 +101,11 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
     const over_card = if (s.card) |r| inside(c.input.mouse, r) else false;
     if (hit.hovered() or near) {
         s.leave_since = null;
-        if (s.hover_since == null) s.hover_since = c.time;
+        if (s.hover_since == null) {
+            // Dismissing the card under a still pointer must not reopen it.
+            if (!kit.pointerMoved()) return;
+            s.hover_since = c.time;
+        }
         const waited = c.time - s.hover_since.?;
         if (!s.open and waited >= open_delay) {
             s.open = true;
@@ -118,7 +121,7 @@ pub fn indicatorCompact(c: *ui.Context, a: *App, k: theme.Colors, compact: bool)
         if (!s.open or s.pinned) return;
         if (s.leave_since == null) s.leave_since = c.time;
         const gone = c.time - s.leave_since.?;
-        if (gone < hide_delay) return c.frameIn(@floatCast(hide_delay - gone));
+        if (gone < hide_delay and !c.input.pressed and !c.input.secondary) return c.frameIn(@floatCast(hide_delay - gone));
         s.* = .{ .anchor = s.anchor };
         c.changed = true;
     }
@@ -181,7 +184,7 @@ const map_height = 96;
 
 pub fn revealProgress(elapsed: f64, reduced: bool) f32 {
     const token = @import("motion_rules.zig").MotionToken.fade;
-    return if (reduced) 1 else token.ease(@floatCast(elapsed / token.seconds()));
+    return if (reduced) 1 else token.ease(@floatCast(elapsed / reveal_duration));
 }
 
 fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
@@ -209,14 +212,14 @@ fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
     return h;
 }
 
-/// The pinned card gets first refusal before Escape dismisses all popups
-/// or Return sends the draft underneath.
+/// Escape dismisses a hover. Pinning also takes navigation and Return
+/// before the draft underneath can handle them.
 pub fn keys(c: *ui.Context, a: *App) bool {
     const s = &a.view.context;
-    if (!s.pinned) return false;
+    if (!s.open) return false;
     const S = ui.Shortcut;
     // A send or queue shortcut must not fall through to the focused draft.
-    if (c.shortcut(.{ .key = S.enter, .cmd = true }) or c.shortcut(.{ .key = S.enter, .cmd = true, .alt = true })) return true;
+    if (s.pinned and (c.shortcut(.{ .key = S.enter, .cmd = true }) or c.shortcut(.{ .key = S.enter, .cmd = true, .alt = true }))) return true;
 
     // AppKit can send editing commands instead of key events. Only a
     // standalone command belongs to this card. Leave marked text, commits,
@@ -230,7 +233,10 @@ pub fn keys(c: *ui.Context, a: *App) bool {
     };
     if (c.input.cmd or c.input.ctrl or c.input.alt) return false;
     const command = if (ops.len == 1) ops[0].command else null;
-    if (c.shortcut(.{ .key = S.tab, .shift = true })) {
+    if (!s.pinned) {
+        if (c.input.shift or !(c.shortcut(.{ .key = S.escape }) or c.input.key == .escape or command == .cancel)) return false;
+        s.* = .{ .anchor = s.anchor };
+    } else if (c.shortcut(.{ .key = S.tab, .shift = true })) {
         s.files.nav = .up;
     } else if (c.shortcut(.{ .key = S.tab }) or c.input.key == .tab or command == .insert_tab) {
         s.files.nav = if (c.input.shift) .up else .down;
