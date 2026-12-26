@@ -92,6 +92,16 @@ final class TranscriptLongSessionPerfTests: XCTestCase {
         XCTAssertFalse(stable.appending)
         XCTAssertEqual(stable.previousVersion(for: 1), 2)
 
+        // Replacing or moving an item need not change the size of the window.
+        let swapped = TranscriptRefreshPlan(previous: old, next: [changed[1], old[0]], hasPositioned: true)
+        XCTAssertFalse(swapped.sameIDs)
+        XCTAssertFalse(swapped.appending)
+        XCTAssertEqual(swapped.previousVersion(for: 0), 2)
+        XCTAssertEqual(swapped.previousVersion(for: 1), 1)
+        let replaced = TranscriptRefreshPlan(previous: old, next: [old[0], row("c", 4)], hasPositioned: true)
+        XCTAssertFalse(replaced.sameIDs)
+        XCTAssertNil(replaced.previousVersion(for: 1))
+
         let longer = changed + [row("c", 4)]
         let append = TranscriptRefreshPlan(previous: old, next: longer, hasPositioned: true)
         XCTAssertFalse(append.sameIDs)
