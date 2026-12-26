@@ -123,6 +123,9 @@ pub const Browser = struct {
     notice: nanoui.ui.TextBuffer = .{},
     saved_view: ?saved.View = null,
     design_path: ?[]u8 = null,
+    /// Coalesce writes while a local HTML page is behind its editor,
+    /// another tab, or a closed panel. Only showing the page consumes it.
+    design_stale: bool = false,
     mcp_app: ?*@import("app_mcp_apps.zig").Session = null,
     artifact_id: ?[]u8 = null,
     frame_url: ?[]u8 = null,
@@ -165,6 +168,7 @@ pub const Browser = struct {
     fn clearDesign(b: *Browser) void {
         if (b.design_path) |path| b.app.gpa.free(path);
         b.design_path = null;
+        b.design_stale = false;
     }
 
     pub fn destroy(b: *Browser) void {
@@ -303,6 +307,7 @@ pub const Browser = struct {
     }
 
     pub fn reload(b: *Browser) void {
+        b.design_stale = false;
         b.clearSource();
         b.loads += 1;
         if (b.mcp_app) |s| {
@@ -627,6 +632,7 @@ pub fn settleFrame(a: *App) void {
         return;
     }
     const p = &a.panels;
+    if (b.design_path != null and @import("design_preview.zig").attachToEditor(a, b)) return;
     p.tabs.append(p.gpa, .{ .kind = .browser, .browser = b, .shown = p.bumpShown() }) catch return b.destroy();
     p.active = p.tabs.items.len - 1;
     p.host_open = true;

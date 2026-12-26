@@ -53,6 +53,8 @@ pub const Editor = struct {
     loading: bool = true,
     editable: bool = false,
     conflict: bool = false,
+    /// A comparison is read-only. It must never become the save baseline.
+    disk_text: ?[]u8 = null,
     error_text: ?[]u8 = null,
     revision: u64 = 0,
     saved_revision: u64 = 0,
@@ -113,6 +115,7 @@ pub const Editor = struct {
         @import("text_buffer.zig").deinit(&e.buffer);
         a.gpa.free(e.path);
         a.gpa.free(e.baseline);
+        if (e.disk_text) |text| a.gpa.free(text);
         a.gpa.free(e.checkout);
         a.gpa.free(e.hash);
         if (e.error_text) |text| a.gpa.free(text);
@@ -172,8 +175,60 @@ pub const Editor = struct {
         if (e.error_text) |old| e.app.retireSlice(old);
         e.error_text = if (message) |text| e.app.gpa.dupe(u8, text) catch null else null;
     }
+    pub fn hideComparison(e: *Editor) void {
+        if (e.disk_text) |text| e.app.retireSlice(text);
+        e.disk_text = null;
+    }
+
+    /// An acknowledged write invalidates all older reads, including a
+    /// comparison in flight. A marked range belongs to the writer too.
+    pub fn diskChanged(e: *Editor, visible: bool) void {
+        if (e.read_id) |id| e.app.engine.cancel(id);
+        e.read_id = null;
+        e.hideComparison();
+        e.autosave_at = null;
+        if (e.dirty() or e.composing or e.conflict) {
+            e.conflict = true;
+            e.loading = false;
+            e.errorMessage(null);
+        } else {
+            e.loading = true;
+            if (visible) e.read();
+        }
+        e.app.redraw();
+    }
+
+    pub fn compare(e: *Editor) void {
+        if (!e.conflict or e.composing or e.pending != null or e.read_id != null or !e.matchesCurrent(e.app)) return;
+        e.errorMessage(null);
+        e.read_id = e.app.engine.mux.next_id;
+        e.read_id = e.app.send_(@import("requests.zig").readWorkspaceFile(.{ .chatId = e.target.chatId, .spaceId = e.target.spaceId, .checkoutPath = e.target.checkoutPath, .targetDeviceId = e.target.targetDeviceId, .path = e.path }), .of(Editor, e, onCompare));
+        if (e.read_id == null and e.error_text == null) e.errorMessage("Couldn’t request the file for comparison. Try again.");
+    }
+
+    fn onCompare(e: *Editor, id: u64, reply: rpc.Reply) void {
+        if (id != 0 and e.read_id != id) return;
+        e.read_id = null;
+        defer e.app.redraw();
+        if (!e.conflict) return;
+        const value = switch (reply) {
+            .ok => |v| v,
+            .err => |why| return e.errorMessage(why),
+            else => return e.errorMessage("The file comparison was interrupted. Try again."),
+        };
+        if (!same(str(value, "path"), e.path) or !same(str(value, "checkoutId"), e.checkout))
+            return e.errorMessage("Couldn’t compare this file because the workspace or path changed.");
+        const text = str(value, "text") orelse return e.errorMessage("The file on disk is no longer readable as text.");
+        const truncated = value.object.get("truncated");
+        if (truncated == null or truncated.? != .bool or truncated.?.bool or text.len > limit or !std.unicode.utf8ValidateSlice(text))
+            return e.errorMessage("Couldn’t compare the complete text of this file.");
+        e.hideComparison();
+        e.disk_text = e.app.gpa.dupe(u8, text) catch return e.errorMessage("Not enough memory to compare this file.");
+    }
+
     pub fn read(e: *Editor) void {
-        if (e.read_id != null or e.pending != null or e.dirty()) return;
+        if (e.read_id != null or e.pending != null or e.dirty() or e.composing) return;
+        e.hideComparison();
         e.loading = true;
         e.errorMessage(null);
         // Reload reads the picture again too, after the file.
@@ -203,7 +258,7 @@ pub const Editor = struct {
         e.app.redraw();
     }
     fn acceptRead(e: *Editor, value: std.json.Value) !void {
-        if (e.dirty()) return e.errorMessage("File refresh did not replace unsaved edits");
+        if (e.dirty() or e.composing) return e.errorMessage("File refresh did not replace unsaved edits");
         e.editable = false;
         if (value != .object) return e.errorMessage("Invalid file read response");
         const returned_path = str(value, "path") orelse return e.errorMessage("Missing file path in read response");
@@ -417,6 +472,10 @@ pub const Editor = struct {
                                 e.app.gpa.free(e.hash);
                                 e.hash = owned_hash;
                                 e.saved_revision = pending.revision;
+                                for (e.app.panels.tabs.items) |tab| if (tab.editor == e) {
+                                    if (tab.browser) |b| b.design_stale = true;
+                                    break;
+                                };
                                 written = true;
                             } else |_| {}
                         }
@@ -563,6 +622,7 @@ pub fn reveal(a: *App, e: *Editor) void {
     }
     for (a.panels.tabs.items, 0..) |tab, ix| if (tab.editor == e) {
         a.panels.active = ix;
+        a.panels.tabs.items[ix].kind = .file;
         a.panels.host_open = true;
         a.view.strip.focused = .host;
         a.view.strip.expanded = null;
