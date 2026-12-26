@@ -41,3 +41,9 @@ DF-13 failed on the unmodified implementation at `085c9999`. A poster hidden bef
 | Mutation | Result | Evidence |
 |---|---|---|
 | Drop the stale flag on an edited hidden preview | Killed | DF-4 and DF-11 both expected one reload and saw zero. |
+| Reload on every clean switch from source back to the page | Killed | DF-3 and DF-4 each saw two reloads where only the preceding edit required one. |
+| Let Compare start a read while a save is outstanding | Killed | DF-14 observed a second file read before the write acknowledgment. |
+
+Three mutations tried, three killed, none survived. Each mutation ran alone and was reverted before the next build. The first targeted `085c9999`. The last two targeted `d9cb1cc5`, which keeps track of the active file while the host is hidden.
+
+After restoring the production code, all 60 tests passed in 20 consecutive runs, including DF-13 in both modes and DF-14 with the delayed save. From `apps/nano`, run `../../scripts/heavy-build.sh zig build test-build -Dtest-filter="design preview"` once and then `zig-out/bin/test` for each pass. This check uses synthetic data and a temporary WebKit page on macOS.
