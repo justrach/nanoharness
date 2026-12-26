@@ -59,6 +59,9 @@ final class DuoCoverUITests: XCTestCase {
 
         let mic = element("composer-voice")
         let keyboard = app.keyboards.firstMatch
+        // XCTest can report a keyboard that is entirely below the window
+        // when a hardware keyboard is connected.
+        XCTAssertTrue(window.contains(keyboard.frame), "run with the software keyboard on screen")
         print("Cover editor \(input.frame), attach \(attach.frame), model \(token.frame), " +
               "mic \(mic.frame), send \(send.frame), keyboard \(keyboard.frame)")
         XCTAssertGreaterThanOrEqual(input.frame.width, 290, "the draft needs most of the cover width")
@@ -82,6 +85,7 @@ final class DuoCoverUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         let draft = "Synthetic cover draft"
         input.typeText(draft)
+        XCTAssertTrue(window.contains(app.keyboards.firstMatch.frame))
         app.buttons["composer-token"].tap()
         let close = app.buttons["model-picker-confirm"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))

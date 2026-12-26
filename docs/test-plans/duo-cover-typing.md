@@ -21,3 +21,8 @@ more height. Opening and closing the model picker kept the draft intact.
 The first mutation pass missed two changes to the width cutoff. DC-4 caught
 both. All six mutations failed the final tests. A separate sweep checked
 14,404 combinations of width, cover and token availability.
+
+Both keyboard tests require the keyboard frame to be inside the window.
+A separate run reported a keyboard starting at 722 pt on a 678 pt display
+despite passing the existence check. With the software keyboard visible,
+its keys began at 433 pt and the toolbar ended at 376 pt.
