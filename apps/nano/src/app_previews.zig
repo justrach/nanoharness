@@ -372,6 +372,7 @@ pub fn choose(a: *App, index: usize) void {
 }
 
 pub fn revealProgress(elapsed: f64, reduced: bool) f32 {
-    const token = @import("motion_rules.zig").MotionToken.move;
+    // The native page and toolbar fade together at the final pane width.
+    const token = @import("motion_rules.zig").MotionToken.fade;
     return if (reduced) 1 else token.ease(@floatCast(elapsed / token.seconds()));
 }

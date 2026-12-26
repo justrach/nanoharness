@@ -141,7 +141,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         const progress = previews.revealProgress(c.time - b.preview_opened.?, c.reduced_motion);
         if (progress < 1) c.animationFrame();
         ui.key(c, "local-preview-surface");
-        preview = ui.div(c).column().sizeFull().motion(.{ .x = 24 * (1 - progress), .opacity = progress });
+        preview = ui.div(c).column().sizeFull().motion(.{ .x = 8 * (1 - progress), .opacity = progress });
     }
     defer if (preview) |box| box.end();
     if (b.web_preview or preview != null) {

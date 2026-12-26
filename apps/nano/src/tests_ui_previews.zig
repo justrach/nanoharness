@@ -1073,6 +1073,17 @@ test "context preview reveal respects reduced motion" {
     }
 }
 
+test "context preview reaches full opacity within one control fade" {
+    // The host is already at its final width. A local page should not
+    // pay for the longer split-pane transition a second time.
+    const progress = app_previews.revealProgress;
+    try testing.expectEqual(@as(f32, 0), progress(-0.01, false));
+    try testing.expect(progress(0.060, false) >= 0.9);
+    try testing.expect(progress(0.060, false) < 1);
+    try testing.expectEqual(@as(f32, 1), progress(0.160, false));
+    try testing.expectEqual(@as(f32, 1), progress(0, true));
+}
+
 test "context preview recognizes explicit requests only" {
     for ([_][]const u8{
         "let's open the app",
