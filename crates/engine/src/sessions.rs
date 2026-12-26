@@ -3628,27 +3628,27 @@ fn start_failure(err: &harness_adapters::HarnessError) -> AgentEvent {
     }
 }
 
-/// A reader sees the leading text immediately. While more arrives, commit
+/// A reader sees the first text or tool immediately. While more arrives, commit
 /// at most once per 40 ms, even if the adapter is always ready. Background
 /// transcripts and child documents keep their separate 120 ms budget.
-const LIVE_TEXT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+const LIVE_UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
 const COMMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(STREAM_COMMIT_MS);
 
 #[derive(Default)]
 struct SegmentFlush {
     parent: Option<tokio::time::Instant>,
     children: Option<tokio::time::Instant>,
-    next_text: Option<tokio::time::Instant>,
+    next_live: Option<tokio::time::Instant>,
 }
 
 impl SegmentFlush {
-    fn parent_changed(&mut self, now: tokio::time::Instant, live_text: bool) {
-        let at = if live_text {
-            self.next_text.unwrap_or(now).max(now)
+    fn parent_changed(&mut self, now: tokio::time::Instant, live_update: bool) {
+        let at = if live_update {
+            self.next_live.unwrap_or(now).max(now)
         } else {
             now + COMMIT_INTERVAL
         };
-        // Text may bring a pending tool update forward. Never postpone
+        // A live update can bring a pending commit forward. Never postpone
         // already scheduled work when another delta arrives.
         self.parent = Some(self.parent.map_or(at, |old| old.min(at)));
     }
@@ -3660,7 +3660,7 @@ impl SegmentFlush {
 
     fn clear_parent(&mut self) {
         self.parent = None;
-        self.next_text = None;
+        self.next_live = None;
     }
 
     async fn wait(&self) {
@@ -4341,7 +4341,7 @@ async fn drive_run(
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
                         flush.parent = None;
-                        flush.next_text = Some(now + LIVE_TEXT_INTERVAL);
+                        flush.next_live = Some(now + LIVE_UPDATE_INTERVAL);
                     }
                     if flush.children.is_some_and(|at| at <= now) {
                         for sink in subagents.values_mut() {
@@ -5588,11 +5588,14 @@ async fn drive_run(
         }
 
         if !folded.is_empty() {
-            let live_text = matches!(&event,
-                AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text }
-                    if !text.is_empty()
-            ) && transcript.upgrade().is_some_and(|h| h.transcript_watched());
-            flush.parent_changed(tokio::time::Instant::now(), live_text);
+            let live_update = match &event {
+                AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text } => {
+                    !text.is_empty()
+                }
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. } => true,
+                _ => false,
+            } && transcript.upgrade().is_some_and(|h| h.transcript_watched());
+            flush.parent_changed(tokio::time::Instant::now(), live_update);
         }
     };
 
@@ -6397,6 +6400,77 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(STREAM_COMMIT_MS + 10)).await;
         assert_eq!(FLUSH_TICKS.with(|n| n.get()), ticks);
         feed.send(done()).unwrap();
+        core.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watched_stream_shows_tool_boundaries_without_a_text_delta() {
+        use super::{AgentEvent, DoneStatus, FLUSH_TICKS};
+        use harness_doc::MessagePart;
+        use std::time::Duration;
+
+        let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = crate::registry::HarnessRegistry::new();
+        registry.register(std::sync::Arc::new(FeedHarness {
+            steerable: false,
+            feed: std::sync::Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            std::sync::Arc::new(registry),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "synthetic-tool-burst";
+        let parent = core.doc_host.open(chat).unwrap();
+        let _watch = parent.watch_messages();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let resolved = || {
+            parent
+                .doc()
+                .read_entries()
+                .unwrap()
+                .into_iter()
+                .flat_map(|entry| entry.parts)
+                .find_map(|part| match part {
+                    MessagePart::Tool { id, resolved, .. } if id == "read" => Some(resolved),
+                    _ => None,
+                })
+        };
+        FLUSH_TICKS.with(|n| n.set(0));
+        feed.send(AgentEvent::ToolCall {
+            id: "read".into(),
+            call: harness_proto::ToolCall::ReadFile {
+                path: "notes.txt".into(),
+            },
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        assert_eq!(resolved(), Some(false), "show the first tool immediately");
+        feed.send(AgentEvent::ToolResult {
+            id: "read".into(),
+            is_error: false,
+            output: Some("example".into()),
+            diff: None,
+        })
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        assert_eq!(resolved(), Some(false), "share the live commit budget");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(resolved(), Some(true), "do not wait for text or Done");
+        assert_eq!(FLUSH_TICKS.with(|n| n.get()), 2);
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        })
+        .unwrap();
         core.shutdown().await;
     }
 
