@@ -998,6 +998,24 @@ test "design preview source ignores unmatched writes and never opens a closed pa
     try testing.expectEqual(1, h.a.panels.tabs.items.len);
 }
 
+fn captureComparison(h: *Harness, stage: []const u8) !void {
+    const dir = std.c.getenv("NANO_SNAP_DIR") orelse return;
+    for ([_]bool{ false, true }) |dark| {
+        h.a.dark = dark;
+        for ([_]bool{ false, true }) |full| {
+            h.a.setFullScreen(full);
+            h.t.settle(1);
+            var path: [1024]u8 = undefined;
+            try h.t.screenshot(try std.fmt.bufPrint(&path, "{s}/{s}-{s}-{s}.png", .{
+                std.mem.span(dir), stage, if (dark) "dark" else "light", if (full) "fullscreen" else "window",
+            }));
+        }
+    }
+    h.a.dark = false;
+    h.a.setFullScreen(false);
+    h.t.settle(1);
+}
+
 test "design preview source protects a draft and compares the changed file without saving" {
     var h: Harness = undefined;
     try init(&h);
@@ -1016,9 +1034,15 @@ test "design preview source protects a draft and compares the changed file witho
     try testing.expectEqualStrings(draft, e.buffer.text());
     try testing.expect(h.t.containsText("changed on disk"));
     try testing.expect(h.t.hasText("Compare"));
+    try captureComparison(&h, "draft");
     try h.t.clickText("Compare");
     pump(&h);
     try testing.expect(h.t.containsText(revised_headline));
+    try captureComparison(&h, "compare");
+    try h.t.clickText("Hide comparison");
+    pump(&h);
+    try testing.expect(!h.t.containsText(revised_headline));
+    try testing.expect(h.t.hasText("Compare"));
     try testing.expectEqualStrings(draft, e.buffer.text());
     try testing.expectEqualStrings("original", e.hash);
     try testing.expect(e.dirty());
