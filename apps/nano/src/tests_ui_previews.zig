@@ -1257,3 +1257,202 @@ test "context preview ignores large and right-to-left additions to a request" {
         "open the app\x00 please",
     }) |prompt| try testing.expect(!app_previews.requestsPreview(prompt));
 }
+
+const preview_question = "Which preview do you want?";
+const preview_waiting = "Waiting for a preview server…";
+const multiple_sites =
+    \\{"services":[{"name":"Market","port":5173},{"name":"Untrusted","port":4000,"hostname":"market.localhost.example.test"},{"name":"Docs","port":3000}]}
+;
+const untrusted_site =
+    \\{"services":[{"name":"Untrusted","port":4000,"hostname":"market.localhost.example.test"}]}
+;
+
+fn inlineButton(h: *Harness, name: []const u8) !ui.A11yItem {
+    var found: ?ui.A11yItem = null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or !item.enabled or item.hidden or !std.mem.containsAtLeast(u8, item.label, 1, name)) continue;
+        if (found != null) return error.DuplicatePreviewControl;
+        found = item;
+    }
+    return found orelse error.MissingPreviewControl;
+}
+
+fn expectInline(h: *Harness, text: []const u8) !void {
+    try expectClosed(h);
+    const label = h.t.findText(text) orelse return error.MissingInlinePreview;
+    const composer = h.a.view.composer_anchor orelse return error.MissingComposer;
+    try testing.expect(label.y + label.h <= composer.y and label.y >= composer.y - 220);
+    try testing.expect(label.x >= composer.x - 1 and label.x + label.w <= composer.x + composer.w + 1);
+    try testing.expect(!h.t.containsText("Several servers are running"));
+    _ = try inlineButton(h, "Cancel");
+}
+
+fn noInline(h: *Harness) !void {
+    try testing.expect(!h.t.hasText(preview_waiting) and !h.t.hasText(preview_question));
+}
+
+test "inline preview chooses a named eligible service beside the draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try noInline(&h);
+    try accepted(&h);
+    try expectInline(&h, preview_question);
+    try testing.expect(!h.t.hasText(preview_waiting));
+    try testing.expect(h.t.hasText("Docs") and h.t.containsText("localhost:3000"));
+    try testing.expect(h.t.hasText("Market") and h.t.containsText("localhost:5173"));
+    try testing.expect(!h.t.containsText("Untrusted") and !h.t.containsText("4000"));
+    _ = try inlineButton(&h, "Docs");
+    _ = try inlineButton(&h, "Market");
+    h.a.composer.set("Keep this synthetic draft");
+    h.t.settle(1);
+    try h.t.clickText("Market");
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:5173/");
+    try noInline(&h);
+    try testing.expectEqualStrings("Keep this synthetic draft", h.a.composer.text());
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    try snapshot(&h, id, local_service);
+    try expectClosed(&h);
+    try noInline(&h);
+}
+
+test "inline preview waits for eligible sites and opens the sole safe proxy" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try accepted(&h);
+    try expectInline(&h, preview_waiting);
+    try snapshot(&h, id, untrusted_site);
+    try expectInline(&h, preview_waiting);
+    try testing.expect(!h.t.containsText("Untrusted"));
+    try snapshot(&h, id,
+        \\{"proxyPort":7331,"services":[{"name":"Untrusted","hostname":"example.test","port":3000},{"name":"Market","hostname":"market.localhost","port":5173}]}
+    );
+    try expectPreview(&h, "http://market.localhost:7331/");
+    try noInline(&h);
+}
+
+test "inline preview updates a live choice without choosing for the user" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try accepted(&h);
+    try expectInline(&h, preview_waiting);
+    try snapshot(&h, id, multiple_sites);
+    try expectInline(&h, preview_question);
+    try snapshot(&h, id,
+        \\{"services":[{"name":"Docs","port":3000}]}
+    );
+    try expectInline(&h, preview_question);
+    try testing.expect(!h.t.hasText("Market"));
+    const docs = try inlineButton(&h, "Docs");
+    h.t.ctx.a11yPress(h.t.ctx.node(docs.node_index).id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:3000/");
+    try noInline(&h);
+}
+
+test "inline preview Cancel and Escape dismiss only the request while a turn runs" {
+    for ([_]bool{ false, true }) |choosing| {
+        for ([_]bool{ false, true }) |escape| {
+            var h: Harness = undefined;
+            try h.init(escape);
+            defer h.deinit();
+            try watch(&h);
+            const id = h.a.previews.watch_id.?;
+            const working = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+                \\[{"chatId":"a","status":"working"}]
+            , .{});
+            defer working.deinit();
+            try h.a.sessions.replace(working.value);
+            if (choosing) try snapshot(&h, id, multiple_sites);
+            try accepted(&h);
+            try expectInline(&h, if (choosing) preview_question else preview_waiting);
+            const before = h.a.engine.sent.items.len;
+            if (escape) {
+                h.press(.{ .key = ui.Shortcut.escape });
+            } else {
+                try h.t.clickText("Cancel");
+                h.t.settle(1);
+            }
+            try noInline(&h);
+            try testing.expectEqual(before, h.a.engine.sent.items.len);
+            try testing.expect(!h.a.optimistic.isStopping("a"));
+            try snapshot(&h, id, local_service);
+            try expectClosed(&h);
+            try noInline(&h);
+            try accepted(&h);
+            try expectPreview(&h, "http://localhost:5173/");
+        }
+    }
+}
+
+test "inline preview ends on timeout, invalidation or leaving the chat" {
+    for ([_]enum { timeout, remote, discovery_error, disconnect, switch_chat, superseded }{ .timeout, .remote, .discovery_error, .disconnect, .switch_chat, .superseded }) |event| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        try watch(&h);
+        const id = h.a.previews.watch_id.?;
+        const start = h.a.now;
+        try accepted(&h);
+        try expectInline(&h, preview_waiting);
+        switch (event) {
+            .timeout => {
+                h.t.time = start + 90;
+                h.t.frame();
+            },
+            .remote => try snapshot(&h, id,
+                \\{"remote":true,"services":[{"name":"Remote","hostname":"remote.localhost","port":5173}]}
+            ),
+            .discovery_error => try snapshot(&h, id,
+                \\{"error":"Synthetic failure","services":[{"name":"Docs","port":3000}]}
+            ),
+            .disconnect => app_previews.disconnected(&h.a),
+            .switch_chat => {
+                h.a.openChat("b", null);
+                h.t.settle(1);
+                try noInline(&h);
+                h.a.openChat("a", null);
+            },
+            .superseded => {
+                const p = try feedback.begin(&h.a, "a", "new-send", "Explain how this works.", &.{});
+                p.onReply(11, .{ .ok = .null });
+            },
+        }
+        h.t.settle(1);
+        try noInline(&h);
+        try expectClosed(&h);
+        try snapshot(&h, h.a.previews.watch_id orelse id, local_service);
+        try expectClosed(&h);
+        try noInline(&h);
+    }
+}
+
+test "inline preview requires an accepted local request for the selected chat" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, multiple_sites);
+    for ([_]enum { rejected, negated, remote, withdrawn, other_chat, valid }{ .rejected, .negated, .remote, .withdrawn, .other_chat, .valid }) |kind| {
+        const p = try feedback.begin(&h.a, if (kind == .other_chat) "b" else "a", @tagName(kind), if (kind == .negated) "don't open the app" else "Let's open the app", &.{});
+        p.remote = kind == .remote;
+        p.withdrawn = kind == .withdrawn;
+        h.t.settle(1);
+        try noInline(&h);
+        p.onReply(12, if (kind == .rejected) .{ .err = "Synthetic rejection" } else .{ .ok = .null });
+        h.t.settle(1);
+        try expectClosed(&h);
+        if (kind == .valid) try expectInline(&h, preview_question) else try noInline(&h);
+    }
+}
