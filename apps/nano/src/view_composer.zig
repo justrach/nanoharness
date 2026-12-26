@@ -70,6 +70,8 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
+    if (a.wizard == null and a.queue_edit == null)
+        @import("view_inline_preview.zig").draw(c, a, k, w, queued);
     // The session footer clips to its own budget. Reserve the full Stop
     // target outside it, and keep the draft's project pickers intact.
     const computer = @import("view_cua_chip.zig").measure(c, a, k, w);
@@ -663,6 +665,9 @@ fn input(c: *ui.Context, a: *App, k: theme.Colors, shape: Shape, text_w: f32) vo
         const afresh = r.submitted and !c.input.repeat and c.time >= until;
         if (r.changed or afresh) a.view.return_waits = null;
     }
+    // A native input method can commit text and request submission in
+    // one event. Keep the edit, but never send through the pinned card.
+    if (a.view.context.pinned) return;
     if (r.submitted and a.view.return_waits == null) {
         // Shift-Return is always a newline. The field owns this translation,
         // but keep the app boundary safe if a native submit arrives with the

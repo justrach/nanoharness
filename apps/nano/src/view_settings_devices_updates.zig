@@ -2,9 +2,6 @@
 //! expanded host is watched; leaving the page or choosing another host drops
 //! its stream. Nothing here infers what a host can do from its version or
 //! its system: it says so in its status, or it isn't offered.
-//!
-//! Nano doesn't track the latest release itself, so the toggle never reads
-//! "Update available · Details" as the GPUI app's can.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -196,6 +193,13 @@ fn watch(a: *App, id: []const u8) void {
     a.redraw();
 }
 
+fn closedWatchLine(status: ?Status) []const u8 {
+    const last = status orelse return "No update status received. Refresh to try again.";
+    if (last.host) |host| if (host.phase == .restarting)
+        return "The host reported a restart. Refresh to confirm its version.";
+    return "Lost contact with the host. Refresh to check its update status.";
+}
+
 fn onStatus(a: *App, id: u64, r: rpc.Reply) void {
     const s = state(a);
     if (s.watch != id) return;
@@ -213,17 +217,18 @@ fn onStatus(a: *App, id: u64, r: rpc.Reply) void {
                 s.err.clearRetainingCapacity();
             }
         },
-        .err => |e| {
+        .err, .done => {
+            // A closed stream alone says nothing about a restart. Retire
+            // the snapshot so it cannot authorize a stale update request.
+            if (r == .err) {
+                s.setErr(a.gpa, r.err);
+            } else if (s.err.items.len == 0) {
+                s.setErr(a.gpa, closedWatchLine(s.status));
+            }
             s.watch = null;
+            s.action = null;
             s.notice = null;
             s.clearStatus(a);
-            s.setErr(a.gpa, e);
-        },
-        .done => {
-            s.watch = null;
-            s.notice = null;
-            s.clearStatus(a);
-            s.setErr(a.gpa, "Connection closed. The host may be restarting; refresh to confirm its version.");
         },
         .ok => {},
     }
@@ -296,8 +301,13 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, d: workspace.Device, loca
     if (local or !hostPlatform(d.platform)) return;
     const s = state(a);
     const selected = s.expanded(d.id);
-    // `reconcile_remote_update`: nothing to watch on a host that's gone.
-    if (selected and !online and s.watch != null) stopWatch(a);
+    // Going offline clears the previous watch. Reopen it once on return,
+    // but wait for an explicit refresh after a refusal or a closed stream.
+    if (selected and !online) {
+        stopWatch(a);
+    } else if (selected and s.watch == null and s.err.items.len == 0) {
+        watch(a, d.id);
+    }
     const p = ui.div(c).column().wFull().pl(66).pr(16).pb(12).gap(6);
     defer p.end();
     const older = if (d.version) |cur| if (a.release.version()) |latest| @import("graff_update.zig").newer(latest, cur) else false else false;
@@ -312,6 +322,8 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, d: workspace.Device, loca
         return;
     }
     if (!selected) return;
+    if (s.watch != null and s.status == null and s.deadline > a.now)
+        c.frameIn(@floatCast(s.deadline - a.now));
     const said: Summary = if (!online)
         .{ .line = offline_line, .can_queue = false }
     else if (s.err.items.len > 0)

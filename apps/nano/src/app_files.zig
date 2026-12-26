@@ -343,12 +343,26 @@ pub fn openFile(a: *App, path: []const u8) void {
     p.selected = p.arena.allocator().dupe(u8, path) catch null;
     a.view.strip.focused = .host;
     if (a.view.strip.expanded != null) a.view.strip.expanded = .host;
-    for (p.tabs.items, 0..) |t, i| if (t.kind == .file and std.mem.eql(u8, t.path, path) and (if (t.editor) |e| e.matchesCurrent(a) else false)) {
+    for (p.tabs.items, 0..) |*t, i| if (std.mem.eql(u8, t.path, path) and (if (t.editor) |e| e.matchesCurrent(a) else false)) {
+        t.kind = .file;
         p.host_open = true;
         return panels.showTab(a, i);
     };
     const editor = @import("app_file_editor.zig").Editor.create(a, path) catch return a.setNotice("This file has no available workspace owner or valid relative path.");
     const copy = p.gpa.dupe(u8, path) catch return editor.destroy();
+    // Opening source, including via the file tree, keeps its live page
+    // parked in the same tab. A matching filename alone is insufficient.
+    for (p.tabs.items, 0..) |*t, i| {
+        if (t.kind != .browser or t.editor != null) continue;
+        const b = t.browser orelse continue;
+        if (!@import("design_preview.zig").canViewSource(a, b) or
+            !std.mem.eql(u8, std.fs.path.basename(b.design_path.?), path)) continue;
+        t.kind = .file;
+        t.editor = editor;
+        t.path = copy;
+        p.host_open = true;
+        return panels.showTab(a, i);
+    }
     p.tabs.append(p.gpa, .{ .kind = .file, .path = copy, .editor = editor }) catch {
         p.gpa.free(copy);
         return editor.destroy();

@@ -3114,11 +3114,15 @@ test "the context ring sits at the footer's right; resting on it opens the card 
     const pill = h.a.view.composer_anchor.?;
     try testing.expect(pct.x > pill.x + pill.w / 2 and pct.y > pill.y + pill.h);
     try testing.expect(!h.t.hasText("Context"));
+    const entered = h.t.time;
     h.t.moveTo(pct.x + 2, pct.y + 4);
+    h.t.time = entered + 0.219;
     h.t.frame();
-    h.t.advance(0.3);
     try testing.expect(!h.t.hasText("Context"));
-    h.t.advance(0.3);
+    h.t.time = entered + 0.221;
+    h.t.frame();
+    try testing.expect(h.t.hasText("Context"));
+    h.t.advance(0.14);
     h.snap("context-card");
     // The counter rolls a character at a time, so each is its own text.
     for ([_][]const u8{ "Context", "reading", "4", "6", "k", "of 200k", "Files", "9.0k", "Commands", "2.0k", "System & other", "24k", "saved by graff" }) |t|
@@ -3129,22 +3133,97 @@ test "the context ring sits at the footer's right; resting on it opens the card 
     // The count is said once, at the top.
     for ([_][]const u8{ "153k free of 200k", "46,200 / 200,000 tokens", "153,800 tokens remaining" }) |t|
         try testing.expect(!h.t.hasText(t));
-    // It stays while the pointer crosses into it, and goes half a second
-    // after the pointer leaves both.
+    // Crossing the gap does not restart the reveal or keep a pending hide.
     const card = h.a.view.context.card orelse return error.NoCard;
+    const opened = h.a.view.context.opened_at;
+    h.t.moveTo(card.x + card.w + 2, card.y + card.h / 2);
+    h.t.advance(0.12);
     h.t.moveTo(card.x + card.w / 2, card.y + card.h / 2);
     h.t.advance(0.7);
     try testing.expect(h.t.hasText("saved by graff"));
+    try testing.expectEqual(opened, h.a.view.context.opened_at);
+    const left = h.t.time;
     h.t.moveTo(20, 400);
-    h.t.advance(0.2);
+    h.t.time = left + 0.159;
+    h.t.frame();
     try testing.expect(h.t.hasText("saved by graff"));
-    h.t.advance(0.4);
+    h.t.time = left + 0.161;
+    h.t.frame();
     try testing.expect(!h.t.hasText("saved by graff"));
     // GPUI's footer hit area reaches 4 points past the pill's right edge.
     const ring = h.a.view.context.anchor orelse return error.NoRing;
     h.t.moveTo(ring.x + ring.w + 3, ring.y + ring.h / 2);
     h.t.advance(0.7);
     try testing.expect(h.t.hasText("Context"));
+}
+
+test "the context ring finishes its reveal in 120 ms and skips it with reduced motion" {
+    const reveal = @import("view_context.zig").revealProgress;
+    try testing.expectEqual(@as(f32, 0), reveal(0, false));
+    try testing.expectApproxEqAbs(@as(f32, 0.96875), reveal(0.060, false), 0.00001);
+    try testing.expectEqual(@as(f32, 1), reveal(0.120, false));
+    try testing.expectEqual(@as(f32, 1), reveal(0, true));
+}
+
+test "the context ring appears by 350 ms in both themes and window modes" {
+    var visible: usize = 0;
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |full| {
+        var h: Harness = undefined;
+        try h.initTheme(dark);
+        defer h.deinit();
+        h.a.offscreen = true;
+        h.a.settings.setText("surface", "opaque");
+        if (full) h.a.setFullScreen(true);
+        h.a.transcript.window = 200_000;
+        h.a.transcript.tokens = 46_200;
+        h.t.settle(1);
+        const pct = h.t.findText("23%") orelse return error.NoRing;
+        const entered = h.t.time;
+        h.t.moveTo(pct.x + 2, pct.y + 4);
+        h.t.time = entered + 0.221;
+        h.t.frame();
+        h.t.time = entered + 0.350;
+        h.t.frame();
+        var name: [80]u8 = undefined;
+        h.snap(try std.fmt.bufPrint(&name, "context-350ms-{s}-{s}", .{
+            if (full) @as([]const u8, "fullscreen") else "window",
+            if (dark) @as([]const u8, "dark") else "light",
+        }));
+        if (h.t.hasText("23% used")) visible += 1;
+    };
+    try testing.expectEqual(@as(usize, 4), visible);
+}
+
+test "the context ring ignores a flyover and dismisses on Escape or an outside click" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.transcript.window = 200_000;
+    h.a.transcript.tokens = 46_200;
+    h.t.settle(1);
+    const pct = h.t.findText("23%") orelse return error.NoRing;
+    h.t.moveTo(pct.x + 2, pct.y + 4);
+    h.t.advance(0.10);
+    h.t.moveTo(20, 400);
+    h.t.advance(0.35);
+    try testing.expect(!h.a.view.context.open);
+    h.t.moveTo(pct.x + 2, pct.y + 4);
+    h.t.advance(0.55);
+    try testing.expect(h.a.view.context.open and !h.a.view.context.pinned);
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.view.context.open);
+    h.t.advance(0.6);
+    try testing.expect(!h.a.view.context.open);
+    h.t.click(pct.x + 2, pct.y + 4);
+    try testing.expect(h.a.view.context.pinned and h.t.hasText("23% used"));
+    h.t.click(20, 400);
+    try testing.expect(!h.a.view.context.open);
+    // Clicking outside an unpinned card skips the pointer crossing grace.
+    h.t.moveTo(pct.x + 2, pct.y + 4);
+    h.t.advance(0.35);
+    try testing.expect(h.a.view.context.open and !h.a.view.context.pinned);
+    h.t.click(20, 400);
+    try testing.expect(!h.a.view.context.open);
 }
 
 test "answering a question keeps its text alive through the frame that drew it" {

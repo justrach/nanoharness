@@ -14,9 +14,13 @@ const browser = @import("app_browser.zig");
 const previews = @import("app_previews.zig");
 const activate = @import("control_behavior.zig").activate;
 
+fn targetWidth(target: browser.WebPreviewTarget) f32 {
+    return if (target == .site) 154 else 108;
+}
+
 pub fn launcherWidth(a: *const App) f32 {
-    if (!browser.canPreview(a) or browser.activeWebPreview(a) != null) return 0;
-    return if (previews.singleSite(a) != null) 154 else 108;
+    if (browser.activeWebPreview(a) != null) return 0;
+    return targetWidth(browser.webPreviewTarget(a) orelse return 0);
 }
 
 /// When the pane is still open on another chat's preview, the chat no
@@ -29,17 +33,21 @@ pub fn switchPreviewWidth(a: *const App) f32 {
 }
 
 pub fn launcher(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const target = browser.webPreviewTarget(a) orelse return;
+    const hint = if (target == .retained) "Resume this chat’s web preview" else "Open a website beside this chat";
     ui.key(c, "web-preview-launcher");
     const button = @import("view_tooltip.zig").on(
-        ui.div(c).row().size(launcherWidth(a), kit.hit_target).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
+        ui.div(c).row().size(targetWidth(target), kit.hit_target).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
         k,
-        .{ .text = "Open a website beside this chat" },
+        .{ .text = hint },
     );
     defer button.end();
     icons.icon(c, .globe, 14, k.muted, 0);
     ui.text(c, "Web preview", .{ .size = 12, .weight = .medium, .color = k.text });
-    if (previews.singleSite(a)) |svc| ui.text(c, c.print(":{d}", .{svc.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    if (target == .site) ui.text(c, c.print(":{d}", .{target.site.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    const ix = c.a11y_items.items.len;
     if (activate(c, button, k, "Web preview", true, false)) browser.openWebPreview(a);
+    if (c.a11y_items.items.len > ix) c.a11y_items.items[ix].hint = hint;
 }
 
 fn addressField(c: *ui.Context, b: *Browser, size: f32) void {
@@ -133,7 +141,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         const progress = previews.revealProgress(c.time - b.preview_opened.?, c.reduced_motion);
         if (progress < 1) c.animationFrame();
         ui.key(c, "local-preview-surface");
-        preview = ui.div(c).column().sizeFull().motion(.{ .x = 24 * (1 - progress), .opacity = progress });
+        preview = ui.div(c).column().sizeFull().motion(.{ .x = 8 * (1 - progress), .opacity = progress });
     }
     defer if (preview) |box| box.end();
     if (b.web_preview or preview != null) {
@@ -174,7 +182,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
         if (b.width_invalid) {
             const note = ui.div(c).row().wFull().px(10).py(5);
             defer note.end();
-            ui.text(c, "Enter a width from 240 to 3840 px.", .{ .size = 12, .wrap = true, .color = k.danger });
+            ui.text(c, width_guidance, .{ .size = 12, .wrap = true, .color = k.danger });
         }
     }
     if (b.saved_view == null and b.artifact_id == null and b.url.len > 0 and @import("browser_url.zig").requiresSystemBrowserForPasskeys(b.url)) {
@@ -299,33 +307,60 @@ fn drawSource(c: *ui.Context, k: theme.Colors, b: *Browser, loc: @import("previe
 }
 
 const width_field_w: f32 = 72;
+const width_guidance = "Enter a width from 240 to 3840 px. Press Return to apply.";
 const toolbar_gap: f32 = 2;
 
 fn widthField(c: *ui.Context, k: theme.Colors, b: *Browser) void {
-    const size = b.viewport.widthPx() orelse if (c.rects.get(b.body_node)) |r| r.w else 0;
-    const current = if (size > 0) c.print("{d}", .{@as(u32, @intFromFloat(@round(size)))}) else "Width";
+    const preset = switch (b.viewport) {
+        .desktop, .tablet, .mobile => true,
+        else => false,
+    };
+    const hint = if (b.width_invalid) width_guidance else if (preset)
+        c.print("Current width {s} px. {s}", .{ b.viewport.label(), width_guidance })
+    else
+        "Enter 240–3840 px and press Return to resize without reloading.";
     ui.key(c, "preview-width");
     const box = @import("view_tooltip.zig").on(
         ui.div(c).row().size(width_field_w, kit.hit_target).px(8).gap(3).itemsCenter().rounded(6).bg(k.panel).border(if (b.width_invalid) k.danger else k.border).borderW(1),
         k,
-        .{ .text = "Enter a CSS width and press Return to resize without reloading" },
+        .{ .text = hint },
     );
     defer box.end();
     const ix = c.a11y_items.items.len;
-    const field = ui.textField(c, &b.width_input, .{ .bare = true, .size = 12, .width = .{ .px = 37 }, .placeholder = current });
-    if (c.a11y_items.items.len > ix) c.a11y_items.items[ix].label = "Preview width in CSS pixels";
-    ui.text(c, "px", .{ .size = 11, .color = k.muted });
+    const empty = b.width_input.text().len == 0;
+    const field = ui.textField(c, &b.width_input, .{
+        .bare = true,
+        .size = 12,
+        .width = .{ .px = if (empty) width_field_w - 16 else 37 },
+        .placeholder = "Custom",
+        .select_all_on_focus = true,
+    });
+    if (c.a11y_items.items.len > ix) {
+        c.a11y_items.items[ix].label = "Preview width in CSS pixels";
+        c.a11y_items.items[ix].hint = hint;
+    }
+    if (!empty) ui.text(c, "px", .{ .size = 11, .color = k.muted });
     if (field.changed) b.width_invalid = false;
     if (field.submitted) {
         if (browser.Viewport.parse(b.width_input.text())) |vp| {
             b.setViewport(vp);
+            ui.access.announce(c, c.print("Preview width {d} pixels.", .{@backingInt(vp)}));
             c.focus = 0;
-        } else b.width_invalid = true;
+        } else {
+            b.width_invalid = true;
+            ui.access.announce(c, width_guidance);
+        }
         c.changed = true;
-    } else if (!field.focused and b.width_input.text().len > 0) {
-        b.width_input.clear();
-        b.width_invalid = false;
-        c.changed = true;
+    } else if (!field.focused) {
+        // Presets have a selected button. Keep every other applied width
+        // as editable text so the accessibility value survives focus loss.
+        const size = b.viewport.widthPx() orelse if (c.rects.get(b.body_node)) |r| r.w else 0;
+        const current = if (preset or size <= 0) "" else c.print("{d}", .{@as(u32, @intFromFloat(@round(size)))});
+        if (b.width_invalid or !std.mem.eql(u8, current, b.width_input.text())) {
+            b.width_input.set(current);
+            b.width_invalid = false;
+            c.changed = true;
+        }
     }
 }
 
@@ -449,7 +484,7 @@ fn reviewActions(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser, compact:
             .hover(if (active) k.accent.alpha(0.22) else k.ink(0.10))
             .control();
         annotate_btn = @import("view_tooltip.zig").on(annotate_btn, k, .{
-            .text = if (active) "Hide annotation tools" else "Mark up this local page and add it to the chat",
+            .text = if (active) "Hide annotation tools (Esc)" else "Mark up this local page and add it to the chat",
         });
         if (!compact) icons.icon(c, .pen, 12, if (active) k.accent else k.muted, 0);
         ui.text(c, "Annotate", .{

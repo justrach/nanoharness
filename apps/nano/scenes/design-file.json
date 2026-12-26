@@ -1,0 +1,31 @@
+{
+  "width": 1240, "height": 820, "scale": 2, "dark": false, "surface": "opaque", "uiMode": "developer",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "harnesses": [{"id": "graff", "name": "graff", "enabled": true}],
+  "models": [{"id": "auto", "label": "Auto", "maker": "codegraff"}],
+  "replies": {
+    "ListCommands": [], "ListSkills": [], "FocusChat": {},
+    "ReadWorkspaceFile": {
+      "checkoutId": "market", "path": "poster.html", "contentHash": "orange",
+      "text": "<!doctype html>\n<style>\n  body { background: #fff7e4 }\n  strong { color: #ff5000; font: 900 40vw Arial }\n</style>\n<strong>07</strong>\n<h1>Farmers Market</h1>",
+      "size": 157, "encoding": "utf8", "lineEnding": "lf", "truncated": false
+    }
+  },
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "market", "deviceId": "local", "path": "/synthetic/Market"}],
+  "chats": [{"id": "poster", "deviceId": "local", "title": "Farmers market poster", "spaceId": "market", "config": {"harness": "graff", "model": "auto"}}],
+  "open": "poster",
+  "transcripts": {"poster": [
+    {"id": "ask", "role": "user", "parts": [{"id": "prompt", "kind": "text", "text": "Design a farmers market poster with an enormous orange 07 and a black headline. Open poster.html in the built-in browser."}]},
+    {"id": "work", "role": "assistant", "status": "complete", "parts": [{"id": "result", "kind": "text", "text": "The poster is ready. The type scales with the width of the page."}]}
+  ]},
+  "openBrowserUrl": "http://127.0.0.1:7334/00000000000000000000000000000000/poster.html",
+  "designPreviewPath": "/synthetic/Market/poster.html",
+  "steps": [
+    {"wait": 0.5}, {"click": "390"}, {"wait": 0.5}, {"expectExact": "poster.html"}, {"snap": "preview"},
+    {"click": "poster.html"}, {"wait": 0.5}, {"snap": "source"},
+    {"expectExact": "Save file"}, {"expectExact": "Preview"}, {"expectNotExact": "390"},
+    {"press": "ctrl+cmd+f"}, {"wait": 0.5}, {"expectExact": "Preview"}, {"snap": "source-fullscreen"},
+    {"press": "ctrl+cmd+f"}, {"wait": 0.5}, {"expectNotExact": "2"}
+  ]
+}

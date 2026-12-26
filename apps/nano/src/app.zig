@@ -382,8 +382,7 @@ pub const View = struct {
     last_win_w: f32 = 0,
     last_win_h: f32 = 0,
     resize_until: f64 = 0,
-    /// Active streaming scroll-glide horizon and last streaming content signature.
-    stream_glide_until: f64 = 0,
+    /// The last streaming content measured for bottom-follow.
     stream_sig: u64 = 0,
     /// The open chat's column changed width while it followed its live
     /// reply: the glide starts again from the end that layout pinned.
@@ -1098,6 +1097,7 @@ pub const App = struct {
             next = if (next) |n| @min(n, deadline) else deadline;
         }
         if (queue_mod.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("app_previews.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_progress.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (account.tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_reauth.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
