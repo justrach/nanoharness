@@ -74,6 +74,69 @@ final class TranscriptLongSessionPerfTests: XCTestCase {
         return (CFAbsoluteTimeGetCurrent() - t0) * 1000
     }
 
+    private func row(_ id: String, _ version: UInt64) -> TranscriptRow {
+        TranscriptRow(id: id, version: version, turnStart: true, kind: .user(text: "Text \(version)"),
+                      entryId: id, timestamp: nil, partKey: nil)
+    }
+
+    func testTranscriptRefreshIdentities() {
+        let old = [row("a", 1), row("b", 2)]
+        let changed = [row("a", 1), row("b", 3)]
+        let stable = TranscriptRefreshPlan(previous: old, next: changed, hasPositioned: true)
+        XCTAssertTrue(stable.sameIDs)
+        XCTAssertFalse(stable.appending)
+        XCTAssertEqual(stable.previousVersion(for: 1), 2)
+
+        let longer = changed + [row("c", 4)]
+        let append = TranscriptRefreshPlan(previous: old, next: longer, hasPositioned: true)
+        XCTAssertFalse(append.sameIDs)
+        XCTAssertTrue(append.appending)
+        XCTAssertEqual(append.previousVersion(for: 1), 2)
+        XCTAssertNil(append.previousVersion(for: 2))
+        XCTAssertFalse(TranscriptRefreshPlan(previous: old, next: longer, hasPositioned: false).appending)
+        XCTAssertFalse(TranscriptRefreshPlan(previous: [], next: longer, hasPositioned: true).appending)
+
+        let moved = TranscriptRefreshPlan(previous: old, next: [longer[1], longer[2], longer[0]], hasPositioned: true)
+        XCTAssertFalse(moved.sameIDs)
+        XCTAssertFalse(moved.appending)
+        XCTAssertEqual(moved.previousVersion(for: 0), 2)
+        XCTAssertNil(moved.previousVersion(for: 1))
+        XCTAssertEqual(moved.previousVersion(for: 2), 1)
+        let removed = TranscriptRefreshPlan(previous: old, next: [old[1]], hasPositioned: true)
+        XCTAssertFalse(removed.sameIDs)
+        XCTAssertFalse(removed.appending)
+        XCTAssertEqual(removed.previousVersion(for: 0), 2)
+    }
+
+    func testStreamingRefreshPlanningCost() {
+        let previous = (0..<2_000).map { row("synthetic-message-\($0)", UInt64($0)) }
+        let visible = (previous.count - 8)..<previous.count
+        var next = previous
+        var before: [Double] = [], after: [Double] = []
+        var baselineChanges = 0, plannedChanges = 0
+        for tick in 0..<51 {
+            next[next.count - 1] = row(previous.last!.id, UInt64(2_000 + tick))
+            before.append(time {
+                // Baseline from TranscriptTableView.update before the streaming fast path.
+                let oldIDs = previous.map(\.id), newIDs = next.map(\.id)
+                guard oldIDs == newIDs else { return }
+                var versions: [String: UInt64] = [:]
+                versions.reserveCapacity(previous.count)
+                for row in previous { versions[row.id] = row.version }
+                for i in visible where versions[newIDs[i]] != next[i].version { baselineChanges += 1 }
+            })
+            after.append(time {
+                let plan = TranscriptRefreshPlan(previous: previous, next: next, hasPositioned: true)
+                guard plan.sameIDs else { return }
+                for i in visible where plan.previousVersion(for: i) != next[i].version { plannedChanges += 1 }
+            })
+        }
+        XCTAssertEqual(baselineChanges, 51)
+        XCTAssertEqual(plannedChanges, baselineChanges)
+        print("PERF transcript refresh 2000 rows, 8 visible, baseline \(median(before)) ms, plan \(median(after)) ms")
+        XCTAssertLessThan(median(after) * 2, median(before))
+    }
+
     // MARK: (a) Row rebuild per streamed chunk — before vs after
 
     func testRowRebuildPerformance() {

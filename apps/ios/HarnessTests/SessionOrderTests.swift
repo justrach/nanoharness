@@ -30,4 +30,35 @@ final class SessionOrderTests: XCTestCase {
         let c = chat("c", prompt: 5, message: 5)
         XCTAssertEqual(sortPinnedFirst([a, b, c], pinnedSessionIds: ["a"]).map(\.id), ["a", "b", "c"])
     }
+
+    func testUnpinnedOverviewCost() {
+        let chats = (0..<1_000).map { chat("session-\($0)", prompt: Int64($0), message: nil) }
+        let expected = chats.reversed().map(\.id)
+        // Baseline from sortPinnedFirst, including both pin indices.
+        func indexed(_ chats: [Chat], pins: [String]) -> [Chat] {
+            let recent = sortActive(chats)
+            let byId = Dictionary(uniqueKeysWithValues: recent.map { ($0.id, $0) })
+            var seen = Set<String>()
+            let pinned = pins.compactMap { id -> Chat? in
+                guard seen.insert(id).inserted else { return nil }
+                return byId[id]
+            }
+            return pinned + recent.filter { seen.insert($0.id).inserted }
+        }
+        func elapsed(_ sort: () -> [Chat]) -> Double {
+            let start = CFAbsoluteTimeGetCurrent()
+            let result = sort()
+            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            XCTAssertEqual(result.map(\.id), expected)
+            return ms
+        }
+        var before: [Double] = [], after: [Double] = []
+        for _ in 0..<31 {
+            before.append(elapsed { indexed(chats, pins: []) })
+            after.append(elapsed { sortPinnedFirst(chats, pinnedSessionIds: []) })
+        }
+        let baseline = before.sorted()[15], current = after.sorted()[15]
+        print("PERF unpinned overview 1000 chats, baseline \(baseline) ms, current \(current) ms")
+        XCTAssertLessThan(current * 1.5, baseline)
+    }
 }

@@ -1,6 +1,33 @@
 import XCTest
 
 @MainActor
+final class DefaultSessionSwipeUITests: XCTestCase {
+    func testDefaultHeaderSwipesBothWays() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-demo", "-sethomefilter", "", "-homeGroupBy", "none", "-phoneSplit", "off",
+                               "-homeUiMode", "zen", "-homeUiPartOverrides", ""]
+        app.launch()
+        let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Streaming veil")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.tap()
+        let header = app.descendants(matching: .any)["session-header"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        XCTAssertTrue(header.label.contains("Streaming veil"))
+        XCTAssertFalse(app.buttons["session-page-next"].exists)
+        let controls = app.descendants(matching: .any)["session-navigation-controls"].firstMatch
+        controls.swipeLeft()
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "Model picker"), evaluatedWith: header)
+        waitForExpectations(timeout: 5)
+        controls.swipeRight()
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "Streaming veil"), evaluatedWith: header)
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(app.buttons["session-page-previous"].exists)
+    }
+}
+
+@MainActor
 final class SessionSwitcherUITests: XCTestCase {
     private var app: XCUIApplication!
 

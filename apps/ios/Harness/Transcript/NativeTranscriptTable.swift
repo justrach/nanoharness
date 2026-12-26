@@ -3,6 +3,31 @@
 import SwiftUI
 import UIKit
 
+struct TranscriptRefreshPlan {
+    let sameIDs: Bool
+    let appending: Bool
+    private let ids: [String]
+    private let versions: [String: UInt64]
+
+    init(previous: [TranscriptRow], next: [TranscriptRow], hasPositioned: Bool) {
+        let oldIDs = previous.map(\.id)
+        let nextIDs = next.map(\.id)
+        sameIDs = oldIDs == nextIDs
+        appending = hasPositioned && !oldIDs.isEmpty
+            && nextIDs.count > oldIDs.count && nextIDs.starts(with: oldIDs)
+        ids = nextIDs
+        var old: [String: UInt64] = [:]
+        old.reserveCapacity(previous.count)
+        for row in previous { old[row.id] = row.version }
+        versions = old
+    }
+
+    func previousVersion(for row: Int) -> UInt64? {
+        guard ids.indices.contains(row) else { return nil }
+        return versions[ids[row]]
+    }
+}
+
 struct NativeTranscriptTable: UIViewRepresentable {
     let rows: [TranscriptRow]
     /// Rows held back above the tail window; scrolling near the top grows it.

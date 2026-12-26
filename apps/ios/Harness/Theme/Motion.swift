@@ -4,6 +4,9 @@
 import SwiftUI
 
 enum Motion {
+    static let composerDuration = 0.2
+    static let pressDuration = 0.12
+
     // Signature entrance: 500ms cubic-bezier(0.16, 1, 0.3, 1), translateY 4→0.
     static let fadeIn = Animation.timingCurve(0.16, 1, 0.3, 1, duration: 0.5)
     static let fadeQuick = Animation.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.15)

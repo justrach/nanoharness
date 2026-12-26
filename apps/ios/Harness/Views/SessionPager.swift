@@ -20,6 +20,11 @@ extension EnvironmentValues {
 
 /// Which session a swipe lands on. Pure, so the rule is testable without UI.
 enum SessionPaging {
+    static func headerChats(showAuxiliary: Bool, load: () -> [Chat]) -> [Chat] { load() }
+
+    static func slideDuration(reduceMotion: Bool) -> Double { 0.3 }
+    static func returnDuration(reduceMotion: Bool) -> Double { 0.3 }
+
     struct Entry: Equatable {
         let id: String
         let active: Bool
