@@ -15,6 +15,7 @@ and confirming it on the computer remain separate user actions.
 | PL-6 | Follows the link on a phone, then taps Send | Review shows the selected computer. Only Send reveals the comparison code. The phone has no Confirm button. | iOS UI | `DirectControlPairingUITests.testPairingLinkOpensHostReviewAndWaitsForSend` |
 | PL-7 | Sends after the computer replaced the invitation, then retries with the current link | A mismatch stops before key access. A matching challenge results in one signed offer on the selected relay. | Swift fake relay | `RelayCallerTests.testPairingLinkBindsTheFreshChallengeBeforeReadingTheKey` |
 | PL-8 | Leaves the invitation open as an offer arrives, then sees the invitation end | The comparison appears at least five times faster than the one-second comparison refresh. The shortcut disappears at comparison and stays gone after expiry. | Desktop UI, simulated time | `direct control pairing detects offers at least five times faster than the comparison refresh` |
+| PL-9 | Opens the phone’s Pair a device list | A paste option sits alongside manual host selection without presenting Send. | iOS UI | `DirectControlPairingUITests.testPairingOffersPasteAlongsideManualHostSelection` |
 
 Keep the existing pairing tests for manual selection, idle polling, cancellation,
 replacement during a press, status failure, code mismatch, revocation and

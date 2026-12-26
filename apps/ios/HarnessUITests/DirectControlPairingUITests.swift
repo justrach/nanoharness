@@ -20,6 +20,25 @@ final class DirectControlPairingUITests: XCTestCase {
         capture("pairing-link-comparison")
     }
 
+    func testPairingOffersPasteAlongsideManualHostSelection() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-demo-direct-control-pairing", "-phoneSplit", "off"]
+        app.launch()
+        let settings = app.buttons["home-settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        let pairing = app.descendants(matching: .any)["settings-pair-device"].firstMatch
+        for _ in 0..<5 where !pairing.isHittable { app.swipeUp() }
+        XCTAssertTrue(pairing.isHittable)
+        pairing.tap()
+        let host = app.descendants(matching: .any)["direct-pair-host-fixture"].firstMatch
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        capture("pairing-host-list")
+        XCTAssertTrue(app.descendants(matching: .any)["direct-pair-paste"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["direct-pair-send-offer"].exists)
+    }
+
     func testPairingOnANonMacShowsAComparisonCodeButNoConfirmationControl() {
         continueAfterFailure = false
         for appearance in ["light", "dark"] {
