@@ -237,6 +237,7 @@ func sortActive(_ chats: [Chat]) -> [Chat] {
 /// because callers pass only the rows visible in the current active scope.
 func sortPinnedFirst(_ chats: [Chat], pinnedSessionIds: [String]) -> [Chat] {
     let recent = sortActive(chats)
+    guard !pinnedSessionIds.isEmpty else { return recent }
     let byId = Dictionary(uniqueKeysWithValues: recent.map { ($0.id, $0) })
     var seen = Set<String>()
     let pinned = pinnedSessionIds.compactMap { id -> Chat? in

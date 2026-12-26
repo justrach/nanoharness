@@ -121,7 +121,7 @@ enum DirectControlV1 {
 
 enum DirectControlError: LocalizedError, Equatable {
     case unsupportedHost, identityMismatch, invalidChallenge, keyUnavailable, codeMismatch
-    case actionUnconfirmed, offerUnconfirmed
+    case actionUnconfirmed, offerUnconfirmed, replacedInvitation
 
     var errorDescription: String? {
         switch self {
@@ -131,6 +131,8 @@ enum DirectControlError: LocalizedError, Equatable {
             "The selected host could not be verified. Make sure both devices are signed in to the same account."
         case .invalidChallenge:
             "The host sent an invalid verification challenge. Nothing was sent after the challenge."
+        case .replacedInvitation:
+            "This pairing link has expired. Scan the current code on the computer or copy its new link."
         case .keyUnavailable:
             "This device’s direct control key is unavailable. Unlock this device before trying again."
         case .codeMismatch:

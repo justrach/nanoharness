@@ -371,10 +371,10 @@ actor DeviceRelayClient {
     }
 
     /// A code to compare in the host's local Settings, not a declaration of enrollment.
-    func offerDirectControlPairing() async throws -> String {
+    func offerDirectControlPairing(expectedPairingId: String? = nil) async throws -> String {
         let link = try await connect()
         let envelope = try await directEnvelope(purpose: .pair, method: DirectControlV1.offerMethod,
-                                                body: Data("{}".utf8), on: link)
+                                                body: Data("{}".utf8), on: link, expectedPairingId: expectedPairingId)
         let code = try envelope.pairingCode()
         struct Reply: Decodable { let code: String }
         let reply: Reply = try await callOnce(method: DirectControlV1.offerMethod, params: envelope.params,
@@ -395,7 +395,7 @@ actor DeviceRelayClient {
     }
 
     private func directEnvelope(purpose: DirectControlV1.Purpose, method: String, body: Data,
-                                on link: any DeviceRelaySocket) async throws -> DirectControlV1.Envelope {
+                                on link: any DeviceRelaySocket, expectedPairingId: String? = nil) async throws -> DirectControlV1.Envelope {
         let expected = DirectControlV1.Route(accountId: config.userId, hostId: deviceId, deviceId: config.deviceId)
         let challenge: DirectControlV1.Challenge
         do {
@@ -411,6 +411,9 @@ actor DeviceRelayClient {
         // Confirm local expectations before accessing the key; never give the
         // route or account supplied by the reply authority to choose a key.
         try challenge.validate(expected: expected, purpose: purpose)
+        if let expectedPairingId, !challenge.pairingId.utf8.elementsEqual(expectedPairingId.utf8) {
+            throw DirectControlError.replacedInvitation
+        }
         let key = try directControlKeys.signingKey(accountId: expected.accountId, deviceId: expected.deviceId)
         return try .init(expected: expected, challenge: challenge, purpose: purpose,
                          operationId: UUID().uuidString.lowercased(), method: method, body: body, key: key)

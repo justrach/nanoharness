@@ -4,6 +4,20 @@
 import SwiftUI
 
 enum CoverSessionDrawer {
+    static func slideDuration(reduceMotion: Bool) -> Double? {
+        reduceMotion ? nil : 0.15
+    }
+
+    static func slide(reduceMotion: Bool) -> Animation? {
+        slideDuration(reduceMotion: reduceMotion).map { .easeOut(duration: $0) }
+    }
+
+    static func sessions(_ overview: [Chat], query: String) -> [Chat] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else { return sortActive(overview) }
+        return sortActive(overview.filter { $0.displayTitle.localizedCaseInsensitiveContains(search) })
+    }
+
     static func isAvailable(duo: Bool, compactWidth: Bool, fold: FoldSplit) -> Bool {
         duo && compactWidth && fold == .none
     }
@@ -36,14 +50,9 @@ struct CoverSessionsList: View {
     let close: () -> Void
     let select: (String) -> Void
 
-    private var chats: [Chat] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return sortActive(model.overviewChats).filter {
-            query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)
-        }
-    }
-
     var body: some View {
+        // Rows and the empty state share one lookup and sort per render.
+        let chats = CoverSessionDrawer.sessions(model.overviewChats, query: query)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.textMuted)
@@ -105,6 +114,7 @@ struct CoverSessionsList: View {
 }
 
 struct CoverSessionDrawerContainer<Page: View, Drawer: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let available: Bool
     let shown: Bool
     let close: () -> Void
@@ -163,6 +173,6 @@ struct CoverSessionDrawerContainer<Page: View, Drawer: View>: View {
         }
         // Each sibling navigation stack reserves its own native control rail.
         .ignoresSafeArea(.container)
-        .animation(Motion.collapse, value: available && shown)
+        .animation(CoverSessionDrawer.slide(reduceMotion: reduceMotion), value: available && shown)
     }
 }

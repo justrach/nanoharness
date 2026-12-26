@@ -157,6 +157,11 @@ struct HomeView: View {
     @State private var coverSessionsShown = false
     @State private var coverSessionSelection: String?
     @State private var coverPageSnapshot = CoverPageSnapshot()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var coverSlide: Animation? {
+        CoverSessionDrawer.slide(reduceMotion: reduceMotion)
+    }
 
     private var coverSessionsAvailable: Bool {
         CoverSessionDrawer.isAvailable(duo: foldableDevice,
@@ -165,7 +170,7 @@ struct HomeView: View {
 
     private func closeCoverSessions() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        withAnimation(Motion.collapse, completionCriteria: .logicallyComplete) {
+        withAnimation(coverSlide, completionCriteria: .logicallyComplete) {
             coverSessionsShown = false
         } completion: {
             if !coverSessionsShown { coverPageSnapshot.clear() }
@@ -176,13 +181,13 @@ struct HomeView: View {
         if coverSessionsShown { closeCoverSessions(); return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         guard coverPageSnapshot.capture() else { return }
-        withAnimation(Motion.collapse) { coverSessionsShown = true }
+        withAnimation(coverSlide) { coverSessionsShown = true }
     }
 
     private var coverSessionsDrawer: some View {
         NavigationStack {
             CoverSessionsList(current: coverSessionSelection ?? "", close: closeCoverSessions) { id in
-                withAnimation(Motion.collapse) { coverSessionSelection = id }
+                withAnimation(coverSlide) { coverSessionSelection = id }
                 closeCoverSessions()
             }
             .navigationTitle("Sessions")
@@ -566,11 +571,14 @@ struct HomeView: View {
     }
 
     private var sidebar: some View {
-        let scope = filteredScopeChats
+        // Reuse one ordered snapshot for this render, including search edits.
+        let overview = model.overviewChats
+        let scope = filteredScopeChats(overview: overview)
         return ScrollViewReader { proxy in
             List {
                 KeyboardSetupNudgeCard()
-                sessionsSection(chats: scope.active, asleepCount: scope.asleep.count, totalScoped: scope.totalScoped)
+                sessionsSection(chats: scope.active, asleepCount: scope.asleep.count,
+                                totalScoped: scope.totalScoped, hasSessions: !overview.isEmpty)
                 AsleepShelf(
                     chats: scope.asleep,
                     sleepStore: sleepStore,
@@ -749,10 +757,10 @@ struct HomeView: View {
         .sheet(item: $pendingSleep) { chat in
             SessionSleepSheet(chat: chat, sleepStore: sleepStore)
         }
-        .task(id: model.overviewChats.map(\.id).joined()) {
+        .task(id: overview.map(\.id)) {
             model.preloadSessions()
         }
-        .task(id: sleepSweepTrigger) {
+        .task(id: sleepSweepTrigger(overview: overview)) {
             sweepSleepAndAutoArchive()
         }
         .task {
@@ -990,9 +998,9 @@ struct HomeView: View {
 
     // MARK: Sessions
 
-    private var filteredScopeChats: (active: [Chat], asleep: [Chat], totalScoped: Int) {
+    private func filteredScopeChats(overview: [Chat]) -> (active: [Chat], asleep: [Chat], totalScoped: Int) {
         let scoped = selectedSpace.map { model.chats(in: $0.id) }
-            ?? (projectlessSelected ? HomeListControls.projectless(model.overviewChats) : model.overviewChats)
+            ?? (projectlessSelected ? HomeListControls.projectless(overview) : overview)
         let activityFiltered = HomeActivityWindow.apply(scoped, window: activityWindow,
                                                         indicator: { model.indicator(for: $0) },
                                                         nowMs: nowMs())
@@ -1002,8 +1010,8 @@ struct HomeView: View {
         return (active, asleep, scoped.count)
     }
 
-    private var sleepSweepTrigger: String {
-        let chatStates = model.overviewChats.map {
+    private func sleepSweepTrigger(overview: [Chat]) -> String {
+        let chatStates = overview.map {
             "\($0.id):\($0.archived):\($0.lastMessageAt ?? 0):\(model.indicator(for: $0).rawValue)"
         }.joined(separator: "|")
         return "\(archiveAfterDays)|\(sleepStore.sleepingUntil.count)|\(chatStates)"
@@ -1016,13 +1024,14 @@ struct HomeView: View {
     @MainActor
     private func sweepSleepAndAutoArchive() {
         let now = Date()
+        let overview = model.overviewChats
         sleepStore.autoWakeIfNeeded(
-            chats: model.overviewChats,
+            chats: overview,
             indicator: { model.indicator(for: $0) },
             now: now
         )
         guard archiveAfterDays > 0 else { return }
-        for chat in model.overviewChats {
+        for chat in overview {
             if ActivitySleepRules.archivesWhenIdle(
                 chat: chat,
                 indicator: model.indicator(for: chat),
@@ -1038,11 +1047,11 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func sessionsSection(chats: [Chat], asleepCount: Int, totalScoped: Int) -> some View {
+    @ViewBuilder private func sessionsSection(chats: [Chat], asleepCount: Int, totalScoped: Int, hasSessions: Bool) -> some View {
         let grouping: HomeGroupBy = hierarchyProfile.flatSessionList
             ? .none
             : (HomeGroupBy(rawValue: groupByRaw) ?? .none)
-        if HomeListControls.showsRow(hasSessions: !model.overviewChats.isEmpty,
+        if HomeListControls.showsRow(hasSessions: hasSessions,
                                      hasProjects: !model.spaces.isEmpty,
                                      projectSelected: selectedSpace != nil || projectlessSelected) {
             Section {

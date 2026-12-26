@@ -20,15 +20,27 @@ extension EnvironmentValues {
 
 /// Which session a swipe lands on. Pure, so the rule is testable without UI.
 enum SessionPaging {
-    struct Entry: Equatable {
+    static func headerChats(showAuxiliary: Bool, load: () -> [Chat]) -> [Chat] {
+        showAuxiliary ? load() : []
+    }
+
+    static func slideDuration(reduceMotion: Bool) -> Double { reduceMotion ? 0 : 0.18 }
+    static func returnDuration(reduceMotion: Bool) -> Double { reduceMotion ? 0 : 0.12 }
+
+    struct Entry: Equatable, Identifiable {
         let id: String
         let active: Bool
     }
 
     /// The counter, arrows and status marks must describe this same set.
     static func pageSet(of current: String, in entries: [Entry]) -> [Entry] {
+        pageSet(of: current, in: entries, active: \.active)
+    }
+
+    static func pageSet<T: Identifiable>(of current: String, in entries: [T],
+                                         active isActive: (T) -> Bool) -> [T] where T.ID == String {
         guard entries.contains(where: { $0.id == current }) else { return [] }
-        let active = entries.filter { $0.active || $0.id == current }
+        let active = entries.filter { isActive($0) || $0.id == current }
         return active.count < 2 ? entries : active
     }
 
@@ -44,11 +56,13 @@ enum SessionPaging {
     /// 1-based place of `current` in the page set and the set's size, for the
     /// "2 of 4" hint. Nil when there's nothing to page to.
     static func position(of current: String, in entries: [Entry]) -> (index: Int, count: Int)? {
-        let n = neighbors(of: current, in: entries)
-        guard n.previous != nil || n.next != nil else { return nil }
-        let set = pageSet(of: current, in: entries)
-        guard let index = set.firstIndex(where: { $0.id == current }) else { return nil }
-        return (index + 1, set.count)
+        position(of: current, inPageSet: pageSet(of: current, in: entries))
+    }
+
+    static func position<T: Identifiable>(of current: String, inPageSet pages: [T]) -> (index: Int, count: Int)?
+        where T.ID == String {
+        guard pages.count > 1, let index = pages.firstIndex(where: { $0.id == current }) else { return nil }
+        return (index + 1, pages.count)
     }
 
     @MainActor
@@ -67,6 +81,7 @@ enum SessionPaging {
 /// stack stays one level deep (Back still returns to Home).
 struct SessionPagerHost: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var current: String
     @State private var forward = true
     @Environment(\.coverSessionsShown) private var coverSessionsShown
@@ -77,12 +92,11 @@ struct SessionPagerHost: View {
     }
 
     var body: some View {
-        let _ = model.connectivity.pulse
         ZStack {
             SessionView(chatId: current)
                 .accessibilityHidden(coverSessionsShown)
                 .id(current)
-                .transition(.asymmetric(
+                .transition(reduceMotion ? .identity : .asymmetric(
                     insertion: .move(edge: forward ? .trailing : .leading),
                     removal: .move(edge: forward ? .leading : .trailing)))
         }
@@ -106,16 +120,23 @@ struct SessionPagerHost: View {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.4)
             return
         }
-        go(to: target)
+        go(to: target, direction: direction)
     }
 
-    private func go(to chatId: String) {
+    private func go(to chatId: String, direction: PageDirection? = nil) {
         guard chatId != current else { return }
-        let order = SessionPaging.entries(model: model, including: current).map(\.id)
-        let from = order.firstIndex(of: current), to = order.firstIndex(of: chatId)
-        forward = (from ?? 0) <= (to ?? 0)
+        let duration = SessionPaging.slideDuration(reduceMotion: reduceMotion)
+        if let direction {
+            // The swipe already resolved both the neighbour and the direction.
+            forward = direction == .next
+        } else if duration > 0 {
+            let order = SessionPaging.entries(model: model, including: current)
+            let from = order.firstIndex { $0.id == current }
+            let to = order.firstIndex { $0.id == chatId }
+            forward = (from ?? 0) <= (to ?? 0)
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.smooth(duration: 0.3)) { current = chatId }
+        withAnimation(duration > 0 ? .easeOut(duration: duration) : nil) { current = chatId }
     }
 }
 
@@ -123,21 +144,23 @@ struct SessionPagerHost: View {
 /// on release; with nowhere to go it springs back.
 struct PagerSwipe: ViewModifier {
     @Environment(\.pageSession) private var pageSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dx: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .offset(x: dx)
+            .offset(x: reduceMotion ? 0 : dx)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
                     .onChanged { value in
-                        guard pageSession != nil,
+                        guard !reduceMotion, pageSession != nil,
                               abs(value.translation.width) > abs(value.translation.height) else { return }
                         dx = value.translation.width * 0.35
                     }
                     .onEnded { value in
                         let w = value.translation.width, h = value.translation.height
-                        withAnimation(.spring(duration: 0.3, bounce: 0.25)) { dx = 0 }
+                        let duration = SessionPaging.returnDuration(reduceMotion: reduceMotion)
+                        withAnimation(duration > 0 ? .easeOut(duration: duration) : nil) { dx = 0 }
                         guard let pageSession, abs(w) > 60, abs(w) > abs(h) * 1.5 else { return }
                         pageSession(w < 0 ? .next : .previous)
                     }

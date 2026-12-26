@@ -1,0 +1,22 @@
+{
+  "links": [
+    {"host":"fixture","invite":"fixture-invitation","url":"harness://pair?host=fixture&invite=fixture-invitation"},
+    {"host":"Host_A-42","invite":"A_b-01","url":"harness://pair?host=Host_A-42&invite=A_b-01"},
+    {"host":"a5e3fab3-b944-447f-a733-c976ec2aa73e","invite":"b9b78418-c22f-40f1-b641-4b6953004681","url":"harness://pair?host=a5e3fab3-b944-447f-a733-c976ec2aa73e&invite=b9b78418-c22f-40f1-b641-4b6953004681"},
+    {"host":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","invite":"1","url":"harness://pair?host=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&invite=1"},
+    {"host":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","invite":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","url":"harness://pair?host=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&invite=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  ],
+  "invalidIds": ["", "space here", "a&other=b", "#tag", "a/b", "é", ".", "%2D", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"],
+  "invalidUrls": [
+    "https://pair?host=fixture&invite=one",
+    "harness://pair?host=fixture",
+    "harness://pair?invite=one",
+    "harness://pair/?host=fixture&invite=one",
+    "harness://name@pair?host=fixture&invite=one",
+    "harness://pair:80?host=fixture&invite=one",
+    "harness://pair?host=fixture&invite=one#fragment",
+    "harness://pair?host=fixture&invite=one&invite=two",
+    "harness://pair?host=fixture&host=second&invite=one",
+    "harness://pair?host=fixture&invite=one&send=1"
+  ]
+}

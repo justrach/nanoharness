@@ -21,6 +21,12 @@ visual language aligned to the CodeGraff emblem.
 
 Harness's own source code is licensed under the terms in `LICENSE`. Bundled third-party components retain their respective licenses and notices.
 
+## Pairing codes
+
+The desktop app uses [QR Code generator 1.8.0](https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c)
+by Project Nayuki to generate pairing QR codes locally. Its MIT license is
+retained in [QR-Code-generator-MIT.txt](third_party/licenses/QR-Code-generator-MIT.txt).
+
 ## Mathematical typesetting
 
 Native Markdown equations use [LaTeX-Rust 2.1.1](https://github.com/jscarr64/latex-rust/tree/v2.1.1),

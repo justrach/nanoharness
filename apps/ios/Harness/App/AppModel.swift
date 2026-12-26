@@ -63,6 +63,7 @@ final class AppModel {
     /// and asks for a fresh sign-in, instead of redialing a dead credential behind "connecting".
     var sessionExpired = false
     var showKeyboardSetup = false
+    var pairingReview: PairingReview?
     var workspace: WorkspaceStore?
     var demo: DemoDataset?
     var demoPinnedSessionIds: [String] = []
@@ -532,6 +533,7 @@ final class AppModel {
     }
 
     func signOut() {
+        pairingReview = nil
         authGeneration &+= 1
         pendingGraffGatewayKey = nil
         if let edgeURL = URL(string: edgeURLString),
@@ -752,6 +754,7 @@ final class AppModel {
     }
 
     /// `harness://chat/<id>` (a Live Activity tap) opens that session;
+    /// `harness://pair` opens a review without sending an offer;
     /// `harness://keyboard` opens the CodeGraff Keyboard setup sheet;
     /// `harness://dictate` activates warm background Cohere dictation for the keyboard;
     /// `harness://callback` finishes a sign-in that ended in Safari.
@@ -761,6 +764,11 @@ final class AppModel {
             return
         }
         guard url.scheme == "harness" else { return }
+        if url.host == "pair" {
+            // A second link must not change the target under a pending tap.
+            if pairingReview == nil { pairingReview = PairingReview(link: DirectControlPairingLink(url: url)) }
+            return
+        }
         if url.host == "keyboard" {
             showKeyboardSetup = true
             return
@@ -1938,15 +1946,16 @@ final class AppModel {
 
     func preloadSessions() {
         guard demo == nil, let config else { return }
+        let overview = overviewChats
         var stagger: UInt64 = 0
         let preloadIDs = Self.warmPreloadIDs(
-            chats: overviewChats,
+            chats: overview,
             hasPendingOutbox: { DocDisk.chat2HasPendingOutbox(id: $0) },
             cap: Self.warmStoreCap,
             snapshotBytes: { DocDisk.chat2SnapshotSize(id: $0) },
             byteBudget: Self.residentByteBudget
         )
-        for chat in overviewChats where preloadIDs.contains(chat.id) {
+        for chat in overview where preloadIDs.contains(chat.id) {
             if sessionStores[chat.id]?.stopped == true {
                 sessionStores.removeValue(forKey: chat.id)
                 storeLastUsed.removeValue(forKey: chat.id)
@@ -1969,7 +1978,7 @@ final class AppModel {
             cap: Self.warmDialCap
         )
         for id in warmDialIDs {
-            guard let chat = overviewChats.first(where: { $0.id == id }),
+            guard let chat = overview.first(where: { $0.id == id }),
                   let store = sessionStores[id], store.isDialHeld else { continue }
             let delay = stagger
             Task { @MainActor [weak self, weak store] in

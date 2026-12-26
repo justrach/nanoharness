@@ -334,6 +334,29 @@ final class RelayCallerTests: XCTestCase {
         }
     }
 
+    func testPairingLinkBindsTheFreshChallengeBeforeReadingTheKey() async throws {
+        let keys = DirectControlKeys(load: { _ in XCTFail("stale link read a key"); return seed },
+                                     add: { _, _ in XCTFail("stale link created a key"); return false })
+        let host = FakeRelayHost(answer: { _ in [["ok": ["code": "2673-1f9c-b310"]]] })
+        let stale = relay(host, keys: keys)
+        do {
+            _ = try await stale.offerDirectControlPairing(expectedPairingId: "older-invitation")
+            XCTFail("a new invitation must not take the place of the one in the link")
+        } catch {
+            XCTAssertTrue(error is DirectControlError)
+        }
+        await stale.close()
+        XCTAssertEqual(host.requests.map(\.method), [challengeMethod])
+
+        let current = relay(host)
+        let code = try await current.offerDirectControlPairing(expectedPairingId: "fixture-invitation")
+        await current.close()
+        XCTAssertEqual(code, "2673-1f9c-b310")
+        XCTAssertEqual(host.requests.map(\.method), [challengeMethod, challengeMethod, offerMethod])
+        try assertProof(XCTUnwrap(host.requests.last), outer: offerMethod, method: offerMethod,
+                        body: [:], nonce: "fixture-2", purpose: .pair)
+    }
+
     func testKeychainFailureNeverSendsAnOffer() async throws {
         let host = FakeRelayHost()
         let keys = DirectControlKeys(load: { _ in nil }, add: { _, _ in throw DirectControlError.keyUnavailable })
