@@ -1,0 +1,34 @@
+{
+  "width": 1180, "height": 830, "scale": 2, "dark": false, "surface": "opaque",
+  "transcriptCompactMode": true,
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/work/Fieldnotes"}],
+  "chats": [{"id": "a", "spaceId": "s", "deviceId": "local", "title": "Release highlights", "harness": "graff"}],
+  "open": "a",
+  "transcripts": {"a": [
+    {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "What changed in the latest release?"}]},
+    {"id": "a", "role": "assistant", "status": "streaming", "durationMs": 27000, "parts": [
+      {"id": "n", "kind": "text", "text": "I’ll check the release notes and recent changes."},
+      {"id": "x", "kind": "tool", "resolved": true, "call": {"kind": "exec", "command": "git log -5 --oneline"}},
+      {"id": "r", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "CHANGELOG.md"}},
+      {"id": "s", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "README.md"}},
+      {"id": "t", "kind": "text", "text": "Fieldnotes now supports **offline search** and **shared notebooks**.\n\n| Feature | What changed |\n| --- | --- |\n| Search | Find notes without a connection. |\n| Sharing | Invite people to edit a notebook. |"}
+    ]}
+  ]},
+  "steps": [
+    {"expect": "I’ll check the release notes"}, {"expect": "Fieldnotes now supports"}, {"snap": "live"},
+    {"transcriptFrame": {"upsert": [{"after": "u", "entry": {
+      "id": "a", "role": "assistant", "status": "complete", "durationMs": 27000, "parts": [
+        {"id": "n", "kind": "text", "text": "I’ll check the release notes and recent changes."},
+        {"id": "x", "kind": "tool", "resolved": true, "call": {"kind": "exec", "command": "git log -5 --oneline"}},
+        {"id": "r", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "CHANGELOG.md"}},
+        {"id": "s", "kind": "tool", "resolved": true, "call": {"kind": "readFile", "path": "README.md"}},
+        {"id": "t", "kind": "text", "text": "Fieldnotes now supports **offline search** and **shared notebooks**.\n\n| Feature | What changed |\n| --- | --- |\n| Search | Find notes without a connection. |\n| Sharing | Invite people to edit a notebook. |"}
+      ]
+    }}], "count": 2}},
+    {"snap": "finished"}, {"expectExact": "Worked for 27s"}, {"expectNot": "I’ll check the release notes"},
+    {"expect": "Fieldnotes now supports"}, {"expect": "Invite people to edit a notebook."},
+    {"click": "Worked for 27s"}, {"expect": "I’ll check the release notes"}, {"expect": "Fieldnotes now supports"}, {"snap": "reopened"},
+    {"click": "Worked for 27s"}, {"expectNot": "I’ll check the release notes"}, {"expect": "Fieldnotes now supports"}
+  ]
+}

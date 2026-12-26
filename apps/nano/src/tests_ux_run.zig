@@ -236,7 +236,45 @@ test "ux run: a reader at the end sees what is added to it as the turn ends" {
     try testing.expect(try h.y("A waiting synthetic note") < 200);
 }
 
-test "ux run: a chat's first turn keeps its steps open until its reader sends a message" {
+test "ux run: finished work folds above a visible answer and reopens on request" {
+    for ([_]usize{ 2, 60, 60 }, [_]f32{ 0, 0, 60 }) |paragraphs, scroll| for ([_]bool{ false, true }) |reduced| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        h.t.ctx.reduced_motion = reduced;
+        try h.turn(.{ .paragraphs = paragraphs });
+        h.t.settle(1);
+        if (scroll > 0) {
+            // The prompt has scrolled away, but the work and answer still start in view.
+            h.t.scroll(550, 400, -scroll);
+            h.t.settle(0.5);
+            try testing.expect(h.button("Scroll to bottom") != null);
+        }
+        try testing.expect(try h.y(first_step) > 60);
+        const live = try h.y(first_words);
+        try testing.expect(live > 100 and live < 700);
+
+        try h.turn(.{ .status = "complete", .paragraphs = paragraphs });
+        h.t.settle(0.5);
+        const label = "Worked for 1m 5s";
+        try testing.expect(h.t.hasText(label));
+        try testing.expect(!h.t.containsText(first_step));
+        const folded = try h.y(first_words);
+        try testing.expect(folded > try h.y(label) and folded < live);
+        try testing.expect(try h.y("Paragraph 2 of the synthetic answer.") < 700);
+
+        try h.t.clickText(label);
+        h.t.settle(0.5);
+        try testing.expect(h.t.containsText(first_step));
+        try testing.expect(h.t.containsText(first_words));
+        try h.t.clickText(label);
+        h.t.settle(0.5);
+        try testing.expect(!h.t.containsText(first_step));
+        try testing.expectApproxEqAbs(folded, try h.y(first_words), 1);
+    };
+}
+
+test "ux run: a first answer moves up with the fold and stays visible after the next send" {
     var h: Harness = undefined;
     try h.init(.{});
     defer h.deinit();
@@ -245,10 +283,16 @@ test "ux run: a chat's first turn keeps its steps open until its reader sends a 
     h.t.settle(1);
     const at = try h.y(first_words);
     try h.turn(.{ .status = "complete", .paragraphs = 2 });
-    // There is nothing to scroll back by: folding would move the answer up.
-    try h.expectStill(first_words, at);
+    h.t.frame();
+    try testing.expectApproxEqAbs(at, try h.y(first_words), 1);
+    h.t.advance(0.04);
+    const during = try h.y(first_words);
+    h.t.settle(0.5);
+    const folded = try h.y(first_words);
+    try testing.expect(folded < during and during < at);
+    try h.expectStill(first_words, folded);
     try testing.expect(h.t.hasText("Worked for 1m 5s"));
-    try testing.expect(h.t.containsText(first_step));
+    try testing.expect(!h.t.containsText(first_step));
     h.a.composer.set("And the synthetic index");
     h.a.send();
     h.t.settle(1);
@@ -299,8 +343,10 @@ fn keptOpen(h: *Harness) !f32 {
     try h.status("chat", "working");
     try h.turn(.{ .paragraphs = 60 });
     h.t.settle(1);
-    h.t.scroll(550, 400, -60);
+    // Read partway through the work, with its first row above the viewport.
+    h.t.scroll(550, 400, -230);
     h.t.settle(1);
+    try testing.expect(try h.y(first_step) < 60);
     try h.turn(.{ .status = "complete", .paragraphs = 60 });
     try h.status("chat", "idle");
     h.t.settle(1);
@@ -519,15 +565,9 @@ test "ux run: a waiting message that lands as it is sent on moves the page once,
 
 test "ux run: a turn nobody here sent leaves the reader's place alone" {
     var h: Harness = undefined;
-    try h.init(.{});
+    _ = try keptOpen(&h);
     defer h.deinit();
-    try connect(&h);
-    try h.status("chat", "working");
-    try h.turn(.{ .history = 4, .paragraphs = 60 });
-    h.t.settle(1);
-    try h.turn(.{ .status = "complete", .history = 4, .paragraphs = 60 });
-    h.t.settle(1);
-    h.t.scroll(550, 400, -520);
+    h.t.scroll(550, 400, -290);
     h.t.settle(1);
     // Its steps are still open: there was no room to fold them.
     try testing.expect(h.t.containsText(first_step));
@@ -611,22 +651,29 @@ fn whole(h: *Harness, after: []const u8, paragraphs: usize) !void {
 }
 
 test "ux run: a whole turn from elsewhere leaves a short chat where it is" {
-    for ([_]usize{ 0, 4 }) |history| for ([_]bool{ false, true }) |at_once| {
-        var h: Harness = undefined;
-        try h.init(.{});
-        defer h.deinit();
-        try h.turn(.{ .history = history, .paragraphs = 2 });
-        h.t.settle(1);
-        const at = try h.y(first_words);
-        // After this turn has ended, or in the update that ends it.
-        try h.turn(.{ .status = "complete", .history = history, .paragraphs = 2 });
-        if (!at_once) try h.expectStill(first_words, at);
-        try whole(&h, "a", 1);
-        h.expectStill(first_words, at) catch |err| {
-            std.debug.print("{d} replies above, at once {}\n", .{ history, at_once });
-            return err;
-        };
-    };
+    for ([_]usize{ 0, 4 }) |history| {
+        var settled: f32 = undefined;
+        for ([_]bool{ false, true }) |at_once| {
+            var h: Harness = undefined;
+            try h.init(.{});
+            defer h.deinit();
+            try h.turn(.{ .history = history, .paragraphs = 2 });
+            h.t.settle(1);
+            // After this turn has ended, or in the update that ends it.
+            try h.turn(.{ .status = "complete", .history = history, .paragraphs = 2 });
+            if (!at_once) {
+                h.t.settle(0.5);
+                settled = try h.y(first_words);
+            }
+            try whole(&h, "a", 1);
+            if (at_once) h.t.settle(0.5);
+            try testing.expect(!h.t.containsText(first_step));
+            h.expectStill(first_words, settled) catch |err| {
+                std.debug.print("{d} replies above, at once {}\n", .{ history, at_once });
+                return err;
+            };
+        }
+    }
 }
 
 test "ux run: a reader at the end goes on to a whole turn from elsewhere" {
@@ -786,8 +833,8 @@ test "ux run: a reply left running before this one doesn't keep this one's end f
     try testing.expect(!h.t.containsText(first_step));
 }
 
-test "ux run: steps being read when the answer has only just begun stay open" {
-    for ([_]usize{ 0, 24 }) |history| {
+test "ux run: finished work taller than the window folds unless the reader scrolled back into it" {
+    for ([_]usize{ 0, 24 }) |history| for ([_]bool{ false, true }) |reading_steps| {
         var h: Harness = undefined;
         try h.init(.{});
         defer h.deinit();
@@ -802,19 +849,30 @@ test "ux run: steps being read when the answer has only just begun stay open" {
             try h.apply(out.items);
             if (std.mem.eql(u8, now, "complete")) break;
             h.t.settle(1);
-            // From wherever the page is to the start of the turn.
-            for (0..400) |_| {
-                if (try h.y("Synthetic step 0 of forty.") > 100) break;
-                h.t.scroll(550, 400, 40);
-                h.t.frame();
+            if (reading_steps) {
+                // Read further down the steps, then back up to the first.
+                h.t.scroll(550, 400, -600);
+                h.t.settle(1);
+                for (0..40) |_| {
+                    if (try h.y("Synthetic step 0 of forty.") > 100) break;
+                    h.t.scroll(550, 400, 40);
+                    h.t.frame();
+                }
+                h.t.settle(1);
             }
-            h.t.settle(1);
             try testing.expect(try h.y(first_words) > 900);
         }
-        const at = try h.y("Synthetic step 3 of forty.");
-        try testing.expect(at > 100 and at < 700);
-        try h.expectStill("Synthetic step 3 of forty.", at);
-    }
+        if (reading_steps) {
+            const at = try h.y("Synthetic step 3 of forty.");
+            try testing.expect(at > 100 and at < 700);
+            try h.expectStill("Synthetic step 3 of forty.", at);
+        } else {
+            h.t.settle(0.5);
+            try testing.expect(!h.t.containsText("Synthetic step 3 of forty."));
+            const at = try h.y(first_words);
+            try testing.expect(at > 60 and at < 700);
+        }
+    };
 }
 
 test "ux run: a reader at the end goes on to the waiting message the engine sends as the turn ends" {
@@ -1056,7 +1114,7 @@ test "ux run: steps fold from the height they have, before and after a message s
     }
 }
 
-test "ux run: a chat's first turn, steered on its way, keeps its steps until its reader sends a message" {
+test "ux run: a steered turn keeps the steps being read until its reader sends a message" {
     // Also with a checklist, and with a whole turn from elsewhere after it,
     // which puts its steps far above the page the message goes to.
     for ([_]bool{ true, false, true, false }, [_]bool{ false, false, true, false }, [_]bool{ false, false, false, true }) |offscreen, plan, far| {
@@ -1070,6 +1128,9 @@ test "ux run: a chat's first turn, steered on its way, keeps its steps until its
         h.t.settle(1);
         try h.steered(.{ .paragraphs = 8, .rest = 4, .plan = plan });
         h.t.settle(1);
+        h.t.scroll(550, 400, -230);
+        h.t.settle(1);
+        try testing.expect(try h.y(first_step) < 60);
         const at = try h.y(first_words);
         const card = if (plan) try h.y("Read the synthetic notes") else 0;
         try h.steered(.{ .status = "complete", .paragraphs = 8, .rest = 4, .plan = plan });
@@ -1104,7 +1165,7 @@ test "ux run: a chat's first turn, steered on its way, keeps its steps until its
     }
 }
 
-test "ux run: every answer in view of a tall window keeps its steps as more arrive" {
+test "ux run: each answer folds its steps in a tall window without moving earlier answers" {
     var h: Harness = undefined;
     try h.init(.{ .height = 2700 });
     defer h.deinit();
@@ -1133,8 +1194,8 @@ test "ux run: every answer in view of a tall window keeps its steps as more arri
         try testing.expectApproxEqAbs(at, try h.y(first_words), 1);
     }
     try testing.expect(try h.y("The answer to note 5.") < 2550);
-    try testing.expect(h.t.containsText(first_step));
-    try testing.expect(h.t.containsText("A step of note 5."));
+    try testing.expect(!h.t.containsText(first_step));
+    try testing.expect(!h.t.containsText("A step of note "));
 }
 
 test "ux run: an answer being read keeps its steps while the queue runs on below it" {

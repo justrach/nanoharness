@@ -1096,14 +1096,17 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
     const now = if (ending != null and ending.?.status != .streaming) ending else last;
     s.next(if (now) |e| state.Settle.replyKey(e.id) else 0, moves, c.frame);
     const e = now orelse return s;
+    const at = c.scroll.get(box) orelse 0;
+    const moved = at - (c.scroll_seen.get(box) orelse at);
+    // A long list of steps can fill the window without a scroll. Only pin
+    // it for someone who actually moved through the turn while it ran.
+    if (!s.live or moves) s.scrolled = false else if (moved != 0) s.scrolled = true;
     if (e.status == .streaming) {
         s.live = true;
         s.kept = false;
         s.until = 0;
         return s;
     }
-    const at = c.scroll.get(box) orelse 0;
-    const moved = at - (c.scroll_seen.get(box) orelse at);
     if (s.live) {
         s.live = false;
         s.frame = c.frame;
@@ -1126,9 +1129,10 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
             const start = compact.replyStart(parts, false) orelse return s;
             if (std.hash.Wyhash.hash(0, parts[start].id) != s.first) return s;
             if (c.rects.get(s.top)) |steps| if (c.rects.get(s.words)) |first| {
-                // With no word of the reply in view there is nothing to hold
-                // while they fold: they stay, unless all are under the page.
-                s.kept = if (reading != null) !state.roomToFold(at, first.y - steps.y) else steps.y < view.y + view.h;
+                s.kept = if (reading != null)
+                    state.keepStepsAboveAnswer(steps.y - view.y, at, first.y - steps.y)
+                else
+                    s.scrolled and steps.y < view.y + view.h;
                 s.folds_in = c.frame;
                 s.steps_h = if (c.rects.get(s.steps)) |own| @max(0, first.y - own.y - part_gap - answer_rule) else 0;
             };
