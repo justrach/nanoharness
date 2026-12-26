@@ -849,9 +849,13 @@ fn reportUsage(h: *Harness, tokens: ?u64) !void {
 }
 
 fn pinUsage(h: *Harness, tokens: ?u64) !void {
-    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+    return pinUsageFor(h, tokens,
         \\{"reset":[{"id":"ask","role":"user","parts":[{"id":"p","kind":"text","text":"Check the calendar."}]}]}
-    , .{});
+    );
+}
+
+fn pinUsageFor(h: *Harness, tokens: ?u64, frame: []const u8) !void {
+    const doc = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
     defer doc.deinit();
     try h.a.transcript.apply(doc.value);
     try reportUsage(h, tokens);
@@ -861,6 +865,109 @@ fn pinUsage(h: *Harness, tokens: ?u64) !void {
     h.t.moveTo(20, 200);
     h.t.settle(1);
     try testing.expect(h.a.view.context.pinned);
+}
+
+const context_files_frame =
+    \\{"reset":[{"id":"ask","role":"user","parts":[{"id":"p","kind":"text","text":"Check the calendar."}]},
+    \\{"id":"done","role":"assistant","status":"complete","parts":[
+    \\{"id":"e","kind":"tool","resolved":true,"call":{"kind":"editFile","path":"src/month.css"},"outputBytes":1120},
+    \\{"id":"r","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"src/calendar.ts"},"outputBytes":6452,"outputRef":"synthetic"},
+    \\{"id":"a","kind":"tool","resolved":true,"call":{"kind":"applyPatch"},"outputBytes":48},
+    \\{"id":"w","kind":"tool","resolved":true,"call":{"kind":"writeFile","path":"src/calendar.ts"},"outputBytes":748},
+    \\{"id":"t","kind":"text","text":"The calendar is ready."}]}]}
+;
+
+fn contextButton(h: *Harness, label: []const u8) ?ui.Rect {
+    const card = h.a.view.context.card orelse return null;
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or item.hidden or !item.enabled or std.mem.indexOf(u8, item.label, label) == null) continue;
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (r.x >= card.x and r.y >= card.y and r.x + r.w <= card.x + card.w + 1 and r.y + r.h <= card.y + card.h + 1) return r;
+    }
+    return null;
+}
+
+fn clickContextButton(h: *Harness, label: []const u8) !void {
+    const r = contextButton(h, label) orelse return error.MissingContextButton;
+    try testing.expect(r.w >= 32 and r.h >= 32);
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.settle(1);
+}
+
+test "context preview files opens local evidence and backs out without disturbing preview or draft" {
+    var h: Harness = undefined;
+    try initMacChat(&h);
+    defer h.deinit();
+    h.t.resize(1440, 900);
+    h.t.settle(1);
+    const browser = try clickWebPreview(&h);
+    submitAddress(&h, "localhost:5173/month");
+    try h.t.clickText("390");
+    h.a.composer.set("Keep this draft.");
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    const loads = browser.loads;
+    const sent = h.a.engine.sent.items.len;
+    try testing.expect(h.t.hasText("Files"));
+    try clickContextButton(&h, "Files");
+    try testing.expect(h.t.containsText("Unattributed"));
+    try testing.expect(h.t.containsText("280"));
+    try testing.expect(h.t.containsText("1,800") or h.t.containsText("1.8k"));
+    try testing.expect(contextButton(&h, "src/month.css") != null);
+    try clickContextButton(&h, "src/calendar.ts");
+    try testing.expect(h.t.containsText("src/calendar.ts"));
+    try testing.expect(h.t.containsText("6,452") and h.t.containsText("748"));
+    try testing.expect(!h.t.containsText("1,120"));
+    try clickContextButton(&h, "Back");
+    try testing.expect(h.t.containsText("Unattributed"));
+    try clickContextButton(&h, "Back");
+    try testing.expect(h.t.hasText("24% used"));
+    try testing.expect(!h.t.containsText("Unattributed"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.view.context.open);
+    try testing.expect(h.a.panels.host_open and h.a.panels.activeTab().?.browser == browser);
+    try testing.expectEqual(app_browser.Viewport.mobile, browser.viewport);
+    try testing.expectEqual(loads, browser.loads);
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqualStrings("Keep this draft.", h.a.composer.text());
+}
+
+test "context preview files keyboard selects a row and Escape returns one level at a time" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.composer.set("Don't send this.");
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    const sent = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.containsText("Unattributed"));
+    h.press(.{ .key = ui.Shortcut.down });
+    h.press(.{ .key = ui.Shortcut.enter });
+    try testing.expect(h.t.containsText("src/month.css") and h.t.containsText("1,120"));
+    try testing.expect(!h.t.containsText("6,452"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(h.t.containsText("Unattributed") and !h.t.containsText("1,120"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(h.a.view.context.pinned and h.t.hasText("24% used"));
+    try testing.expect(!h.t.containsText("Unattributed"));
+    h.press(.{ .key = ui.Shortcut.escape });
+    try testing.expect(!h.a.view.context.open);
+    try testing.expectEqualStrings("Don't send this.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+}
+
+test "context preview files drops stale details when usage disappears" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    try clickContextButton(&h, "Files");
+    try clickContextButton(&h, "src/calendar.ts");
+    try testing.expect(h.t.containsText("6,452"));
+    try reportUsage(&h, 0);
+    try testing.expect(h.t.hasText("0% used") and !h.t.containsText("6,452"));
+    try testing.expect(contextButton(&h, "Files") == null);
+    try reportUsage(&h, 47_800);
+    try testing.expect(contextButton(&h, "Files") != null and !h.t.containsText("6,452"));
 }
 
 test "context preview shows rounded usage and exact counts" {

@@ -456,6 +456,84 @@ fn entryOf(gpa: std.mem.Allocator, role: tr.Role, parts: []const tr.Part) !tr.En
     return e;
 }
 
+/// A row borrows its path from the transcript. Empty means unattributed.
+pub const FileEstimate = struct {
+    path: []const u8,
+    bytes: u64,
+    tokens: u64,
+    calls: usize,
+};
+
+/// Use a frame arena and the already scaled Files budget from breakdown.
+pub fn fileEstimates(arena: std.mem.Allocator, entries: []const tr.Entry, budget: u64) ![]const FileEstimate {
+    _ = arena;
+    _ = entries;
+    _ = budget;
+    return &.{};
+}
+
+fn filePart(gpa: std.mem.Allocator, kind: tr.ToolKind, path: []const u8, bytes: u64) !tr.Part {
+    var p = try toolPart(gpa, kind, bytes);
+    p.path = try gpa.dupe(u8, path);
+    return p;
+}
+
+test "context preview files groups current evidence by full path and retains unattributed bytes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    var inline_output = try filePart(gpa, .writeFile, "test/month.ts", 0);
+    inline_output.output_bytes = null;
+    inline_output.output = try gpa.dupe(u8, "eight!!!");
+    const entries = [_]tr.Entry{
+        try entryOf(gpa, .assistant, &.{
+            try filePart(gpa, .readFile, "old.ts", 900),
+            try compactionPart(gpa, .{ .item_tokens = 0 }, 0, true),
+            inline_output,
+            try filePart(gpa, .readFile, "src/month.ts", 12),
+        }),
+        try entryOf(gpa, .assistant, &.{
+            try filePart(gpa, .editFile, "src/month.ts", 4),
+            try filePart(gpa, .applyPatch, "", 4),
+            try filePart(gpa, .readFile, "empty.ts", 0),
+            try toolPart(gpa, .exec, 28),
+            try compactionPart(gpa, .{}, 100, false),
+        }),
+    };
+    const b = breakdown(14, 200_000, null, &entries).?;
+    const rows = try fileEstimates(gpa, &entries, b.items[@backingInt(Slot.files)]);
+    try testing.expectEqual(3, rows.len);
+    try testing.expectEqualDeep(FileEstimate{ .path = "src/month.ts", .bytes = 16, .tokens = 4, .calls = 2 }, rows[0]);
+    try testing.expectEqualDeep(FileEstimate{ .path = "test/month.ts", .bytes = 8, .tokens = 2, .calls = 1 }, rows[1]);
+    try testing.expectEqualDeep(FileEstimate{ .path = "", .bytes = 4, .tokens = 1, .calls = 1 }, rows[2]);
+}
+
+test "context preview files apportions the scaled Files total without rounding it up per file" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const entries = [_]tr.Entry{try entryOf(gpa, .assistant, &.{
+        try filePart(gpa, .readFile, "small", 11),
+        try filePart(gpa, .readFile, "large", 29),
+        try toolPart(gpa, .exec, 40),
+    })};
+    const b = breakdown(8, 200_000, null, &entries).?;
+    const budget = b.items[@backingInt(Slot.files)];
+    try testing.expectEqual(4, budget);
+    const rows = try fileEstimates(gpa, &entries, budget);
+    try testing.expectEqual(2, rows.len);
+    try testing.expectEqualStrings("large", rows[0].path);
+    try testing.expectEqual(3, rows[0].tokens);
+    try testing.expectEqual(1, rows[1].tokens);
+    for (1..11) |total| {
+        var sum: u64 = 0;
+        for (try fileEstimates(gpa, &entries, total)) |row| sum += row.tokens;
+        try testing.expectEqual(total, sum);
+    }
+    try testing.expectEqual(0, (try fileEstimates(gpa, &entries, 0)).len);
+    try testing.expectEqual(0, (try fileEstimates(gpa, &.{}, 1)).len);
+}
+
 test "needs a reported window (needs_a_reported_window, indicator_needs_a_reported_window)" {
     try testing.expect(breakdown(1_200, null, null, &.{}) == null);
     try testing.expect(breakdown(1_200, 0, null, &.{}) == null);
