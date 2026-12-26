@@ -23,27 +23,6 @@ pub const State = struct {
         }
     }
 
-    /// Take navigation before the composer or a pane can use the key.
-    /// Resolve the pending choice against this frame's evidence.
-    pub fn keys(s: *State, c: *ui.Context) bool {
-        const S = ui.Shortcut;
-        const plain = !c.input.cmd and !c.input.alt and !c.input.ctrl;
-        const key = if (plain) c.input.key else null;
-        if (c.shortcut(.{ .key = S.left }) or key == .left) {
-            s.back();
-        } else if (c.shortcut(.{ .key = S.up }) or c.shortcut(.{ .key = S.tab, .shift = true }) or key == .up or (key == .tab and c.input.shift)) {
-            s.nav = .up;
-        } else if (c.shortcut(.{ .key = S.down }) or c.shortcut(.{ .key = S.tab }) or key == .down or key == .tab) {
-            s.nav = .down;
-        } else if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' }) or key == .enter or (plain and std.mem.eql(u8, c.input.chars, " "))) {
-            s.nav = .enter;
-            c.input.chars = "";
-        } else return false;
-        c.input.key = null;
-        c.changed = true;
-        return true;
-    }
-
     fn select(s: *State, path: []const u8, i: usize) void {
         s.cursor = i;
         s.selected = std.hash.Wyhash.hash(0, path);

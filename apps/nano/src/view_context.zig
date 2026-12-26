@@ -214,13 +214,50 @@ fn estimateCardHeight(a: *const App, b: cw.Breakdown) f32 {
 pub fn keys(c: *ui.Context, a: *App) bool {
     const s = &a.view.context;
     if (!s.pinned) return false;
-    if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
-        if (s.files.page == .overview) s.* = .{ .anchor = s.anchor } else s.files.back();
-        c.input.key = null;
-        c.changed = true;
-        return true;
+    const S = ui.Shortcut;
+    // A send or queue shortcut must not fall through to the focused draft.
+    if (c.shortcut(.{ .key = S.enter, .cmd = true }) or c.shortcut(.{ .key = S.enter, .cmd = true, .alt = true })) return true;
+
+    // AppKit can send editing commands instead of key events. Only a
+    // standalone command belongs to this card. Leave marked text, commits,
+    // mixed edits and deferred events for their original field.
+    if (c.edits.get(c.focus)) |edit| if (edit.marked != null) return false;
+    const ops = c.input.ops;
+    if (c.input.ops_field != 0 or ops.len > 1 or (ops.len == 1 and ops[0] != .command)) return false;
+    if (ops.len == 1) switch (ops[0].command) {
+        .insert_newline, .insert_tab, .move_left, .move_right, .move_up, .move_down, .cancel => {},
+        else => return false,
+    };
+    if (c.input.cmd or c.input.ctrl or c.input.alt) return false;
+    const command = if (ops.len == 1) ops[0].command else null;
+    if (c.shortcut(.{ .key = S.tab, .shift = true })) {
+        s.files.nav = .up;
+    } else if (c.shortcut(.{ .key = S.tab }) or c.input.key == .tab or command == .insert_tab) {
+        s.files.nav = if (c.input.shift) .up else .down;
+    } else if (c.input.shift) {
+        return false;
+    } else if (c.shortcut(.{ .key = S.left }) or c.input.key == .left or command == .move_left) {
+        s.files.back();
+    } else if (c.shortcut(.{ .key = S.right }) or c.input.key == .right or command == .move_right) {
+        if (s.files.page != .detail) s.files.nav = .enter;
+    } else if (c.shortcut(.{ .key = ' ' }) or std.mem.eql(u8, c.input.chars, " ")) {
+        s.files.nav = .enter;
+        c.input.chars = "";
+    } else {
+        const intent = @import("nanoui").kit.picker.keys(c, .{ .consume = true }) orelse return false;
+        switch (intent) {
+            .dismiss => if (s.files.page == .overview) {
+                s.* = .{ .anchor = s.anchor };
+            } else s.files.back(),
+            .previous => s.files.nav = .up,
+            .next => s.files.nav = .down,
+            .activate => s.files.nav = .enter,
+        }
     }
-    return s.files.keys(c);
+    c.input.key = null;
+    c.input.ops = &.{};
+    c.changed = true;
+    return true;
 }
 
 /// The card, over everything, above the ring and ending at its right edge.

@@ -13,6 +13,8 @@ The agent reports total usage. The card already estimates the Files share from t
 | CF-7 | Uses Up and Down to wrap between the ends of a 24-file list in a short window and checks both estimates | The selected row scrolls fully into view, the evidence belongs to that row, and Escape preserves the selection. The unsent draft stays intact. | UI tree | `context preview files reveals the keyboard selection across a long list` |
 | CF-8 | Receives updated evidence while inspecting a path, then loses that path while another file with the same basename remains | The displayed bytes follow the full path when its position changes. When it disappears, the card returns to the list without displaying another file’s bytes. | UI tree | `context preview files follows the path across reordering and returns to the list on removal` |
 | CF-9 | Opens Files via accessibility while the composer has an unsent draft, then receives a native Return command | Return opens the selected file’s evidence. The composer keeps its text and no message is sent or queued. | UI tree, native text operations | `context preview files native Return opens evidence without submitting a focused draft` |
+| CF-10 | Uses native Return, arrows, Tab, Shift-Tab and Cancel while a draft has focus | Navigation stays in the card. The selected evidence, composer focus, caret and draft remain correct. | UI tree, native text operations | `context preview files native arrows Tab and cancel stay in the card` |
+| CF-11 | Commits marked text in the same event as a newline, inserts a line break and presses Command-Return | The composition and line break reach the draft. The list stays open and no message is submitted. | UI tree, native text operations | `context preview files keeps IME edits and line breaks without sending modified Return` |
 
 ## Reproduction
 
@@ -55,3 +57,9 @@ Two mutations were tried, both were caught, and none survived. Each was restored
 CF-7 and CF-8 exercise a 24-file list with non-ASCII paths, a short window, keyboard wraparound, changing estimates and replacement evidence. CF-9 uses the native text command path, which differs from the shortcut event used in CF-4.
 
 On `d3d20a6a`, CF-9 fails after the native Return operation. The focused composer contained “Highlight today.” before Return and was empty afterward. The synthetic transport cannot contact a real engine. The other 27 filtered tests, including CF-7 and CF-8, passed with both mutations restored.
+
+## Native input follow-up
+
+With a text field focused, AppKit can deliver Return as `insertNewline:` in a batch of editing operations. The original shortcut handler missed this path. The pinned card now consumes standalone navigation commands before the text field. The composer keeps text edits and explicit line breaks, suppresses completion choices and blocks submission while the card holds the keys. The synthetic transport in CF-9 and CF-11 checks that no send reaches the engine.
+
+The `context preview files` binary passed all 30 entries on each of twenty runs after the fix. The tests inject native editing commands through nanoui's UI tester. They do not drive a live macOS input method.

@@ -1412,6 +1412,70 @@ test "context preview files native Return opens evidence without submitting a fo
     try testing.expect(contextButton(&h, "Back to Files") != null);
 }
 
+test "context preview files native arrows Tab and cancel stay in the card" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    h.t.ctx.focus = h.a.view.composer_id;
+    h.t.textOps(&.{.{ .insert = "Keep this." }});
+    const caret = h.a.view.composer_caret;
+    const sent = h.a.engine.sent.items.len;
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Unattributed"));
+    for ([_]struct { cmd: ui.Command, shift: bool = false, expected: []const u8 }{
+        .{ .cmd = .move_down, .expected = "1,120 bytes" },
+        .{ .cmd = .move_up, .expected = "6,452 bytes" },
+        .{ .cmd = .insert_tab, .expected = "1,120 bytes" },
+        .{ .cmd = .insert_tab, .shift = true, .expected = "6,452 bytes" },
+    }) |case| {
+        h.t.ctx.input.shift = case.shift;
+        h.t.textOps(&.{.{ .command = case.cmd }});
+        h.t.ctx.input.shift = false;
+        h.t.textOps(&.{.{ .command = .move_right }});
+        h.t.settle(1);
+        try testing.expect(h.t.hasText(case.expected));
+        h.t.textOps(&.{.{ .command = .move_left }});
+        h.t.settle(1);
+        try testing.expect(h.t.hasText("Unattributed"));
+        try testing.expectEqual(caret, h.a.view.composer_caret);
+        try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    }
+    h.t.textOps(&.{.{ .command = .cancel }});
+    h.t.settle(1);
+    try testing.expect(h.a.view.context.pinned and h.t.hasText("24% used"));
+    try testing.expectEqualStrings("Keep this.", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+}
+
+test "context preview files keeps IME edits and line breaks without sending modified Return" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    try pinUsageFor(&h, 47_800, context_files_frame);
+    try clickContextButton(&h, "Files");
+    h.t.ctx.focus = h.a.view.composer_id;
+    const sent = h.a.engine.sent.items.len;
+    h.t.textOps(&.{.{ .insert = "Day " }});
+    h.t.textOps(&.{.{ .set_marked = .{ .text = "あ", .sel_start = 3, .sel_len = 0 } }});
+    try testing.expect(h.t.ctx.edits.get(h.a.view.composer_id).?.marked != null);
+    h.t.textOps(&.{ .{ .insert = "朝" }, .unmark, .{ .command = .insert_newline } });
+    try testing.expectEqualStrings("Day 朝", h.a.composer.text());
+    try testing.expect(h.t.hasText("Unattributed"));
+    h.t.textOps(&.{ .{ .command = .insert_line_break }, .{ .insert = "Two" } });
+    try testing.expectEqualStrings("Day 朝\nTwo", h.a.composer.text());
+    h.press(.{ .key = ui.Shortcut.enter, .cmd = true });
+    try testing.expect(h.t.hasText("Unattributed"));
+    try testing.expectEqualStrings("Day 朝\nTwo", h.a.composer.text());
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+}
+
 const preview_question = "Which preview do you want?";
 const preview_waiting = "Waiting for a preview server…";
 const multiple_sites =
