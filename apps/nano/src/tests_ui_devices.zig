@@ -142,6 +142,66 @@ test "Settings › Devices: only a remote computer has Updates, and only the ope
     try testing.expectEqual(@as(usize, 0), a.view.devices.updates.device.items.len);
 }
 
+test "Settings › Devices: update status only reports a restart when confirmed by the host" {
+    @import("theme.zig").registerFonts();
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, devices, .{});
+    defer parsed.deinit();
+    try a.devices.replace(parsed.value);
+    a.device_id = try testing.allocator.dupe(u8, "studio-device-0001");
+    a.devices.items[1].last_seen_ms = a.nowMs();
+    a.engine.state = .connected;
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"UpdateStatus":{"$seq":[
+        \\  {"$items":[]},
+        \\  {"$err":"Remote control is off on Laptop."},
+        \\  {"$items":[{"currentVersion":"1.0.0","updateAvailable":true,"host":{"mode":"managed","phase":"idle"}}]},
+        \\  {"$items":[{"currentVersion":"1.0.0","host":{"mode":"managed","phase":"restarting"}}]},
+        \\  {"$items":[]}
+        \\]}}
+    , .{});
+    a.view.settings_open = true;
+    a.settings.section = .devices;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{ .width = 1200, .height = 1100 });
+    defer t.deinit();
+    t.settle(0.1);
+
+    // A relay that closes before the first item has told us nothing.
+    try t.clickText("Updates");
+    t.settle(0.1);
+    try testing.expect(sentMethod(&a, "UpdateStatus"));
+    try testing.expect(!t.containsText("restarting"));
+    try testing.expect(t.containsText("No update status received"));
+    try t.clickText("Refresh status");
+    t.settle(0.1);
+    try testing.expect(t.containsText("Remote control is off on Laptop."));
+    try testing.expect(!t.containsText("restarting"));
+
+    // An ended watch cannot authorize an operation on a stale snapshot.
+    try t.clickText("Refresh status");
+    t.settle(0.1);
+    try testing.expect(t.containsText("Lost contact"));
+    try testing.expect(!t.hasText("Update when idle"));
+    try testing.expect(!t.hasText("Check now"));
+    try t.clickText("Refresh status");
+    t.settle(0.1);
+    try testing.expect(t.containsText("reported a restart"));
+    try testing.expect(!sentMethod(&a, "QueueUpdate"));
+
+    // Once the device returns, an expanded row needs a fresh watch.
+    a.devices.items[1].last_seen_ms = 0;
+    t.settle(0.1);
+    try testing.expect(t.containsText("Offline. Open CodeGraff"));
+    a.devices.items[1].last_seen_ms = a.nowMs();
+    t.frame(); // The online row starts its watch. The next tick delivers the reply.
+    t.settle(1);
+    try testing.expectEqual(@as(usize, 5), a.engine.seq_used.get("UpdateStatus").?);
+    try testing.expect(t.containsText("No update status received"));
+    try testing.expect(a.view.devices.updates.watch == null);
+}
+
 test "a press on nothing focusable hands the keys back to the composer; Escape's blur stays" {
     @import("theme.zig").registerFonts();
     var a: App = .init(testing.allocator, testing.io, 1);

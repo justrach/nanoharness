@@ -710,6 +710,97 @@ async fn unsupported_remote_change_request_watch_keeps_the_shared_device_link() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_update_status_preserves_host_refusal_and_streams_after_opt_in() {
+    use serde_json::{Value, json};
+    use tokio::time::timeout;
+
+    // Use the real host policy. Only the release daemon is synthetic.
+    struct Updates(tokio::sync::watch::Sender<Value>);
+
+    #[async_trait]
+    impl RpcService for Updates {
+        async fn handle(&self, method: &str, _: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::LIST_HARNESSES => RpcReply::value(&json!([])),
+                methods::UPDATE_STATUS => {
+                    let mut rx = self.0.subscribe();
+                    rx.mark_changed();
+                    Ok(RpcReply::Stream(
+                        futures::stream::unfold(rx, |mut rx| async move {
+                            rx.changed().await.ok()?;
+                            let status = rx.borrow_and_update().clone();
+                            Some((status, rx))
+                        })
+                        .boxed(),
+                    ))
+                }
+                other => Err(RpcError::UnknownMethod(other.into())),
+            }
+        }
+    }
+
+    let (url, relay) = fake_device_room().await;
+    let token = Arc::new(StaticToken("test-user".into()));
+    let policy = registry();
+    let initial = json!({"currentVersion":"1.0.0"});
+    let (status, _) = tokio::sync::watch::channel(initial.clone());
+    let service = harness_engine::RelayRpc::wrap_named(
+        Arc::new(Updates(status.clone())),
+        policy.clone(),
+        "host",
+        Arc::new(|_| Some("Studio".into())),
+    );
+    let _host = HostRelay::spawn(
+        HostRelayConfig::new(&url, "host", token.clone()),
+        service,
+        Arc::new(|_| true),
+    );
+    let dirs = tempfile::tempdir().unwrap();
+    let viewer = assemble(dirs.path(), "viewer");
+    let mut config = LinkCacheConfig::new(url, token);
+    config.probe_timeout = Duration::from_secs(5);
+    let links = LinkCache::new(config);
+    viewer.set_links(links.clone());
+    let client = harness_rpc::memory_client(viewer.rpc_service());
+    let target = json!({"targetDeviceId":"host"});
+
+    // Readiness probes succeed with remote control off. A rejected watch
+    // must reach the viewer as an error, not an empty, completed stream.
+    timeout(Duration::from_secs(15), async {
+        while links.client("host").await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("host online");
+    let wait = Duration::from_secs(5);
+    let watch = || client.subscribe_checked(methods::UPDATE_STATUS, target.clone());
+    let err = timeout(wait, watch())
+        .await
+        .expect("host answered")
+        .err()
+        .expect("the relay must preserve the update status refusal");
+    assert!(
+        err.to_string().contains("Remote control is off on Studio"),
+        "{err}"
+    );
+    assert!(err.to_string().contains("Allow remote control"), "{err}");
+
+    policy.set_remote_control(true);
+    let mut stream = timeout(wait, watch()).await.unwrap().unwrap();
+    assert_eq!(timeout(wait, stream.recv()).await.unwrap(), Some(initial));
+    let next = json!({"currentVersion":"1.0.1"});
+    status.send(next.clone()).unwrap();
+    assert_eq!(timeout(wait, stream.recv()).await.unwrap(), Some(next));
+    drop(stream);
+    timeout(wait, status.closed())
+        .await
+        .expect("watch cancelled");
+    viewer.shutdown().await;
+    relay.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_status_is_computed_on_the_checkout_host_through_the_relay() {
     let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().unwrap();
