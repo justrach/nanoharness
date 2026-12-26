@@ -1670,3 +1670,103 @@ test "inline preview ignores an old accessible button after all sites change" {
     h.t.settle(1);
     try expectPreview(&h, "http://localhost:5173/");
 }
+
+test "inline preview keeps keyboard focus on the same endpoint after rows change" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try accepted(&h);
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    h.press(.{ .key = ui.Shortcut.tab });
+    const docs = try inlineButton(&h, "Docs");
+    try testing.expectEqual(h.t.ctx.node(docs.node_index).id, h.t.ctx.focus);
+    // Insert a row ahead of Docs and repeat its address under another name.
+    try snapshot(&h, id,
+        \\{"services":[{"name":"Docs","port":3000},{"name":"نسخة","port":3000},{"name":"القائمة","port":2000}]}
+    );
+    try expectInline(&h, preview_question);
+    const focused = try inlineButton(&h, "localhost:3000");
+    try testing.expectEqual(h.t.ctx.node(focused.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try expectPreview(&h, "http://localhost:3000/");
+}
+
+test "inline preview keyboard Cancel invalidates a pending acknowledgment" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    try accepted(&h);
+    const pending = try feedback.begin(&h.a, "a", "delayed", "Show the app", &.{});
+    h.a.composer.set("Keep this draft");
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    const before = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.tab });
+    h.press(.{ .key = ui.Shortcut.up });
+    const cancel = try inlineButton(&h, "Cancel");
+    try testing.expectEqual(h.t.ctx.node(cancel.node_index).id, h.t.ctx.focus);
+    h.press(.{ .key = ui.Shortcut.enter });
+    try noInline(&h);
+    pending.onReply(11, .{ .ok = .null });
+    try snapshot(&h, id, local_service);
+    try noInline(&h);
+    try expectClosed(&h);
+    try testing.expectEqualStrings("Keep this draft", h.a.composer.text());
+    try testing.expectEqual(before, h.a.engine.sent.items.len);
+    try accepted(&h);
+    try expectPreview(&h, "http://localhost:5173/");
+}
+
+test "inline preview rejects activation at the exact deadline before the next frame" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try snapshot(&h, id, multiple_sites);
+    const start = h.a.now;
+    try accepted(&h);
+    try expectInline(&h, preview_question);
+    try testing.expectEqual(@as(?f64, start + 90), app_previews.tick(&h.a, start + 89.999));
+    // An activation can race the idle wakeup. Do not let a later frame
+    // advance the clock beyond the boundary before checking the result.
+    h.a.now = start + 90;
+    h.t.time = h.a.now;
+    app_previews.choose(&h.a, h.a.previews.local_sites[0]);
+    try expectClosed(&h);
+    try testing.expect(h.a.previews.request == null);
+    try snapshot(&h, id, local_service);
+    try noInline(&h);
+    try expectClosed(&h);
+}
+
+test "inline preview ignores an accessible press from a canceled request for the same sites" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    try snapshot(&h, h.a.previews.watch_id.?, multiple_sites);
+    try accepted(&h);
+    const original = try inlineButton(&h, "Docs");
+    const old_id = h.t.ctx.node(original.node_index).id;
+    h.press(.{ .key = ui.Shortcut.escape });
+    try noInline(&h);
+    try accepted(&h);
+    try expectInline(&h, preview_question);
+    h.t.ctx.a11yPress(old_id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectInline(&h, preview_question);
+    const current = try inlineButton(&h, "Docs");
+    h.t.ctx.a11yPress(h.t.ctx.node(current.node_index).id);
+    h.t.frame();
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:3000/");
+}

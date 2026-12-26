@@ -15,6 +15,10 @@ The preview request belongs to one accepted local send and the current chat's se
 | IP-9 | Tabs out of a draft and uses Down and Return | The chosen site opens and the draft stays unsent | UI tree and keyboard | `inline preview keyboard chooses a service without sending the draft` |
 | IP-10 | Receives two acknowledgments in reverse order | The older request cannot supersede the newer instruction | State | `inline preview drops a superseded acknowledgment from the same frame` |
 | IP-11 | Activates an old accessible button as all services disappear and a new one arrives | Only the new button can open its site, and only on activation | UI tree and accessibility | `inline preview ignores an old accessible button after all sites change` |
+| IP-12 | Tabs to Docs, then receives an earlier row and a second name for the Docs address | Docs retains keyboard focus, its address appears on one button, and Return opens Docs | UI tree and keyboard | `inline preview keeps keyboard focus on the same endpoint after rows change` |
+| IP-13 | Uses Tab, Up and Return to cancel with another preview acknowledgment in flight | The late reply and a new snapshot leave the draft unsent and the panel closed. A fresh request succeeds | UI tree and keyboard | `inline preview keyboard Cancel invalidates a pending acknowledgment` |
+| IP-14 | Chooses a site exactly 90 seconds after sending, before the next frame | The request still has a wakeup at 89.999 seconds. At 90 seconds it expires without opening a browser | State and timing | `inline preview rejects activation at the exact deadline before the next frame` |
+| IP-15 | Cancels and requests the same sites again, then activates the previous Docs button | Only the new request’s button can open Docs | UI tree and accessibility | `inline preview ignores an accessible press from a canceled request for the same sites` |
 
 ## Verification
 
@@ -48,3 +52,18 @@ All six new UI tests compiled and failed with `MissingInlinePreview` on every on
 ## Implementation checks
 
 The nine inline UI tests passed on twenty consecutive runs of the filtered executable. For this check, build once from `apps/nano` with `../../scripts/heavy-build.sh zig build test-build -Dtest-filter="inline preview"` and run `zig-out/bin/test` twenty times. Both appearances passed the scene through selection of Market at `localhost:5173`.
+
+## Breaker checks
+
+The focused tests run against `3d4a7b7f` with synthetic service snapshots and an injected clock. Each mutation changes one line and is removed before the next build.
+
+| Mutation | What the test caught | Result |
+|---|---|---|
+| Allow automatic selection when a list shrinks to one site | The remaining site opened without a choice | Killed by IP-5 and IP-11 |
+| Expire only after 90 seconds instead of at 90 seconds | Activation at the deadline queued a browser before the next frame | Killed by IP-14 |
+| Clear the chooser on Cancel but leave pending acknowledgments valid | A late acknowledgment restored the chooser after keyboard cancellation | Killed by IP-13 |
+| Reuse one chooser key across requests for the same endpoints | Pressing a stale accessibility button opened Docs for the next request | Killed by IP-15 |
+
+Four mutations tried, four killed, none surviving. IP-13 to IP-15 each caught a change that passed the original nine inline tests. IP-12 checks keyboard selection when rows move and discovery reports the same address under both English and Arabic names.
+
+After restoring the production files, the filtered executable passed on 20 consecutive runs. Each run included all 13 inline preview cases and 35 tests in total. The four additional cases found no defect in the restored implementation.
