@@ -426,6 +426,11 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     }
     defer ui.end(c);
     var drawn: Drawn = .{ .box = c.node(scroll).id };
+    // An arriving line opens a fresh gap between the displayed offset and
+    // the bottom. A single trackpad fling can therefore hit the bottom
+    // repeatedly. Keep real scroll travel, but discard lower-edge stretch
+    // before layout can move the text or start another return spring.
+    if (c.overscroll.getPtr(drawn.box)) |over| over.* = @min(over.*, 0);
     const viewport_chat = if (subagent == null) chat_id else null;
     const restored_position = if (viewport_chat) |id| a.transcriptPosition(id) else null;
     const just_stuck = subagent == null and t == &a.transcript and a.view.stick_end;
@@ -684,7 +689,10 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         .anchor_id = anchor_id,
         .focus_id = focus_id,
     };
-    const offset = c.scroll.get(drawn.box) orelse 0;
+    // Jump to bottom requests floatMax until layout. Project rows by the
+    // actual available travel so the destination is drawn on that frame.
+    const requested = c.scroll.get(drawn.box) orelse 0;
+    const offset = @min(requested, c.scroll_max.get(drawn.box) orelse requested);
     const previous_offset = c.scroll_seen.get(drawn.box) orelse offset;
     const cull: Cull = .{ .on = cull_offscreen, .loose = tweening or resizing, .sliding = sliding != null, .pad = if (tweening or resizing) 220 else 380, .view = scroll_rect, .col = col, .offset_delta = offset - previous_offset };
     // One pane at a time, so the panes of a split share a frame.
@@ -1639,7 +1647,7 @@ const Lane = struct {
 
 /// Reserve the same 32 points even when hovering reveals a timestamp.
 fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: bool, opts: Lane) void {
-    var l = ui.div(c).row().wFull().h(32).pt(8).gap(8).itemsCenter().control();
+    var l = ui.div(c).row().wFull().h(@import("view_working.zig").action_height).pt(8).gap(8).itemsCenter().control();
     defer l.end();
     if (replyElapsed(c, a, e)) |ms| {
         const alpha = veil.arrivalOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms);
