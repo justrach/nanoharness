@@ -14,9 +14,13 @@ const browser = @import("app_browser.zig");
 const previews = @import("app_previews.zig");
 const activate = @import("control_behavior.zig").activate;
 
+fn targetWidth(target: browser.WebPreviewTarget) f32 {
+    return if (target == .site) 154 else 108;
+}
+
 pub fn launcherWidth(a: *const App) f32 {
-    if (!browser.canPreview(a) or browser.activeWebPreview(a) != null) return 0;
-    return if (previews.singleSite(a) != null) 154 else 108;
+    if (browser.activeWebPreview(a) != null) return 0;
+    return targetWidth(browser.webPreviewTarget(a) orelse return 0);
 }
 
 /// When the pane is still open on another chat's preview, the chat no
@@ -29,17 +33,21 @@ pub fn switchPreviewWidth(a: *const App) f32 {
 }
 
 pub fn launcher(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const target = browser.webPreviewTarget(a) orelse return;
+    const hint = if (target == .retained) "Resume this chat’s web preview" else "Open a website beside this chat";
     ui.key(c, "web-preview-launcher");
     const button = @import("view_tooltip.zig").on(
-        ui.div(c).row().size(launcherWidth(a), kit.hit_target).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
+        ui.div(c).row().size(targetWidth(target), kit.hit_target).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
         k,
-        .{ .text = "Open a website beside this chat" },
+        .{ .text = hint },
     );
     defer button.end();
     icons.icon(c, .globe, 14, k.muted, 0);
     ui.text(c, "Web preview", .{ .size = 12, .weight = .medium, .color = k.text });
-    if (previews.singleSite(a)) |svc| ui.text(c, c.print(":{d}", .{svc.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    if (target == .site) ui.text(c, c.print(":{d}", .{target.site.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    const ix = c.a11y_items.items.len;
     if (activate(c, button, k, "Web preview", true, false)) browser.openWebPreview(a);
+    if (c.a11y_items.items.len > ix) c.a11y_items.items[ix].hint = hint;
 }
 
 fn addressField(c: *ui.Context, b: *Browser, size: f32) void {

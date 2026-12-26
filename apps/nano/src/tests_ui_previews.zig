@@ -127,6 +127,62 @@ test "design browser rejects a non-web address" {
     try testing.expect(b.url.len == 0 and b.native == null and h.a.browse_conn == null);
 }
 
+test "design browser launcher resumes the retained page without advertising another site" {
+    if (!mac) return error.SkipZigTest;
+    const site = try std.json.parseFromSlice(std.json.Value, testing.allocator, local_service, .{});
+    defer site.deinit();
+    var wrong_ports: usize = 0;
+    const resume_hint = "Resume this chat’s web preview";
+    var resume_tips: usize = 0;
+    var resume_hints: usize = 0;
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.init(dark);
+        defer h.deinit();
+        const page = try clickWebPreview(&h);
+        submitAddress(&h, "localhost:3000/pricing");
+        try h.t.clickText("390");
+        h.t.settle(1);
+        const loads = page.loads;
+        const tabs = h.a.panels.tabs.items.len;
+        for ([_]bool{ false, true }) |full| {
+            app_browser.hideWebPreview(&h.a);
+            h.a.setFullScreen(full);
+            h.a.previews.applySnapshot(h.a.gpa, site.value);
+            h.t.settle(1);
+            try testing.expectEqual(@as(u16, 5173), (app_previews.singleSite(&h.a) orelse return error.MissingSite).port);
+            var buttons: usize = 0;
+            for (h.t.ctx.a11y_items.items) |item| {
+                if (item.role != .button or !std.mem.eql(u8, item.label, "Web preview")) continue;
+                if (std.mem.eql(u8, item.hint, resume_hint)) resume_hints += 1;
+                buttons += 1;
+            }
+            try testing.expectEqual(@as(usize, 1), buttons);
+            if (h.t.hasText(":5173")) wrong_ports += 1;
+            try h.t.hoverText("Web preview");
+            h.t.advance(1.2);
+            h.t.settle(1);
+            if (std.mem.eql(u8, h.t.tooltipText() orelse "", resume_hint)) resume_tips += 1;
+            if (std.c.getenv("NANO_SNAP_DIR")) |dir| {
+                var path: [1024]u8 = undefined;
+                try h.t.screenshot(try std.fmt.bufPrint(&path, "{s}/resume-{s}-{s}.png", .{
+                    std.mem.span(dir), if (dark) "dark" else "light", if (full) "fullscreen" else "window",
+                }));
+            }
+            try h.t.clickText("Web preview");
+            h.t.settle(1);
+            try testing.expectEqual(page, app_browser.activeWebPreview(&h.a).?);
+            try testing.expectEqualStrings("http://localhost:3000/pricing", page.url);
+            try testing.expectEqual(app_browser.Viewport.mobile, page.viewport);
+            try testing.expectEqual(loads, page.loads);
+            try testing.expectEqual(tabs, h.a.panels.tabs.items.len);
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong_ports);
+    try testing.expectEqual(@as(usize, 4), resume_tips);
+    try testing.expectEqual(@as(usize, 4), resume_hints);
+}
+
 test "design browser opens a chosen service in place and returns without reloading" {
     var h: Harness = undefined;
     try initMacChat(&h);
