@@ -1197,3 +1197,85 @@ test "design preview updates a parked source only after leaving another file" {
     try testing.expectEqual(reads + 1, try fileRequestCount(&h, "ReadWorkspaceFile"));
     try testing.expectEqual(1, calls);
 }
+
+test "design preview refreshes a poster hidden before the edit was acknowledged" {
+    for ([_]bool{ true, false }) |source| {
+        var h: Harness = undefined;
+        try init(&h);
+        defer deinit(&h);
+        const pair = try sourceOfMobilePreview(&h);
+        if (!source) {
+            try h.t.clickText("Preview");
+            pump(&h);
+        }
+        panels.toggleHost(&h.a);
+        pump(&h);
+        const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+        const loads = pair.page.loads;
+        const grants = calls;
+        try accept(&h, "edit", change_headline);
+        updateDisk(&h);
+        try turn(&h, changeTurn());
+        pump(&h);
+        try testing.expect(!h.a.panels.host_open);
+        try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+        try testing.expectEqual(loads, pair.page.loads);
+        try testing.expectEqual(grants, calls);
+        panels.toggleHost(&h.a);
+        pump(&h);
+        if (source) {
+            try testing.expectEqualStrings(revised_headline, pair.editor.buffer.text());
+            try testing.expectEqual(reads + 1, try fileRequestCount(&h, "ReadWorkspaceFile"));
+            try h.t.clickText("Preview");
+            pump(&h);
+        } else {
+            try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+        }
+        try testing.expectEqual(loads + 1, pair.page.loads);
+        try testing.expectEqual(.mobile, pair.page.viewport);
+        try testing.expectEqual(1, h.a.panels.tabs.items.len);
+    }
+}
+
+test "design preview keeps newer typing when a save acknowledgement follows a disk change" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    const e = pair.editor;
+    const first = "<h1>09</h1>";
+    const latest = "<h1>سوق ١٠ 🌷</h1>";
+    h.a.settings.set(.files_autosave_enabled, true);
+    e.buffer.set(first);
+    e.changed();
+    h.a.engine.hold = true;
+    const ack = h.a.engine.held.items.len;
+    try testing.expect(e.save());
+    h.a.engine.hold = false;
+    try testing.expect(e.pending != null);
+    e.buffer.set(latest);
+    e.changed();
+    try accept(&h, "edit", change_headline);
+    updateDisk(&h);
+    try turn(&h, changeTurn());
+    pump(&h);
+    const before = try fileRequestCount(&h, "ReadWorkspaceFile");
+    e.compare();
+    try testing.expectEqual(before, try fileRequestCount(&h, "ReadWorkspaceFile"));
+    try testing.expect(!e.save());
+    try testing.expect(e.pending != null and e.conflict);
+    try testing.expectEqualStrings(latest, e.buffer.text());
+    try h.a.engine.mux.dispatch(h.a.engine.held.items[ack]);
+    _ = @import("app_file_editor.zig").tick(&h.a, h.a.now + 5);
+    pump(&h);
+    try testing.expect(e.pending == null and e.conflict and e.dirty());
+    try testing.expectEqualStrings(first, e.baseline);
+    try testing.expectEqualStrings("saved", e.hash);
+    try testing.expectEqualStrings(latest, e.buffer.text());
+    try h.t.clickText("Compare");
+    pump(&h);
+    try testing.expect(h.t.containsText(revised_headline));
+    try testing.expectEqualStrings(latest, e.buffer.text());
+    try testing.expectEqual(1, try fileRequestCount(&h, "WriteWorkspaceFile"));
+    try testing.expectEqual(1, h.a.panels.tabs.items.len);
+}
