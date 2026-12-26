@@ -4,6 +4,17 @@
 import SwiftUI
 
 enum CoverSessionDrawer {
+    static func slideDuration(reduceMotion: Bool) -> Double? {
+        0.18
+    }
+
+    static func sessions(_ overview: [Chat], query: String) -> [Chat] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sortActive(overview).filter {
+            search.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(search)
+        }
+    }
+
     static func isAvailable(duo: Bool, compactWidth: Bool, fold: FoldSplit) -> Bool {
         duo && compactWidth && fold == .none
     }
@@ -37,10 +48,7 @@ struct CoverSessionsList: View {
     let select: (String) -> Void
 
     private var chats: [Chat] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return sortActive(model.overviewChats).filter {
-            query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)
-        }
+        CoverSessionDrawer.sessions(model.overviewChats, query: query)
     }
 
     var body: some View {
