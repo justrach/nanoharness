@@ -25,8 +25,7 @@ final class DuoCoverUITests: XCTestCase {
         app.descendants(matching: .any)[id].firstMatch
     }
 
-    /// Typing adds the attachment button and model token to the cover's one-line composer.
-    /// Their intrinsic widths must not widen the shared chat column off the screen.
+    /// While typing on the cover, the editor needs a row of its own above the controls.
     func testTypingKeepsComposerAndTranscriptInsideTheCover() throws {
         launch()
         let input = app.textViews["composer-input"]
@@ -57,6 +56,40 @@ final class DuoCoverUITests: XCTestCase {
         shot.name = "duo-cover-typing-insets"
         shot.lifetime = .keepAlways
         add(shot)
+
+        let mic = element("composer-voice")
+        let keyboard = app.keyboards.firstMatch
+        print("Cover editor \(input.frame), attach \(attach.frame), model \(token.frame), " +
+              "mic \(mic.frame), send \(send.frame), keyboard \(keyboard.frame)")
+        XCTAssertGreaterThanOrEqual(input.frame.width, 290, "the draft needs most of the cover width")
+        XCTAssertGreaterThanOrEqual(token.frame.width, 100, "leave room for the model name")
+        XCTAssertTrue(mic.isHittable)
+        for control in [attach, token, mic, send] {
+            XCTAssertGreaterThanOrEqual(control.frame.minY, input.frame.maxY - 0.5, control.identifier)
+            XCTAssertLessThanOrEqual(control.frame.maxY, keyboard.frame.minY + 0.5, control.identifier)
+        }
+    }
+
+    func testCoverDraftSurvivesOpeningAndClosingModelPicker() throws {
+        launch()
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        let window = app.windows.firstMatch.frame
+        let back = app.buttons["BackButton"]
+        try XCTSkipUnless(window.width == 466 && back.exists && back.frame.minX > window.width - 84,
+                          "the cover display's vertical bar only")
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let draft = "Synthetic cover draft"
+        input.typeText(draft)
+        app.buttons["composer-token"].tap()
+        let close = app.buttons["model-picker-confirm"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(close.label, "Close")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, draft)
+        XCTAssertTrue(input.isHittable)
     }
 
     /// The card used to be 398pt whatever the screen. The system clamps the popover to the screen and centers

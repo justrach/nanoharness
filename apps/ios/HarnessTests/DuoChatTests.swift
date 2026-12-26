@@ -116,6 +116,13 @@ final class DuoChatTests: XCTestCase {
         XCTAssertEqual(CoverLayout.contentLeadingInset(duo: true, compactWidth: true, paneChrome: false, flat: true), 0)
     }
 
+    func testOnlyANarrowCoverWithAModelTokenStacksTheEditor() {
+        XCTAssertTrue(ComposerInlineLayout.stacksEditor(width: 344, hasToken: true, isCover: true))
+        XCTAssertFalse(ComposerInlineLayout.stacksEditor(width: 344, hasToken: false, isCover: true))
+        XCTAssertFalse(ComposerInlineLayout.stacksEditor(width: 344, hasToken: true, isCover: false))
+        XCTAssertFalse(ComposerInlineLayout.stacksEditor(width: 600, hasToken: true, isCover: true))
+    }
+
     func testInlineComposerSharesItsActualBudgetWithoutExpandingTheChatColumn() {
         // 382pt cover safe area, 8pt leading inset, 20pt focus margins,
         // 10pt glass padding, two 40pt controls and three 12pt gaps.

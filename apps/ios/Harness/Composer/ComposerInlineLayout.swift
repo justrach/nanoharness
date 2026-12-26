@@ -8,6 +8,10 @@ struct ComposerInlineLayout: Layout {
     var tokenIndex: Int?
     private let spacing: CGFloat = 12
 
+    static func stacksEditor(width: CGFloat, hasToken: Bool, isCover: Bool) -> Bool {
+        false
+    }
+
     static func flexibleWidths(available: CGFloat, hasToken: Bool) -> (editor: CGFloat, token: CGFloat) {
         let available = max(0, available)
         guard hasToken else { return (available, 0) }
