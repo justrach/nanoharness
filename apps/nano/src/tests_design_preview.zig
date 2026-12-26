@@ -497,6 +497,7 @@ test "design preview opens the matching source and drops its association on navi
     try testing.expectEqual(.file, tab.kind);
     try testing.expectEqualStrings("poster.html", tab.path);
     try testing.expect(!tab.editor.?.preview);
+    try testing.expectEqual(1, h.a.panels.tabs.items.len);
     b.navigate("http://127.0.0.1:7334/other");
     try testing.expect(b.design_path == null);
 }
@@ -549,6 +550,19 @@ test "design preview reloads the changed poster in the same zoomed WebKit view" 
     try testing.expectEqualStrings("Cobalt", n.title());
     try testing.expect(zoom > 1 and zoom == n.pageZoom());
     try testing.expect(b.native == n);
+
+    // A clean round trip must keep even transient page state.
+    try fileReplies(&h, "poster.html");
+    const loads = b.loads;
+    preview.viewSource(&h.a, b);
+    pump(&h);
+    try h.t.clickText("Preview");
+    pump(&h);
+    try testing.expect(b == h.a.panels.activeTab().?.browser);
+    try testing.expect(b.native == n);
+    try testing.expectEqual(loads, b.loads);
+    try testing.expectEqualStrings("Cobalt", n.title());
+    try testing.expectEqual(zoom, n.pageZoom());
 }
 
 fn firstSend(h: *Harness) !*feedback.Pending {
@@ -619,7 +633,7 @@ test "design preview rejects a late first acknowledgment after leaving the new c
     }
 }
 
-fn openEditor(h: *Harness, path: []const u8) !*@import("app_file_editor.zig").Editor {
+fn fileReplies(h: *Harness, path: []const u8) !void {
     const source = try std.json.Stringify.valueAlloc(testing.allocator, .{ .ReadWorkspaceFile = .{
         .checkoutId = "synthetic-checkout",
         .path = path,
@@ -629,10 +643,14 @@ fn openEditor(h: *Harness, path: []const u8) !*@import("app_file_editor.zig").Ed
         .encoding = "utf8",
         .lineEnding = "lf",
         .truncated = false,
-    } }, .{});
+    }, .WriteWorkspaceFile = .{ .status = "written", .file = .{ .path = path, .contentHash = "saved" } } }, .{});
     defer testing.allocator.free(source);
     h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, source, .{});
     h.a.engine.hold = false;
+}
+
+fn openEditor(h: *Harness, path: []const u8) !*Editor {
+    try fileReplies(h, path);
     @import("app_files.zig").openFile(&h.a, path);
     _ = h.a.engine.pump();
     h.t.settle(1);
@@ -670,7 +688,7 @@ test "design preview switches directly from clean HTML source and reuses the bro
         }
         try testing.expect(!h.t.hasText("Open live preview"));
         try testing.expectEqual(1, calls);
-        try testing.expectEqual(2, h.a.panels.tabs.items.len);
+        try testing.expectEqual(1, h.a.panels.tabs.items.len);
         const b = h.a.panels.activeTab().?.browser orelse return error.MissingDesignBrowser;
         try testing.expectEqualStrings(native_file, b.design_path orelse return error.MissingDesignPath);
         try testing.expectEqualStrings(url, b.url);
@@ -689,7 +707,7 @@ test "design preview switches directly from clean HTML source and reuses the bro
         try accept(&h, "mine", change);
         try turn(&h, .{ .text = change, .tool = "editFile" });
         try testing.expectEqual(before + 1, calls);
-        try testing.expectEqual(2, h.a.panels.tabs.items.len);
+        try testing.expectEqual(1, h.a.panels.tabs.items.len);
         try testing.expect(h.a.panels.activeTab().?.browser == b);
         try testing.expectEqual(.tablet, b.viewport);
     }
@@ -825,20 +843,16 @@ test "design preview shows revised source in the retained editor after a chat ed
     try h.t.clickText("Preview");
     h.t.settle(1);
     const b = h.a.panels.activeTab().?.browser orelse return error.MissingDesignBrowser;
-    const change = "Change 07 to 08.";
-    try accept(&h, "mine", change);
-    const updated = "<h1>08</h1>";
-    const read = h.a.engine.scene.?.value.object.get("ReadWorkspaceFile").?.object;
-    read.getPtr("text").?.* = .{ .string = updated };
-    read.getPtr("contentHash").?.* = .{ .string = "revised" };
-    try turn(&h, .{ .text = change, .tool = "editFile" });
+    try accept(&h, "mine", change_headline);
+    updateDisk(&h);
+    try turn(&h, .{ .text = change_headline, .tool = "editFile" });
     try testing.expectEqual(2, calls);
     try testing.expect(h.a.panels.activeTab().?.browser == b);
     preview.viewSource(&h.a, b);
     _ = h.a.engine.pump();
     h.t.settle(1);
     try testing.expect(h.a.panels.activeTab().?.editor == e);
-    try testing.expectEqualStrings(updated, e.buffer.text());
+    try testing.expectEqualStrings(revised_headline, e.buffer.text());
     try testing.expect(!e.dirty());
 }
 
@@ -865,4 +879,230 @@ test "design preview captions an assistant status paragraph without losing the f
     h.t.settle(0.2);
     try testing.expect(h.t.hasText("Open file") and h.t.hasText("Preview"));
     try closed(&h, 0);
+}
+
+const Editor = @import("app_file_editor.zig").Editor;
+const panels = @import("app_panels.zig");
+const Pair = struct { page: *@import("app_browser.zig").Browser, editor: *Editor };
+const change_headline = "Change 07 to 08.";
+const revised_headline = "<h1>08</h1>";
+
+fn pump(h: *Harness) void {
+    _ = h.a.engine.pump();
+    h.t.settle(1);
+}
+
+fn sourceOfMobilePreview(h: *Harness) !Pair {
+    try accept(h, "mine", prompt);
+    try turn(h, .{});
+    const page = try opened(h, 1);
+    try h.t.clickText("390");
+    h.t.settle(1);
+    try fileReplies(h, "poster.html");
+    preview.viewSource(&h.a, page);
+    pump(h);
+    const e = h.a.panels.activeTab().?.editor orelse return error.MissingEditor;
+    try testing.expect(e.editable and !e.preview and !e.dirty());
+    try testing.expectEqualStrings("<h1>07</h1>", e.buffer.text());
+    return .{ .page = page, .editor = e };
+}
+
+fn updateDisk(h: *Harness) void {
+    const read = h.a.engine.scene.?.value.object.get("ReadWorkspaceFile").?.object;
+    read.getPtr("text").?.* = .{ .string = revised_headline };
+    read.getPtr("contentHash").?.* = .{ .string = "revised" };
+}
+
+fn changeTurn() Turn {
+    return .{ .id = "edit", .after = "answer", .reply = "changed", .text = change_headline, .tool = "editFile" };
+}
+
+fn fileRequestCount(h: *Harness, method: []const u8) !usize {
+    var count: usize = 0;
+    for (h.a.engine.sent.items) |request| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, request, .{});
+        defer parsed.deinit();
+        if (std.mem.eql(u8, parsed.value.object.get("method").?.string, method)) count += 1;
+    }
+    return count;
+}
+
+test "design preview updates visible source once and refreshes the phone only on return" {
+    for ([_][]const u8{ "editFile", "writeFile" }) |tool| {
+        var h: Harness = undefined;
+        try init(&h);
+        defer deinit(&h);
+        const pair = try sourceOfMobilePreview(&h);
+        const loads = pair.page.loads;
+        const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+        updateDisk(&h);
+        var edit = changeTurn();
+        edit.tool = tool;
+        edit.path = if (std.mem.eql(u8, tool, "editFile")) file else "./poster.html";
+        try accept(&h, edit.id, edit.text);
+        try turn(&h, edit);
+        pump(&h);
+        try frame(&h, .{ .count = 4 });
+        pump(&h);
+        const e = pair.editor;
+        try testing.expectEqualStrings(revised_headline, e.buffer.text());
+        try testing.expectEqualStrings("revised", e.hash);
+        try testing.expect(e.editable and !e.dirty() and !e.loading);
+        try testing.expectEqual(reads + 1, try fileRequestCount(&h, "ReadWorkspaceFile"));
+        try testing.expect(h.a.panels.activeTab().?.editor == e and h.t.hasText("Save file"));
+        try testing.expectEqual(loads, pair.page.loads);
+        try testing.expectEqual(1, calls);
+        try h.t.clickText("Preview");
+        pump(&h);
+        try testing.expectEqual(1, h.a.panels.tabs.items.len);
+        try testing.expect(h.a.panels.activeTab().?.browser == pair.page);
+        try testing.expectEqual(.mobile, pair.page.viewport);
+        try testing.expectEqual(loads + 1, pair.page.loads);
+        preview.viewSource(&h.a, pair.page);
+        pump(&h);
+        try testing.expect(h.a.panels.activeTab().?.editor == e);
+        try h.t.clickText("Preview");
+        pump(&h);
+        try testing.expectEqual(loads + 1, pair.page.loads);
+    }
+}
+
+test "design preview source ignores unmatched writes and never opens a closed pane" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+    const loads = pair.page.loads;
+    updateDisk(&h);
+    try accept(&h, "edit", change_headline);
+    for ([_]Turn{
+        .{ .id = "edit", .after = "answer", .reply = "changed", .failed = true },
+        .{ .id = "edit", .after = "answer", .reply = "changed", .resolved = false },
+        .{ .id = "edit", .after = "answer", .reply = "changed", .path = "elsewhere/poster.html" },
+        .{ .id = "edit", .after = "answer", .reply = "changed", .path = "../poster.html" },
+        .{ .id = "edit", .after = "answer", .reply = "changed", .tool = "readFile" },
+    }) |ignored| {
+        try turn(&h, ignored);
+        pump(&h);
+        try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+        try testing.expectEqualStrings("<h1>07</h1>", pair.editor.buffer.text());
+    }
+    panels.toggleHost(&h.a);
+    try turn(&h, changeTurn());
+    pump(&h);
+    try testing.expect(!h.a.panels.host_open);
+    try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+    try testing.expectEqual(loads, pair.page.loads);
+    try testing.expectEqual(1, calls);
+    try testing.expectEqual(1, h.a.panels.tabs.items.len);
+}
+
+test "design preview source protects a draft and compares the changed file without saving" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    const e = pair.editor;
+    h.a.settings.set(.files_autosave_enabled, true);
+    const draft = "<h1>My draft</h1>";
+    e.buffer.set(draft);
+    e.changed();
+    updateDisk(&h);
+    try accept(&h, "edit", change_headline);
+    try turn(&h, changeTurn());
+    pump(&h);
+    _ = @import("app_file_editor.zig").tick(&h.a, h.a.now + 5);
+    try testing.expectEqualStrings(draft, e.buffer.text());
+    try testing.expect(h.t.containsText("changed on disk"));
+    try testing.expect(h.t.hasText("Compare"));
+    try h.t.clickText("Compare");
+    pump(&h);
+    try testing.expect(h.t.containsText(revised_headline));
+    try testing.expectEqualStrings(draft, e.buffer.text());
+    try testing.expectEqualStrings("original", e.hash);
+    try testing.expect(e.dirty());
+    try testing.expectEqual(0, try fileRequestCount(&h, "WriteWorkspaceFile"));
+    try testing.expectEqual(1, calls);
+    try testing.expectEqual(1, h.a.panels.tabs.items.len);
+}
+
+test "design preview source preserves marked input on a live edit" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    const e = pair.editor;
+    try testing.expect(e.focused);
+    h.t.textOps(&.{.{ .set_marked = .{ .text = "ni", .sel_start = 2, .sel_len = 0 } }});
+    try testing.expect(e.composing);
+    const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+    updateDisk(&h);
+    try accept(&h, "edit", change_headline);
+    try turn(&h, changeTurn());
+    pump(&h);
+    try testing.expect(e.composing);
+    try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+    try testing.expectEqualStrings("original", e.hash);
+    h.t.textOps(&.{.{ .insert = "你" }});
+    pump(&h);
+    try testing.expect(std.mem.indexOf(u8, e.buffer.text(), "你") != null);
+    try testing.expect(e.dirty() and h.t.hasText("Compare"));
+    try testing.expectEqual(0, try fileRequestCount(&h, "WriteWorkspaceFile"));
+}
+
+test "design preview saves source in place and closes both modes with the dirty guard" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    const loads = pair.page.loads;
+    const e = pair.editor;
+    e.buffer.set("<h1>Local draft</h1>");
+    e.changed();
+    h.t.settle(1);
+    panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try testing.expect(h.t.hasText("Cancel"));
+    try h.t.clickText("Cancel");
+    h.t.settle(1);
+    try testing.expectEqualStrings("<h1>Local draft</h1>", e.buffer.text());
+    try h.t.clickText("Save file");
+    pump(&h);
+    try testing.expectEqual(1, try fileRequestCount(&h, "WriteWorkspaceFile"));
+    try testing.expectEqualStrings("saved", e.hash);
+    try testing.expect(!e.dirty());
+    try testing.expectEqual(loads, pair.page.loads);
+    try h.t.clickText("Preview");
+    pump(&h);
+    try testing.expect(h.a.panels.activeTab().?.browser == pair.page);
+    try testing.expectEqual(loads + 1, pair.page.loads);
+    try testing.expectEqual(.mobile, pair.page.viewport);
+    const grants = calls;
+    panels.closeTab(&h.a, h.a.panels.active);
+    try closed(&h, grants);
+}
+
+test "design preview source leaves another active editor alone through a late change" {
+    var h: Harness = undefined;
+    try init(&h);
+    defer deinit(&h);
+    const pair = try sourceOfMobilePreview(&h);
+    try accept(&h, "edit", change_headline);
+    const read = h.a.engine.scene.?.value.object.get("ReadWorkspaceFile").?.object;
+    read.getPtr("path").?.* = .{ .string = "notes.txt" };
+    @import("app_files.zig").openFile(&h.a, "notes.txt");
+    pump(&h);
+    const notes = h.a.panels.activeTab().?.editor orelse return error.MissingEditor;
+    const reads = try fileRequestCount(&h, "ReadWorkspaceFile");
+    const loads = pair.page.loads;
+    try turn(&h, changeTurn());
+    pump(&h);
+    try testing.expect(h.a.panels.activeTab().?.editor == notes);
+    try testing.expectEqualStrings("notes.txt", notes.path);
+    try testing.expect(notes.editable and !notes.loading);
+    try testing.expectEqual(reads, try fileRequestCount(&h, "ReadWorkspaceFile"));
+    try testing.expectEqual(loads, pair.page.loads);
+    try testing.expectEqual(1, calls);
+    try testing.expectEqual(2, h.a.panels.tabs.items.len);
 }
