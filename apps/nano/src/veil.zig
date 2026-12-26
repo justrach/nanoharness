@@ -129,8 +129,8 @@ pub fn syntaxCovered(old: []const u8, new: []const u8, p: usize) ?usize {
 
 /// Splits `text[start..end]` at word boundaries (each word + its trailing spaces)
 /// into up to `buf.len` contiguous `Range`s covering `start..end` without gaps.
-pub fn wordSubranges(buf: *[16]Range, text: []const u8, start: usize, end: usize) []const Range {
-    if (start >= end or end > text.len) return &.{};
+pub fn wordSubranges(buf: []Range, text: []const u8, start: usize, end: usize) []const Range {
+    if (buf.len == 0 or start >= end or end > text.len) return &.{};
     var count: usize = 0;
     var i: usize = start;
     while (i < end) {
@@ -249,25 +249,40 @@ pub const ElemVeil = struct {
 };
 
 pub const word_fade_ms = 180;
-const stagger_ms = 90;
-pub const actions_start_ms = 145;
+const stagger_ms = 50;
+pub const actions_start_ms = 90;
 pub const actions_fade_ms = 140;
 pub const arrival_ms = @max(word_fade_ms + stagger_ms, actions_start_ms + actions_fade_ms);
+
+/// Short answers use a cubic ease-out. Live chunks retain their adaptive veil.
+pub fn arrivalOpacity(progress: f32) f32 {
+    const left = 1 - std.math.clamp(progress, 0, 1);
+    return 1 - left * left * left;
+}
+
+fn arrivalStepMs(count: usize) f32 {
+    if (count < 2) return 0;
+    const n: f32 = @floatFromInt(count);
+    const step = 20 - 14.5 * @min(n / 24, 1);
+    return @min(step, stagger_ms / (n - 1));
+}
 
 /// For answers delivered in one frame, derive the whole wave from the
 /// arrival clock. This needs no persistent per-word state or text copies.
 fn arrivalSpans(arena: Allocator, text: []const u8, ms: f32) []const VeilSpan {
     if (ms >= word_fade_ms + stagger_ms) return &.{};
-    var buf: [16]Range = undefined;
+    // A short tail is at most 240 bytes. Even one-letter words fit without
+    // merging the last ones into a single streaming chunk.
+    var buf: [120]Range = undefined;
     const words = wordSubranges(&buf, text, 0, text.len);
-    const step: f32 = if (words.len < 2) 0 else @min(55, stagger_ms / @as(f32, @floatFromInt(words.len - 1)));
+    const step = arrivalStepMs(words.len);
     const spans = arena.alloc(VeilSpan, words.len) catch return &.{};
     for (spans, words, 0..) |*span, word, i| {
         const delay = step * @as(f32, @floatFromInt(i));
         span.* = .{
             .start = word.start,
             .end = word.end,
-            .alpha = 0.16 + 0.84 * veilOpacity((ms - delay) / word_fade_ms),
+            .alpha = 0.16 + 0.84 * arrivalOpacity((ms - delay) / word_fade_ms),
         };
     }
     return spans;
@@ -615,7 +630,25 @@ fn findClosingMark(src: []const u8, from: usize, mark: []const u8) ?usize {
 
 const testing = std.testing;
 
-test "short reply motion staggers intact words and finishes the last by 270ms" {
+test "short reply motion eases over 180ms and caps the whole word stagger at 50ms" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const first = arrivalSpans(alloc, "Hello", 0);
+    try testing.expectEqual(@as(f32, 0.16), first[0].alpha);
+    const mid = arrivalSpans(alloc, "Hello", 90);
+    // Halfway through a cubic ease-out, 7/8 of the fade is complete.
+    try testing.expectApproxEqAbs(@as(f32, 0.895), mid[0].alpha, 0.0001);
+    const pair = arrivalSpans(alloc, "Hey there!", 108.79167);
+    try testing.expectApproxEqAbs(mid[0].alpha, pair[1].alpha, 0.0001);
+    const line = "a b c d e f g h i j k l m n o p q r s t u v w x";
+    const many = arrivalSpans(alloc, line, 140);
+    try testing.expectEqual(24, many.len);
+    try testing.expectApproxEqAbs(mid[0].alpha, many[23].alpha, 0.0001);
+    try testing.expectEqual(0, arrivalSpans(alloc, line, 230).len);
+}
+
+test "short reply motion staggers intact words and finishes the last by 230ms" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const text = "Hi café 👋";
@@ -625,7 +658,7 @@ test "short reply motion staggers intact words and finishes the last by 270ms" {
     try testing.expect(spans[0].alpha > spans[1].alpha and spans[1].alpha > spans[2].alpha);
     try testing.expectEqualStrings("café ", text[spans[1].start..spans[1].end]);
     try testing.expectEqualStrings("👋", text[spans[2].start..spans[2].end]);
-    row.elapsed_ms = 270;
+    row.elapsed_ms = 230;
     try testing.expectEqual(0, row.advance(testing.allocator, arena.allocator(), 0, text, 1200).len);
     try testing.expectEqual(0, row.elems.count());
 }

@@ -1624,7 +1624,7 @@ fn lane(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, hovered: b
     var l = ui.div(c).row().wFull().h(32).pt(8).gap(8).itemsCenter().control();
     defer l.end();
     if (replyElapsed(c, a, e)) |ms| {
-        const alpha = veil.veilOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms);
+        const alpha = veil.arrivalOpacity((ms - veil.actions_start_ms) / veil.actions_fade_ms);
         // Reserve the row, but keep its controls out of the tab order until visible.
         if (alpha <= 0.01) return;
         l = l.opacity(alpha);

@@ -223,7 +223,7 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
     const col = ui.div(c).column().wFull();
     c.node(col.index).style.selectable = true;
     if (active_veil) |v| if (v.elapsed_ms) |ms| {
-        c.node(col.index).style.opacity = 0.35 + 0.65 * veil_mod.veilOpacity(ms / veil_mod.word_fade_ms);
+        c.node(col.index).style.opacity = 0.35 + 0.65 * veil_mod.arrivalOpacity(ms / veil_mod.word_fade_ms);
     };
     defer col.end();
     // The widest marker at each depth (the parser caps it at 6) of the run

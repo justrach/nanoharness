@@ -68,7 +68,7 @@ test "short reply motion reveals a complete answer once without reflow" {
     try visible(&h.t, "Hey there!");
     const rect = h.t.findText("Hey there!").?;
     const first = try textOpacity(&h.t, "Hey there!");
-    try testing.expect(first < 1);
+    try testing.expectApproxEqAbs(@as(f32, 0.35), first, 0.0001);
     try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hello!"));
     try testing.expect(h.t.ctx.animating or (h.t.ctx.frame_in orelse 1) <= h.t.dt);
 
@@ -76,6 +76,18 @@ test "short reply motion reveals a complete answer once without reflow" {
     h.t.frame();
     const next = try textOpacity(&h.t, "Hey there!");
     try testing.expect(next > first and next < 1);
+    h.t.time = started + 0.09;
+    h.t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.91875), try textOpacity(&h.t, "Hey there!"), 0.0001);
+    try testing.expect(!h.t.hasText("Copy answer"));
+    h.t.time = started + 0.16;
+    h.t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.875), try textOpacity(&h.t, "Copy answer"), 0.0001);
+    h.t.time = started + 0.231;
+    h.t.frame();
+    try testing.expect(h.a.transcript.arrival == null);
+    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Copy answer"));
+    try testing.expectEqual(rect, h.t.findText("Hey there!").?);
     h.t.time = started + 0.4;
     h.t.frame();
     try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
