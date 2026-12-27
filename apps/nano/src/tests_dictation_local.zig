@@ -257,6 +257,44 @@ test "voice guidance: setup names the local model and explains that the prompt s
     }
 }
 
+test "voice guidance: a fresh Mac offers Nano and keeps the model size out of the explanation" {
+    if (!local.supported) return error.SkipZigTest;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    dictate.toggle(&a);
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
+    try testing.expectEqualStrings(models.cohere.id, a.dictation.local.model.id);
+    const copy = a.noticeText() orelse return error.MissingSetup;
+    try testing.expect(std.mem.indexOf(u8, copy, "Cohere Transcribe 2.0 Nano") != null);
+    try testing.expect(std.mem.indexOf(u8, copy, "before sending") != null);
+    try testing.expect(std.mem.indexOf(u8, copy, "MB") == null);
+    try testing.expectEqualStrings("Download (472 MB)", dictate.downloadButtonLabel(&a));
+    try testing.expect(a.dictation.local.download == null);
+}
+
+test "voice guidance: each Cohere model points to its own import files" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+    for ([_]local.Provider{ .cohere, .cohere_2b, .parakeet }) |provider| {
+        dictate.setProvider(&a, provider);
+        dictate.importFolder(&a, dir);
+        const reason = dictate.cardFailure(&a) orelse return error.MissingReason;
+        try testing.expect(std.mem.indexOf(u8, reason, provider.model().?.file_name) != null);
+        if (provider != .parakeet) {
+            try testing.expect(std.mem.indexOf(u8, reason, models.config_name) != null);
+            try testing.expect(std.ascii.findIgnoreCase(reason, "parakeet") == null);
+        }
+    }
+}
+
 test "voice guidance: switching speech models cannot pair an old description with a new download" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
@@ -631,6 +669,23 @@ const Page = struct {
 };
 
 const title = "Transcription";
+test "voice guidance: settings puts both Cohere models first and binds each to its own download" {
+    if (!local.supported) return error.SkipZigTest;
+    var p: Page = undefined;
+    try p.open(false);
+    try p.draw();
+    defer p.deinit();
+    const nano = p.t.findText(local.Provider.cohere.label()) orelse return error.MissingNano;
+    const large = p.t.findText(local.Provider.cohere_2b.label()) orelse return error.Missing2B;
+    const other = p.t.findText(local.Provider.parakeet.label()) orelse return error.MissingOther;
+    try testing.expect(nano.x < large.x and large.x < other.x);
+    try testing.expect(p.t.hasText("Download (472 MB)"));
+    try p.t.clickText(local.Provider.cohere_2b.label());
+    p.t.settle(0.3);
+    try testing.expect(p.t.hasText("Download (2.4 GB)"));
+    try testing.expectEqualStrings(models.cohere_2b.id, p.a.dictation.local.model.id);
+}
+
 const licence_line = "Speech model: NVIDIA Parakeet Unified English 0.6B, licensed by NVIDIA Corporation under the NVIDIA Open Model License.";
 
 test "on-device dictation: the card, not downloaded, offers Download (731 MB) and Choose folder…" {
