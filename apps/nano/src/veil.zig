@@ -847,6 +847,26 @@ test "in-place markdown syntax settlement never replays fades on already-shown t
     try testing.expect(spans[0].start >= "Compute 23 and check INFO ready".len);
 }
 
+test "applyVeil keeps the first matching style and fade when both start out of order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const base = ui.Color.hex(0xf0f0f0);
+    const styles = [_]ui.Span{
+        .{ .start = 4, .end = 8, .mono = true },
+        .{ .start = 0, .end = 7, .italic = true },
+    };
+    const fades = [_]VeilSpan{
+        .{ .start = 5, .end = 8, .alpha = 0.5 },
+        .{ .start = 0, .end = 8, .alpha = 0.75 },
+    };
+    const expected = [_]ui.Span{
+        .{ .start = 0, .end = 4, .italic = true, .color = base.alpha(0.75) },
+        .{ .start = 4, .end = 5, .mono = true, .color = base.alpha(0.75) },
+        .{ .start = 5, .end = 8, .mono = true, .color = base.alpha(0.5) },
+    };
+    try testing.expectEqualSlices(ui.Span, &expected, applyVeil(arena.allocator(), 8, &styles, &fades, base));
+}
+
 test "applyVeil scales with styled words when only the suffix fades" {
     const word = "café ";
     const base = ui.Color.hex(0xf0f0f0);

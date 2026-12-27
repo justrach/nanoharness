@@ -243,6 +243,25 @@ test "chat send motion skips remote prompts and respects Reduce motion" {
     }
 }
 
+test "chat send motion matches both the local message and its conversation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.apply(
+        \\{"reset":[{"id":"previous","role":"user","parts":[{"id":"p","kind":"text","text":"Earlier prompt"}]}]}
+    );
+    h.t.typeText(sent_text);
+    h.a.send();
+    h.t.frame();
+    try (try promptBubble(&h, "Earlier prompt")).atRest();
+    try testing.expect((try promptBubble(&h, sent_text)).paint.e < 0);
+
+    // Keep the message ID identical but associate its motion with a different chat.
+    h.a.send_motion.?.chat = std.hash.Wyhash.hash(0, "another-chat");
+    h.t.frame();
+    try (try promptBubble(&h, sent_text)).atRest();
+}
+
 /// The open chat's transcript: its scroll box's offset and how far it goes.
 fn transcriptScroll(h: *Harness) struct { offset: f32, max: f32 } {
     for (h.t.ctx.nodes.items) |n| if (n.style.follow_end and n.style.scroll) {

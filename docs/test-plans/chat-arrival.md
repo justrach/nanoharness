@@ -18,3 +18,11 @@ Use synthetic transcript frames and the injected NanoUI clock. For text, measure
 | CA-12 | Open the synthetic greeting and receive a live reply | The greeting is legible on arrival and stays in place through the intermediate and settled captures. | Snap | `apps/nano/scenes/short-reply-motion.json` |
 | CA-13 | Quadruple a styled reply from 384 to 1,536 words while only its suffix fades | Median frame work takes less than eight times as long. Untouched gaps and styles survive, and the fade splits the last word at a UTF-8 boundary while scaling the ink and background. | Performance, rule | `applyVeil scales with styled words when only the suffix fades` |
 | CA-14 | Append a burst of each length from one to 16 words | At exactly 120 ms the last word has finished fading and no further frame is needed, even when the stagger has fractional steps. | Rule | `live streaming reply releases every burst size at the 120ms deadline` |
+| CA-15 | Supply overlapping styles and fades out of byte order | Earlier entries in each input take precedence. Gaps between cuts retain the expected font and alpha. | Rule | `applyVeil keeps the first matching style and fade when both start out of order` |
+
+The isolated Zig checks caught seven of seven mutations. Lowering the
+opacity floor, extending the stagger, dropping its final clamp and moving
+either range boundary failed immediately. Assuming that styles or fades
+always arrive in order survived until CA-15. A separate comparison with
+the original implementation matched every output span in 20,000 seeded
+cases covering gaps, overlaps, empty ranges and out-of-order runs.
