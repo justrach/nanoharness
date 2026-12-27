@@ -673,6 +673,92 @@ test "voice guidance: a refused download replaces the offer with the reason" {
     try testing.expectEqualStrings(voice_draft, h.a.composer.text());
 }
 
+test "voice guidance: assistive Download keeps the selected model even on refusal" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("DO_NOT_TRACK", "1");
+    var h: Harness = undefined;
+    try voiceSetup(&h, true);
+    defer h.deinit();
+    h.a.env = &env;
+    const Provider = @import("dictation_local.zig").Provider;
+    for ([_]Provider{ .parakeet, .cohere, .cohere_2b }) |provider| {
+        dictate.setProvider(&h.a, provider);
+        h.t.settle(0.2);
+        const mic = button(&h, "Set up dictation") orelse return error.MissingAccessibleMic;
+        h.t.ctx.a11yPress(mic.id);
+        h.t.settle(0.2);
+        try testing.expect(h.t.hasText(dictate.setupText(&h.a)));
+        const action = button(&h, dictate.downloadButtonLabel(&h.a)) orelse return error.MissingDownload;
+        h.t.ctx.a11yPress(action.id);
+        h.t.settle(0.2);
+        try testing.expectEqual(provider, dictate.currentProvider(&h.a));
+        try testing.expectEqual(provider, h.a.dictation.local.provider);
+        try testing.expectEqualStrings(provider.model().?.id, h.a.dictation.local.model.id);
+        try testing.expect(h.t.hasText("Speech model downloads are off because DO_NOT_TRACK is on."));
+        try testing.expect(h.a.noticeAction() == null and h.a.dictation.local.download == null);
+    }
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+}
+
+test "voice guidance: mic announces preparation and cannot interrupt global dictation" {
+    var h: Harness = undefined;
+    try voiceSetup(&h, false);
+    defer h.deinit();
+    h.a.dictation.global.translation_in_flight = true;
+    h.t.settle(0.2);
+    const disabled = button(&h, "Set up dictation") orelse return error.MissingAccessibleMic;
+    try testing.expect(!disabled.enabled);
+    h.t.ctx.a11yPress(disabled.id);
+    h.t.settle(0.2);
+    try testing.expect(h.a.noticeText() == null);
+    h.a.dictation.global.translation_in_flight = false;
+
+    const Phase = @import("dictation_download.zig").Phase;
+    for ([_]Phase{ .downloading, .checking, .installing }) |phase| {
+        h.a.dictation.local.phase = phase;
+        h.t.settle(0.2);
+        const caption = dictate.caption(&h.a) orelse return error.MissingProgress;
+        const mic = button(&h, caption) orelse return error.MissingAccessibleProgress;
+        try testing.expect(mic.role == .button and mic.enabled);
+        try testing.expectEqualStrings(caption, tipAt(&h, rectOf(&h, mic)) orelse return error.MissingMicTooltip);
+        h.t.ctx.a11yPress(mic.id);
+        h.t.settle(0.2);
+        try testing.expect(!h.t.hasText(voice_title) and !h.t.containsText("Download ("));
+        try testing.expectEqual(phase, h.a.dictation.local.phase);
+        try testing.expect(h.a.dictation.local.download == null and h.a.dictation.running == null);
+        try testing.expectEqual(dictate.Session.off, h.a.dictation.local.session);
+    }
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+}
+
+test "voice guidance: repeated assistive setup and dismissal preserve empty and multilingual drafts offline" {
+    var h: Harness = undefined;
+    try voiceSetup(&h, true);
+    defer h.deinit();
+    h.a.engine.state = .disconnected;
+    h.t.resize(600, 560);
+    const phrase = "你好, café. ";
+    const long: [256][phrase.len]u8 = @splat(phrase.*);
+    for ([_][]const u8{ "", "מחר נבדוק את הגרסה", std.mem.asBytes(&long) }) |draft| {
+        h.a.composer.set(draft);
+        h.t.settle(0.2);
+        for (0..2) |_| {
+            const mic = button(&h, "Set up dictation") orelse return error.MissingAccessibleMic;
+            h.t.ctx.a11yPress(mic.id);
+            h.t.settle(0.2);
+            try testing.expect(h.t.hasText(voice_title));
+            try testing.expect(h.a.dictation.local.download == null and h.a.dictation.running == null);
+        }
+        const close = button(&h, "Dismiss voice setup") orelse return error.MissingDismiss;
+        h.t.ctx.a11yPress(close.id);
+        h.t.settle(0.2);
+        try testing.expect(h.a.noticeText() == null and h.a.noticeAction() == null);
+        try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+        try testing.expectEqualStrings(draft, h.a.composer.text());
+    }
+}
+
 // ---- Side panels ----
 
 test "control audit: the empty Session pull requests pane has one repository button" {
