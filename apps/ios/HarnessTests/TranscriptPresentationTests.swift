@@ -90,6 +90,25 @@ final class TranscriptPresentationTests: XCTestCase {
         }
     }
 
+    func testTurningReduceMotionOffMidReplyKeepsVisibleWordsBright() throws {
+        let registry = VeilStore()
+        let first = "Hello"
+        let visible = first + " 👋🏽 שלום"
+        XCTAssertNotNil(registry.veil(for: "row", seededLength: first.count, reduceMotion: false))
+        XCTAssertNil(registry.veil(for: "row", seededLength: visible.count, reduceMotion: true))
+
+        let resumed = try XCTUnwrap(registry.veil(for: "row", seededLength: visible.count, reduceMotion: false))
+        XCTAssertFalse(resumed.isFading)
+        XCTAssertTrue(resumed.segments(totalLength: visible.count).allSatisfy { $0.alpha == 1 })
+
+        let total = visible.count + 1
+        let appended = try XCTUnwrap(registry.veil(for: "row", seededLength: total, reduceMotion: false))
+        let segments = appended.segments(totalLength: total)
+        XCTAssertEqual(segments.map(\.range), [0..<visible.count, visible.count..<total])
+        XCTAssertEqual(segments.first?.alpha, 1)
+        XCTAssertLessThan(try XCTUnwrap(segments.last).alpha, 1)
+    }
+
     func testVisibleSuffixNeverDimsAcrossBurstsOrMarkdownLengthChanges() {
         var now: Double = 1000
         let veil = RowVeil(seededLength: 5, clock: { now })

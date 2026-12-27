@@ -11,6 +11,7 @@ The opacity multiplier applies to the original text color for each style.
 | CA-3 | Shorten or extend Markdown and reattach a row | Each visible character appears exactly once and existing words never fade again. | `testVisibleSuffixNeverDimsAcrossBurstsOrMarkdownLengthChanges` and `testReattachedStreamingTextStartsVisibleAndOnlyNewTextFades` |
 | CA-4 | Append a multi-code-unit emoji followed by inline code | The initial letter retains its color. The emoji and code brighten together using their own foreground colors. | `testVeilUsesCharacterOffsetsAcrossEmojiAndStyleBoundaries` |
 | CA-5 | Render without a veil, as the streaming row does with Reduce Motion | Plain text and code immediately use their full style opacity. | `testUnveiledTextUsesFullStyleOpacityImmediately` |
+| CA-6 | Turn Reduce Motion on, append emoji and right-to-left text, then turn it off | Words already drawn at full opacity stay bright. The next character alone fades in. | `testTurningReduceMotionOffMidReplyKeepsVisibleWordsBright` |
 
 For an end-to-end check, enable Reduce Motion in the simulator and stream a
 synthetic reply. Confirm that words appear with no fade. The unit test for
