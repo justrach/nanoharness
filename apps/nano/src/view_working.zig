@@ -131,6 +131,9 @@ fn hostWait(c: *ui.Context, a: *const App, chat_id: []const u8, attachments: boo
     return if (attachments) "Waiting for attachments" else "Waiting for host";
 }
 
+/// The writing indicator and the completed answer's actions share one row.
+pub const action_height: f32 = 32;
+
 pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t: *const tr.Transcript, width: f32) void {
     const id = chat_id orelse return;
     const pending = @import("app_send_feedback.zig").active(a, id, t);
@@ -148,6 +151,17 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     }
     const now = a.nowMs();
     const stopping = a.optimistic.isStopping(id);
+    // Session and transcript notifications can land in either order. An
+    // idle session needs a placeholder until the actions arrive. Conversely
+    // a final answer already has its actions, even if "working" lingers.
+    if (pending == null and build_wait == null and !stopping and session != null and t.entries.items.len > 0 and @import("app_progress.zig").forChat(a, id).waiting == null) {
+        const last = &t.entries.items[t.entries.items.len - 1];
+        if (session.?.status == .idle and last.role == .assistant and last.status == .streaming) {
+            _ = c.leaf(.{ .height = .{ .px = action_height } }, .none, null);
+            return;
+        }
+        if (session.?.status == .working and @import("compact.zig").finalAnswerPart(last) != null) return;
+    }
     const quiet = if (pending != null or build_wait != null or stopping) false else if (session) |s|
         now - s.updated_ms > workspace.stale_ms
     else
@@ -167,7 +181,7 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     ui.key(c, "working-trailer");
     // The 18 pt status line and its padding occupy the same 32 pt as
     // the completed reply's action row. Extra detail can still wrap.
-    const box = ui.div(c).column().wFull().pt(14).gap(5).control();
+    const box = ui.div(c).column().wFull().pt(action_height - 18).gap(5).control();
     defer box.end();
     const live = activity(t);
     var buf_time: [48]u8 = undefined;

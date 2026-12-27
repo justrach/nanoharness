@@ -279,7 +279,7 @@ impl Tab {
     fn still_soon(self: &Arc<Self>) {
         let tab = Arc::downgrade(self);
         let before = self.state.borrow().image_seq;
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             tokio::time::sleep(STILL_AFTER).await;
             let Some(tab) = tab.upgrade() else { return };
             if tab.state.borrow().image_seq != before || tab.ended() {
@@ -580,7 +580,7 @@ impl LocalhostView {
         // Windows a page opens are closed (their tab follows them instead).
         let mut created = cdp.events("");
         let closer = cdp.clone();
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             while let Some(event) = created.recv().await {
                 let info = &event.params["targetInfo"];
                 if event.method == "Target.targetCreated"
@@ -603,7 +603,7 @@ impl LocalhostView {
             .await;
         let user_agent = running.user_agent.clone();
         *browser = Some(running);
-        tokio::spawn(idle_watchdog(Arc::downgrade(&self.inner)));
+        crate::spawn_worker(idle_watchdog(Arc::downgrade(&self.inner)));
         Ok((cdp, user_agent))
     }
 
@@ -677,7 +677,7 @@ impl LocalhostView {
             idle_since: Mutex::new(Some(Instant::now())),
             casting: AtomicBool::new(false),
         });
-        tokio::spawn(tab_events(tab.clone(), events, Arc::downgrade(&self.inner)));
+        crate::spawn_worker(tab_events(tab.clone(), events, Arc::downgrade(&self.inner)));
         let setup = async {
             tab.call("Page.enable", json!({})).await?;
             // Top-level page loads pause here so off-loopback ones can be refused.
@@ -715,7 +715,7 @@ impl LocalhostView {
         // Not awaited: a slow page must not hold up its first frames.
         let navigating = tab.clone();
         let url = url.to_string();
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             let _ = navigating.navigate(&url).await;
         });
         Ok(tab)
@@ -913,7 +913,7 @@ async fn tab_events(
                 // to the fastest viewer's gap keeps one frame in flight.
                 if let Some(frame) = params["sessionId"].as_i64() {
                     let tab = tab.clone();
-                    tokio::spawn(async move {
+                    crate::spawn_worker(async move {
                         tokio::time::sleep(input::ack_delay(arrived.elapsed(), tab.fps())).await;
                         let _ = tab
                             .call("Page.screencastFrameAck", json!({ "sessionId": frame }))

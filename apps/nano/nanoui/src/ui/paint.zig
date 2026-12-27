@@ -474,7 +474,10 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
                 g.value_ptr.* = count;
             };
         };
-        if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or origin_x > clip4[2]) return;
+        // Virtual lists always repaint on scroll. Keep an extra line for
+        // overhanging glyphs, without shaping the full retained-scroll skirt.
+        const pad = if (c.retain.virtual_list) @min(skirt, @max(lh, f.lineHeight())) else skirt;
+        if (y > clip4[3] + pad or y + lh < clip4[1] - pad or origin_x > clip4[2]) return;
     }
     const styled = t.spans.len > 0 and rich.styled(t.spans);
     const lay = t.cut_lay orelse if (styled) rich.layout(c.text, t.str[start..end], style, t.spans, start) else c.text.layout(t.str[start..end], style);

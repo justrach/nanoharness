@@ -1,0 +1,20 @@
+-- Commands issued while the host holds the queue lock. Bit 0: closed.
+-- Submit: bit 1 means demand exceeds sleepers, bit 2 means below the cap.
+-- Worker: bit 1 means work available, bit 2 means idle timeout.
+def main(phase: u64, state: u64) : u64
+  ensures result <= 2
+  ensures phase != 0 || ((result = 0) = (state % 2 = 1))
+  ensures phase != 0 || ((result = 2) = (state % 8 = 6))
+  ensures phase != 1 || ((result = 1) = (state % 4 >= 2))
+  ensures phase != 1 || ((result = 2) = (state % 8 = 0))
+  ensures phase < 2 || result = 0
+:= let closed := state % 2 = 1;
+   let work := state / 2 % 2 = 1;
+   let flag := state / 4 % 2 = 1;
+   if phase = 0 then (
+     -- Reject, enqueue, or enqueue and grow by one.
+     if closed then 0 else if work && flag then 2 else 1
+   ) else if phase = 1 then (
+     -- Accepted jobs outrank shutdown and idle retirement.
+     if work then 1 else if closed || flag then 0 else 2
+   ) else 0

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Compare explicit harness-engine binaries using isolated mock data only.
 // Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only] [--max-ratio=1.02] dist=/path/to/harness-engine headless=/path/to/harness-engine [z=/path/to/harness-engine]
+// --macos-memory measures unmodified defaults; add =LABEL to tune only that child.
+// --port-parity checks mock generation and cross-binary transcript recovery in both directions instead of timing.
 // --max-ratio=R fails before any run when a later binary is more than R times
 // the size of the first (the baseline): main=<main's build> branch=<this branch's>.
 import assert from 'node:assert/strict';
@@ -11,22 +13,26 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
-  console.log('Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only] [--max-ratio=R] label=/path/to/harness-engine label=/path/to/harness-engine [...]');
+  console.log('Usage: node scripts/bench-engine-size.mjs [--samples=10] [--repeat=200] [--seed-only | --port-parity] [--max-ratio=R] [--macos-memory[=lowMemoryLabel]] label=/path/to/harness-engine label=/path/to/harness-engine [...]');
   process.exit(0);
 }
 let samples = 10;
 let repeat = 200;
 let maxRatio = null;
+let lowMemoryLabel = null;
 const seedOnly = args.includes('--seed-only');
+const portParity = args.includes('--port-parity');
 const binaries = [];
 for (const arg of args) {
   if (arg.startsWith('--samples=')) samples = Number(arg.slice('--samples='.length));
   else if (arg.startsWith('--repeat=')) repeat = Number(arg.slice('--repeat='.length));
   else if (arg.startsWith('--max-ratio=')) maxRatio = Number(arg.slice('--max-ratio='.length));
-  else if (arg === '--seed-only') continue;
+  else if (arg.startsWith('--macos-memory=')) lowMemoryLabel = arg.slice('--macos-memory='.length);
+  else if (arg === '--seed-only' || arg === '--port-parity' || arg === '--macos-memory') continue;
   else {
     const at = arg.indexOf('=');
     assert(at > 0 && at < arg.length - 1, `Expected label=/absolute/path, got ${arg}`);
@@ -40,6 +46,23 @@ assert(Number.isInteger(repeat) && repeat >= 1 && repeat <= 1000, '--repeat must
 assert(binaries.length >= 2, 'Pass at least two explicit label=/path binary arguments');
 assert(maxRatio === null || (Number.isFinite(maxRatio) && maxRatio > 0), '--max-ratio must be a positive number');
 assert.equal(new Set(binaries.map(({ label }) => label)).size, binaries.length, 'Labels must be unique');
+
+const measureMemory = args.includes('--macos-memory') || lowMemoryLabel !== null;
+if (portParity) {
+  assert(binaries.length === 2 && !seedOnly && !measureMemory,
+    '--port-parity takes two binaries without --seed-only or --macos-memory');
+}
+if (measureMemory) {
+  assert(process.platform === 'darwin' && !seedOnly, '--macos-memory needs macOS and a full run');
+}
+if (lowMemoryLabel !== null) {
+  assert(binaries.some(b => b.label === lowMemoryLabel), '--macos-memory must name a binary label');
+}
+
+// Only the named child is tuned. Never change the runner or the user's daemon.
+function tuning(label) {
+  return label === lowMemoryLabel ? { TOKIO_WORKER_THREADS: '1', MIMALLOC_PURGE_DELAY: '0' } : {};
+}
 
 const prompt = 'SYNTHETIC_ENGINE_SIZE_BENCHMARK';
 const expectedText = 'Every turn flows through the same path';
@@ -331,7 +354,7 @@ async function waitForDone(dataRoot) {
 }
 
 async function seedTranscript(binary, root, repeat) {
-  const engine = await start(binary, root, { HARNESS_MOCK_REPEAT: String(repeat) });
+  const engine = await start(binary.path, root, { ...tuning(binary.label), HARNESS_MOCK_REPEAT: String(repeat) });
   try {
     const device = await devicesFrom(engine.rpc);
     const project = path.join(root, 'project');
@@ -346,7 +369,6 @@ async function seedTranscript(binary, root, repeat) {
     }))?.ok, 'Could not create synthetic benchmark chat');
     const initial = engine.rpc.watch('WatchDocMessages', { chatId });
     await initial.wait(frame => Array.isArray(frame.reset));
-    initial.close();
     await engine.rpc.call('QueueCommand', {
       chatId,
       command: {
@@ -358,12 +380,20 @@ async function seedTranscript(binary, root, repeat) {
       },
     });
     await waitForDone(path.join(root, 'data'));
+    // Journal Done can precede publication of the terminal document update.
+    // Compare a fresh, complete reset (including duration) with its replay.
+    const complete = entry => entry.role === 'assistant' && entry.status === 'complete';
+    await initial.wait(frame => frame.reset?.some(complete) || frame.upsert?.some(({ entry }) => complete(entry)));
+    initial.close();
     const transcript = engine.rpc.watch('WatchDocMessages', { chatId });
     try {
       const reset = await transcript.wait(frame => Array.isArray(frame.reset));
+      assert(reset.reset.some(complete), 'Transcript reset does not include the completed turn');
       const encoded = JSON.stringify(reset.reset);
       assert(encoded.includes(prompt), 'Persisted transcript is missing the synthetic user prompt');
       assert(countOccurrences(encoded, expectedText) >= repeat, 'Persisted transcript is missing expected repeated mock output');
+      if (portParity) return reset.reset;
+      await sampleMemory(engine, binary.label, 'generation');
       return {
         entries: reset.reset.length,
         transcriptBytes: Buffer.byteLength(encoded),
@@ -374,17 +404,19 @@ async function seedTranscript(binary, root, repeat) {
 }
 
 async function startupSample(binary, root) {
-  const engine = await start(binary, root);
+  const engine = await start(binary.path, root, tuning(binary.label));
   try {
     await devicesFrom(engine.rpc);
-    return performance.now() - engine.spawnedAt;
+    const elapsedMs = performance.now() - engine.spawnedAt;
+    await sampleMemory(engine, binary.label, 'startup');
+    return elapsedMs;
   } finally { await stop(engine); }
 }
 
 async function replaySample(binary, root, seedData) {
   await mkdir(root, { recursive: true });
   await cp(seedData, path.join(root, 'data'), { recursive: true, errorOnExist: false });
-  const engine = await start(binary, root);
+  const engine = await start(binary.path, root, tuning(binary.label));
   try {
     const before = performance.now();
     const transcript = engine.rpc.watch('WatchDocMessages', { chatId });
@@ -394,6 +426,8 @@ async function replaySample(binary, root, seedData) {
       const encoded = JSON.stringify(frame.reset);
       assert(encoded.includes(prompt), 'First-open persisted replay omitted the synthetic prompt');
       assert(countOccurrences(encoded, expectedText) >= repeatCount, 'First-open persisted replay was incomplete');
+      if (portParity) return frame.reset;
+      await sampleMemory(engine, binary.label, 'replay');
       return { elapsedMs, entries: frame.reset.length, transcriptBytes: Buffer.byteLength(encoded) };
     } finally { transcript.close(); }
   } finally { await stop(engine); }
@@ -401,7 +435,27 @@ async function replaySample(binary, root, seedData) {
 
 let repeatCount = repeat;
 const root = await mkdtemp(path.join(os.tmpdir(), 'harness-engine-size-'));
+const stat = path.join(root, 'macos-resource-stat');
+const memory = new Map(binaries.map(({ label }) => [label, { generation: [], startup: [], replay: [] }]));
+
+async function sampleMemory(engine, label, phase) {
+  if (!measureMemory) return;
+  // Let transient work settle, but retain the OS high-water mark since spawn.
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const sample = spawnSync(stat, [String(engine.pid)], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(sample.status, 0, sample.stderr);
+  const [usage] = JSON.parse(sample.stdout);
+  assert(usage?.pid === engine.pid && usage.footprintMiB > 0 && usage.lifetimePeakFootprintMiB > 0);
+  const bytes = mib => Math.round(mib * 1048576);
+  memory.get(label)[phase].push({ footprint: bytes(usage.footprintMiB), rss: bytes(usage.rssMiB), peakFootprint: bytes(usage.lifetimePeakFootprintMiB) });
+}
+
 try {
+  if (measureMemory) {
+    const source = fileURLToPath(new URL('./macos-resource-stat.c', import.meta.url));
+    const build = spawnSync('cc', ['-O2', source, '-o', stat], { encoding: 'utf8' });
+    assert.equal(build.status, 0, build.stderr);
+  }
   const versions = {};
   const fileSizes = {};
   for (const binary of binaries) {
@@ -422,10 +476,40 @@ try {
     }
   }
 
+  if (portParity) {
+    for (const [writer, reader] of [binaries, [binaries[1], binaries[0]]]) {
+      const source = path.join(root, `writer-${writer.label}`);
+      const before = await seedTranscript(writer, source, repeat);
+      const after = await replaySample(reader, path.join(root, `reader-${reader.label}`), path.join(source, 'data'));
+      assert.deepEqual(after, before, `${writer.label} → ${reader.label}: transcript changed on restart`);
+      console.log(`PASS ${writer.label} → ${reader.label}: ${after.length} identical transcript entries`);
+    }
+  } else {
+    await benchmark(versions, fileSizes);
+  }
+} finally {
+  await rm(root, { recursive: true, force: true });
+}
+
+async function benchmark(versions, fileSizes) {
   const seedRoot = path.join(root, 'seed');
-  const seededTranscript = await seedTranscript(binaries[0].path, seedRoot, repeat);
-  if (seedOnly) console.log(JSON.stringify({ host: `${os.platform()} ${os.arch()}`, nodeVersion: process.version, mockRepeat: repeat, seededTranscript }, null, 2));
-  if (!seedOnly) {
+  const seededTranscript = await seedTranscript(binaries[0], seedRoot, repeat);
+  if (measureMemory) {
+    // The shared replay seed counts as the first generation sample. Rotate
+    // the remaining writes like startup/replay, each with a fresh data dir.
+    for (let sample = 0; sample < samples; sample++) {
+      for (let offset = sample === 0 ? 1 : 0; offset < binaries.length; offset++) {
+        const binary = binaries[(sample + offset) % binaries.length];
+        const sampleRoot = path.join(root, `seed-${sample}-${binary.label}`);
+        await seedTranscript(binary, sampleRoot, repeat);
+        await rm(sampleRoot, { recursive: true, force: true });
+      }
+    }
+  }
+  if (seedOnly) {
+    console.log(JSON.stringify({ host: `${os.platform()} ${os.arch()}`, nodeVersion: process.version, mockRepeat: repeat, seededTranscript }, null, 2));
+    return;
+  }
   const seedData = path.join(seedRoot, 'data');
   const startup = Object.fromEntries(binaries.map(({ label }) => [label, []]));
   const replay = Object.fromEntries(binaries.map(({ label }) => [label, []]));
@@ -433,7 +517,7 @@ try {
     for (let offset = 0; offset < binaries.length; offset++) {
       const binary = binaries[(sample + offset) % binaries.length];
       const sampleRoot = path.join(root, `startup-${sample}-${binary.label}`);
-      startup[binary.label].push(await startupSample(binary.path, sampleRoot));
+      startup[binary.label].push(await startupSample(binary, sampleRoot));
       await rm(sampleRoot, { recursive: true, force: true });
     }
   }
@@ -441,7 +525,7 @@ try {
     for (let offset = 0; offset < binaries.length; offset++) {
       const binary = binaries[(sample + offset) % binaries.length];
       const sampleRoot = path.join(root, `replay-${sample}-${binary.label}`);
-      const result = await replaySample(binary.path, sampleRoot, seedData);
+      const result = await replaySample(binary, sampleRoot, seedData);
       replay[binary.label].push(result.elapsedMs);
       if (!result.transcriptBytes || result.entries < 2) throw new Error('Replay returned an empty or trivial transcript');
       await rm(sampleRoot, { recursive: true, force: true });
@@ -451,6 +535,7 @@ try {
   const results = Object.fromEntries(binaries.map(({ label }) => [label, {
     version: versions[label],
     ...fileSizes[label],
+    ...(!measureMemory ? {} : { tuning: tuning(label), memoryBytes: memory.get(label) }),
     startup: spread(startup[label]),
     startupSamplesMs: startup[label].map(value => Number(value.toFixed(3))),
     firstOpenPersistedReplay: spread(replay[label]),
@@ -464,7 +549,4 @@ try {
     seededTranscript,
     results,
   }, null, 2));
-  }
-} finally {
-  await rm(root, { recursive: true, force: true });
 }

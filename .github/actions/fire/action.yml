@@ -1,0 +1,18 @@
+name: NanoHarness native Fire
+description: Check the portable engine program and link native Fire on Apple silicon
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        tmp="$(mktemp -d "$RUNNER_TEMP/fire.XXXXXXXX")"
+        name=fire-0.0.3.13-macos-arm64
+        url="https://github.com/justrach/firelang/releases/download/v0.0.3.13/$name.tar.gz"
+        curl -fsSL --retry 3 "$url" -o "$tmp/fire.tar.gz"
+        (cd "$tmp" && echo '712714eee3af0c68483bc249035f92d6d4fec0d2c5af0c5df4fcc2121794e243  fire.tar.gz' | shasum -a 256 -c -)
+        tar -xzf "$tmp/fire.tar.gz" -C "$tmp"
+        export HARNESS_FIREC="$tmp/$name/firec"
+        python3 scripts/fire-engine.py --check
+        echo "HARNESS_FIREC=$HARNESS_FIREC" >> "$GITHUB_ENV"

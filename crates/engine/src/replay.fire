@@ -1,0 +1,6 @@
+-- Reverse replay: 0 keeps a row, 1 stops, 2 resets a stale cursor.
+def main(cursor: u64, seq: u64, seen: u64) : u64
+  ensures (result = 0) = (seq > cursor)
+  ensures (result = 1) = (seq = cursor || (seq < cursor && seen > 0))
+  ensures (result = 2) = (seq < cursor && seen = 0)
+:= if seq > cursor then 0 else if seq < cursor && seen = 0 then 2 else 1

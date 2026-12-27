@@ -238,7 +238,7 @@ impl CheckoutDiffSync {
                 supervisor: Mutex::new(None),
             }),
         };
-        let task = tokio::spawn(diff_sync_task(
+        let task = crate::spawn_worker(diff_sync_task(
             Arc::downgrade(&sync.inner),
             workspace.watch_chats(),
             sync.inner.cancel.clone(),
@@ -317,7 +317,7 @@ impl CheckoutDiffSync {
         lock(&self.inner.turn_trees).insert(chat_id.clone(), slot);
         let inner = Arc::downgrade(&self.inner);
         let cwd = PathBuf::from(cwd);
-        Some(tokio::spawn(async move {
+        Some(crate::spawn_worker(async move {
             let Some(inner) = inner.upgrade() else { return };
             let Ok(identity) = inner.repos.checkout_identity(&cwd).await else {
                 return; // not a checkout
@@ -630,7 +630,7 @@ fn add_entry(inner: &Arc<DiffSyncInner>, identity: CheckoutIdentity, chats: Vec<
         watchers: Mutex::new(Vec::new()),
     });
     lock(&inner.entries).insert(entry.identity.id.clone(), entry.clone());
-    tokio::spawn(entry_task(
+    crate::spawn_worker(entry_task(
         Arc::downgrade(inner),
         Arc::downgrade(&entry),
         kick_rx,

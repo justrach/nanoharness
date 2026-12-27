@@ -105,7 +105,7 @@ impl Cdp {
             state: Mutex::new(State::default()),
         });
         let reader = Arc::downgrade(&inner);
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             while let Some(text) = rx.recv().await {
                 let Some(inner) = reader.upgrade() else {
                     return;

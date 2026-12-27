@@ -1,0 +1,25 @@
+[
+  {
+    "name": "missing",
+    "events": [], "stale": false,
+    "queries": [[0, []], [7, []]]
+  },
+  {
+    "name": "streaming",
+    "events": [{"type":"textDelta","text":"α 🌙"}, {"type":"textDelta","text":"  B  "}],
+    "stale": true,
+    "queries": [[0, [1,2]], [1, [2]], [2, []], [3, [1,2]]]
+  },
+  {
+    "name": "complete",
+    "events": [{"type":"textDelta","text":"A"}, {"type":"textDelta","text":"B"}, {"type":"done","status":"completed"}],
+    "stale": false,
+    "queries": [[0, [1,2,3]], [1, [2,3]], [2, [3]], [3, []], [4, [1,2,3]], [18446744073709551615, [1,2,3]]]
+  },
+  {
+    "name": "cancelled",
+    "events": [{"type":"textDelta","text":"before"}, {"type":"done","status":"cancelled"}],
+    "stale": false,
+    "queries": [[0, [1,2]], [1, [2]], [2, []], [99, [1,2]]]
+  }
+]

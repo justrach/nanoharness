@@ -1,0 +1,41 @@
+-- Qwen4 Split, in pattern order. One class per Unicode scalar: 1 letters
+-- and marks, 2 numbers, 3 other whitespace, 4 newlines, 5 space, 6 symbols,
+-- 7 apostrophe. Lowercase ASCII letters retain their value for contractions.
+def word(c : u64) : u64 := if c = 1 || (c >= 97 && c <= 122) then 1 else 0
+def symbol(c : u64) : u64 := if c = 6 || c = 7 then 1 else 0
+
+def contraction(s : Bytes) : u64 :=
+  if byteLen(s) < 2 then 0 else
+  let b := byteGet(s, 1);
+  if b = 115 || b = 116 || b = 109 || b = 100 then 2 else
+  if byteLen(s) < 3 then 0 else
+  let c := byteGet(s, 2);
+  if ((b = 114 || b = 118) && c = 101) || (b = 108 && c = 108) then 3 else 0
+
+partial def letters(s : Bytes, i : u64) : u64 :=
+  if i >= byteLen(s) then i else if word(byteGet(s, i)) = 1 then letters(s, i + 1) else i
+
+partial def punctuation(s : Bytes, i : u64, tail : u64) : u64 :=
+  if i >= byteLen(s) then i else
+  let c := byteGet(s, i);
+  if c = 4 then punctuation(s, i + 1, 1) else
+  if tail = 0 && symbol(c) = 1 then punctuation(s, i + 1, 0) else i
+
+-- Whitespace ending at the last newline takes precedence. Otherwise keep
+-- one scalar for the next piece if followed by non-whitespace (negative lookahead).
+partial def whitespace(s : Bytes, i : u64, newline : u64) : u64 :=
+  if i >= byteLen(s) then (if newline != 0 then newline else i) else
+  let c := byteGet(s, i);
+  if c >= 3 && c <= 5 then whitespace(s, i + 1, if c = 4 then i + 1 else newline) else
+  if newline != 0 then newline else if i > 1 then i - 1 else i
+
+partial def main(s : Bytes) : u64 :=
+  if byteLen(s) = 0 then 0 else
+  let c := byteGet(s, 0);
+  let k := if c = 7 then contraction(s) else 0;
+  if k != 0 then k else
+  if word(c) = 1 then letters(s, 1) else if c = 2 then 1 else
+  let next := if byteLen(s) >= 2 then byteGet(s, 1) else 0;
+  if c != 4 && word(next) = 1 then letters(s, 2) else
+  if symbol(c) = 1 then punctuation(s, 1, 0) else
+  if c = 5 && symbol(next) = 1 then punctuation(s, 2, 0) else whitespace(s, 0, 0)

@@ -1,4 +1,5 @@
-//! Native-gesture rubber banding exercised through the production transcript.
+//! Native gestures through the production transcript. The top stretches,
+//! while a downward gesture at the bottom leaves the last line in place.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
@@ -63,63 +64,72 @@ fn overscroll(f: *const Fixture, t: *const ui.Tester) f32 {
     return t.ctx.overscroll.get(f.box) orelse 0;
 }
 
-test "transcript scroll bounce starts responsively and increasingly resists long pulls" {
+fn scrollToTop(f: *Fixture, t: *ui.Tester) !void {
+    t.scroll(500, 350, 20_000);
+    // Let the scrollbar's idle timer expire before testing spring wakeups.
+    t.advance(2);
+    try testing.expectEqual(@as(f32, 0), t.ctx.scroll.get(f.box).?);
+    try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+}
+
+test "transcript scroll bounce at the top starts responsively and increasingly resists long pulls" {
     var f: Fixture = undefined;
     try f.init();
     defer f.a.deinit();
     var t: ui.Tester = undefined;
     try warm(&f, &t);
     defer t.deinit();
+    try scrollToTop(&f, &t);
     const base = f.bodyY(&t);
-    const max = t.ctx.scroll_max.get(f.box).?;
-    gesture(&t, .began, -40);
-    const first = overscroll(&f, &t);
+    gesture(&t, .began, 40);
+    const first = -overscroll(&f, &t);
     // The old linear 0.35 multiplier moved only 14pt. A small pull should
     // feel attached to the fingers, then stiffen instead of running away.
     try testing.expect(first > 18 and first < 24);
-    try testing.expectApproxEqAbs(base - first, f.bodyY(&t), 0.1);
-    try testing.expectEqual(max, t.ctx.scroll.get(f.box).?);
-    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
-    gesture(&t, .changed, -40);
-    const second = overscroll(&f, &t);
+    try testing.expectApproxEqAbs(base + first, f.bodyY(&t), 0.1);
+    try testing.expectEqual(@as(f32, 0), t.ctx.scroll.get(f.box).?);
+    try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+    gesture(&t, .changed, 40);
+    const second = -overscroll(&f, &t);
     try testing.expect(second > first);
     try testing.expect(second - first < first);
     // A frame between native events must not begin the return spring.
     t.frame();
-    try testing.expectApproxEqAbs(second, overscroll(&f, &t), 0.001);
-    gesture(&t, .changed, 80);
-    try testing.expectApproxEqAbs(@as(f32, 0), overscroll(&f, &t), 0.001);
+    try testing.expectApproxEqAbs(second, -overscroll(&f, &t), 0.001);
     gesture(&t, .changed, -80);
+    try testing.expectApproxEqAbs(@as(f32, 0), overscroll(&f, &t), 0.001);
+    gesture(&t, .changed, 80);
     // Native event coalescing must not change the resistance curve.
-    try testing.expectApproxEqAbs(second, overscroll(&f, &t), 0.001);
+    try testing.expectApproxEqAbs(second, -overscroll(&f, &t), 0.001);
 }
 
-test "transcript scroll bounce bounds bottom displacement and springs home without idle wakeups" {
+test "transcript scroll bounce bounds top displacement and springs home without idle wakeups" {
     var f: Fixture = undefined;
     try f.init();
     defer f.a.deinit();
     var t: ui.Tester = undefined;
     try warm(&f, &t);
     defer t.deinit();
+    try scrollToTop(&f, &t);
     const base = f.bodyY(&t);
-    gesture(&t, .began, -20_000);
-    const pulled = overscroll(&f, &t);
+    gesture(&t, .began, 20_000);
+    const pulled = -overscroll(&f, &t);
     try testing.expect(pulled > 100 and pulled <= 160);
-    try testing.expectApproxEqAbs(base - pulled, f.bodyY(&t), 0.1);
+    try testing.expectApproxEqAbs(base + pulled, f.bodyY(&t), 0.1);
     gesture(&t, .ended, 0);
-    try testing.expect(overscroll(&f, &t) > 0);
-    try testing.expect(overscroll(&f, &t) < pulled);
+    try testing.expect(-overscroll(&f, &t) > 0);
+    try testing.expect(-overscroll(&f, &t) < pulled);
     try testing.expect(t.ctx.animating);
     t.settle(2);
     try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
     try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
-    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
     t.frame();
     try testing.expect(!t.ctx.animating);
     try testing.expect(t.ctx.frame_in == null);
 }
 
-test "transcript scroll bounce reverses a pull before releasing bottom follow on upscroll" {
+test "transcript scroll bounce releases bottom follow immediately on upscroll" {
     var f: Fixture = undefined;
     try f.init();
     defer f.a.deinit();
@@ -128,7 +138,6 @@ test "transcript scroll bounce reverses a pull before releasing bottom follow on
     defer t.deinit();
     const max = t.ctx.scroll_max.get(f.box).?;
     gesture(&t, .began, -80);
-    gesture(&t, .changed, 80);
     try testing.expectApproxEqAbs(@as(f32, 0), overscroll(&f, &t), 0.001);
     try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.001);
     gesture(&t, .changed, 24);
@@ -185,24 +194,22 @@ test "transcript scroll bounce keeps a completed turn at the bottom under a held
     try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
 
     gesture(&t, .began, -80);
-    const pulled = overscroll(&f, &t);
-    try testing.expect(pulled > 20);
-    // While the fingers are stationary, the text should never move between
-    // frames. The spring is paint displacement, not room for the next turn.
+    try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+    // Neither resting fingers nor new downward deltas should move text.
     for (0..8) |_| {
         t.frame();
-        try testing.expectApproxEqAbs(base - pulled, f.bodyY(&t), 0.1);
+        try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
         try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
     }
     for (0..6) |_| {
         gesture(&t, .changed, -7);
-        try testing.expectApproxEqAbs(base - overscroll(&f, &t), f.bodyY(&t), 0.1);
+        try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
         try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
     }
     gesture(&t, .ended, 0);
     for (0..12) |_| {
         t.frame();
-        try testing.expectApproxEqAbs(base - overscroll(&f, &t), f.bodyY(&t), 0.1);
+        try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
         try testing.expectApproxEqAbs(max, t.ctx.scroll.get(f.box).?, 0.1);
     }
     t.settle(2);
@@ -210,20 +217,27 @@ test "transcript scroll bounce keeps a completed turn at the bottom under a held
 }
 
 fn appendLines(f: *Fixture, lines: usize) !void {
-    const entries = f.a.transcript.entries.items;
-    const tail = &entries[entries.len - 1];
-    const part = &tail.parts.items[0];
     const line = "\n\nAnother line of the assistant's live answer arrives as the reader scrolls.";
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var text: std.ArrayList(u8) = .empty;
     for (0..lines) |_| try text.appendSlice(a, line);
+    try appendText(f, text.items);
+}
+
+fn appendText(f: *Fixture, delta: []const u8) !void {
+    const entries = f.a.transcript.entries.items;
+    const tail = &entries[entries.len - 1];
+    const part = &tail.parts.items[0];
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
     const frame = try std.json.Stringify.valueAlloc(a, .{ .append = .{.{
         .entry = tail.id,
         .part = part.id,
-        .text = text.items,
-        .len = part.text.items.len + text.items.len,
+        .text = delta,
+        .len = part.text.items.len + delta.len,
     }} }, .{});
     try f.a.transcript.apply(try std.json.parseFromSliceLeaky(std.json.Value, a, frame, .{}));
 }
@@ -324,7 +338,249 @@ fn lastReplyLine(t: *ui.Tester) !f32 {
     return y orelse error.MissingLastLine;
 }
 
+test "bottom pin shows the final answer on the first jump frame" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    var t: ui.Tester = undefined;
+    try warm(&f, &t);
+    defer t.deinit();
+    try testing.expect(t.containsText("Synthetic reply 23"));
+    t.scroll(500, 350, 1650);
+    t.settle(1);
+    try testing.expect(!t.containsText("Synthetic reply 23"));
+    try t.ctx.scroll.put(t.ctx.gpa, f.box, std.math.floatMax(f32));
+    try t.ctx.scroll_follow.put(t.ctx.gpa, f.box, true);
+    t.frame();
+    try testing.expect(t.containsText("Synthetic reply 23"));
+}
+
+fn warmStreaming(f: *Fixture, t: *ui.Tester) !void {
+    try t.init(testing.allocator, .init(f, Fixture.draw), .{ .width = 1000, .height = 700, .dark = true });
+    errdefer t.deinit();
+    t.settle(1);
+    t.scroll(500, 350, -9000);
+    t.advance(1);
+    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+}
+
+fn listAnchor(t: *ui.Tester) !ui.Rect {
+    for (t.ctx.nodes.items) |n| {
+        if (n.content == .text and std.mem.eql(u8, n.content.text.str, "Orchard gate")) return n.rect;
+    }
+    return error.MissingAnchor;
+}
+
+test "bottom pin keeps earlier items still when a numbered list reaches 100" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(testing.allocator);
+    try list.appendSlice(testing.allocator, "\n");
+    for (1..99) |i| {
+        // Narrow characters put some lines just on the edge of wrapping.
+        const suffix: [64]u8 = @splat('i');
+        try list.print(testing.allocator, "\n{d}. Fresh fruit beside the river, picked just as the morning sun comes up. {s}", .{ i, suffix[0 .. i % suffix.len] });
+    }
+    try list.appendSlice(testing.allocator, "\n99. Orchard gate");
+    try appendText(&f, list.items);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+    const before = try listAnchor(&t);
+    try appendText(&f, "\n100. Last stop");
+    t.frame();
+    const next = try listAnchor(&t);
+    try testing.expect(next.y <= before.y + 0.1);
+    try testing.expectApproxEqAbs(before.x, next.x, 0.1);
+    try testing.expectApproxEqAbs(before.w, next.w, 0.1);
+
+    entries[entries.len - 1].status = .complete;
+    t.advance(0.25);
+    const done = try listAnchor(&t);
+    try testing.expectApproxEqAbs(before.x, done.x, 0.1);
+    try testing.expectApproxEqAbs(before.w, done.w, 0.1);
+}
+
+test "bottom pin holds text through repeated downward pulls during and after streaming" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    const tail = &entries[entries.len - 1];
+    tail.status = .streaming;
+    try appendLines(&f, 32);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+    for (0..2) |pass| {
+        if (pass == 1) {
+            tail.status = .complete;
+            t.advance(1);
+        }
+        const y = try lastReplyLine(&t);
+        for (0..4) |_| {
+            for ([_]ui.ScrollPhase{ .began, .changed, .changed, .ended, .momentum, .none }, [_]f32{ -16, -43, -125, 0, -56, 0 }) |phase, dy| {
+                gesture(&t, phase, dy);
+                try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
+                try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+                try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+            }
+        }
+        gesture(&t, .began, 24);
+        try testing.expectApproxEqAbs(y + 24, try lastReplyLine(&t), 0.1);
+        try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+        gesture(&t, .changed, -24);
+        gesture(&t, .ended, 0);
+        t.advance(1);
+        try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
+    }
+}
+
+test "bottom pin does not rearm a fling with each arriving line" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    try appendLines(&f, 32);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+    const start = f.bodyY(&t);
+    var y = start;
+    for (0..8) |_| {
+        try appendLines(&f, 1);
+        t.frame();
+        try testing.expect(t.ctx.scroll_max.get(f.box).? > t.ctx.scroll.get(f.box).? + 10);
+        for ([_]f32{ -150, -80, -30, 0, 0, 0 }) |dy| {
+            gesture(&t, .momentum, dy);
+            try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+            try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+            const now = f.bodyY(&t);
+            try testing.expect(now <= y + 0.1);
+            y = now;
+        }
+    }
+    try testing.expect(start - y > 100);
+}
+
+test "bottom pin distributes incoming lines across frames even under repeated scroll input" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    try appendLines(&f, 32);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+
+    // One line every 100 ms. A spring can be monotone but still move most
+    // of a line in two frames, then stall until the next one arrives.
+    for ([_]f32{ 60, 120 }) |hz| {
+        t.dt = 1 / hz;
+        const frames: usize = @intFromFloat(hz / 10);
+        for ([_]ui.ScrollPhase{ .none, .began, .changed, .momentum, .none }) |phase| {
+            const start = f.bodyY(&t);
+            try appendLines(&f, 1);
+            t.frame();
+            const distance = t.ctx.scroll_max.get(f.box).? - t.ctx.scroll.get(f.box).?;
+            try testing.expect(distance > 10);
+            const mean = distance / @as(f32, @floatFromInt(frames));
+            var prev = start;
+            for (0..frames) |i| {
+                if (phase == .none and i < 2) t.frame() else gesture(&t, phase, -120);
+                const y = f.bodyY(&t);
+                try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+                try testing.expect(prev - y >= -0.1);
+                try testing.expect(prev - y < 1.6 * mean);
+                prev = y;
+            }
+            try testing.expectApproxEqAbs(start - distance, prev, 1);
+        }
+    }
+}
+
+test "bottom pin finishes a partial glide before the next wheel event" {
+    try completeDuringGlide(false);
+    try completeDuringGlide(true);
+}
+
+fn completeDuringGlide(keep_scrolling: bool) !void {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    const answer = &entries[entries.len - 1];
+    answer.status = .streaming;
+    try appendLines(&f, 32);
+    var sessions = [_]@import("workspace.zig").Session{.{
+        .chat_id = "synthetic-bounce",
+        .status = .working,
+        .updated_ms = f.a.nowMs(),
+    }};
+    f.a.sessions.items = &sessions;
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+
+    // The last two lines arrive just before the model stops. Completion
+    // must not freeze the gap and leave it for the next wheel event.
+    try appendLines(&f, 2);
+    t.frame();
+    t.frame();
+    const gap = t.ctx.scroll_max.get(f.box).? - t.ctx.scroll.get(f.box).?;
+    try testing.expect(gap > 10);
+    answer.status = .complete;
+    sessions[0].status = .idle;
+    const before = try lastReplyLine(&t);
+    t.frame();
+    try testing.expect(before - try lastReplyLine(&t) < gap / 2);
+    var prev = try lastReplyLine(&t);
+    for (0..12) |_| {
+        if (keep_scrolling) gesture(&t, .momentum, -120) else t.frame();
+        const next = try lastReplyLine(&t);
+        try testing.expect(next <= prev + 0.1);
+        try testing.expect(prev - next < gap / 2);
+        prev = next;
+    }
+    t.advance(2);
+    try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 1);
+    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    const y = try lastReplyLine(&t);
+    gesture(&t, .none, -120);
+    try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
+    try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+}
+
 test "finishing a followed streaming reply holds the last line in place" {
+    try finishReply(.together);
+}
+
+test "bottom pin holds the last line if the entry completes first" {
+    try finishReply(.entry);
+}
+
+test "bottom pin holds the last line if the session goes idle first" {
+    try finishReply(.session);
+}
+
+fn finishReply(first: enum { together, entry, session }) !void {
     var f: Fixture = undefined;
     try f.init();
     defer f.a.deinit();
@@ -348,6 +604,14 @@ test "finishing a followed streaming reply holds the last line in place" {
     try testing.expect(t.ctx.scroll_follow.get(f.box).?);
     const y = try lastReplyLine(&t);
 
+    // Session status and transcript changes can arrive on separate frames.
+    if (first != .together) {
+        if (first == .session) sessions[0].status = .idle else entries[entries.len - 1].status = .complete;
+        for (0..4) |_| {
+            t.frame();
+            try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
+        }
+    }
     // The copy row replaces the running indicator without changing the text.
     sessions[0].status = .idle;
     entries[entries.len - 1].status = .complete;
@@ -358,7 +622,7 @@ test "finishing a followed streaming reply holds the last line in place" {
     try testing.expectApproxEqAbs(y, try lastReplyLine(&t), 0.1);
 }
 
-test "transcript scroll bounce responds once when momentum reaches the bottom" {
+test "transcript scroll bounce stops momentum at the bottom with either motion setting" {
     for ([_]bool{ false, true }) |reduced| {
         var f: Fixture = undefined;
         try f.init();
@@ -376,19 +640,15 @@ test "transcript scroll bounce responds once when momentum reaches the bottom" {
         const impact = overscroll(&f, &t);
         try testing.expectEqual(max, t.ctx.scroll.get(f.box).?);
         try testing.expect(t.ctx.scroll_follow.get(f.box).?);
-        if (reduced) {
-            try testing.expectEqual(@as(f32, 0), impact);
-        } else {
-            try testing.expect(impact > 16 and impact < 64);
-            try testing.expectApproxEqAbs(base - impact, f.bodyY(&t), 0.1);
-            gesture(&t, .momentum, -80);
-            try testing.expect(overscroll(&f, &t) < impact);
-        }
+        try testing.expectEqual(@as(f32, 0), impact);
+        try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
+        gesture(&t, .momentum, -80);
+        try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+        try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
         t.settle(2);
         try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
         try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
-        // Ordinary scrolling flashes the overlay scroller on a delayed timer;
-        // advance through that hold too, not only the actively running spring.
+        // Advance through the overlay scroller's delayed timer.
         t.advance(2);
         try testing.expect(!t.ctx.animating);
         try testing.expect(t.ctx.frame_in == null);
@@ -432,7 +692,7 @@ test "transcript scroll bounce culling preserves pixels through impact and recov
     try testing.expectEqualSlices(u64, &full, &culled);
 }
 
-test "transcript scroll bounce respects Reduce Motion on release" {
+test "transcript scroll bounce respects Reduce Motion on release at the top" {
     var f: Fixture = undefined;
     try f.init();
     defer f.a.deinit();
@@ -441,13 +701,53 @@ test "transcript scroll bounce respects Reduce Motion on release" {
     defer t.deinit();
     t.ctx.reduced_motion = true;
     t.ctx.reduce_motion = true;
+    try scrollToTop(&f, &t);
     const base = f.bodyY(&t);
-    gesture(&t, .began, -80);
-    try testing.expect(overscroll(&f, &t) > 0);
+    gesture(&t, .began, 80);
+    try testing.expect(overscroll(&f, &t) < 0);
     gesture(&t, .ended, 0);
     try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
     try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
     t.settle(2);
     try testing.expect(!t.ctx.animating);
     try testing.expect(t.ctx.frame_in == null);
+}
+
+const ScrollPaint = struct { glyphs: usize, pixels: u64 };
+
+fn middleOfReply(full_tree: bool) !ScrollPaint {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = full_tree;
+    // Keep both edges well inside a single reply. Whole-entry culling
+    // cannot remove any of the paragraphs just outside this viewport.
+    try appendLines(&f, 96);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 1000, .height = 400, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+    gesture(&t, .began, 1200);
+    const before = f.bodyY(&t);
+    gesture(&t, .changed, 17);
+    try testing.expectApproxEqAbs(before + 17, f.bodyY(&t), 0.1);
+    try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+    try testing.expect(!t.ctx.retain.scroll_scene_ok);
+
+    var glyphs: usize = 0;
+    for (t.instances.items) |it| {
+        if (it.kind == 1) glyphs += 1; // gpu.Kind.text
+    }
+    const image = try t.render(testing.allocator);
+    defer image.deinit(testing.allocator);
+    return .{ .glyphs = glyphs, .pixels = std.hash.Wyhash.hash(0, image.bytes) };
+}
+
+test "transcript scroll bounce spends fewer glyphs on ordinary scrolling with identical pixels" {
+    const full = try middleOfReply(true);
+    const live = try middleOfReply(false);
+    try testing.expectEqual(full.pixels, live.pixels);
+    try testing.expect(live.glyphs > 100);
+    if (std.c.getenv("NANO_SCROLL_PAINT_STATS") != null or live.glyphs * 2 >= full.glyphs) std.debug.print("mid-scroll glyphs {d} vs full {d}\n", .{ live.glyphs, full.glyphs });
+    try testing.expect(live.glyphs * 2 < full.glyphs);
 }

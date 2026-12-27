@@ -228,8 +228,8 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
     defer col.end();
     // The widest marker at each depth (the parser caps it at 6) of the run
     // of list items being drawn, code in its items included: a run hangs
-    // its text on one edge per depth, clear of its widest marker ("10."
-    // beside "1."). `text_x`: that edge, for the code in an item.
+    // its text on one edge per depth, clear of its widest marker.
+    // `text_x`: that edge, for the code in an item.
     var run_widest: [md.max_list_depth + 1]f32 = @splat(0);
     var text_x: [md.max_list_depth + 1]f32 = @splat(0);
     for (blocks, 0..) |b, i| {
@@ -241,7 +241,7 @@ pub fn markdown(c: *ui.Context, colors: theme.Colors, src: []const u8, feedback:
                 if (!inList(next)) break;
                 if (next != .item) continue;
                 const d = @min(next.item.depth, run_widest.len - 1);
-                run_widest[d] = @max(run_widest[d], markerWidth(c, next.item));
+                run_widest[d] = @max(run_widest[d], markerColumnWidth(c, next.item));
             }
         }
         current_elem_ix = veilElemId(i, 0, 0, 0);
@@ -611,19 +611,32 @@ pub const ListItemGeometry = struct {
 
 /// Where an item's marker and text sit: `marker_w` is its own marker's
 /// width, `widest_w` the widest marker at its depth in its run of items, so
-/// "10." pushes the text of "1." and "2." out with it.
+/// all of its items start at the same text edge.
 pub fn listItemGeometry(depth: u8, marker_w: f32, widest_w: f32) ListItemGeometry {
     const indent = @as(f32, @floatFromInt(depth)) * list_hang;
     const text_x = indent + @max(list_hang, @ceil(@max(marker_w, widest_w) + list_marker_gap));
     return .{ .indent = indent, .marker_x = text_x - list_marker_gap - marker_w, .text_x = text_x };
 }
 
+fn numberStyle() ui.TextStyle {
+    var st = kit.tabular(body);
+    st.wrap = false;
+    return st;
+}
+
 fn markerWidth(c: *ui.Context, it: @FieldType(md.Block, "item")) f32 {
     if (it.task != null) return task_box;
     if (std.mem.eql(u8, it.marker, "•")) return list_dot;
-    var st = body;
-    st.wrap = false;
-    return c.text.width(it.marker, st);
+    return c.text.width(it.marker, numberStyle());
+}
+
+fn markerColumnWidth(c: *ui.Context, it: @FieldType(md.Block, "item")) f32 {
+    const width = markerWidth(c, it);
+    if (it.task != null or std.mem.eql(u8, it.marker, "•")) return width;
+    // Reserve three digits from the first item through completion. Widening
+    // at 10 or 100 would rewrap earlier lines and move the live reply.
+    const sample = if (std.mem.endsWith(u8, it.marker, ")")) "888)" else "888.";
+    return @max(width, c.text.width(sample, numberStyle()));
 }
 
 fn item(c: *ui.Context, it: @FieldType(md.Block, "item"), widest_marker: f32) void {
@@ -651,9 +664,8 @@ fn item(c: *ui.Context, it: @FieldType(md.Block, "item"), widest_marker: f32) vo
             // Centred on the x-height, not the line box (DESIGN.md rule 4).
             _ = c.leaf(.{ .width = .{ .px = list_dot }, .height = .{ .px = list_dot }, .radius = list_dot / 2, .background = paint.marker, .offset = .{ .y = kit.capNudge(body.size) } }, .none, null);
         } else {
-            var st = body;
+            var st = numberStyle();
             st.color = paint.marker;
-            st.wrap = false;
             ui.text(c, it.marker, st);
         }
     }

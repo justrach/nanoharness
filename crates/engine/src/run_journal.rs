@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -82,6 +82,9 @@ enum SavedTurnOrigin {
 #[derive(Default)]
 struct OpenJournals {
     files: HashMap<String, ChatJournal>,
+    // Appends already serialize on this lock. Share one scratch buffer across
+    // all chats, not one per token or per open file.
+    scratch: Vec<u8>,
     clock: u64,
 }
 
@@ -172,13 +175,12 @@ impl RunJournal {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut state = self.read_turn_origin(chat_id);
-        let human_work = active
-            && state
-                .pending
-                .last()
-                .map_or(state.current == TurnOrigin::Human, |pending| {
-                    pending.origin == TurnOrigin::Human
-                });
+        let previous = state.pending.last().map_or(state.current, |p| p.origin);
+        let human_work = crate::fire_turn::human(
+            active,
+            previous == TurnOrigin::Human,
+            origin == TurnOrigin::Human,
+        );
         // Keep each accepted prompt until its own boundary: a crash can
         // occur before a newer prompt's User row reaches durable storage.
         state
@@ -333,7 +335,7 @@ impl RunJournal {
         let mut open = self.lock();
         open.clock += 1;
         let now = open.clock;
-        let files = &mut open.files;
+        let OpenJournals { files, scratch, .. } = &mut *open;
         if !files.contains_key(chat_id) {
             // Bound the open-fd set: entries were never removed, so every chat
             // ever run held a descriptor for the process lifetime. Dropping is
@@ -370,14 +372,13 @@ impl RunJournal {
         };
         journal.last_used = now;
         let seq = journal.next_seq;
-        let line = serde_json::to_string(&JournalLineRef { seq, event })?;
-        let mut buf = Vec::with_capacity(line.len() + 2);
-        if journal.needs_newline {
-            buf.push(b'\n');
+        // Never publish a partial encoding or retain a large tool result.
+        let write = encode_row(scratch, seq, event, journal.needs_newline)
+            .and_then(|row| Ok(journal.file.write_all(row)?));
+        if scratch.capacity() > 64 * 1024 {
+            *scratch = Vec::new();
         }
-        buf.extend_from_slice(line.as_bytes());
-        buf.push(b'\n');
-        journal.file.write_all(&buf)?;
+        write?;
         journal.file.flush()?;
         journal.needs_newline = false;
         journal.next_seq = seq + 1;
@@ -398,31 +399,42 @@ impl RunJournal {
             Err(e) => return Err(e.into()),
         };
         if after_seq > 0 {
-            // Most subscribers already have the prefix. Only use the suffix
-            // if it contains their cursor; otherwise keep the full-replay
-            // rules (including a replaced journal whose last seq is smaller).
-            const WINDOW: u64 = 64 * 1024;
-            let len = file.metadata()?.len();
-            if len > WINDOW {
-                file.seek(SeekFrom::Start(len - WINDOW))?;
-                let mut tail = vec![0; WINDOW as usize];
-                match file.read_exact(&mut tail) {
-                    Ok(()) => {
-                        if let Some(events) = replay_suffix(&tail, after_seq) {
-                            return Ok(events);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => (),
-                    Err(e) => return Err(e.into()),
+            let mut events = Vec::new();
+            match scan_recent(&mut file, after_seq, &mut |seq, event| {
+                events.push((seq, event));
+                false
+            }) {
+                Ok(Scan::Complete) => {
+                    events.reverse();
+                    return Ok(events);
                 }
-                file.rewind()?;
+                Ok(Scan::Reset) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => (),
+                Err(e) => return Err(e.into()),
             }
+            file.rewind()?;
         }
         let mut all = read_file_lines(file, &path)?;
         let last_seq = all.last().map_or(0, |(seq, _)| *seq);
         let from = if after_seq > last_seq { 0 } else { after_seq };
         all.retain(|(seq, _)| *seq > from);
         Ok(all)
+    }
+
+    /// Recovery needs only the newest matching metadata, not every delta.
+    /// Returning true stops the scan immediately. Sequence numbers start at 1.
+    pub(crate) fn visit_recent(
+        &self,
+        chat_id: &str,
+        mut visit: impl FnMut(AgentEvent) -> bool,
+    ) -> Result<(), JournalError> {
+        let mut file = match File::open(self.path_for(chat_id)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        scan_recent(&mut file, 0, &mut |_, event| visit(event))?;
+        Ok(())
     }
 
     /// The last event in a chat's journal, if any (ignores a torn tail line).
@@ -471,34 +483,113 @@ impl RunJournal {
     }
 }
 
-/// This window starts at an arbitrary byte in the journal. Discard the
-/// first (possibly partial) record and read back to an exact cursor. Seq is
-/// monotonic by construction; if the cursor is outside this suffix (including
-/// after a file replacement), let the ordinary parser choose what to replay.
-fn replay_suffix(bytes: &[u8], after_seq: u64) -> Option<Vec<(u64, AgentEvent)>> {
-    let (_, lines) = bytes.split_at(bytes.iter().position(|&b| b == b'\n')? + 1);
-    let mut out = Vec::new();
-    for line in lines.rsplit(|&b| b == b'\n') {
-        if line.is_empty() {
-            continue;
+fn encode_row<'a>(
+    scratch: &'a mut Vec<u8>,
+    seq: u64,
+    event: &AgentEvent,
+    separator: bool,
+) -> Result<&'a [u8], JournalError> {
+    #[cfg(fire_native)]
+    if let AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text } = event {
+        // Reuse initialized bytes. Allow room for framing and ordinary escapes;
+        // unusually escape-heavy records fall through to the streaming encoder.
+        let size = (text.len() + 128).max(512);
+        if scratch.len() < size {
+            scratch.resize(size, 0);
         }
-        let parsed: JournalLine = match serde_json::from_slice(line) {
-            Ok(parsed) => parsed,
-            // A trailing, interrupted write is normal. A malformed line of
-            // valid UTF-8 is ignored by the full parser too.
-            Err(_) if std::str::from_utf8(line).is_ok() => continue,
-            Err(_) => return None,
+        let encode = if matches!(event, AgentEvent::TextDelta { .. }) {
+            crate::fire_encode::encode_text
+        } else {
+            crate::fire_encode::encode_reasoning
         };
-        if parsed.seq == after_seq {
-            out.reverse();
-            return Some(out);
+        if let Some(n) = encode(scratch, seq, text, separator) {
+            return Ok(&scratch[..n]);
         }
-        if parsed.seq < after_seq {
-            return None;
-        }
-        out.push((parsed.seq, parsed.event));
     }
-    None
+    scratch.clear();
+    if separator {
+        scratch.push(b'\n');
+    }
+    serde_json::to_writer(&mut *scratch, &JournalLineRef { seq, event })?;
+    scratch.push(b'\n');
+    Ok(scratch)
+}
+
+// All three readers must agree on the last valid row, including when an
+// older writer used a different field order or an uncommon Unicode escape.
+fn decode_row(line: &str) -> Result<JournalLine, serde_json::Error> {
+    #[cfg(fire_native)]
+    if let Some((seq, event)) = crate::fire_decode::decode(line) {
+        return Ok(JournalLine { seq, event });
+    }
+    serde_json::from_str(line)
+}
+
+const KEEP: u64 = 0;
+const STOP: u64 = 1;
+const RESET: u64 = 2;
+
+use crate::fire_frames;
+use crate::fire_main::replay_decision;
+use crate::fire_read_at::read_at;
+
+enum Scan {
+    Complete,
+    Reset,
+}
+
+/// Scan complete rows newest first. Only the newest valid row can prove a
+/// reset; after that, monotonicity lets us stop even if the cursor is in a gap.
+fn scan_recent(
+    file: &mut File,
+    cursor: u64,
+    visit: &mut dyn FnMut(u64, AgentEvent) -> bool,
+) -> std::io::Result<Scan> {
+    const BLOCK: usize = 64 * 1024;
+    let mut end = file.metadata()?.len();
+    let mut block = vec![0; BLOCK];
+    let mut seen = 0;
+    'scan: while end > 0 {
+        let start = end.saturating_sub(block.len() as u64);
+        let bytes = &mut block[..(end - start) as usize];
+        if read_at(file, bytes, start)? != bytes.len() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+
+        // Re-read the cut row in the next block. Grow only if even one row
+        // won't fit, then return to the normal window once it is consumed.
+        let lines = if start == 0 {
+            end = 0;
+            &bytes[..]
+        } else if let Some(i) = fire_frames::first(bytes) {
+            end = start + i as u64;
+            &bytes[i + 1..]
+        } else {
+            block.resize(block.len() * 2, 0);
+            continue;
+        };
+        for line in fire_frames::reverse_rows(lines) {
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(row) = decode_row(journal_text(line)?) else {
+                continue; // Torn write, as in the forward parser.
+            };
+            match replay_decision(cursor, row.seq, seen) {
+                KEEP => {
+                    if visit(row.seq, row.event) {
+                        break 'scan;
+                    }
+                    seen += 1;
+                }
+                STOP => break 'scan,
+                RESET => return Ok(Scan::Reset),
+                _ => unreachable!("invalid replay decision"),
+            }
+        }
+        block.truncate(BLOCK);
+    }
+    Ok(Scan::Complete)
 }
 
 #[cfg(test)]
@@ -506,21 +597,32 @@ fn read_lines(path: &Path) -> Result<Vec<(u64, AgentEvent)>, JournalError> {
     read_file_lines(File::open(path)?, path)
 }
 
+// A crash can split a code point. The next append isolates that fragment
+// with a newline, so handle it both at EOF and between complete records.
+fn journal_text(bytes: &[u8]) -> std::io::Result<&str> {
+    match std::str::from_utf8(bytes) {
+        Ok(line) => Ok(line),
+        Err(e) if e.error_len().is_none() => Ok(""),
+        Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+    }
+}
+
 /// Parse every valid line; malformed lines (torn tail writes) are skipped.
 fn read_file_lines(file: File, path: &Path) -> Result<Vec<(u64, AgentEvent)>, JournalError> {
     let mut out = Vec::new();
-    for line in BufReader::new(file).lines() {
-        let line = line?;
+    fire_frames::read_rows(BufReader::new(file), |bytes| {
+        let line = journal_text(bytes)?;
         if line.trim().is_empty() {
-            continue;
+            return Ok(());
         }
-        match serde_json::from_str::<JournalLine>(&line) {
+        match decode_row(line) {
             Ok(parsed) => out.push((parsed.seq, parsed.event)),
             Err(err) => {
                 tracing::warn!(path = %path.display(), error = %err, "journal: skipping malformed line");
             }
         }
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -549,22 +651,25 @@ fn last_valid_line(path: &Path) -> Result<(Option<(u64, AgentEvent)>, bool), Jou
     let mut needs_newline = None;
     loop {
         let start = len - window;
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::with_capacity(window as usize);
-        (&mut file).take(window).read_to_end(&mut bytes)?;
+        let mut bytes = vec![0; window as usize];
+        let n = read_at(&mut file, &mut bytes, start)?;
+        bytes.truncate(n);
         let needs_newline = *needs_newline.get_or_insert(bytes.last() != Some(&b'\n'));
         // Unless the window reaches the file start, its first segment may be
         // the cut-off end of an earlier line: never parse it.
-        let segments: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-        let skip = usize::from(start > 0);
-        for segment in segments.iter().skip(skip).rev() {
+        let lines = if start == 0 {
+            &bytes[..]
+        } else {
+            fire_frames::first(&bytes).map_or(&[][..], |i| &bytes[i + 1..])
+        };
+        for segment in fire_frames::reverse_rows(lines) {
             let Ok(line) = std::str::from_utf8(segment) else {
                 continue;
             };
             if line.trim().is_empty() {
                 continue;
             }
-            if let Ok(parsed) = serde_json::from_str::<JournalLine>(line) {
+            if let Ok(parsed) = decode_row(line) {
                 return Ok((Some((parsed.seq, parsed.event)), needs_newline));
             }
         }
@@ -650,6 +755,42 @@ mod tests {
             error: None,
             session_id: None,
         }
+    }
+
+    #[test]
+    fn mixed_appends_match_serde_and_bound_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = RunJournal::open(dir.path()).unwrap();
+        let path = dir.path().join("wire.jsonl");
+        let mut expected = b"{torn".to_vec();
+        std::fs::write(&path, &expected).unwrap();
+        expected.push(b'\n');
+        let events = [
+            AgentEvent::ReasoningDelta {
+                text: "why?\n\"é\"".into(),
+            },
+            text("ok"),
+            text(&"\0".repeat(200)), // exceeds the fast path's escape allowance
+            text(&"x".repeat(80_000)),
+            text("short"),
+            done(),
+        ];
+        let mut first_buffer = None;
+        for (i, event) in events.iter().enumerate() {
+            let seq = i as u64 + 1;
+            assert_eq!(journal.append("wire", event).unwrap(), seq);
+            serde_json::to_writer(&mut expected, &JournalLineRef { seq, event }).unwrap();
+            expected.push(b'\n');
+            let open = journal.lock();
+            match i {
+                0 => first_buffer = Some(open.scratch.as_ptr()),
+                1 => assert_eq!(Some(open.scratch.as_ptr()), first_buffer),
+                3 => assert_eq!(open.scratch.capacity(), 0),
+                _ => {}
+            }
+        }
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+        assert_eq!(journal.replay("wire", 0).unwrap().len(), events.len());
     }
 
     #[test]

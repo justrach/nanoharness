@@ -48,7 +48,13 @@ mod tests {
         ),
         (
             "engine/src/lib.rs",
+            // Both startup paths share the gate in the worker launcher.
             "pub fn start_background_services(",
+            "self.start_background_services_with(",
+        ),
+        (
+            "engine/src/lib.rs",
+            "fn start_background_services_with(",
             "privacy::background_network_from_os()",
         ),
         (
