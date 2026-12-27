@@ -4,6 +4,7 @@
 pub(super) mod cancel;
 mod child;
 mod display;
+mod graff;
 mod interaction;
 mod reducer;
 mod status;
@@ -224,25 +225,24 @@ impl Foreground {
         }
     }
 
-    fn outcome(&self) -> Option<Outcome> {
+    fn outcome(&self, harness: super::HarnessId) -> Option<Outcome> {
         self.ack
             .as_ref()
             .filter(|id| Some(*id) == self.observed_user.as_ref())?;
         let idle = self.idle.as_ref()?;
-        Some(
+        let outcome = if harness == super::HarnessId::Graff {
+            graff::outcome(idle)
+        } else {
             idle["stopReason"]
                 .as_str()
                 .and_then(|reason| terminal_outcome(reason, None))
-                .unwrap_or_else(|| {
-                    (
-                        DoneStatus::Disconnected,
-                        Some(
-                            "ACP Preview agent is idle but did not report a recognized outcome"
-                                .into(),
-                        ),
-                    )
-                }),
-        )
+        };
+        Some(outcome.unwrap_or_else(|| {
+            (
+                DoneStatus::Disconnected,
+                Some("ACP Preview agent is idle but did not report a recognized outcome".into()),
+            )
+        }))
     }
 }
 
@@ -334,6 +334,9 @@ async fn setup(
         let params = config
             .and_then(|config| config_params(&session_id, config, &choice))
             .ok_or_else(|| protocol("requested ACP Preview option is not advertised"))?;
+        if session.harness == super::HarnessId::Graff && graff::already_selected(config, &choice) {
+            continue;
+        }
         let response = draining_updates(
             &session.client,
             &mut session.incoming,
@@ -513,7 +516,9 @@ async fn run_inner(
             return Ok((DoneStatus::Completed, None));
         }
         if !*foreground_reported
-            && let Some(outcome) = retry_outcome.take().or_else(|| foreground.outcome())
+            && let Some(outcome) = retry_outcome
+                .take()
+                .or_else(|| foreground.outcome(session.harness))
         {
             for event in display.communications(&projection, &id, false) {
                 let _ = send(&event_tx, event).await;
@@ -557,15 +562,9 @@ async fn run_inner(
                 };
                 let Some(message_id) = ack["messageId"].as_str().filter(|id| !id.is_empty()) else { return Ok(uncertain_delivery()); };
                 foreground.ack = Some(message_id.to_owned());
-                // Only this Graff prompt ACK correlates a stored outcome with the
-                // submitted key. Replay state describes the session, not this turn.
+                // Only the prompt ACK correlates a stored result with this submission.
                 if session.harness == super::HarnessId::Graff {
-                    let saved = &ack["_meta"]["graff/turnOutcome"];
-                    if let Some(reason) = saved["stopReason"].as_str() {
-                        let error = &saved["error"];
-                        let message = error["code"].as_i64().and_then(|_| error["message"].as_str());
-                        retry_outcome = terminal_outcome(reason, message);
-                    }
+                    retry_outcome = graff::outcome(&ack["_meta"]["graff/turnOutcome"]);
                 }
             }
             _ = &mut ack_deadline, if foreground.ack.is_none() && !cancelled => return Ok(uncertain_delivery()),
