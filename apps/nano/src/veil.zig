@@ -8,7 +8,7 @@
 //!    words dissolve in by multiplying a fading alpha into `ui.Span` colors.
 //! 2. **Left-to-right word wave on multi-word bursts**: when a network/IPC
 //!    delta delivers multiple words at once, `wordSubranges` splits the append
-//!    at word boundaries and staggers the whole burst by at most `50ms` so
+//!    at word boundaries and staggers the whole burst by at most `24ms` so
 //!    words flow in sequentially from left to right at 120Hz instead of flashing
 //!    as a flat block.
 //! 3. **Zero raw-marker flash on in-flight Markdown**: while a reply is actively
@@ -226,23 +226,28 @@ pub const ElemVeil = struct {
             out.append(arena, .{
                 .start = c.start,
                 .end = c.end,
-                .alpha = arrivalOpacity(elapsed / c.duration_ms),
+                .alpha = wordOpacity(elapsed / c.duration_ms),
             }) catch break;
         }
         return out.items;
     }
 };
 
-pub const word_fade_ms = 180;
-const stagger_ms = 50;
-pub const actions_start_ms = 90;
-pub const actions_fade_ms = 140;
+pub const word_fade_ms = 96;
+const stagger_ms = 24;
+pub const actions_start_ms = 48;
+pub const actions_fade_ms = 96;
 pub const arrival_ms = @max(word_fade_ms + stagger_ms, actions_start_ms + actions_fade_ms);
 
 /// A single cubic ease-out for live text, short answers and their actions.
 pub fn arrivalOpacity(progress: f32) f32 {
     const left = 1 - std.math.clamp(progress, 0, 1);
     return 1 - left * left * left;
+}
+
+/// Newly laid-out words must already be readable on their first frame.
+fn wordOpacity(progress: f32) f32 {
+    return 0.72 + 0.28 * arrivalOpacity(progress);
 }
 
 fn arrivalStepMs(count: usize) f32 {
@@ -267,7 +272,7 @@ fn arrivalSpans(arena: Allocator, text: []const u8, ms: f32) []const VeilSpan {
         span.* = .{
             .start = word.start,
             .end = word.end,
-            .alpha = 0.16 + 0.84 * arrivalOpacity((ms - delay) / word_fade_ms),
+            .alpha = wordOpacity((ms - delay) / word_fade_ms),
         };
     }
     return spans;
