@@ -18,25 +18,42 @@ fn intern<'a>(mut text: &'a str, ids: &mut HashMap<&'a str, u32>) -> Vec<u32> {
 
 pub(super) fn counts(old: &str, new: &str) -> (u64, u64) {
     let mut ids = HashMap::new();
-    let old = intern(old, &mut ids);
-    let new = intern(new, &mut ids);
+    let mut a = intern(old, &mut ids);
+    let mut b = intern(new, &mut ids);
+    let distinct = ids.len();
     drop(ids);
 
     // Clip matching ends so even large pure appends and deletions are linear.
-    let (mut a, mut b) = (old.as_slice(), new.as_slice());
-    while !a.is_empty() && a.first() == b.first() {
-        a = &a[1..];
-        b = &b[1..];
-    }
     while !a.is_empty() && a.last() == b.last() {
-        a = &a[..a.len() - 1];
-        b = &b[..b.len() - 1];
+        a.pop();
+        b.pop();
     }
-    if a.is_empty() || b.is_empty() {
-        return (b.len() as u64, a.len() as u64);
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    a.drain(..prefix);
+    b.drain(..prefix);
+    let (n, m) = (a.len(), b.len());
+
+    // An ID unique to one side cannot belong to a common subsequence. Filter
+    // those out in place before Myers visits every pair in a large rewrite.
+    // Tiny edits cost less than allocating a table for the entire file.
+    if n.min(m) >= 64 {
+        let mut sides = vec![0u8; distinct];
+        for &id in &a {
+            sides[id as usize] = 1;
+        }
+        b.retain(|&id| {
+            let side = &mut sides[id as usize];
+            *side |= 2;
+            *side == 3
+        });
+        a.retain(|&id| sides[id as usize] == 3);
     }
-    let kept = (a.len() + b.len() - distance(a, b)) / 2;
-    ((b.len() - kept) as u64, (a.len() - kept) as u64)
+    let kept = if a.is_empty() || b.is_empty() {
+        0
+    } else {
+        (a.len() + b.len() - distance(&a, &b)) / 2
+    };
+    ((m - kept) as u64, (n - kept) as u64)
 }
 
 #[cfg(fire_native)]
