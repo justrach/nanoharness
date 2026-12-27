@@ -531,3 +531,29 @@ test "pr navigation a repeated pending link shares its request and Back cancels 
     try request(&h, "pulls", null);
     try testing.expectEqual(@as(usize, 2), try githubCalls(&h));
 }
+
+test "pr navigation newest section wins during loading and ignores the superseded reply" {
+    var h: Harness = undefined;
+    try setup(&h, &.{ pull, files, activity });
+    defer h.deinit();
+    h.a.engine.hold = true;
+    const s = &h.a.panels.github_repository;
+    flow.openLinked(&h.a, links.parse(pull_url ++ "/commits").?);
+    const id = s.pending orelse return error.MissingPendingDetail;
+    flow.openLinked(&h.a, links.parse("https://github.com/Demo/OTHER/pull/42/files").?);
+    try testing.expectEqual(id, s.pending);
+    try testing.expectEqual(@as(usize, 1), try githubCalls(&h));
+    try h.a.engine.mux.dispatch(h.a.engine.held.items[0]);
+    const old = s.pending orelse return error.MissingPendingFiles;
+    try testing.expectEqual(flow.Kind.files, s.kind);
+    h.a.engine.hold = false;
+    flow.openLinked(&h.a, links.parse(pull_url ++ "/commits").?);
+    try testing.expect(!h.a.engine.mux.pending.contains(old));
+    h.t.settle(0.2);
+    try h.a.engine.mux.dispatch(h.a.engine.held.items[1]);
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 3), try githubCalls(&h));
+    try testing.expectEqual(flow.Kind.activity, s.kind);
+    try testing.expect(h.t.hasText("Synthetic linked review activity."));
+    try testing.expect(!h.t.hasText("src/synthetic.zig"));
+}

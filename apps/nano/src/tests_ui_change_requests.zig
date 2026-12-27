@@ -435,3 +435,47 @@ test "pr navigation palette badge opens the result's review once without routing
     try testing.expect(!h.a.view.palette.open);
     try testing.expectEqual(@as(usize, 2), @import("view_tab_strip_render.zig").singleSpec(&h.a).n);
 }
+
+test "pr navigation a session review stays in its owning split after focus moves" {
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    Capture.count = 0;
+    var h: Harness = undefined;
+    try h.init("own", .open);
+    defer h.deinit();
+    h.a.splitPane(.horizontal);
+    h.a.openChat("main", null);
+    h.a.focusPane(0);
+    @import("app_git.zig").open(&h.a, .github);
+    h.a.focusPane(1);
+    h.t.settle(0.3);
+    try testing.expectEqualStrings("main", h.a.selected.?);
+    try testing.expectEqualStrings("own", h.a.panels.github_repository.owner.?);
+    try h.t.clickText(pr(.open).title);
+    h.t.settle(0.2);
+    const s = &h.a.panels.github_repository;
+    try testing.expect(s.open);
+    try testing.expectEqualStrings("own", s.owner orelse return error.MissingOwner);
+    try testing.expectEqualStrings("own", s.target.?.chat);
+    try testing.expectEqual(@as(?u64, 90), s.number);
+    try testing.expectEqual(@as(usize, 0), Capture.count);
+}
+
+test "pr navigation badge review requires a matching GitHub pull number" {
+    var summary = pr(.open);
+    for ([_][]const u8{
+        "",
+        "https://github.com/acme/fieldnotes/pull/91",
+        "https://github.com/acme/fieldnotes/issues/90",
+        "https://github.com/acme/ספר/pull/90",
+        "https://github.com/acme/fieldnotes/pull/9223372036854775808",
+        "https://github.com/acme/fieldnotes/pull/90?" ++ @as([8192]u8, @splat('a')),
+    }) |url| {
+        summary.url = url;
+        try testing.expect(prs.pullTarget(summary) == null);
+    }
+    summary.number = std.math.maxInt(i64);
+    summary.url = "https://github.com/acme/fieldnotes/pull/9223372036854775807";
+    try testing.expectEqual(summary.number, prs.pullTarget(summary).?.number);
+}

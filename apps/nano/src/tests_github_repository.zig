@@ -921,3 +921,34 @@ test "pr navigation Back restores the filtered list at the row being read" {
     try testing.expectEqualStrings("demo-author", h.a.panels.github_repository.author_filter.?);
     try testing.expectEqual(@as(usize, 2), try githubCalls(&h));
 }
+
+test "pr navigation a modified list click opens the selected pull externally without losing the list" {
+    const browser = @import("app_browser.zig");
+    const Capture = struct {
+        var count: usize = 0;
+        fn open(url: []const u8) bool {
+            if (!std.mem.eql(u8, pulls.items[0].url, url)) return false;
+            count += 1;
+            return true;
+        }
+    };
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    Capture.count = 0;
+    var h: Harness = undefined;
+    try setup(&h, true, &.{pulls});
+    defer h.deinit();
+    try h.t.clickText("Browse repository");
+    h.t.settle(0.2);
+    flow.toggleAuthorFilter(&h.a, "demo-author");
+    h.t.settle(0.2);
+    h.t.setMods(.{ .shift = true });
+    try h.t.clickText(pulls.items[0].title);
+    h.t.settle(0.2);
+    const s = &h.a.panels.github_repository;
+    try testing.expectEqual(@as(usize, 1), Capture.count);
+    try testing.expectEqual(@as(usize, 1), try githubCalls(&h));
+    try testing.expect(s.number == null and s.kind == .pulls);
+    try testing.expectEqualStrings("demo-author", s.author_filter.?);
+}
