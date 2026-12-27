@@ -558,7 +558,9 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
     for ([_]f32{ 60, 120 }) |hz| {
         t.dt = 1 / hz;
         const frames: usize = @intFromFloat(hz / 10);
-        for ([_]ui.ScrollPhase{ .none, .began, .changed, .momentum, .none }) |phase| {
+        // A light first detent is smaller than a line. A hard fling crosses
+        // the edge immediately, exercising the separate overscroll path.
+        for ([_]ui.ScrollPhase{ .none, .began, .changed, .momentum, .none, .began, .began }, [_]f32{ -120, -120, -120, -120, -120, -9, -5 }) |phase, dy| {
             const start = f.bodyY(&t);
             try appendLines(&f, 1);
             t.frame();
@@ -567,7 +569,7 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
             const mean = distance / @as(f32, @floatFromInt(frames));
             var prev = start;
             for (0..frames) |i| {
-                if (phase == .none and i < 2) t.frame() else gesture(&t, phase, -120);
+                if (phase == .none and i < 2) t.frame() else gesture(&t, phase, dy);
                 const y = f.bodyY(&t);
                 try testing.expect(t.ctx.scroll_follow.get(f.box).?);
                 try testing.expect(prev - y >= -0.1);

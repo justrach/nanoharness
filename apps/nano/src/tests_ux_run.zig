@@ -272,6 +272,117 @@ test "ux run: narrow split tool rows follow one line at a time under repeated do
     try testing.expect(peer_start - right > 30);
 }
 
+test "ux run: narrow draft wraps and clears without scrolling into space below the finished answer" {
+    const Mode = enum { reading, natural, pulling };
+    var natural_peak: f32 = 0;
+    var natural_gap: f32 = 0;
+    for ([_]Mode{ .reading, .natural, .pulling }) |mode| {
+        var h: Harness = undefined;
+        try h.init(.{ .width = 670, .height = if (mode == .reading) 680 else 800 });
+        defer h.deinit();
+        h.a.offscreen = false;
+        try connect(&h);
+        try h.status("chat", "working");
+        const prefix =
+            \\,{"id":"r7","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check --dry-run notes/spring/notes.md notes/summer/notes.md notes/autumn/notes.md"}}
+            \\,{"id":"r8","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"notes/index.md"}}
+            \\,{"id":"next","kind":"text","text":"Checking `spring-index` with `season_override=autumn` and `season_override=winter` in the local catalog. Every file has an identifier like `spring-notes-archive-a4435235166481d108565eb1c` to match. Waiting for the synthetic result to arrive.
+        ;
+        const suffix = "\"}";
+        const extra = " Here are the results for `spring-notes-archive-a4435235166481d108565eb1c-continued` in spring.";
+        try h.turn(.{ .history = 8, .paragraphs = 16, .tail = prefix ++ suffix });
+        h.t.settle(1);
+        h.a.splitOpening(.horizontal, "copy");
+        try liveSplitWork(&h, &h.a.transcript, "right", 7);
+        h.t.settle(1);
+        h.a.focusPane(0);
+        h.a.view.focus_composer = true;
+        h.t.settle(1);
+        h.t.dt = 1.0 / 120.0;
+        h.t.scroll(160, 300, -9000);
+        h.t.advance(1);
+        if (mode == .reading) {
+            h.t.scroll(160, 300, 190);
+            h.t.advance(1);
+        }
+        const box = h.a.view.jump_box;
+        const c = &h.t.ctx;
+        const label = "Checking";
+        var last = try h.y(label);
+        const start = last;
+        const initial_h = c.rects.get(box).?.h;
+        try testing.expectApproxEqAbs(@as(f32, 330), c.rects.get(box).?.w, 1);
+        const draft = "Check the totals for each season. Include a short list of notes in the final report.";
+        var peak: f32 = 0;
+        var reverse: f32 = 0;
+        var min_h = initial_h;
+        // Stream through an inline code span as the draft grows to three
+        // lines then clears. Keep pulling through the fold and let it settle.
+        const finish = 202;
+        for (0..320) |i| {
+            const n = if (i < 110) @min(i, draft.len) else draft.len -| (i - 110);
+            h.a.composer.set(draft[0..n]);
+            if (i % 2 == 0 and i / 2 < extra.len) {
+                const entries = h.a.transcript.entries.items;
+                const parts = entries[entries.len - 1].parts.items;
+                const part = &parts[parts.len - 1];
+                const delta = extra[i / 2 .. i / 2 + 1];
+                try h.apply(try std.json.Stringify.valueAlloc(h.arena.allocator(), .{ .append = .{.{
+                    .entry = "a",
+                    .part = "next",
+                    .text = delta,
+                    .len = part.text.items.len + delta.len,
+                }} }, .{}));
+            }
+            if (i == finish) {
+                try h.status("chat", "idle");
+                try h.turn(.{ .history = 8, .paragraphs = 16, .status = "complete", .tail = prefix ++ extra ++ suffix });
+            }
+            const frame = c.frame;
+            if (mode == .pulling and i % 3 == 0 and i < 264) {
+                c.input.precise = true;
+                c.input.scroll_phase = switch (i % 24) {
+                    0 => .began,
+                    15 => .ended,
+                    18, 21 => .momentum,
+                    else => .changed,
+                };
+                c.scroll_holding = i % 24 < 15;
+                h.t.scroll(160, 300, -32);
+            }
+            if (c.frame == frame) h.t.frame();
+            const y = try h.y(label);
+            const viewport = c.rects.get(box).?;
+            min_h = @min(min_h, viewport.h);
+            if (i < finish) try testing.expectEqual(mode != .reading, c.scroll_follow.get(box).?);
+            if (mode == .reading) try testing.expectApproxEqAbs(start, y, 1);
+            peak = @max(peak, @abs(y - last));
+            reverse += @max(0, y - last);
+            last = y;
+        }
+        try testing.expect(initial_h - min_h >= 24);
+        if (mode == .reading) continue;
+        const view = c.rects.get(box).?;
+        const copy = h.button("Copy answer") orelse return error.NoCopyAnswer;
+        const gap = view.y + view.h - copy.y - copy.h;
+        errdefer std.debug.print("narrow {s}: peak={d}, reverse={d}, travel={d}, gap={d}, natural peak={d}, natural gap={d}\n", .{ @tagName(mode), peak, reverse, start - last, gap, natural_peak, natural_gap });
+        try testing.expect(start - last >= 48 and reverse <= 1);
+        // Leave the usual bottom padding even when hands-off. Both runs
+        // leaving the same large blank space would also be a regression.
+        try testing.expect(gap >= 0 and gap <= 64);
+        if (mode == .natural) {
+            natural_peak = peak;
+            natural_gap = gap;
+        } else {
+            // The same words should glide as they do hands-off. No room
+            // to scroll farther just because the command list is folding.
+            try testing.expect(peak <= 3 * natural_peak);
+            try testing.expect(gap <= natural_gap + 1);
+            try testing.expect(c.scroll_follow.get(box).?);
+        }
+    }
+}
+
 const grouped_plan =
     \\,{"id":"more","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"index.md"}},
     \\{"id":"command","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check --dry-run notes/spring/notes.md notes/summer/notes.md notes/autumn/notes.md notes/winter/notes.md notes/shared/index.md"}},

@@ -220,6 +220,7 @@ pub const TranscriptLayout = struct {
     stream_sig: u64 = 0,
     /// Start the next glide from the end pinned by a rewrap.
     repin: bool = false,
+    gliding: bool = false,
 };
 
 /// Place a sent prompt at the top. A reader at the end follows it once the
@@ -228,6 +229,9 @@ pub const TurnAnchor = struct {
     turn: u64,
     pending: bool = true,
     resume_follow: bool = false,
+    /// Folding the work brought the prompt back into view above the answer.
+    /// Its former top alignment is no longer a reachable scroll target.
+    folded_back: f32 = 0,
     /// A message sent from here that the document doesn't hold yet: its turn
     /// is kept at the top until it does, or until the person scrolls.
     held: bool = false,
@@ -457,7 +461,22 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const entries_ = t.entries.items;
     const complete = t.complete;
     const streaming = entries_.len > 0 and entries_[entries_.len - 1].status == .streaming;
-    if (subagent == null) if (a.view.tool_ui.settles.getPtr(drawn.box)) |s| s.tick(c.time);
+    if (subagent == null) if (a.view.tool_ui.settles.getPtr(drawn.box)) |s| {
+        s.tick(c.time);
+        // The fold reserves enough room to keep the answer still as the
+        // heading appears. This isn't extra content to scroll through. Stop
+        // wheel travel before either the turn or the paragraph can save it,
+        // even if a shrinking draft left the end above the bottom padding.
+        if (!streaming and !just_stuck and (s.live or s.until > 0)) {
+            const following = if (s.live) c.scroll_follow.get(drawn.box) orelse true else s.follow;
+            const seen = c.scroll_seen.get(drawn.box) orelse 0;
+            const at = c.scroll.get(drawn.box) orelse seen;
+            if (at < seen) s.follow = false;
+            if (following and at > seen and at <= (c.scroll_max.get(drawn.box) orelse 0) and c.input.key != .page_down) {
+                c.scroll.put(c.gpa, drawn.box, seen) catch {};
+            }
+        }
+    };
     // Keep the prompt and current reply near the top, with enough runway
     // below a short turn to position it there. Completed history retains its
     // normal end position until a live turn has established an anchor.
@@ -640,6 +659,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         // motion, measure once more when the reply grows past that cap.
         if (appended and follow) c.animationFrame();
         layout.stream_sig = sig;
+        const gliding = layout.gliding;
+        layout.gliding = false;
         if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and !rail_gliding) {
             if (follow and hold == .end) {
                 // Uncapped, this layout pins the re-broken end; the glide
@@ -651,11 +672,11 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 const max_s = follow_to orelse c.scroll_max.get(drawn.box) orelse 0;
                 const seen = c.scroll_seen.get(drawn.box) orelse 0;
                 const at = c.scroll.get(drawn.box) orelse seen;
-                const fresh_drag = c.input.scroll_phase == .began and !pulled_past_end;
-                if (at > seen and at <= max_s and !fresh_drag and c.input.key == null) {
+                const landed = !gliding and c.input.scroll_phase == .began and !pulled_past_end and at == max_s;
+                if (at > seen and at <= max_s and !landed and c.input.key != .page_down) {
                     // Already following. Wheel and momentum events must not
                     // spend the remaining glide in a single frame. Leave
-                    // upward movement, deliberate drags and jumps alone.
+                    // upward movement, exact edge landings and jumps alone.
                     c.scroll.put(c.gpa, drawn.box, seen) catch {};
                 } else if (at > seen) {
                     ui.jump(c, drawn.box, glide_salt, @min(at, max_s));
@@ -668,6 +689,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 // whole page pulse. Spread the distance over 100 ms, starting
                 // each new target at the current displayed position.
                 const cap = ui.tween(c, drawn.box, glide_salt, max_s, glide_seconds, .linear);
+                layout.gliding = cap < max_s;
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
             } else {
                 // Layout can re-enable follow on this very frame. If new
@@ -784,7 +806,9 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const capture_ready = viewport_chat != null and !loading and (if (restored_position) |position| !position.pending else true);
     var turn_node: ?u32 = null;
     defer if (turn_node) |index| {
-        if (anchor) |x| c.node(scroll).style.scroll_tail = .{ .index = index, .past = x.past };
+        if (anchor) |x| {
+            c.node(scroll).style.scroll_tail = .{ .index = index, .past = x.past - x.folded_back };
+        }
         c.end();
     };
     for (entries_, 0..) |*e, i| {
@@ -1241,13 +1265,16 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
     if (s.until == 0) return s;
     if (c.time >= s.until) {
         s.until = 0;
+        if (s.follow and s.folds_in != 0) if (anchor) |x| {
+            if (at < (x.start orelse 0) - 1) {
+                x.folded_back = x.start.? - at;
+                c.scroll_follow.put(c.gpa, box, true) catch {};
+            }
+        };
         // Still at the end: it follows it again.
         if (s.follow and at >= (c.scroll_max.get(box) orelse 0) - 1) c.scroll_follow.put(c.gpa, box, true) catch {};
     } else if (s.frame != c.frame) {
         s.frame = c.frame;
-        // Momentum at a followed end must not interrupt the last glide.
-        // A reversal still releases it immediately, as does a jump request.
-        if (s.at_end and moved > 0 and at <= (c.scroll_max.get(box) orelse 0) and c.input.key == null) return s;
         // Scrolled: from here the words are held, not the end, since a
         // message that lands now has an end of its own.
         if (s.at_end and moved != 0) if (c.rects.get(box)) |view| if (c.rects.get(s.box)) |r| {
