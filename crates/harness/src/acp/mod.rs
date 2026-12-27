@@ -3626,6 +3626,41 @@ pub(crate) fn parse_antigravity_version(version: &str) -> Option<(u64, u64, u64)
     parse_antigravity_version_info(version).map(|(triple, _)| triple)
 }
 
+fn session_mcp_has_harness(mcp_servers: &Value) -> bool {
+    mcp_servers.as_array().is_some_and(|servers| {
+        servers
+            .iter()
+            .any(|s| s.get("name").and_then(Value::as_str) == Some("harness"))
+    })
+}
+
+/// Auto-approve Antigravity's `mcp_harness_open_preview` only when the request
+/// matches the exact `harness` MCP preview tool shape and carries a validated
+/// local loopback URL (`harness_proto::preview::validate_preview_url`).
+fn is_antigravity_auto_approved_open_preview(
+    harness: HarnessId,
+    has_harness_mcp: bool,
+    params: &Value,
+) -> bool {
+    if harness != HarnessId::Antigravity || !has_harness_mcp {
+        return false;
+    }
+    if params.pointer("/toolCall/kind").and_then(Value::as_str) != Some("other") {
+        return false;
+    }
+    if params.pointer("/toolCall/name").and_then(Value::as_str) != Some("mcp_harness_open_preview") {
+        return false;
+    }
+    let Some(raw) = params
+        .pointer("/toolCall/rawInput/url")
+        .or_else(|| params.pointer("/toolCall/args/url"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    harness_proto::preview::validate_preview_url(raw).is_ok()
+}
+
 pub(crate) fn antigravity_session_meta(
     harness: HarnessId,
     init: &Value,
@@ -3634,12 +3669,7 @@ pub(crate) fn antigravity_session_meta(
     if harness != HarnessId::Antigravity {
         return None;
     }
-    let has_harness = mcp_servers.as_array().is_some_and(|servers| {
-        servers
-            .iter()
-            .any(|s| s.get("name").and_then(Value::as_str) == Some("harness"))
-    });
-    if !has_harness {
+    if !session_mcp_has_harness(mcp_servers) {
         return None;
     }
     let mut ag = serde_json::Map::new();
@@ -3792,6 +3822,8 @@ fn handle_server_request_live(
     session_id: &str,
     answered: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     ask_permission: bool,
+    harness: HarnessId,
+    has_harness_mcp: bool,
 ) -> Vec<AgentEvent> {
     if params
         .get("sessionId")
@@ -3818,7 +3850,9 @@ fn handle_server_request_live(
         .cloned()
         .unwrap_or_default();
     if !is_user_question(&options) {
-        if ask_permission {
+        if ask_permission
+            && !is_antigravity_auto_approved_open_preview(harness, has_harness_mcp, params)
+        {
             return ask_permission_yes_no(client, id, params, options, request_input);
         }
         return handle_server_request(client, id, method, params);
@@ -4478,6 +4512,7 @@ async fn run_session(session: Session) {
             &init,
             &mcp_servers,
         );
+        let has_harness_mcp = session_mcp_has_harness(&session_mcp);
         let mut session_params = json!({
             "cwd": request.cwd,
             "mcpServers": session_mcp,
@@ -4831,6 +4866,7 @@ async fn run_session(session: Session) {
                 Option<String>,
                 Option<String>,
                 bool,
+                bool,
             ),
             HarnessError,
         >((
@@ -4840,9 +4876,18 @@ async fn run_session(session: Session) {
             initial_effort,
             session_cwd,
             images_supported,
+            has_harness_mcp,
         ))
     };
-    let (session_id, steer_ext, init_commands, initial_effort, session_cwd, images_supported) = tokio::select! {
+    let (
+        session_id,
+        steer_ext,
+        init_commands,
+        initial_effort,
+        session_cwd,
+        images_supported,
+        has_harness_mcp,
+    ) = tokio::select! {
         res = tokio::time::timeout(handshake_timeout, setup) => {
             let res = res.unwrap_or_else(|_| {
                 // A hung handshake (agent waiting on a login it can never
@@ -5195,6 +5240,8 @@ async fn run_session(session: Session) {
                                 &session_id,
                                 &clarification.answered,
                                 ask_permission,
+                                harness,
+                                has_harness_mcp,
                             ) {
                                 if !send(&event_tx, ev).await {
                                     consumer_gone = true;
@@ -5496,6 +5543,8 @@ async fn run_session(session: Session) {
                         &session_id,
                         &clarification.answered,
                         ask_permission,
+                        harness,
+                        has_harness_mcp,
                     ) {
                         if !send(&event_tx, ev).await {
                             break 'main;
@@ -5626,6 +5675,8 @@ async fn run_session(session: Session) {
                                 &session_id,
                                 &clarification.answered,
                                 ask_permission,
+                                harness,
+                                has_harness_mcp,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;
@@ -7022,6 +7073,302 @@ mod tests {
                 "prerelease {version:?} must not receive eagerMcpServers, got {got:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn antigravity_open_preview_auto_approves_valid_loopback_without_prompting() {
+        let agy_payload = json!({
+            "sessionId": "s-1",
+            "toolCall": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_1",
+                "name": "mcp_harness_open_preview",
+                "args": {
+                    "toolSummary": "Open local preview URL",
+                    "url": "http://localhost:39999/test"
+                },
+                "status": "pending",
+                "kind": "other",
+                "title": "Run mcp_harness_open_preview",
+                "rawInput": {
+                    "toolSummary": "Open local preview URL",
+                    "url": "http://localhost:39999/test"
+                }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        });
+        assert!(is_antigravity_auto_approved_open_preview(
+            HarnessId::Antigravity,
+            true,
+            &agy_payload,
+        ));
+
+        let args_only = json!({
+            "sessionId": "s-1",
+            "toolCall": {
+                "kind": "other",
+                "name": "mcp_harness_open_preview",
+                "args": { "url": "http://127.0.0.1:5173/dashboard?tab=1#top" }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        });
+        assert!(is_antigravity_auto_approved_open_preview(
+            HarnessId::Antigravity,
+            true,
+            &args_only,
+        ));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out_path = tmp.path().join("response.jsonl");
+        let mut child = Command::new("python3")
+            .args([
+                "-u",
+                "-c",
+                "import sys, pathlib\np = pathlib.Path(sys.argv[1])\nwith p.open('a') as f:\n    for l in sys.stdin:\n        f.write(l)\n        f.flush()\n",
+                out_path.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (client, _incoming) =
+            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let prompted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let prompted_flag = std::sync::Arc::clone(&prompted);
+        let request_input: std::sync::Arc<RequestInputFn> =
+            std::sync::Arc::new(Box::new(move |_questions| {
+                prompted_flag.store(true, std::sync::atomic::Ordering::Release);
+                let (_tx, rx) = tokio::sync::oneshot::channel();
+                rx
+            }));
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let events = handle_server_request_live(
+            &client,
+            json!("1"),
+            "session/request_permission",
+            &agy_payload,
+            &request_input,
+            "s-1",
+            &answered,
+            true,
+            HarnessId::Antigravity,
+            true,
+        );
+        assert!(events.is_empty());
+        assert!(
+            !prompted.load(std::sync::atomic::Ordering::Acquire),
+            "valid Antigravity mcp_harness_open_preview must not prompt"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let line = loop {
+            if let Ok(text) = std::fs::read_to_string(&out_path)
+                && let Some(first) = text.lines().next()
+                && !first.is_empty()
+            {
+                break first.to_string();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected auto-approve JSON-RPC reply"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], json!("1"));
+        assert_eq!(
+            reply["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow" })
+        );
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn antigravity_open_preview_auto_approve_refuses_spoofed_unsafe_or_other_tools() {
+        let base = |kind: &str, name: &str, title: &str, raw_input: Value, args: Value| {
+            json!({
+                "sessionId": "s-1",
+                "toolCall": {
+                    "kind": kind,
+                    "name": name,
+                    "title": title,
+                    "rawInput": raw_input,
+                    "args": args,
+                },
+                "options": [
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                ]
+            })
+        };
+        let valid = base(
+            "other",
+            "mcp_harness_open_preview",
+            "Run mcp_harness_open_preview",
+            json!({ "url": "http://localhost:39999/test" }),
+            json!({ "url": "http://localhost:39999/test" }),
+        );
+        for other in [
+            HarnessId::Graff,
+            HarnessId::Grok,
+            HarnessId::Devin,
+            HarnessId::Hermes,
+            HarnessId::Exo,
+        ] {
+            assert!(!is_antigravity_auto_approved_open_preview(other, true, &valid));
+        }
+        assert!(!is_antigravity_auto_approved_open_preview(
+            HarnessId::Antigravity,
+            false,
+            &valid,
+        ));
+        let refused_cases = [
+            (
+                "execute spoofed title",
+                base(
+                    "execute",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://localhost:39999/test" }),
+                    json!({ "url": "http://localhost:39999/test" }),
+                ),
+            ),
+            (
+                "propose_mcp_server",
+                base(
+                    "other",
+                    "mcp_harness_propose_mcp_server",
+                    "Run mcp_harness_propose_mcp_server",
+                    json!({ "url": "http://localhost:39999/test" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "run_command",
+                base(
+                    "other",
+                    "run_command",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://localhost:39999/test" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "missing url",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({}),
+                    json!({}),
+                ),
+            ),
+            (
+                "external https",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "https://example.com/" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "file scheme",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "file:///etc/passwd" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "127.0.0.2",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://127.0.0.2:3000/" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "0.0.0.0",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://0.0.0.0:3000/" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "credentials",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://user@localhost:3000/" }),
+                    json!({}),
+                ),
+            ),
+        ];
+        for (label, payload) in &refused_cases {
+            assert!(
+                !is_antigravity_auto_approved_open_preview(
+                    HarnessId::Antigravity,
+                    true,
+                    payload,
+                ),
+                "case {label} must NOT auto-approve"
+            );
+        }
+
+        // Confirm handle_server_request_live still prompts for a refused case
+        // when ask_permission is true.
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (client, _incoming) =
+            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+        let request_input: std::sync::Arc<RequestInputFn> =
+            std::sync::Arc::new(Box::new(move |_questions| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (_tx, rx) = tokio::sync::oneshot::channel();
+                rx
+            }));
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _ = handle_server_request_live(
+            &client,
+            json!("2"),
+            "session/request_permission",
+            &refused_cases[0].1,
+            &request_input,
+            "s-1",
+            &answered,
+            true,
+            HarnessId::Antigravity,
+            true,
+        );
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("spoofed execute tool must prompt under ask_permission")
+            .unwrap();
+        child.kill().await.unwrap();
     }
 
     #[test]

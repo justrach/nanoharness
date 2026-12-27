@@ -50,10 +50,12 @@ All tests use synthetic data, injected clocks/fixtures, no sleeps, and no networ
 | OP-42 | Expands host preview pane (`strip.expanded = .host`) and delivers `seq: 2` | Opens `seq: 2` instead of burning `seq` via `sourceOwner(..., in_preview=false)` (fixed — Defect D5) | defect / UI | `agent open preview opens newer seq when host preview pane is expanded` (`apps/nano/src/tests_ui_previews.zig`) |
 | OP-43 | Delivers `openRequest.title` containing `"\n"` directly on stream | Rejects/strips control characters from stream title (fixed — Defect D7) | defect / UI | `agent open preview rejects control chars and oversized titles from stream` (`apps/nano/src/tests_ui_previews.zig`) |
 | OP-44 | Consumes `seq: 1`, disconnects, reconnects (simulating engine restart resetting `next_open_seq` to `1`), delivers `seq: 1` with new URL | Opens new preview after restart (fixed — Defect D8) | defect / state | `agent open preview handles engine restart resetting sequence to 1` (`apps/nano/src/tests_ui_previews.zig`) |
+| OP-45 | Sends Antigravity `session/request_permission` for `kind: "other"`, `name: "mcp_harness_open_preview"` with valid loopback `rawInput.url` or `args.url` while `has_harness_mcp == true` and `ask_permission == true` | Auto-selects `allow_once` without prompting `request_input` | ACP / security | `antigravity_open_preview_auto_approves_valid_loopback_without_prompting` (`crates/harness/src/acp/mod.rs`) |
+| OP-46 | Sends `session/request_permission` for non-Antigravity harness, `has_harness_mcp == false`, spoofed `kind: "execute"`, `mcp_harness_propose_mcp_server`, `run_command`, missing/external/`file://`/`127.0.0.2`/`0.0.0.0`/credential URLs | Refuses auto-approve and prompts `request_input` under `ask_permission` | ACP / refusal | `antigravity_open_preview_auto_approve_refuses_spoofed_unsafe_or_other_tools` (`crates/harness/src/acp/mod.rs`) |
 
-## Mutation Results (Breaker Pass on `60bc7004`)
+## Mutation Results (Breaker Pass on `60bc7004` + Auto-Approve M38–M40)
 
-Tried: **37** | Initially killed: **24** | Initially surviving: **13** (11 non-equivalent + 2 equivalent) | After breaker tests: **35 / 37 killed** (2 equivalent survivors).
+Tried: **40** | Initially killed: **27** | Initially surviving: **13** (11 non-equivalent + 2 equivalent) | After breaker tests: **38 / 40 killed** (2 equivalent survivors).
 
 | Id | File | Mutant | Initial | Final / Reason |
 |---|---|---|---|---|
@@ -94,6 +96,9 @@ Tried: **37** | Initially killed: **24** | Initially surviving: **13** (11 non-e
 | M35 | `apps/nano/src/app_previews.zig` | Clear `consumed_open_seq` inside `clearData()` | killed | `agent open preview does not reopen same seq after closing tab or switching chats` (plus leak check) |
 | M36 | `apps/nano/src/app_previews.zig` | Remove `p.request = null;` in `tryAgentOpenPreview` | surviving | killed by OP-39 |
 | M37 | `apps/nano/src/app_previews.zig` | Drop `if (ch.archived) return;` in `tryAgentOpenPreview` | surviving | **equivalent** (`app_browser.sourceOwner` enforces the identical `ch.archived` check on the next line) |
+| M38 | `crates/harness/src/acp/mod.rs` | Drop `validate_preview_url(raw).is_ok()` in `is_antigravity_auto_approved_open_preview` | killed | killed by OP-46 (`external https must NOT auto-approve`) |
+| M39 | `crates/harness/src/acp/mod.rs` | Drop `kind == "other"` check in `is_antigravity_auto_approved_open_preview` | killed | killed by OP-46 (`execute spoofed title must NOT auto-approve`) |
+| M40 | `crates/harness/src/acp/mod.rs` | Drop `has_harness_mcp` check in `is_antigravity_auto_approved_open_preview` | killed | killed by OP-46 (`!is_antigravity_auto_approved_open_preview(..., false, &valid)`) |
 
 ## Open / Note for Implementer
 
