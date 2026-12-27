@@ -139,7 +139,7 @@ final class ComposerTextView: UITextView {
 
     /// Storage notifications also cover marked text, dictation and direct
     /// replacements that don't go through textViewDidChange.
-    @objc fileprivate func invalidateMeasurement() {
+    @objc fileprivate func invalidateMeasurement(_ notification: Notification) {
         measured = nil
     }
 
@@ -232,7 +232,7 @@ struct ComposerEditor: UIViewRepresentable {
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        NotificationCenter.default.addObserver(view, selector: #selector(ComposerTextView.invalidateMeasurement),
+        NotificationCenter.default.addObserver(view, selector: #selector(ComposerTextView.invalidateMeasurement(_:)),
                                                name: NSTextStorage.didProcessEditingNotification, object: view.textStorage)
         view.showsVerticalScrollIndicator = false
         // A swipe down that starts in the prompt drags the keyboard away, as

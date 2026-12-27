@@ -456,7 +456,12 @@ final class VeilStore {
     @ObservationIgnored private var veils: [String: RowVeil] = [:]
 
     func veil(for rowId: String, seededLength: Int, reduceMotion: Bool) -> RowVeil? {
-        reduceMotion ? nil : veil(for: rowId, seededLength: seededLength)
+        if reduceMotion {
+            // On re-enable, seed from everything already displayed at full opacity.
+            veils.removeValue(forKey: rowId)
+            return nil
+        }
+        return veil(for: rowId, seededLength: seededLength)
     }
 
     func veil(for rowId: String, seededLength: Int) -> RowVeil {
