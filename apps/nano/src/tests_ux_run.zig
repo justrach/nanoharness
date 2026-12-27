@@ -69,7 +69,7 @@ const Harness = struct {
         }
     }
 
-    const Turn = struct { status: []const u8 = "streaming", history: usize = 0, earlier: ?[]const u8 = null, user: []const u8 = "u", paragraphs: usize = 0, tail: []const u8 = "" };
+    const Turn = struct { status: []const u8 = "streaming", history: usize = 0, earlier: ?[]const u8 = null, user: []const u8 = "u", paragraphs: usize = 0, early_plan: bool = false, tail: []const u8 = "" };
 
     /// A turn of narration and six reads, then an answer of `paragraphs`
     /// more paragraphs, after `history` earlier replies. `earlier`: and
@@ -81,6 +81,9 @@ const Harness = struct {
         for (0..o.history) |i| try out.print(ar, "{{\"id\":\"old-{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"An earlier synthetic reply.\"}}]}},", .{i});
         if (o.earlier) |now| try out.print(ar, "{{\"id\":\"u0\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Tidy the synthetic notes\"}}]}},{{\"id\":\"a0\",\"role\":\"assistant\",\"status\":\"{s}\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"An earlier synthetic answer.\"}}]}},", .{now});
         try out.print(ar, "{{\"id\":\"{s}\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"Tidy the synthetic notes\"}}]}},{{\"id\":\"a\",\"role\":\"assistant\",\"status\":\"{s}\",\"durationMs\":65000,\"parts\":[{{\"id\":\"n\",\"kind\":\"text\",\"text\":\"{s}\"}}", .{ o.user, o.status, first_step });
+        if (o.early_plan) try out.appendSlice(ar,
+            \\,{"id":"initial-plan","kind":"tool","resolved":true,"call":{"kind":"todo","items":[{"text":"Read the notes","done":false}]}}
+        );
         for (0..6) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"readFile\",\"path\":\"notes/synthetic-{d}.md\"}}}}", .{ i, i });
         try out.print(ar, ",{{\"id\":\"t\",\"kind\":\"text\",\"text\":\"{s}", .{first_words});
         for (1..o.paragraphs + 1) |i| try out.print(ar, "\\n\\nParagraph {d} of the synthetic answer.", .{i});
@@ -175,6 +178,91 @@ const Harness = struct {
         return n;
     }
 };
+
+const grouped_plan =
+    \\,{"id":"more","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"index.md"}},
+    \\{"id":"command","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check --dry-run notes/spring/notes.md notes/summer/notes.md notes/autumn/notes.md notes/winter/notes.md notes/shared/index.md"}},
+    \\{"id":"plan","kind":"tool","resolved":true,"call":{"kind":"todo","items":[
+    \\{"text":"Check the notes against the seasonal index","done":false},
+    \\{"text":"Update the missing notes","done":false},
+    \\{"text":"Verify the result","done":false}]}}
+;
+
+test "ux run: live work keeps the first run stable when a second starts" {
+    try keepFirstRun(false);
+    try keepFirstRun(true);
+}
+
+fn keepFirstRun(early_plan: bool) !void {
+    var h: Harness = undefined;
+    try h.init(.{ .width = 1000, .height = 700 });
+    defer h.deinit();
+    h.a.offscreen = false;
+    try connect(&h);
+    try h.status("chat", "working");
+    try h.turn(.{ .history = 8, .paragraphs = 20, .early_plan = early_plan });
+    h.t.settle(1);
+    h.t.scroll(500, 350, -9000);
+    h.t.advance(1);
+    h.t.scroll(500, 350, 290);
+    h.t.advance(1);
+    const at = try h.y(reading);
+    try testing.expect(at > 0 and at < 600);
+    try h.turn(.{ .history = 8, .paragraphs = 20, .early_plan = early_plan, .tail = grouped_plan });
+    try h.expectStill(reading, at);
+}
+
+test "ux run: live work keeps a plan still across grouped command starts and finishes" {
+    for ([_]f32{ 1000, 480 }) |width| {
+        var h: Harness = undefined;
+        try h.init(.{ .width = width, .height = 700 });
+        defer h.deinit();
+        h.a.offscreen = false;
+        try connect(&h);
+        try h.status("chat", "working");
+        try h.turn(.{ .history = 8, .paragraphs = 20, .tail = grouped_plan });
+        h.t.settle(1);
+        h.t.scroll(width / 2, 350, -9000);
+        h.t.advance(1);
+        const text = "Update the missing notes";
+        h.t.dt = 1.0 / 120.0;
+        if (width == 1000) {
+            const rect = h.t.findText(text) orelse return error.MissingStep;
+            h.t.drag(rect.x + 2, rect.y + 8, rect.x + 88, rect.y + 8);
+            h.t.advance(0.2);
+            try testing.expect(h.t.ctx.selection.anchor != null);
+        }
+        const at = try h.y(text);
+        try testing.expect(at > 0 and at < 650);
+        const entries = h.a.transcript.entries.items;
+        const parts = entries[entries.len - 1].parts.items;
+        const command = &parts[parts.len - 2];
+        try testing.expectEqualStrings("command", command.id);
+        const anchor = h.t.ctx.selection.anchor;
+        // First hands off, then precise downward pulls at the clamped edge.
+        for (0..96) |i| {
+            command.resolved = i % 32 >= 16;
+            const frame = h.t.ctx.frame;
+            if (i >= 32 and i % 3 == 0) {
+                h.t.ctx.input.precise = true;
+                h.t.ctx.input.scroll_phase = if (i == 33) .began else if (i == 93) .ended else .changed;
+                h.t.ctx.scroll_holding = i < 93;
+                h.t.scroll(width / 2, 350, -8);
+            }
+            if (h.t.ctx.frame == frame) h.t.frame();
+            errdefer std.debug.print("live plan at width {d}, frame {d}\n", .{ width, i });
+            try testing.expectApproxEqAbs(at, try h.y(text), 1);
+            try testing.expectEqual(anchor, h.t.ctx.selection.anchor);
+            if (width == 1000 and i == 12) try testing.expect(h.t.containsText("Run · check --dry-run"));
+        }
+        // A failed result exposes a shortcut in the existing group header.
+        // It must not add more height, either.
+        command.output = try testing.allocator.dupe(u8, "[exit code 2]");
+        command.is_error = true;
+        try h.expectStill(text, at);
+        try testing.expect(h.button("Show first failed command") != null);
+    }
+}
 
 test "ux run: a turn that ends folds its steps and leaves the paragraph being read where it is" {
     var h: Harness = undefined;

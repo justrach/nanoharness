@@ -179,8 +179,9 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     const started: ?i64 = if (build_wait) |since| (std.math.mul(i64, since, 1000) catch now) else if (pending) |p| p.started_ms else session.?.started_ms;
     const elapsed = if (started) |start| @divTrunc(@max(now - start, 0), 1000) else 0;
     ui.key(c, "working-trailer");
-    // The 18 pt status line and its padding occupy the same 32 pt as
-    // the completed reply's action row. Extra detail can still wrap.
+    // Volatile status shares the completed reply's 32 pt action slot.
+    // A wrapping line per command moves every line above it at the end
+    // of a followed chat, then moves them all back on resolution.
     const box = ui.div(c).column().wFull().pt(action_height - 18).gap(5).control();
     defer box.end();
     const live = activity(t);
@@ -206,40 +207,36 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         "";
     const note_style = kit.style(c, 11, 18, .{ .tabular = quiet, .color = if (quiet) k.muted else k.faint, .wrap = true });
     const inline_note = if (note.len > 0) c.print("· {s}", .{note}) else "";
-    const fits = note.len != 0 and @ceil(c.text.width(label, label_style)) + 8 + @ceil(c.text.width(inline_note, note_style)) <= label_budget;
+    const room = label_budget - @ceil(c.text.width(label, label_style)) - 8;
+    const fits = note.len != 0 and @ceil(c.text.width(inline_note, note_style)) <= room;
     {
-        const row = ui.div(c).row().wFull().gap(8).itemsCenter();
+        const row = ui.div(c).row().wFull().h(18).gap(8).itemsCenter();
         defer row.end();
         kit.snake(c, k);
         kit.ellipsisText(c, label, label_style, label_budget);
         ui.text(c, timer, time_style);
-        if (fits) ui.text(c, inline_note, note_style);
+        if (fits) {
+            ui.text(c, inline_note, note_style);
+        } else if (!quiet and wait_label == null and room > 0) {
+            // The checklist already names the current step. The full
+            // command stays available in its tool row.
+            if (live.now) |p| {
+                var buf: [192]u8 = undefined;
+                const detail = preview(&buf, p.text.items, 160);
+                const current = if (detail.len == 0 or std.mem.eql(u8, p.chip, detail)) p.chip else c.print("{s} · {s}", .{ p.chip, detail });
+                kit.ellipsisText(c, current, label_style, room);
+            } else if (note.len > 0) {
+                kit.ellipsisText(c, inline_note, kit.style(c, 11, 18, .{ .color = k.faint }), room);
+            }
+        }
     }
-    if (note.len > 0 and !fits) ui.text(c, note, note_style);
-    if (live.now) |p| {
-        var buf: [192]u8 = undefined;
-        const detail = preview(&buf, p.text.items, 160);
-        const current = if (detail.len == 0 or std.mem.eql(u8, p.chip, detail)) p.chip else c.print("{s} · {s}", .{ p.chip, detail });
-        detailLine(c, k, "Now", current, k.muted);
-    }
-    if (live.plan) |step| {
-        var buf: [192]u8 = undefined;
-        detailLine(c, k, "Plan", c.print("{s}", .{preview(&buf, step, 160)}), k.faint);
-    }
+    // A stalled connection must still explain how long it has been quiet.
+    if (quiet and !fits) ui.text(c, note, note_style);
     // Once per second is enough for elapsed text; the spinner schedules its
     // own animation, and a settled/expired session schedules no frames.
     // An off-screen trailer is not mounted, so it does not keep the window
     // redrawing a clock nobody can see.
     if (kit.loaderOnScreen(c)) c.frameIn(if (c.input.window_active) 1 else kit.background_tick_divisor);
-}
-
-fn detailLine(c: *ui.Context, k: theme.Colors, label: []const u8, text: []const u8, color: ui.Color) void {
-    const row = ui.div(c).row().wFull().gap(7).itemsStart();
-    defer row.end();
-    ui.text(c, label, kit.style(c, 11, 18, .{ .weight = .medium, .color = k.faint }));
-    const body = ui.div(c).column().grow().w(0);
-    defer body.end();
-    ui.text(c, text, kit.style(c, 12, 18, .{ .wrap = true, .color = color }));
 }
 
 fn parkedWaitingBanner(c: *ui.Context, k: theme.Colors, w: @import("app_tool_progress.zig").Waiting) void {
