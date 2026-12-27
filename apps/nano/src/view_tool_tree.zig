@@ -157,12 +157,12 @@ pub fn groupAnchor(parts: []const tr.Part) []const u8 {
 /// The activity and checklist cards' container: 12 px corners, a 1 px edge
 /// in `border`, no fill and no shadow. It clips to its corners, so a row's
 /// hover tint never pokes past them.
-fn cardBox(c: *ui.Context, k: theme.Colors) ui.Div {
+pub fn cardBox(c: *ui.Context, k: theme.Colors) ui.Div {
     return ui.div(c).column().wFull().p(card.hairline).rounded(card.radius).border(k.border).borderW(card.hairline).clip();
 }
 
 /// The hairline between two rows, across the card's whole inside.
-fn hairline(c: *ui.Context, k: theme.Colors) void {
+pub fn hairline(c: *ui.Context, k: theme.Colors) void {
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = card.hairline }, .background = k.border }, .none, null);
 }
 

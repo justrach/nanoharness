@@ -498,6 +498,13 @@ test "tool access summary scrolls vertically in a narrow panel" {
     try testing.expect(last.x >= 0 and last.x + last.w <= 300);
     try clickRow(t, "touch draft");
     try testing.expect(t.containsText("user declined this tool call"));
+    t.settle(4);
+    const diagnostic = try oneRow(t, "user declined this tool call");
+    try testing.expect(diagnostic.y >= 0 and diagnostic.y + diagnostic.h <= 190);
+    // After revealing the result once, wheel input belongs to the reader.
+    t.scroll(150, 144, 1000);
+    t.settle(4);
+    try testing.expect((try textRect(t, "Files changed")).y >= 0);
 }
 
 test "tool access summary has a quiet empty state when there is nothing to review" {

@@ -9,6 +9,7 @@ pub const Cache = struct {
     value: ?access.Snapshot = null,
     touched: f64 = 0,
     expanded: ?u64 = null,
+    reveal: bool = false,
     rebuilds: usize = 0,
 
     pub fn deinit(cache: *Cache) void {

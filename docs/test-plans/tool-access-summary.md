@@ -19,6 +19,7 @@ The tests use synthetic wire data and the production NanoUI views.
 | TA-12 | Opens a summary and inspects an error in Light and Dark | The three populated sections fit the panel in a window and fullscreen. The failure expands to the recorded diagnostic | Scene | `apps/nano/scenes/tool-tree-results.json`, set `dark` to false for Light |
 | TA-13 | Tabs through a write, a failed command and a refused edit in a 300 px panel | Tab reaches each row in order, Enter opens its detail and Space closes it | UI tree | `tool access summary tabs through changed files, failures and denials with Enter and Space` |
 | TA-14 | Repeats a command with the same call ID across two turns, with a long diagnostic and then a blank one while a write is pending | Each failure has its own row. The excerpt ends at a UTF-8 boundary, the blank output has a fallback, and the write stays out of the list | Rule | `tool access summary separates repeated calls and bounds long Unicode diagnostics` |
+| TA-15 | Expands the last denial while scrolled to the bottom of a 300 × 190 panel, then scrolls up | Its explanation enters the viewport once. The list stays under the reader's control. | UI tree | `tool access summary scrolls vertically in a narrow panel` |
 
 ## Before implementation
 
@@ -46,3 +47,8 @@ On the unmodified implementation, TA-13 failed on the first Tab press.
 No summary row received focus. TA-14 passed with an Arabic command argument,
 a 20,099-byte diagnostic, and a pending write. The filter reported 29 of
 30 tests passing.
+
+TA-15 also failed before the fix. Expanding the bottom row placed the
+diagnostic below the 190-point viewport. The shared activation helper
+now handles keyboard focus, and the panel reveals a newly opened detail
+once. All 30 focused tests passed on 20 consecutive runs after both fixes.

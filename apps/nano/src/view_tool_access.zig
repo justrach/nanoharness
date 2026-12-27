@@ -8,6 +8,9 @@ const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const access = @import("tool_access.zig");
 const panels = @import("app_panels.zig");
+const activate = @import("control_behavior.zig").activate;
+const card = @import("activity_card.zig");
+const tree = @import("view_tool_tree.zig");
 const chrome = @import("view_tool_rows.zig");
 const files = @import("file_icons.zig");
 const Cache = @import("tool_access_cache.zig").Cache;
@@ -44,24 +47,34 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (summary.agents.len > 1) agentTabs(c, a, k, summary);
     const agent = summary.agents[agent_index.*];
     ui.key(c, c.print("tool-summary-{s}-{s}", .{ chat_id, agent.id }));
-    ui.scroll(c, .{ .width = .fill, .height = .{ .px = 0 }, .grow = 1, .padding = .{ .top = 8, .bottom = 18, .left = 10, .right = 10 } });
-    defer ui.end(c);
+    const scroll = ui.div(c).column().wFull().grow().h(0).pt(6).pb(18).px(14).scrollY().scrollbar(.{ .overlay = k.muted.alpha(0.5) });
+    defer scroll.end();
     if (agent_index.* != 0) {
         if (agent.model.len > 0) notice(c, k, agent.model);
         notice(c, k, "Its tool calls are in its own transcript. Open it from the chat.");
         return;
     }
-    if (t == null) notice(c, k, "Showing the last loaded activity for this chat.");
+    if (t == null or (!t.?.complete and t.?.entries.items.len == 0)) {
+        notice(c, k, "Showing the last loaded activity for this chat.");
+    } else if (!t.?.complete) {
+        notice(c, k, "Loading earlier activity…");
+        if (summary.files.len + summary.failures.total + summary.blocked.total == 0) return;
+    }
     if (summary.files.len + summary.failures.total + summary.blocked.total == 0) {
         notice(c, k, "No changes, failures or blocked actions.");
         return;
     }
     if (summary.files.len > 0) {
         heading(c, k, "Files changed", summary.files.len, summary.files.len);
-        for (summary.files) |file| item(c, k, cache, .{ .file = file });
+        const group = tree.cardBox(c, k);
+        defer group.end();
+        for (summary.files, 0..) |file, i| {
+            if (i > 0) tree.hairline(c, k);
+            item(c, k, cache, scroll.id(), .{ .file = file });
+        }
     }
-    issues(c, k, cache, summary.failures, false);
-    issues(c, k, cache, summary.blocked, true);
+    issues(c, k, cache, scroll.id(), summary.failures, false);
+    issues(c, k, cache, scroll.id(), summary.blocked, true);
 }
 
 fn notice(c: *ui.Context, k: theme.Colors, text: []const u8) void {
@@ -71,42 +84,54 @@ fn notice(c: *ui.Context, k: theme.Colors, text: []const u8) void {
 }
 
 fn heading(c: *ui.Context, k: theme.Colors, text: []const u8, total: usize, shown: usize) void {
-    const row = ui.div(c).row().wFull().h(38).pt(6).px(10).gap(7).itemsCenter();
+    const row = ui.div(c).row().wFull().h(38).pt(4).px(4).gap(7).itemsCenter();
     defer row.end();
     ui.text(c, text, kit.style(c, 13, 18, .{ .weight = .semibold, .color = k.text }));
-    ui.text(c, if (shown == total) c.print("{d}", .{total}) else c.print("Latest {d} of {d}", .{ shown, total }), kit.style(c, 12, 18, .{ .tabular = true, .color = k.muted }));
+    ui.text(c, if (shown == total) c.print("{d}", .{total}) else c.print("Latest {d} of {d}", .{ shown, total }), kit.style(c, kit.type_caption, 18, .{ .tabular = true, .color = k.muted }));
 }
 
-fn issues(c: *ui.Context, k: theme.Colors, cache: *Cache, list: access.Issues, denied: bool) void {
+fn issues(c: *ui.Context, k: theme.Colors, cache: *Cache, scroll: u64, list: access.Issues, denied: bool) void {
     if (list.total == 0) return;
     heading(c, k, if (denied) "Blocked actions" else "Failed calls", list.total, list.rows.items.len);
-    for (list.rows.items) |issue| item(c, k, cache, if (denied) .{ .blocked = issue } else .{ .failed = issue });
+    const group = tree.cardBox(c, k);
+    defer group.end();
+    for (list.rows.items, 0..) |issue, i| {
+        if (i > 0) tree.hairline(c, k);
+        item(c, k, cache, scroll, if (denied) .{ .blocked = issue } else .{ .failed = issue });
+    }
 }
 
 const Item = union(enum) { file: access.File, failed: access.Issue, blocked: access.Issue };
 
-fn item(c: *ui.Context, k: theme.Colors, cache: *Cache, data: Item) void {
+fn item(c: *ui.Context, k: theme.Colors, cache: *Cache, scroll: u64, data: Item) void {
     const id = switch (data) {
         inline else => |v| v.id,
     };
     const expanded = cache.expanded == id;
     ui.key(c, c.print("tool-result-{x}", .{id}));
-    const box = ui.div(c).column().wFull().rounded(7).bg(if (expanded) k.ink(0.045) else k.ink(0)).clip();
+    const box = ui.div(c).column().wFull();
     defer box.end();
     const title = switch (data) {
         .file => |file| files.basename(file.path),
         .failed, .blocked => |call| call.label,
     };
-    const title_style = kit.style(c, 12, 18, .{ .mono = data != .file, .color = k.text });
+    const title_style = kit.style(c, card.code_size, 18, .{ .mono = true, .color = k.text });
     var clipped = false;
     {
-        const row = kit.pressFeedback(ui.div(c).row().wFull().h(32).px(10).gap(8).itemsCenter().control().hover(k.ink(0.045)));
+        const row = kit.pressFeedback(ui.div(c).row().wFull().h(card.row_height).px(card.pad_x).gap(card.meta_gap).itemsCenter().control().hover(k.ink(0.04)));
         defer row.end();
-        switch (data) {
-            .file => |file| files.icon(c, file.path, false, k.dark, 15),
-            .failed => icons.icon(c, .@"danger-triangle", 14, k.danger, 15),
-            .blocked => icons.icon(c, .@"key-minimalistic", 14, k.muted, 15),
+        const label = switch (data) {
+            .file => |f| f.path,
+            .failed => c.print("Failed: {s}", .{title}),
+            .blocked => c.print("Blocked: {s}", .{title}),
+        };
+        if (activate(c, row, k, label, true, expanded)) {
+            cache.expanded = if (expanded) null else id;
+            cache.reveal = !expanded;
         }
+        if (c.focus == row.id() and c.keyboard_modality) @import("view_menu_kit.zig").revealRow(c, scroll, row);
+        const width_available = if (c.rects.get(row.id())) |r| r.w else 240;
+        if (data == .file and width_available >= 140) files.icon(c, data.file.path, false, k.dark, 14);
         {
             const words = ui.div(c).row().grow().w(0).clip().gap(7).itemsCenter();
             defer words.end();
@@ -124,14 +149,32 @@ fn item(c: *ui.Context, k: theme.Colors, cache: *Cache, data: Item) void {
                 }
             }
         }
-        if (data == .file) chrome.counts(c, k, data.file.additions, data.file.deletions);
+        if (data == .file) {
+            const f = data.file;
+            const meta = c.print("+{d}  −{d}", .{ f.additions, f.deletions });
+            if (width_available >= 125 + c.text.width(meta, kit.style(c, 11, 18, .{ .tabular = true })))
+                chrome.counts(c, k, f.additions, f.deletions);
+        }
         chrome.chevron(c, k, expanded, 12);
-        if (row.clicked()) cache.expanded = if (expanded) null else id;
     }
     if (expanded) {
-        const detail = ui.div(c).column().wFull().pl(33).pr(12).pb(10).gap(4);
+        const detail = ui.div(c).column().wFull().pl(if (data == .file) 34 else 12).pr(12).pb(10).gap(4);
         defer detail.end();
         c.node(detail.index).style.selectable = true;
+        // The new height is available one layout later. Reveal only once,
+        // leaving the wheel free even when a diagnostic exceeds the pane.
+        if (cache.reveal) {
+            if (c.rects.get(detail.id())) |r| {
+                cache.reveal = false;
+                if (c.rects.get(scroll)) |viewport| {
+                    const delta = @min(r.y + r.h - viewport.y - viewport.h, r.y - card.row_height - viewport.y);
+                    if (delta > 0) {
+                        c.scroll.put(c.gpa, scroll, (c.scroll.get(scroll) orelse 0) + delta) catch {};
+                        c.changed = true;
+                    }
+                }
+            } else c.changed = true;
+        }
         const st = kit.style(c, 12, 18, .{ .mono = true, .wrap = true, .color = k.muted });
         switch (data) {
             .file => |f| {
@@ -163,7 +206,7 @@ fn agentTabs(c: *ui.Context, a: *App, k: theme.Colors, map: access.Snapshot) voi
         defer tab.end();
         icons.icon(c, .bot, 12, if (on) k.text else k.muted, 0);
         kit.fadeText(c, agent.name, .{ .size = 12, .color = if (on) k.text else k.muted }, @max(width - 44, 0));
-        if (tab.clicked()) {
+        if (activate(c, tab, k, agent.name, true, on)) {
             a.view.tool_ui.selected_agent = i;
         }
     }
