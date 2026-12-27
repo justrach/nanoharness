@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test]
+async fn preview_graff_reports_foreground_failure_instead_of_disconnect() {
+    for mode in ["legacy-error", "error"] {
+        let (root, other, mut req) = fixture(mode, true);
+        let graff = AcpHarness::graff().with_executable(root.path().join("agent.py"));
+        req.model_options
+            .insert("harnessAcpV2Preview".into(), true.into());
+        let events = run_to_end(&graff, req.clone(), controls().0).await;
+        assert_eq!(
+            dones(&events),
+            [(DoneStatus::Errored, Some("Synthetic failure".into()))]
+        );
+        if mode == "legacy-error" {
+            req.model_options.clear();
+            let events = run_to_end(&other, req, controls().0).await;
+            assert!(matches!(
+                dones(&events).as_slice(),
+                [(DoneStatus::Disconnected, _)]
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn preview_graff_skips_only_already_selected_options() {
+    for (mode, graff, expected) in [
+        ("matched-config", true, 0),
+        ("normal", true, 1),
+        ("matched-config", false, 1),
+    ] {
+        let (root, other, mut req) = fixture(mode, true);
+        let harness = if graff {
+            req.model_options
+                .insert("harnessAcpV2Preview".into(), true.into());
+            AcpHarness::graff().with_executable(root.path().join("agent.py"))
+        } else {
+            other
+        };
+        req.model_options.insert("example".into(), true.into());
+        let events = run_to_end(&harness, req, controls().0).await;
+        assert_eq!(dones(&events), [(DoneStatus::Completed, None)]);
+        assert_eq!(
+            traffic(&root).matches("session/set_config_option").count(),
+            expected
+        );
+        assert_eq!(traffic(&root).matches("session/prompt").count(), 1);
+    }
+}
+
+#[tokio::test]
 async fn preview_retry_outcome_is_correlated_and_finishes_once() {
     for (mode, graff, status, error) in [
         ("retry-end_turn", true, DoneStatus::Completed, None),
@@ -12,6 +61,12 @@ async fn preview_retry_outcome_is_correlated_and_finishes_once() {
             Some("Synthetic saved error"),
         ),
         ("retry-live", true, DoneStatus::Completed, None),
+        (
+            "retry-_unknown",
+            true,
+            DoneStatus::Disconnected,
+            Some("Graff accepted this message but its outcome is unknown"),
+        ),
         (
             "retry-end_turn",
             false,
