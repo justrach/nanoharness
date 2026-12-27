@@ -8,7 +8,25 @@ The public `harness_doc::diff_stat` result is persisted with a tool edit. Preser
 | DS2 | Edit an empty file, add a new file, change CR, LF, CRLF or the final newline | Preserve the new-file line rule and exact existing-file line boundaries | host | `line_endings_and_new_files` |
 | DS3 | Insert, delete, move and repeat Unicode lines with a deterministic seed | Match both counts from the previous implementation in both directions | differential | `repeated_and_generated_edits` |
 | DS4 | Replace a line and append a line to a 65,537-line file | Distinguish IDs above 16 bits and retain the path | differential | `large_sparse_edit` |
+| DS5 | Supply exact or undersized scratch, or truncate an input by one byte | Accept exact scratch, reject malformed buffers with the sentinel and preserve guard words | Fire ABI | `test_line_ids` |
+| DS6 | Rewrite 8,192 repeated lines between unchanged first and last lines | Report all additions and deletions in under 16 times the cost of an equal-size sparse edit | host cost | `disjoint_replacement_scales_like_a_sparse_edit` |
 
 For native verification set `HARNESS_FIREC` to the absolute path of the Fire 0.0.3.13 macOS arm64 driver. Run `python3 crates/doc/tests/test_fire_diff_stat.py` and `scripts/heavy-build.sh cargo test --locked -p harness-doc --test fire_diff_stat`. Repeat the Rust tests with the variable unset to check portability. Compare the same optimized headless builds and check that the native runtime dependency graph drops `similar` before reporting size changes.
 
-The native export receives mutable scratch of `4 * (2 * (n + m) + 3)` bytes followed by two read-only arrays of little-endian u32 line IDs. The checked return carries the distance and a success word. The host owns line interning and the distinction between a new and an existing file.
+The native export receives at least `4 * (n + 1)` bytes of mutable scratch for `n` old lines followed by two read-only arrays of little-endian u32 line IDs. The checked return carries the distance and a success word. A malformed input returns `u64::MAX` as its distance. The host owns line interning and the distinction between a new and an existing file.
+
+## Breaker results
+
+Applied each mutation independently to `9a2cf151` and restored the original after each run. Of 10 tried, 6 failed the original narrow tests and 4 survived until DS5 was added. All 10 were caught.
+
+| Mutation | Tried | Caught by |
+|---|---:|---|
+| Choose the smaller frontier or truncate IDs to 16 bits in Fire | 2 | DS1 |
+| Swap output counts, invert prefix matching or pass the old input twice | 3 | DS2, DS3 |
+| Choose the smaller frontier in portable Rust | 1 | DS2, DS3 |
+| Allow one fewer scratch slot or require one extra slot | 2 | DS5 |
+| Remove either input's whole-word length check | 2 | DS5 |
+
+A separate native probe agreed with a longest-common-subsequence oracle on every pair of ID sequences of lengths zero through seven over `{0, u32::MAX}` (65,025 pairs). Exact scratch guards and read-only inputs survived. Identical, insert-only and delete-only inputs of 100,000 lines passed. DS1 and DS5 passed 20 consecutive runs.
+
+DS6 exposed quadratic work for disjoint interiors. Before the fix, the native replacement took 242 ms against a 4.7 ms sparse edit. Portable debug took 1,139 ms against 7.1 ms. The test uses the fastest of repeated runs to limit scheduling noise.

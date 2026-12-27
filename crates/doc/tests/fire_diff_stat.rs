@@ -106,3 +106,33 @@ fn large_sparse_edit() {
     check(Some(&old), &new);
     check(Some(&new), &old);
 }
+
+#[test]
+fn disjoint_replacement_scales_like_a_sparse_edit() {
+    use std::time::{Duration, Instant};
+
+    fn measure(diff: &ToolDiff, changed: u64) -> Duration {
+        let start = Instant::now();
+        let result = diff_stat(std::hint::black_box(diff));
+        let elapsed = start.elapsed();
+        assert_eq!((result.additions, result.deletions), (changed, changed));
+        elapsed
+    }
+
+    // A complete rewrite between unchanged guard lines has no matching
+    // interior lines. Counting it should not visit every line pair.
+    const N: usize = 8192;
+    let make = |body: String| ToolDiff {
+        path: "orchard/notes.txt".into(),
+        old_text: Some(format!("start\n{}end\n", "a\n".repeat(N))),
+        new_text: format!("start\n{body}end\n"),
+    };
+    let sparse = make(format!("{}b\n", "a\n".repeat(N - 1)));
+    let disjoint = make("b\n".repeat(N));
+    let reference = (0..3).map(|_| measure(&sparse, 1)).min().unwrap();
+    let replacement = (0..2).map(|_| measure(&disjoint, N as u64)).min().unwrap();
+    assert!(
+        replacement < reference * 16,
+        "disjoint replacement took {replacement:?}, sparse edit took {reference:?}"
+    );
+}
