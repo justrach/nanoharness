@@ -19,6 +19,8 @@ pub const rooms = @import("rooms.zig");
 pub const bots = @import("bots.zig");
 pub const propose = @import("propose.zig");
 pub const profile = @import("profile.zig");
+const browser_url = @import("../browser_url.zig");
+const ux_rules = @import("../ux_rules.zig");
 const Value = json.Value;
 
 /// The tool catalog, `protocol/mcp-tools.json` (the one shared copy): the
@@ -96,9 +98,9 @@ pub const Tools = struct {
     }
 
     /// `tools/list`: the catalog, without `show_image`/`show_visual` /
-    /// `create_artifact`/`update_artifact`/`propose_mcp_server` when there
-    /// is no origin chat (nobody to publish to or to ask), and only what the
-    /// server's profile offers (mcp/profile.zig).
+    /// `create_artifact`/`update_artifact`/`propose_mcp_server`/`open_preview`
+    /// when there is no origin chat (nobody to publish to or to ask), and only
+    /// what the server's profile offers (mcp/profile.zig).
     pub fn list(self: *const Tools, a: Allocator) !Value {
         const all = try json.parseFromSliceLeaky(Value, a, catalog_json, .{});
         var out = u.arr(a);
@@ -122,6 +124,7 @@ pub const Tools = struct {
             std.mem.eql(u8, name, "show_visual") or
             std.mem.eql(u8, name, "create_artifact") or
             std.mem.eql(u8, name, "update_artifact") or
+            std.mem.eql(u8, name, "open_preview") or
             std.mem.eql(u8, name, propose.name);
     }
 
@@ -136,7 +139,7 @@ pub const Tools = struct {
         // A narrowed server runs only what it lists, and says so without
         // asking the engine anything.
         if (!profile.allows(self.origin.profile, name)) return .{ .err = try std.fmt.allocPrint(a, "{s} isn't offered to this agent. This Harness tool server only offers {s}.", .{ name, switch (self.origin.profile) {
-            .propose => profile.propose_tool,
+            .propose => profile.propose_summary,
             .full, .none => "nothing",
         } }) };
         var c: Ctx = .{ .t = self, .a = a };
@@ -178,6 +181,7 @@ fn dispatch(c: *Ctx, name: []const u8, args: Value) !Value {
     if (eq(u8, name, "rename_chat")) return renameChat(c, args);
     if (eq(u8, name, "archive_chat")) return archiveChat(c, args);
     if (eq(u8, name, "show_image")) return showImage(c, args);
+    if (eq(u8, name, "open_preview")) return openPreview(c, args);
     if (eq(u8, name, "show_visual")) return showVisual(c, args);
     if (eq(u8, name, "create_artifact")) return createArtifact(c, args);
     if (eq(u8, name, "update_artifact")) return updateArtifact(c, args);
@@ -1658,6 +1662,60 @@ fn showImage(c: *Ctx, args: Value) !Value {
     try p.put("path", u.s(path));
     try p.put("caption", u.optS(caption));
     return c.call("ShowImage", p.value());
+}
+
+pub const preview_url_max_bytes: usize = 2048;
+pub const preview_title_max_chars: usize = 120;
+
+fn isControlCodepoint(cp: u21) bool {
+    return cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp <= 0x9f);
+}
+
+fn openPreview(c: *Ctx, args: Value) !Value {
+    // Unknown fields (chat, chatId, targetDeviceId, seq) are refused: the
+    // destination is always the injected origin chat, never caller-chosen.
+    try decode(c, args, "OpenPreviewArgs", &.{
+        .{ .name = "url", .kind = .string, .required = true },
+        .{ .name = "title", .kind = .opt_string },
+    }, true);
+    const chat_id = c.t.origin.chat_id orelse return c.failMsg("open_preview needs a chat context: this server is not running inside a chat");
+    const raw_url = std.mem.trim(u8, argStr(args, "url").?, " \t\r\n");
+    if (raw_url.len == 0 or raw_url.len > preview_url_max_bytes) {
+        return c.failMsg("open_preview url must be 1-2048 bytes");
+    }
+    if (!(std.ascii.startsWithIgnoreCase(raw_url, "http://") or std.ascii.startsWithIgnoreCase(raw_url, "https://"))) {
+        return c.failMsg("open_preview url must use an explicit http:// or https:// scheme");
+    }
+    if (!browser_url.allowedNavigation(raw_url) or
+        browser_url.loopbackPort(raw_url) == null or
+        ux_rules.BrowseConnect.routeUrl(raw_url) != .local_preview)
+    {
+        return c.failMsg("open_preview only allows loopback http:// or https:// URLs (localhost, 127.0.0.1, [::1], or *.localhost) without credentials and with a non-zero port");
+    }
+    const norm_url = browser_url.normalize(c.a, raw_url) catch |err| return c.failMsg(browser_url.message(err));
+
+    var clean_title: ?[]const u8 = null;
+    if (argStr(args, "title")) |raw_title| {
+        if (!std.unicode.utf8ValidateSlice(raw_title)) return c.failMsg("open_preview title must be valid UTF-8");
+        const trimmed = std.mem.trim(u8, raw_title, " \t\r\n");
+        if (trimmed.len > 0) {
+            const view = std.unicode.Utf8View.init(trimmed) catch return c.failMsg("open_preview title must be valid UTF-8");
+            var it = view.iterator();
+            var count: usize = 0;
+            while (it.nextCodepoint()) |cp| {
+                if (isControlCodepoint(cp)) return c.failMsg("open_preview title cannot contain control characters");
+                count += 1;
+                if (count > preview_title_max_chars) return c.failMsg("open_preview title is limited to 120 characters");
+            }
+            clean_title = trimmed;
+        }
+    }
+
+    var p = u.obj(c.a);
+    try p.put("chatId", u.s(chat_id));
+    try p.put("url", u.s(norm_url));
+    if (clean_title) |title| try p.put("title", u.s(title));
+    return c.call("OpenPreview", p.value());
 }
 
 pub const visual_title_max_chars: usize = 200;

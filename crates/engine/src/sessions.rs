@@ -443,6 +443,8 @@ struct Inner {
     /// Optional prompt-start observer and the Changes pane's checkout snapshots.
     turn_listener: OnceLock<TurnListener>,
     turn_diff: OnceLock<crate::CheckoutDiffSync>,
+    /// Preview catalog for clearing stale agent `open_preview` requests on a new turn.
+    previews: OnceLock<crate::preview_bridge::Catalog>,
     /// browse Connected apps: gives runs a `browse` MCP server while browse
     /// is paired and running (wired at engine assembly; absent in bare tests).
     browse_link: OnceLock<Arc<crate::browse_link::BrowseLink>>,
@@ -518,6 +520,7 @@ impl SessionsEngine {
                 generated_images: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 turn_diff: OnceLock::new(),
+                previews: OnceLock::new(),
                 browse_link: OnceLock::new(),
                 ipc_mcp_token: OnceLock::new(),
                 agent_terminals_enabled: OnceLock::new(),
@@ -592,6 +595,12 @@ impl SessionsEngine {
 
     pub(crate) fn set_turn_diff(&self, diff: crate::CheckoutDiffSync) {
         let _ = self.inner.turn_diff.set(diff);
+    }
+
+    /// Wire the preview catalog so starting a new user turn clears any prior
+    /// agent `open_preview` request for that chat.
+    pub fn set_previews(&self, previews: crate::preview_bridge::Catalog) {
+        let _ = self.inner.previews.set(previews);
     }
 
     /// Wire browse Connected apps (called once at engine assembly).
@@ -962,11 +971,15 @@ impl SessionsEngine {
                 if self.is_live(chat_id, &run_id) {
                     // A prompt into a run parked between turns opens its next
                     // turn; one into a turn still running joins that turn.
-                    if !self.turn_in_flight(chat_id)
-                        && let Some(run) = lock(&self.inner.runs).get_mut(chat_id)
-                        && run.run_id == run_id
-                    {
-                        run.turn_first_entry = user_id.clone();
+                    if !self.turn_in_flight(chat_id) {
+                        if !startup_retry && let Some(previews) = self.inner.previews.get() {
+                            previews.clear_open_request(chat_id);
+                        }
+                        if let Some(run) = lock(&self.inner.runs).get_mut(chat_id)
+                            && run.run_id == run_id
+                        {
+                            run.turn_first_entry = user_id.clone();
+                        }
                     }
                     // Working BEFORE the lastMessageAt bump: both ride the
                     // workspace doc from this one peer, so causal order makes it
@@ -1010,6 +1023,9 @@ impl SessionsEngine {
 
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
+        if !startup_retry && let Some(previews) = self.inner.previews.get() {
+            previews.clear_open_request(chat_id);
+        }
         // `graff acp -w` launches in the project, not the checkout it edits.
         // Only the session can tell us where the new worktree actually is.
         let turn_cwd = (harness_id != HarnessId::Graff || request.worktree.is_none())

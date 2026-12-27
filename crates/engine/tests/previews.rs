@@ -28,9 +28,13 @@ async fn preview_watch_follows_the_session_checkout_and_owning_device() {
     let b = temp.path().join("b");
     std::fs::create_dir(&a).unwrap();
     std::fs::create_dir(&b).unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(harness_adapters::mock::MockHarness {
+        script: vec![],
+    }));
     let core = EngineCore::assemble(
         &temp.path().join("engine"),
-        Arc::new(HarnessRegistry::new()),
+        Arc::new(registry),
         HarnessId::Mock,
         None,
     )
@@ -91,9 +95,13 @@ async fn open_preview_publishes_monotonic_open_request_for_local_chat_and_clears
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(harness_adapters::mock::MockHarness {
+        script: vec![],
+    }));
     let core = EngineCore::assemble(
         &temp.path().join("engine"),
-        Arc::new(HarnessRegistry::new()),
+        Arc::new(registry),
         HarnessId::Mock,
         None,
     )
@@ -219,9 +227,13 @@ async fn open_preview_refuses_invalid_urls_missing_archived_remote_chats_and_unk
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(harness_adapters::mock::MockHarness {
+        script: vec![],
+    }));
     let core = EngineCore::assemble(
         &temp.path().join("engine"),
-        Arc::new(HarnessRegistry::new()),
+        Arc::new(registry),
         HarnessId::Mock,
         None,
     )
@@ -330,6 +342,76 @@ async fn open_preview_refuses_invalid_urls_missing_archived_remote_chats_and_unk
         core.previews
             .catalog()
             .open_request_for("remote-chat")
+            .is_none()
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn open_preview_clears_when_a_new_user_turn_is_dispatched() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(harness_adapters::mock::MockHarness {
+        script: vec![],
+    }));
+    let core = EngineCore::assemble(
+        &temp.path().join("engine"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "local-chat",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let req = core.previews.catalog().request_open(
+        "local-chat",
+        "http://localhost:3000/stale".into(),
+        Some("Stale".into()),
+    );
+    assert_eq!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .unwrap()
+            .seq,
+        req.seq
+    );
+    core.sessions
+        .dispatch(
+            "local-chat",
+            HarnessId::Mock,
+            harness_proto::RunRequest {
+                turn_origin: Default::default(),
+                prompt: "next turn".into(),
+                harness: None,
+                model: None,
+                reasoning: None,
+                model_options: serde_json::Map::new(),
+                cwd: project.to_string_lossy().into_owned(),
+                sandbox: harness_proto::SandboxLevel::WorkspaceWrite,
+                auto_approve: true,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                prompt_quotes: Vec::new(),
+            },
+            None,
+        )
+        .await
+        .expect("mock dispatch should succeed");
+    assert!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
             .is_none()
     );
     core.shutdown().await;

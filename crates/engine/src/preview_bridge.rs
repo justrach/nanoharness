@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -38,6 +38,7 @@ fn default_proxy_port() -> u16 {
 struct CatalogState {
     local: Vec<ProtoPreviewService>,
     remote: BTreeMap<String, Vec<ProtoPreviewService>>,
+    open_requests: BTreeMap<String, PreviewOpenRequest>,
     proxy_port: u16,
     error: Option<String>,
 }
@@ -47,6 +48,7 @@ struct CatalogState {
 pub struct Catalog {
     device_id: String,
     state: Arc<Mutex<CatalogState>>,
+    next_open_seq: Arc<AtomicU64>,
     tx: watch::Sender<PreviewSnapshot>,
 }
 
@@ -60,6 +62,7 @@ impl Catalog {
                 proxy_port: PREVIEW_PROXY_PORT,
                 ..Default::default()
             })),
+            next_open_seq: Arc::new(AtomicU64::new(1)),
             tx,
         }
     }
@@ -111,22 +114,33 @@ impl Catalog {
 
     pub fn request_open(
         &self,
-        _chat_id: impl Into<String>,
-        _url: String,
-        _title: Option<String>,
+        chat_id: impl Into<String>,
+        url: String,
+        title: Option<String>,
     ) -> PreviewOpenRequest {
-        PreviewOpenRequest {
-            seq: 0,
-            url: String::new(),
-            title: None,
+        let seq = self.next_open_seq.fetch_add(1, Ordering::Relaxed);
+        let req = PreviewOpenRequest { seq, url, title };
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.open_requests.insert(chat_id.into(), req.clone());
+        let snapshot = build_snapshot(&guard);
+        drop(guard);
+        self.tx.send_replace(snapshot);
+        req
+    }
+
+    pub fn open_request_for(&self, chat_id: &str) -> Option<PreviewOpenRequest> {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.open_requests.get(chat_id).cloned()
+    }
+
+    pub fn clear_open_request(&self, chat_id: &str) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.open_requests.remove(chat_id).is_some() {
+            let snapshot = build_snapshot(&guard);
+            drop(guard);
+            self.tx.send_replace(snapshot);
         }
     }
-
-    pub fn open_request_for(&self, _chat_id: &str) -> Option<PreviewOpenRequest> {
-        None
-    }
-
-    pub fn clear_open_request(&self, _chat_id: &str) {}
 }
 
 fn build_snapshot(state: &CatalogState) -> PreviewSnapshot {

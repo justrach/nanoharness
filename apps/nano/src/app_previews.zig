@@ -56,6 +56,9 @@ pub const State = struct {
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         s.clearData();
+        var it = s.consumed_open_seq.keyIterator();
+        while (it.next()) |k| gpa.free(k.*);
+        s.consumed_open_seq.deinit(gpa);
         if (s.chat_id) |cid| gpa.free(cid);
         s.chat_id = null;
         s.watch_id = null;
@@ -69,6 +72,7 @@ pub const State = struct {
         s.local_sites = &.{};
         s.error_text = null;
         s.remote = false;
+        s.open_request = null;
     }
 
     /// Replace the active preview list from a streamed `PreviewSnapshot` JSON payload.
@@ -137,6 +141,28 @@ pub const State = struct {
             if (!entry.found_existing) sites.append(ar, i) catch continue;
         };
 
+        const open_request: ?OpenRequest = blk: {
+            const rv = o.get("openRequest") orelse break :blk null;
+            if (rv == .null) break :blk null;
+            if (rv != .object) break :blk null;
+            const ro = rv.object;
+            const seq_v = ro.get("seq") orelse break :blk null;
+            if (seq_v != .integer or seq_v.integer <= 0) break :blk null;
+            const url_v = ro.get("url") orelse break :blk null;
+            if (url_v != .string or url_v.string.len == 0) break :blk null;
+            const title: ?[]const u8 = if (ro.get("title")) |tv| switch (tv) {
+                .null => null,
+                .string => tblk: {
+                    const trimmed = std.mem.trim(u8, tv.string, " \t\r\n");
+                    if (trimmed.len == 0) break :tblk null;
+                    break :tblk ar.dupe(u8, trimmed) catch break :blk null;
+                },
+                else => break :blk null,
+            } else null;
+            const url = ar.dupe(u8, url_v.string) catch break :blk null;
+            break :blk .{ .seq = @intCast(seq_v.integer), .url = url, .title = title };
+        };
+
         if (s.arena) |*old| old.deinit();
         s.arena = next_arena;
         s.services = slice;
@@ -144,6 +170,7 @@ pub const State = struct {
         s.proxy_port = proxy_port;
         s.remote = remote;
         s.error_text = err_text;
+        s.open_request = open_request;
     }
 };
 
@@ -219,6 +246,7 @@ fn onPreviews(a: *App, id: u64, r: rpc.Reply) void {
         .item => |v| {
             a.previews.applySnapshot(a.gpa, v);
             tryRequestedPreview(a);
+            tryAgentOpenPreview(a);
             a.redraw();
         },
         .done => {
@@ -368,6 +396,47 @@ fn tryRequestedPreview(a: *App) void {
     const p = &a.previews;
     if (p.local_sites.len > 1) p.request.?.choosing = true;
     if (p.local_sites.len == 1 and !p.request.?.choosing) choose(a, p.local_sites[0]);
+}
+
+fn isAllowedAgentPreviewUrl(url: []const u8) bool {
+    if (url.len == 0 or url.len > 2048) return false;
+    if (!(std.ascii.startsWithIgnoreCase(url, "http://") or std.ascii.startsWithIgnoreCase(url, "https://"))) return false;
+    const web = @import("browser_url.zig");
+    return web.allowedNavigation(url) and
+        web.loopbackPort(url) != null and
+        @import("ux_rules.zig").BrowseConnect.routeUrl(url) == .local_preview;
+}
+
+fn tryAgentOpenPreview(a: *App) void {
+    const chat = a.selected orelse return;
+    const p = &a.previews;
+    const preview_chat = p.chat_id orelse return;
+    if (!std.mem.eql(u8, chat, preview_chat)) return;
+    if (p.remote) return;
+    const req = p.open_request orelse return;
+    if (req.seq == 0) return;
+    if (req.seq <= (p.consumed_open_seq.get(chat) orelse 0)) return;
+    // Record before opening so closing the tab, switching chats, or a refused
+    // URL/state never loops on replay of the same sequence.
+    if (p.consumed_open_seq.getPtr(chat)) |slot| {
+        slot.* = req.seq;
+    } else {
+        const key = a.gpa.dupe(u8, chat) catch return;
+        p.consumed_open_seq.put(a.gpa, key, req.seq) catch {
+            a.gpa.free(key);
+            return;
+        };
+    }
+    if (!isAllowedAgentPreviewUrl(req.url)) return;
+    if (a.findChat(chat)) |ch| {
+        if (ch.archived) return;
+    } else if (a.chats_synced) return;
+    const app_browser = @import("app_browser.zig");
+    if (app_browser.sourceOwner(a, chat) == null) return;
+    // Clear any pending manual preview wait without bumping generation so
+    // unrelated in-flight sends keep their correlation.
+    p.request = null;
+    app_browser.openPreview(a, chat, req.url, req.title orelse "");
 }
 
 pub fn choose(a: *App, index: usize) void {

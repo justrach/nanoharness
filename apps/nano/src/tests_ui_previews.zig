@@ -1120,6 +1120,7 @@ const local_service =
 fn watch(h: *Harness) !void {
     h.a.engine.state = .connected;
     h.a.engine.hold = true;
+    if (h.a.engine.scene) |*old| old.deinit();
     h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\{"WatchPreviews":{"$items":[]},"QueueCommand":{}}
     , .{});

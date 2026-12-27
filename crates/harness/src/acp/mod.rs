@@ -3582,16 +3582,72 @@ fn prompt_turn(
 /// the run's servers in order: a command (`stdio`, which every ACP agent
 /// takes) always, a remote server only for an agent that advertised
 /// `agentCapabilities.mcpCapabilities.http`.
-pub(crate) fn parse_antigravity_version(_version: &str) -> Option<(u64, u64, u64)> {
-    None
+const ANTIGRAVITY_PREVIEW_SYSTEM_PROMPT: &str = "When you build or serve a local web page or app for the user, start the dev server and call `open_preview` on the `harness` MCP server with the exact `http://localhost:<port>/path` URL so it opens in CodeGraff's built-in Web preview pane.";
+
+pub(crate) fn parse_antigravity_version(version: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = version.trim();
+    let start = trimmed.find(|c: char| c.is_ascii_digit())?;
+    let prefix = &trimmed[..start];
+    if !prefix.is_empty()
+        && !prefix.eq_ignore_ascii_case("v")
+        && !prefix.ends_with(|c: char| matches!(c, '_' | '-' | ' ' | 'v' | 'V'))
+    {
+        return None;
+    }
+    let mut parts = trimmed[start..].split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch_raw = parts.next()?;
+    let patch_end = patch_raw
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(patch_raw.len());
+    let suffix = &patch_raw[patch_end..];
+    if !suffix.is_empty() && !suffix.starts_with('-') && !suffix.starts_with('+') {
+        return None;
+    }
+    let patch = patch_raw[..patch_end].parse::<u64>().ok()?;
+    Some((major, minor, patch))
 }
 
 pub(crate) fn antigravity_session_meta(
-    _harness: HarnessId,
-    _init: &Value,
-    _mcp_servers: &Value,
+    harness: HarnessId,
+    init: &Value,
+    mcp_servers: &Value,
 ) -> Option<Value> {
-    None
+    if harness != HarnessId::Antigravity {
+        return None;
+    }
+    let has_harness = mcp_servers.as_array().is_some_and(|servers| {
+        servers
+            .iter()
+            .any(|s| s.get("name").and_then(Value::as_str) == Some("harness"))
+    });
+    if !has_harness {
+        return None;
+    }
+    let mut ag = serde_json::Map::new();
+    let version = init
+        .pointer("/agentInfo/version")
+        .and_then(Value::as_str)
+        .and_then(parse_antigravity_version);
+    if version >= Some((1, 5, 26)) {
+        ag.insert("eagerMcpServers".into(), json!(["harness"]));
+    }
+    if init
+        .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ag.insert(
+            "systemPrompt".into(),
+            json!({ "append": ANTIGRAVITY_PREVIEW_SYSTEM_PROMPT }),
+        );
+    }
+    if ag.is_empty() {
+        None
+    } else {
+        Some(json!({ "antigravity": ag }))
+    }
 }
 
 fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) -> Value {
@@ -4396,16 +4452,20 @@ async fn run_session(session: Session) {
         let images_supported = accepts_images(&init);
         let init_commands = scan_available_commands(&init);
 
-        let session_params = json!({
+        let session_mcp = agent_mcp::session_servers(
+            harness,
+            origin.as_ref(),
+            mcp_bridge.as_deref(),
+            &init,
+            &mcp_servers,
+        );
+        let mut session_params = json!({
             "cwd": request.cwd,
-            "mcpServers": agent_mcp::session_servers(
-                harness,
-                origin.as_ref(),
-                mcp_bridge.as_deref(),
-                &init,
-                &mcp_servers,
-            ),
+            "mcpServers": session_mcp,
         });
+        if let Some(meta) = antigravity_session_meta(harness, &init, &session_mcp) {
+            session_params["_meta"] = meta;
+        }
         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
             let method = restore_method(&init, harness);
             let restore_params = || {
