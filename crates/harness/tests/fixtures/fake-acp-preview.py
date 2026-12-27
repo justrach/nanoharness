@@ -104,6 +104,8 @@ for line in sys.stdin:
             result['configOptions'] = [
                 {'configId': 'example', 'name': 'Example', 'type': 'boolean', 'currentValue': False},
             ]
+            if mode == 'matched-config':
+                result['configOptions'][0]['currentValue'] = True
     elif method == 'session/set_config_option':
         record(method, params.get('type'))
         assert params == {'sessionId': session_id, 'configId': 'example',
@@ -231,7 +233,10 @@ for line in sys.stdin:
                 write({'id': 'approval', 'method': 'session/request_permission', 'params': {'sessionId': session_id}})
                 write({'id': 'owned-form', 'method': 'elicitation/create', 'params': {**form, 'sessionId': session_id}})
                 continue
-            if mode == 'error':
+            if mode == 'legacy-error':
+                update(session_id, 'state_update', state='idle', stopReason='_error',
+                       _meta={'graff/error': 'Synthetic failure'})
+            elif mode == 'error':
                 update(session_id, 'state_update', state='idle', stopReason='error',
                        error={'code': -32603, 'message': 'Synthetic failure'})
             elif mode == 'targeted':
