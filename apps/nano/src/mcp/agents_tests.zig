@@ -353,3 +353,81 @@ test "mcp open_preview: refuses unknown fields, unsafe URLs, oversized inputs, a
 
     try testing.expectEqual(@as(usize, 0), f.world.writes.items.len);
 }
+
+test "mcp open_preview: breaker C1 controls, huge inputs, IDN, trailing dot, and authority attacks" {
+    // Kills surviving mutant M29 (dropping C1 control check 0x80..0x9f in tools.zig).
+    const f = try unit.WorldFixture.create(.{ .chat_id = "chat-alpha-1", .profile = .propose });
+    defer f.destroy();
+    const a = f.arena.allocator();
+
+    for ([_][]const u8{
+        "{\"url\":\"http://localhost:3000/\",\"title\":\"\\u0085\"}",
+        "{\"url\":\"http://localhost:3000/\",\"title\":\"hi\\u0085there\"}",
+        "{\"url\":\"http://localhost:3000/\",\"title\":\"\\u009b31mred\"}",
+        "{\"url\":\"http://localhost:3000/\",\"title\":\"Demo\\r\\nInjected\"}",
+        "{\"url\":\"http://bücher.localhost:3000/\"}",
+        "{\"url\":\"http://é.localhost:3000/\"}",
+        "{\"url\":\"http://localhost.:3000/\"}",
+        "{\"url\":\"http://-a.localhost:3000/\"}",
+        "{\"url\":\"http://.a.localhost:3000/\"}",
+        "{\"url\":\"http://a..b.localhost:3000/\"}",
+        "{\"url\":\"http://[::1]evil:3000/\"}",
+        "{\"url\":\"  localhost:3000  \"}",
+        "{\"url\":\"\\u000bhttp://localhost:3000/\"}",
+        "{\"url\":\"\\u00a0http://localhost:3000/\"}",
+    }) |args| {
+        switch (try f.call("open_preview", args)) {
+            .ok => {
+                std.debug.print("unexpectedly accepted open_preview args: {s}\n", .{args});
+                return error.TestExpectedError;
+            },
+            .err => {},
+        }
+    }
+
+    const huge_pad = try a.alloc(u8, 65536);
+    @memset(huge_pad, 'a');
+    const huge_url = try std.fmt.allocPrint(a, "{{\"url\":\"http://localhost:3000/{s}\"}}", .{huge_pad});
+    switch (try f.call("open_preview", huge_url)) {
+        .ok => return error.TestExpectedError,
+        .err => {},
+    }
+    const huge_title = try std.fmt.allocPrint(a, "{{\"url\":\"http://localhost:3000/\",\"title\":\"{s}\"}}", .{huge_pad});
+    switch (try f.call("open_preview", huge_title)) {
+        .ok => return error.TestExpectedError,
+        .err => {},
+    }
+    try testing.expectEqual(@as(usize, 0), f.world.writes.items.len);
+}
+
+test "mcp open_preview: omits NBSP-only title to match clean_preview_title" {
+    // Defect D3b (breaker): Rust clean_preview_title(Some("\u{00a0}")) returns
+    // Ok(None), while Zig mcp/tools.zig trims only ASCII " \t\r\n" and forwards
+    // title="\u{00a0}".
+    const f = try unit.WorldFixture.create(.{ .chat_id = "chat-alpha-1", .profile = .propose });
+    defer f.destroy();
+    const a = f.arena.allocator();
+    _ = try unit.ok(try f.call("open_preview", "{\"url\":\"http://localhost:3000/nbsp\",\"title\":\"\\u00a0\"}"));
+    const sent = try json.parseFromSliceLeaky(Value, a, f.world.writes.items[0][1], .{});
+    try testing.expect(u.get(sent, "title") == null);
+}
+
+test "mcp open_preview: rejects trailing-hyphen localhost labels" {
+    // Defect D1b (breaker): Zig browser_url.zig rejects leading-hyphen
+    // -a.localhost, but both Rust and Zig accept invalid DNS labels a-.localhost
+    // and a.-b.localhost.
+    const f = try unit.WorldFixture.create(.{ .chat_id = "chat-alpha-1", .profile = .propose });
+    defer f.destroy();
+    for ([_][]const u8{
+        "{\"url\":\"http://a-.localhost:3000/\"}",
+        "{\"url\":\"http://a.-b.localhost:3000/\"}",
+    }) |args| {
+        switch (try f.call("open_preview", args)) {
+            .ok => {
+                std.debug.print("unexpectedly accepted invalid DNS label: {s}\n", .{args});
+                return error.TestExpectedError;
+            },
+            .err => {},
+        }
+    }
+}

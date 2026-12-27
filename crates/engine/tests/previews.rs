@@ -416,3 +416,281 @@ async fn open_preview_clears_when_a_new_user_turn_is_dispatched() {
     );
     core.shutdown().await;
 }
+
+// ------------------------------------------------------------------ breaker
+
+#[tokio::test]
+async fn watch_previews_omits_open_request_on_remote_chat_even_when_catalog_has_one() {
+    // Kills surviving mutant M14 (removing `if snapshot.remote { None }` in WATCH_PREVIEWS).
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(harness_adapters::mock::MockHarness {
+        script: vec![],
+    }));
+    let core = EngineCore::assemble(
+        &temp.path().join("engine"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "remote-chat",
+            None,
+            Some("peer"),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    // Directly populate an open request for the remote chat id in the catalog.
+    core.previews.catalog().request_open(
+        "remote-chat",
+        "http://localhost:3000/leaked".into(),
+        Some("Leaked".into()),
+    );
+    let rpc = core.rpc_service();
+    let mut stream = rpc
+        .handle(
+            methods::WATCH_PREVIEWS,
+            serde_json::json!({ "chatId": "remote-chat", "targetDeviceId": "peer" }),
+        )
+        .await
+        .unwrap()
+        .into_stream()
+        .expect("expected preview watch");
+    let first = stream.next().await.unwrap();
+    assert_eq!(first["remote"], true);
+    assert!(
+        first.get("openRequest").is_none(),
+        "remote WatchPreviews must omit openRequest even when catalog holds one: {first}"
+    );
+    drop(stream);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn open_preview_allows_mcp_scoped_rpc_for_local_chat() {
+    // Kills surviving mutant M17 (removing OPEN_PREVIEW from McpScopedRpc).
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(harness_adapters::mock::MockHarness {
+        script: vec![],
+    }));
+    let core = EngineCore::assemble(
+        &temp.path().join("engine"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "local-chat",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let scoped = harness_engine::rpc::McpScopedRpc::new(core.rpc_service());
+    let reply = scoped
+        .handle(
+            methods::OPEN_PREVIEW,
+            serde_json::json!({
+                "chatId": "local-chat",
+                "url": "http://localhost:3000/via-graff",
+                "title": "Via Graff"
+            }),
+        )
+        .await
+        .expect("McpScopedRpc must permit OpenPreview for graff")
+        .into_value()
+        .unwrap();
+    assert_eq!(reply["opened"], true);
+    assert_eq!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .unwrap()
+            .url,
+        "http://localhost:3000/via-graff"
+    );
+    core.shutdown().await;
+}
+
+struct ParkingHarness {
+    runs: std::sync::Mutex<
+        Vec<
+            tokio::sync::mpsc::UnboundedSender<
+                Result<harness_proto::AgentEvent, harness_adapters::HarnessError>,
+            >,
+        >,
+    >,
+}
+
+#[async_trait::async_trait]
+impl harness_adapters::Harness for ParkingHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Parking"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> harness_proto::SteeringMode {
+        harness_proto::SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[harness_proto::ReasoningLevel] {
+        &[harness_proto::ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<harness_proto::Model>, harness_adapters::HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: harness_proto::RunRequest,
+        controls: harness_adapters::RunControls,
+    ) -> Result<
+        futures::stream::BoxStream<
+            'static,
+            Result<harness_proto::AgentEvent, harness_adapters::HarnessError>,
+        >,
+        harness_adapters::HarnessError,
+    > {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = tx.send(Ok(harness_proto::AgentEvent::SessionStarted {
+            harness: HarnessId::Mock,
+            model: "parking-1".into(),
+            tools: vec![],
+            cwd: request.cwd.clone(),
+            session_id: "hs-park".into(),
+            assistant_message_id: "a-0".into(),
+        }));
+        self.runs.lock().unwrap().push(tx.clone());
+        let interrupt = controls.interrupt.clone();
+        tokio::spawn(async move {
+            let _controls = controls;
+            interrupt.cancelled().await;
+            let _ = tx.send(Ok(harness_proto::AgentEvent::Done {
+                status: harness_proto::DoneStatus::Interrupted,
+                result: None,
+                error: None,
+                session_id: None,
+            }));
+        });
+        Ok(Box::pin(futures::stream::poll_fn(move |cx| {
+            rx.poll_recv(cx)
+        })))
+    }
+}
+
+#[tokio::test]
+async fn open_preview_clears_when_a_parked_run_starts_its_next_turn_not_on_steer() {
+    // Kills surviving mutant M15b (skipping clear_open_request in the parked-run
+    // branch of SessionsEngine::dispatch_inner).
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let agent = Arc::new(ParkingHarness {
+        runs: std::sync::Mutex::new(Vec::new()),
+    });
+    let registry = HarnessRegistry::new();
+    registry.register(agent.clone());
+    let core = EngineCore::assemble(
+        &temp.path().join("engine"),
+        Arc::new(registry),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "local-chat",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    let req = |prompt: &str| harness_proto::RunRequest {
+        turn_origin: Default::default(),
+        prompt: prompt.into(),
+        harness: None,
+        model: None,
+        reasoning: None,
+        model_options: serde_json::Map::new(),
+        cwd: project.to_string_lossy().into_owned(),
+        sandbox: harness_proto::SandboxLevel::WorkspaceWrite,
+        auto_approve: true,
+        attachments: Vec::new(),
+        worktree: None,
+        resume: None,
+        prompt_quotes: Vec::new(),
+    };
+    core.sessions
+        .dispatch("local-chat", HarnessId::Mock, req("turn 1"), None)
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while agent.runs.lock().unwrap().is_empty() || !core.sessions.turn_in_flight("local-chat") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "turn 1 never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Steering an in-flight turn must preserve openRequest.
+    core.previews.catalog().request_open(
+        "local-chat",
+        "http://localhost:3000/in-flight".into(),
+        Some("Live".into()),
+    );
+    core.sessions
+        .dispatch("local-chat", HarnessId::Mock, req("steer"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .expect("steer must not clear active openRequest")
+            .url,
+        "http://localhost:3000/in-flight"
+    );
+    // Park the run by completing turn 1.
+    let tx = agent.runs.lock().unwrap()[0].clone();
+    let _ = tx.send(Ok(harness_proto::AgentEvent::Done {
+        status: harness_proto::DoneStatus::Completed,
+        result: None,
+        error: None,
+        session_id: Some("hs-park".into()),
+    }));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while core.sessions.turn_in_flight("local-chat") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "turn 1 never parked"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Dispatching turn 2 into the parked run must clear the stale openRequest.
+    core.sessions
+        .dispatch("local-chat", HarnessId::Mock, req("turn 2"), None)
+        .await
+        .unwrap();
+    assert!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .is_none(),
+        "next turn on parked run must clear stale openRequest"
+    );
+    core.shutdown().await;
+}

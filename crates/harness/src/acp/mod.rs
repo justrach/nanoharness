@@ -6967,6 +6967,45 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_version_rejects_invalid_prefix_and_patch_suffix() {
+        // Kills surviving mutants M23 (patch suffix check) and M24 (prefix check).
+        for bad in ["1.5.26foo", "foo1.5.26", "1.5.26_bar"] {
+            assert_eq!(parse_antigravity_version(bad), None, "bad={bad:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_version_rejects_non_delimiter_v_prefix_and_extra_dot_segments() {
+        // Defect D6a (breaker): prefix ending in 'v'/'V' accepts "dev1.5.26",
+        // and extra dot-separated segments in "1.5.26.1" are silently ignored.
+        for bad in ["dev1.5.26", "1.5.26.1"] {
+            let got = parse_antigravity_version(bad);
+            assert_eq!(got, None, "expected {bad:?} to be rejected, got {got:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_session_meta_withholds_eager_mcp_for_prerelease_1_5_26() {
+        // Defect D6b (breaker): SemVer prerelease 1.5.26-beta.1 is older than
+        // 1.5.26, yet parse_antigravity_version discards the suffix so
+        // antigravity_session_meta enables eagerMcpServers on prereleases.
+        let with_harness = json!([
+            { "name": "harness", "command": "/synthetic/harness", "args": ["mcp"], "env": [] }
+        ]);
+        for version in ["1.5.26-alpha", "1.5.26-beta.1"] {
+            let init = json!({
+                "agentInfo": { "name": "antigravity", "version": version },
+                "agentCapabilities": {}
+            });
+            let got = antigravity_session_meta(HarnessId::Antigravity, &init, &with_harness);
+            assert_eq!(
+                got, None,
+                "prerelease {version:?} must not receive eagerMcpServers, got {got:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_graff_advertises_session_compaction() {
         for subagents in [false, true] {
             let graff = initialize_params_with_subagents(HarnessId::Graff, subagents);

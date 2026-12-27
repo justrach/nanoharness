@@ -2010,3 +2010,68 @@ async fn two_messages_racing_into_a_chat_leave_one_run_driving_it() {
     .await;
     w.shutdown().await;
 }
+
+/// Breaker: every one of the 6 allowed run-token methods refuses missing,
+/// null, integer, and array `chatId` values, and explicit security-sensitive
+/// RPC methods (WatchPreviews, CreateChat/Mutate, QueueMessage, Settings MCP
+/// ops) are always refused.
+#[tokio::test]
+async fn a_run_token_rejects_missing_or_non_string_chat_id_on_all_six_methods() {
+    let w = World::new().await;
+    let token = token_of(&w.start(CHAT, HarnessId::Grok).await);
+    let service = w
+        .core
+        .agent_token_service(&token)
+        .expect("the run's token reaches a service");
+    let six = [
+        methods::PROPOSE_MCP_SERVER,
+        methods::OPEN_PREVIEW,
+        methods::SHOW_IMAGE,
+        methods::SHOW_VISUAL,
+        methods::CREATE_ARTIFACT,
+        methods::UPDATE_ARTIFACT,
+    ];
+    let bad_params = [
+        ("missing chatId", json!({ "url": "http://localhost:3000/" })),
+        (
+            "null chatId",
+            json!({ "chatId": null, "url": "http://localhost:3000/" }),
+        ),
+        (
+            "integer chatId",
+            json!({ "chatId": 42, "url": "http://localhost:3000/" }),
+        ),
+        (
+            "array chatId",
+            json!({ "chatId": [CHAT], "url": "http://localhost:3000/" }),
+        ),
+    ];
+    for method in six {
+        for (label, params) in &bad_params {
+            match service.handle(method, params.clone()).await {
+                Err(e) if e.to_string().contains("not permitted") => {}
+                other => panic!(
+                    "{method} with {label} must be refused as not permitted: {:?}",
+                    other.map(|_| "ok")
+                ),
+            }
+        }
+    }
+    for denied in [
+        methods::WATCH_PREVIEWS,
+        methods::MUTATE,
+        methods::QUEUE_MESSAGE,
+        methods::ADD_MCP_SERVER,
+        methods::REMOVE_MCP_SERVER,
+        methods::LIST_MCP_SERVERS,
+    ] {
+        match service.handle(denied, json!({ "chatId": CHAT })).await {
+            Err(e) if e.to_string().contains("not permitted") => {}
+            other => panic!(
+                "{denied} must be refused on run token: {:?}",
+                other.map(|_| "ok")
+            ),
+        }
+    }
+    w.shutdown().await;
+}
