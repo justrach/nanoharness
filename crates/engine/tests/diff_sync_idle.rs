@@ -75,6 +75,32 @@ fn captures(log: &Path) -> usize {
         .count()
 }
 
+// FSEvents can deliver the checkout's original Create events several seconds
+// after registration. Wait for a later marker in the same temporary directory
+// before starting the engine, so the idle window excludes fixture creation.
+#[cfg(target_os = "macos")]
+fn drain_setup_events(dir: &Path) {
+    use notify::Watcher;
+
+    let marker = dir.join("setup-complete");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(tx).unwrap();
+    watcher
+        .watch(dir, notify::RecursiveMode::Recursive)
+        .unwrap();
+    std::fs::write(&marker, b"ready").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let event = rx
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("FSEvents delivered fixture setup")
+            .unwrap();
+        if event.paths.contains(&marker) {
+            break;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_checkout_does_not_resync_itself() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -89,6 +115,9 @@ async fn idle_checkout_does_not_resync_itself() {
     git(&repo, &["commit", "-m", "initial"]);
     std::fs::write(repo.join("src/lib.rs"), "fn one() {}\nfn two() {}\n").unwrap();
     std::fs::write(repo.join("src/new.rs"), "fn three() {}\n").unwrap();
+
+    #[cfg(target_os = "macos")]
+    drain_setup_events(&tmp_path);
 
     let data = tmp_path.join("data");
     std::fs::create_dir_all(&data).unwrap();

@@ -48,6 +48,7 @@ pub struct WorkspaceFiles {
 }
 
 struct WorkspaceFilesInner {
+    executor: crate::fire_executor::Executor,
     repos: Repos,
     workspace: WorkspaceHost,
     device_id: String,
@@ -208,6 +209,7 @@ impl WorkspaceFiles {
     pub fn new(repos: Repos, workspace: WorkspaceHost, device_id: impl Into<String>) -> Self {
         Self {
             inner: Arc::new(WorkspaceFilesInner {
+                executor: crate::fire_executor::Executor::new(4),
                 repos,
                 workspace,
                 device_id: device_id.into(),
@@ -216,6 +218,11 @@ impl WorkspaceFiles {
                 cancel: CancellationToken::new(),
             }),
         }
+    }
+
+    // One pool shared by every RPC surface and workspace clone of this engine.
+    pub(crate) fn executor(&self) -> &crate::fire_executor::Executor {
+        &self.inner.executor
     }
 
     pub(crate) async fn resolve_target(
@@ -339,17 +346,21 @@ impl WorkspaceFiles {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_on_drop = CancelOnDrop::new(cancel.clone());
         let root = workspace.root;
-        let result = tokio::task::spawn_blocking(move || {
-            list_directory_blocking(
-                &root,
-                &directory,
-                request.include_ignored,
-                request.cursor.as_deref(),
-                &cancel,
-            )
-        })
-        .await
-        .map_err(|error| WorkspaceFilesError::Io(format!("directory worker failed: {error}")))?;
+        let result = self
+            .executor()
+            .spawn(move || {
+                list_directory_blocking(
+                    &root,
+                    &directory,
+                    request.include_ignored,
+                    request.cursor.as_deref(),
+                    &cancel,
+                )
+            })
+            .await
+            .map_err(|error| {
+                WorkspaceFilesError::Io(format!("directory worker failed: {error}"))
+            })?;
         cancel_on_drop.disarm();
         result
     }
@@ -364,17 +375,19 @@ impl WorkspaceFiles {
             usize::from(request.limit.unwrap_or(MAX_SEARCH_RESULTS as u16)).min(MAX_SEARCH_RESULTS);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_on_drop = CancelOnDrop::new(cancel.clone());
-        let result = tokio::task::spawn_blocking(move || {
-            search_workspace_blocking(
-                &workspace.root,
-                &request.query,
-                request.include_ignored,
-                limit,
-                &cancel,
-            )
-        })
-        .await
-        .map_err(|error| WorkspaceFilesError::Io(format!("search worker failed: {error}")))?;
+        let result = self
+            .executor()
+            .spawn(move || {
+                search_workspace_blocking(
+                    &workspace.root,
+                    &request.query,
+                    request.include_ignored,
+                    limit,
+                    &cancel,
+                )
+            })
+            .await
+            .map_err(|error| WorkspaceFilesError::Io(format!("search worker failed: {error}")))?;
         cancel_on_drop.disarm();
         result
     }
@@ -387,13 +400,17 @@ impl WorkspaceFiles {
         let relative = WorkspaceRelativePath::file(&request.path)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_on_drop = CancelOnDrop::new(cancel.clone());
-        let result = tokio::task::spawn_blocking(move || {
-            let mut file = read_file_blocking(&workspace.root, &relative, &cancel)?;
-            file.checkout_id = workspace.checkout_id;
-            Ok(file)
-        })
-        .await
-        .map_err(|error| WorkspaceFilesError::Io(format!("file read worker failed: {error}")))?;
+        let result = self
+            .executor()
+            .spawn(move || {
+                let mut file = read_file_blocking(&workspace.root, &relative, &cancel)?;
+                file.checkout_id = workspace.checkout_id;
+                Ok(file)
+            })
+            .await
+            .map_err(|error| {
+                WorkspaceFilesError::Io(format!("file read worker failed: {error}"))
+            })?;
         cancel_on_drop.disarm();
         result
     }
@@ -411,11 +428,10 @@ impl WorkspaceFiles {
             ));
         }
         let relative = WorkspaceRelativePath::file(&request.path)?;
-        tokio::task::spawn_blocking(move || {
-            read_image_blocking(&workspace.root, &relative, &request)
-        })
-        .await
-        .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?
+        self.executor()
+            .spawn(move || read_image_blocking(&workspace.root, &relative, &request))
+            .await
+            .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?
     }
 
     pub async fn write_file(
@@ -452,12 +468,16 @@ impl WorkspaceFiles {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_on_drop = CancelOnDrop::new(cancel.clone());
         let expected_hash = request.expected_content_hash;
-        let result = tokio::task::spawn_blocking(move || {
-            let _write_guard = write_guard;
-            write_file_blocking(&workspace.root, &relative, &expected_hash, &bytes, &cancel)
-        })
-        .await
-        .map_err(|error| WorkspaceFilesError::Io(format!("file write worker failed: {error}")))?;
+        let result = self
+            .executor()
+            .spawn(move || {
+                let _write_guard = write_guard;
+                write_file_blocking(&workspace.root, &relative, &expected_hash, &bytes, &cancel)
+            })
+            .await
+            .map_err(|error| {
+                WorkspaceFilesError::Io(format!("file write worker failed: {error}"))
+            })?;
         cancel_on_drop.disarm();
         result
     }
@@ -483,7 +503,9 @@ impl WorkspaceFiles {
         }
 
         let root = workspace.root.clone();
-        let over_budget = tokio::task::spawn_blocking(move || exceeds_watch_budget(&root))
+        let over_budget = self
+            .executor()
+            .spawn(move || exceeds_watch_budget(&root))
             .await
             .map_err(|error| {
                 WorkspaceFilesError::Io(format!("watch budget worker failed: {error}"))
@@ -496,6 +518,12 @@ impl WorkspaceFiles {
         );
         let subscription = {
             let mut watches = lock(&self.inner.watches);
+            if self.inner.cancel.is_cancelled() {
+                candidate.cancel.cancel();
+                return Err(WorkspaceFilesError::Io(
+                    "workspace file service is shutting down".into(),
+                ));
+            }
             if let Some(existing) = watches.get(&workspace.checkout_id) {
                 candidate.cancel.cancel();
                 lock(&candidate.watcher).take();
@@ -511,6 +539,7 @@ impl WorkspaceFiles {
     /// Cancel all service-owned work. This operation is idempotent.
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
+        self.executor().shutdown().await;
         let watches: Vec<_> = {
             let mut watches = lock(&self.inner.watches);
             let values = watches.values().cloned().collect();

@@ -376,6 +376,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_agent_pty_blocks_background_restart_even_without_a_running_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let sessions = SessionsEngine::new(
+            "local".into(),
+            Arc::new(RunJournal::open(dir.path().join("journal")).unwrap()),
+            registry.clone(),
+        );
+        let workspace = WorkspaceHost::open(
+            Arc::new(harness_sync::DocsStore::open(dir.path().join("store")).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "local".into(),
+                device_name: "Synthetic".into(),
+                platform: "test".into(),
+                org_id: "synthetic-org".into(),
+                user_id: "synthetic-user".into(),
+                edge: None,
+            },
+        )
+        .unwrap();
+        let agent = Arc::new(AgentTerminals::new(sessions.clone(), workspace.clone()));
+        let idle = crate::update_quiescence(
+            sessions,
+            Terminals::new(),
+            crate::harness_updates::HarnessUpdateCoordinator::new(dir.path(), registry),
+            Some(agent.clone()),
+        );
+        assert!(idle());
+        agent
+            .ptys
+            .open_agent_command(dir.path().to_str().unwrap(), &["/bin/cat".into()])
+            .unwrap();
+        let idle_while_open = idle();
+        agent.shutdown();
+        workspace.shutdown();
+        assert!(!idle_while_open, "an update would kill the agent terminal");
+        assert!(idle());
+    }
+
+    #[tokio::test]
     async fn agent_terminal_handoff_requires_local_approval_and_keeps_input_in_its_pty() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();

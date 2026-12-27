@@ -1,0 +1,89 @@
+-- Ranked ByteLevel BPE. Each input byte gets four u32 fields (id, previous,
+-- next, replacement), followed by a 2*n min tree of (rank, position) u64s.
+-- Position breaks ties left-to-right. After a merge only two neighbors and
+-- the removed leaf change, including for a single very long pre-token.
+def get(s : MutBytes, off : u64) : u64
+  ensures result <= 4294967295
+:= if byteLen(s) < 4 || off > byteLen(s) - 4 then 4294967295 else byteGet32(s, off)
+
+def put(s : MutBytes, off : u64, v : u64) : u64 :=
+  if byteLen(s) < 4 || off > byteLen(s) - 4 then 0 else byteSet32(s, off, v)
+
+def score(s : MutBytes, i : u64) : u64 :=
+  if i >= byteLen(s) / 8 then 18446744073709551615 else byteGet64(s, i * 8)
+
+def setScore(s : MutBytes, i : u64, v : u64) : u64 :=
+  if i >= byteLen(s) / 8 then 0 else byteSet64(s, i * 8, v)
+
+-- Dictionary records sorted by (left ID, right ID); payload = rank:result.
+partial def find(pairs : Bytes, key : u64, lo : u64, hi : u64) : u64 :=
+  if lo >= hi || hi > 4294967295 || hi > byteLen(pairs) / 16 then 18446744073709551615 else
+  let mid := (lo + hi) / 2;
+  let k := byteGet64(pairs, mid * 16);
+  if k = key then byteGet64(pairs, mid * 16 + 8) else
+  if k < key then find(pairs, key, mid + 1, hi) else find(pairs, key, lo, mid)
+
+partial def edge(s : MutBytes, pairs : Bytes, n : u64, i : u64) : u64 :=
+  if i >= n || n > 4294967295 then 0 else
+  let next := get(s, i * 16 + 8);
+  let leaf := 3 * n + i;
+  if next >= n then setScore(s, leaf, 18446744073709551615) else
+  let left := get(s, i * 16);
+  let right := get(s, next * 16);
+  let key := bitOr(bitShl(left, 32), right);
+  let match := find(pairs, key, 0, byteLen(pairs) / 16);
+  if match = 18446744073709551615 then setScore(s, leaf, match) else
+  let saved := put(s, i * 16 + 12, match % 4294967296);
+  setScore(s, leaf, bitOr(bitAnd(match, 18446744069414584320), i))
+
+partial def initialize(s : MutBytes, data : Bytes, alphabet : Bytes, i : u64) : u64 :=
+  let n := byteLen(data);
+  if i >= n || n > 4294967295 || byteLen(alphabet) != 1024 then 0 else
+  let id := byteGet32(alphabet, byteGet(data, i) * 4);
+  let a := put(s, i * 16, id);
+  let b := put(s, i * 16 + 4, if i = 0 then n else i - 1);
+  let c := put(s, i * 16 + 8, i + 1);
+  initialize(s, data, alphabet, i + 1)
+
+partial def leaves(s : MutBytes, pairs : Bytes, n : u64, i : u64) : u64 :=
+  if i >= n then 0 else
+  let w := edge(s, pairs, n, i);
+  leaves(s, pairs, n, i + 1)
+
+-- First build bottom-up, then refresh one path to the root per changed leaf.
+partial def update(s : MutBytes, n : u64, i : u64, build : u64) : u64 :=
+  if i = 0 || i >= n || n > 4294967295 then 0 else
+  let l := score(s, n * 2 + i * 2);
+  let r := score(s, n * 2 + i * 2 + 1);
+  let w := setScore(s, n * 2 + i, if l < r then l else r);
+  update(s, n, if build = 1 then i - 1 else i / 2, build)
+
+partial def merge(s : MutBytes, pairs : Bytes, n : u64, count : u64) : u64 :=
+  if count = 0 || n > 4294967295 then 0 else
+  let best := score(s, n * 2 + 1);
+  if best = 18446744073709551615 then count else
+  let i := best % 4294967296;
+  let j := get(s, i * 16 + 8);
+  if i >= n || j >= n || j <= i then 0 else
+  let prev := get(s, i * 16 + 4);
+  let next := get(s, j * 16 + 8);
+  let replacement := get(s, i * 16 + 12);
+  let a := put(s, i * 16, replacement);
+  let b := put(s, i * 16 + 8, next);
+  let c := put(s, j * 16, 4294967295);
+  let d := if next < n then put(s, next * 16 + 4, i) else 0;
+  let e := setScore(s, 3 * n + j, 18446744073709551615);
+  let f := edge(s, pairs, n, i);
+  let g := edge(s, pairs, n, prev);
+  let h := update(s, n, (n + j) / 2, 0);
+  let k := update(s, n, (n + i) / 2, 0);
+  let m := if prev < n then update(s, n, (n + prev) / 2, 0) else 0;
+  merge(s, pairs, n, count - 1)
+
+partial def main(s : MutBytes, data : Bytes, alphabet : Bytes, pairs : Bytes) : u64 :=
+  let n := byteLen(data);
+  if n = 0 || n > 4294967295 || byteLen(alphabet) != 1024 || byteLen(s) != 32 * n then 0 else
+  let a := initialize(s, data, alphabet, 0);
+  let b := leaves(s, pairs, n, 0);
+  let c := update(s, n, n - 1, 1);
+  merge(s, pairs, n, n)

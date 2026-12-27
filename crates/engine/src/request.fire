@@ -1,0 +1,69 @@
+-- Worker request JSONL. Zero means discard the entire scratch frame.
+partial def copy(dst : MutBytes, pos : u64, lit : Bytes, i : u64, end : u64) : u64 :=
+  if i = end then pos else
+  if i >= byteLen(lit) || pos >= byteLen(dst) then 0 else
+  let w := byteSet(dst, pos, byteGet(lit, i));
+  copy(dst, pos + 1, lit, i + 1, end)
+
+partial def digits(n : u64, count : u64) : u64
+  requires count <= 20
+:= if n < 10 || count = 20 then count else digits(n / 10, count + 1)
+
+partial def decimal(dst : MutBytes, end : u64, n : u64) : u64 :=
+  if end = 0 || end > byteLen(dst) then 0 else
+  let w := byteSet(dst, end - 1, 48 + n % 10);
+  if n < 10 then 1 else decimal(dst, end - 1, n / 10)
+
+partial def number(dst : MutBytes, pos : u64, n : u64) : u64 :=
+  let d := digits(n, 1);
+  if pos = 0 || pos >= byteLen(dst) || d > byteLen(dst) - pos then 0 else
+  if decimal(dst, pos + d, n) = 0 then 0 else pos + d
+
+-- A record is three decimal digits and a comma. Drop leading zeros only
+-- from the first group. The following group overwrites the previous comma;
+-- the closing bracket overwrites the last one. The suffix always needs >11 bytes.
+def wide(dst : MutBytes, pos : u64, table : Bytes, x : u64) : u64 :=
+  if byteLen(table) < 5000 || pos >= byteLen(dst) || byteLen(dst) - pos < 11 then 0 else
+  let top := x / 1000000;
+  if top >= 10000 then 0 else
+  let size := if top >= 1000 then 4 else if top >= 100 then 3 else if top >= 10 then 2 else 1;
+  let head := byteGet32(table, top % 1000 * 4);
+  let w := if size = 4 then (
+    let first := byteSet(dst, pos, 48 + top / 1000);
+    byteSet32(dst, pos + 1, head)
+  ) else byteSet32(dst, pos, bitShr(head, (3 - size) * 8));
+  let middle := byteSet32(dst, pos + size, byteGet32(table, x / 1000 % 1000 * 4));
+  let last := byteSet32(dst, pos + size + 3, byteGet32(table, x % 1000 * 4));
+  pos + size + 7
+
+-- The last 1000 bytes of table hold the leading-zero count.
+partial def tokens(dst : MutBytes, pos : u64, src : Bytes, table : Bytes, i : u64) : u64 :=
+  if pos = 0 || pos >= byteLen(dst) || byteLen(dst) - pos < 11 || byteLen(table) < 5000 then 0 else
+  if i = byteLen(src) then (if i = 0 then pos else pos - 1) else
+  if i > byteLen(src) || byteLen(src) - i < 4 then 0 else
+  let x := byteGet32(src, i);
+  if x >= 1000000 then tokens(dst, wide(dst, pos, table, x), src, table, i + 4) else
+  let top := if x < 1000 then x else x / 1000;
+  let skip := byteGet(table, 4000 + top);
+  if skip > 2 then 0 else
+  let w := byteSet32(dst, pos, bitShr(byteGet32(table, top * 4), skip * 8));
+  let next := pos + 4 - skip;
+  if x < 1000 then tokens(dst, next, src, table, i + 4) else
+  let low := byteSet32(dst, next - 1, byteGet32(table, x % 1000 * 4));
+  tokens(dst, next + 3, src, table, i + 4)
+
+partial def boolean(dst : MutBytes, pos : u64, lit : Bytes, flag : u64) : u64 :=
+  if pos = 0 then 0 else
+  if flag = 0 then copy(dst, pos, lit, 62, 67) else copy(dst, pos, lit, 58, 62)
+
+partial def main(dst : MutBytes, src : Bytes, lit : Bytes, table : Bytes, id : u64, maximum : u64, flags : u64) : u64 :=
+  let afterId := number(dst, copy(dst, 0, lit, 0, 6), id);
+  if afterId = 0 then 0 else
+  let afterTokens := tokens(dst, copy(dst, afterId, lit, 6, 17), src, table, 0);
+  if afterTokens = 0 then 0 else
+  let afterMax := number(dst, copy(dst, afterTokens, lit, 17, 32), maximum);
+  if afterMax = 0 then 0 else
+  let afterReset := boolean(dst, copy(dst, afterMax, lit, 32, 41), lit, flags % 2);
+  if afterReset = 0 then 0 else
+  let afterLogits := boolean(dst, copy(dst, afterReset, lit, 41, 58), lit, flags / 2);
+  if afterLogits = 0 then 0 else copy(dst, afterLogits, lit, 67, 69)
