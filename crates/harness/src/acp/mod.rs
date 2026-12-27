@@ -14,9 +14,8 @@
 //! wires don't have (turn-hold bookkeeping vs the CLI's own eager result).
 //!
 //! - `initialize` (protocolVersion 1, fs/terminal capabilities declined) →
-//!   `session/new`, `session/load`, or `session/resume` for resume-only
-//!   agents. Replayed history during a load is dropped (the doc already
-//!   holds it).
+//!   `session/new`, `session/load`, or `session/resume` for Antigravity and
+//!   resume-only agents. The document already holds the replayed history.
 //! - `session/prompt` owns the turn: its response's `stopReason` ends the
 //!   turn (`cancelled` → Interrupted, `refusal` → Errored, else Completed).
 //! - `session/update` notifications normalize per [`normalize::map_update`].
@@ -2825,15 +2824,44 @@ fn steering_supported(init: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Prefer load when both methods are available. Preserve the legacy load
-/// path unless the agent explicitly supports restoring without replay.
-fn restore_method(init: &Value) -> &'static str {
+/// Antigravity can continue a warm session without replaying its history.
+/// Preserve other agents' load behavior when both methods are advertised.
+fn restore_method(init: &Value, harness: HarnessId) -> &'static str {
     let caps = &init["agentCapabilities"];
-    if caps["loadSession"] != true && caps["sessionCapabilities"]["resume"].is_object() {
+    if caps["sessionCapabilities"]["resume"].is_object()
+        && (harness == HarnessId::Antigravity || caps["loadSession"] != true)
+    {
         "session/resume"
     } else {
         "session/load"
     }
+}
+
+/// A cold session can require one explicit load. A failed login, missing
+/// session or broken history takes precedence over any hint in that error.
+fn antigravity_requests_load(error: &HarnessError) -> bool {
+    let HarnessError::Protocol(message) = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("load it with session/load")
+        && !is_auth_required(error)
+        && ![
+            "(code -32002)",
+            "(code -32601)",
+            "session not found",
+            "unknown session",
+            "no such session",
+            "failed to setup trajectory",
+            "load trajectory",
+            "load/create db trajectory",
+            "donech for checkpoint",
+            "malformed",
+            "not a database",
+            "corrupt",
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
 }
 
 /// Depth-limited scan for an `availableCommands` array anywhere in a response
@@ -4367,10 +4395,24 @@ async fn run_session(session: Session) {
             ),
         });
         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
-            let method = restore_method(&init);
-            let mut params = session_params.clone();
-            params["sessionId"] = Value::String(resume.clone());
-            match request_draining(&client, &mut incoming, method, params).await {
+            let method = restore_method(&init, harness);
+            let restore_params = || {
+                let mut params = session_params.clone();
+                params["sessionId"] = Value::String(resume.clone());
+                params
+            };
+            let mut restored =
+                request_draining(&client, &mut incoming, method, restore_params()).await;
+            if method == "session/resume"
+                && harness == HarnessId::Antigravity
+                && init["agentCapabilities"]["loadSession"] == true
+                && restored.as_ref().is_err_and(antigravity_requests_load)
+            {
+                restored =
+                    request_draining(&client, &mut incoming, "session/load", restore_params())
+                        .await;
+            }
+            match restored {
                 Ok(resp) => (resume.clone(), resp),
                 Err(e) if auth_method.is_some() && is_auth_required(&e) => {
                     return Err(HarnessError::Protocol(format!(

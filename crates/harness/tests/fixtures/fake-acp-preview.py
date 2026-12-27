@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 
 mode = pathlib.Path('mode').read_text()
 version = None
@@ -60,6 +61,7 @@ for line in sys.stdin:
     if mode.startswith('communication-'):
         record('wire', method, 'parent' if params.get('sessionId') == session_id else 'other')
     if method == 'initialize':
+        started = time.monotonic_ns()
         assert version is None, 'requires a fresh stdio child'
         version = params['protocolVersion']
         record('initialize', version)
@@ -72,9 +74,9 @@ for line in sys.stdin:
                 assert 'clientCapabilities' in params
             result = {'protocolVersion': 1}
             if mode.startswith('v1-restore-'):
-                caps = {'sessionCapabilities': {'resume': {}}}
+                caps = {} if mode == 'v1-restore-load-timed' else {'sessionCapabilities': {'resume': {}}}
                 if mode != 'v1-restore-implicit':
-                    caps['loadSession'] = mode == 'v1-restore-both'
+                    caps['loadSession'] = mode.startswith(('v1-restore-both', 'v1-restore-load'))
                 result['agentCapabilities'] = caps
         else:
             result = {'protocolVersion': 2, 'info': {'name': 'fixture', 'version': '1'}}
@@ -82,15 +84,28 @@ for line in sys.stdin:
         record(method)
         assert params['sessionId'] == session_id and os.path.samefile(params['cwd'], '.')
         assert params['mcpServers'] == [] and 'replayFrom' not in params
-        if method == 'session/load' and mode != 'v1-restore-both':
-            write({'id': req['id'], 'error': {'code': -32601, 'message': 'No session/load'}})
-            continue
-        if mode == 'v1-restore-error':
-            write({'id': req['id'], 'error': {'code': -32603, 'message': 'Session busy'}})
-            continue
-        if mode == 'v1-restore-auth':
-            write({'id': req['id'], 'error': {'code': -32000, 'message': 'Authentication required'}})
-            continue
+        if method == 'session/load':
+            assert caps.get('loadSession')
+            if mode == 'v1-restore-both-repeat':
+                write({'id': req['id'], 'error': {'code': -32603, 'message': 'Still inactive, load it with session/load'}})
+                continue
+            # A large saved transcript exercises both sides of the stdio pipe.
+            for _ in range(8192 if mode.endswith('-timed') else 1):
+                update(session_id, 'agent_message_chunk', content={'type': 'text', 'text': 'Old reply'})
+        else:
+            assert 'resume' in caps['sessionCapabilities']
+            errors = {
+                'hint': (-32603, 'Inactive session, load it with session/load'),
+                'repeat': (-32603, 'Inactive session, LOAD IT WITH session/load'),
+                'error': (-32603, 'Session busy'),
+                'auth': (-32000, 'Authentication required, load it with session/load'),
+                'missing': (-32002, 'Session not found, load it with session/load'),
+                'corrupt': (-32603, 'database disk image is malformed, load it with session/load'),
+            }
+            error = errors.get(mode.split('-')[-1])
+            if error:
+                write({'id': req['id'], 'error': {'code': error[0], 'message': error[1]}})
+                continue
         update(session_id, 'available_commands_update',
                availableCommands=[{'name': 'saved', 'description': 'Saved command'}])
     elif method in ('session/new', 'session/resume'):
@@ -137,6 +152,8 @@ for line in sys.stdin:
         assert params['sessionId'] == session_id
         if version == 1:
             assert key == 'v1'
+            if mode.startswith('v1-restore-'):
+                pathlib.Path('prompt_ns').write_text(str(time.monotonic_ns() - started))
             if mode == 'recovery':
                 update(session_id, 'state_update', state='running', _meta={'graff/networkRecovery': {'phase': 'waiting', 'cause': 'stream_dropped', 'attempt': 2, 'retryInMs': 1200}})
             result = {'stopReason': 'end_turn'}
