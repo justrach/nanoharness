@@ -31,6 +31,9 @@ pub const Row = struct {
 };
 
 pub const Fold = struct {
+    /// The run already drawn as individual rows in this compact work fold.
+    /// A second run below it mustn't collapse the first under the reader.
+    live_rows: ?u64 = null,
     open: bool = false,
     initialized: bool = false,
     from: f32 = 0,

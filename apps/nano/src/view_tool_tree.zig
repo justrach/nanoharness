@@ -58,7 +58,9 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
         arrival.* = .{ .row = r, .progress = rules.rowProgress(r.reveal, c.time, c.reduced_motion) };
     }
     {
-        const height: f32 = if (failure != null) card.hit_target else 26;
+        // The failure shortcut can arrive after the group is on screen.
+        // Keep the same hit target through both resolution and turn finish.
+        const height = card.hit_target;
         const line = ui.div(c).row().wFull().h(height).itemsCenter().clip();
         defer line.end();
         const label = tools.desktopLabel(c.alloc().alloc(u8, 320) catch return, parts, e.status == .streaming);
@@ -147,7 +149,7 @@ pub fn groupFooter(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry,
 
 /// The part a group is keyed by: its first that isn't a plan (a todo call),
 /// else its first. Plans are the only parts that move in and out of a group.
-fn groupAnchor(parts: []const tr.Part) []const u8 {
+pub fn groupAnchor(parts: []const tr.Part) []const u8 {
     for (parts) |p| if (!(p.kind == .tool and p.tool == .todo)) return p.id;
     return parts[0].id;
 }

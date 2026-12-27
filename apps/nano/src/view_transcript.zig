@@ -2227,7 +2227,7 @@ fn workLine(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
     // after the disclosure has switched to its closed state.
     const as_live = live or (if (settle) |s| s.asLive(at.reply(), c.time) else false);
     const mode: WorkRows = if (as_live) .live else if (!default_open and choice != null and compact.shortWork(e)) .details else .grouped;
-    workRows(c, a, k, e, work, at, mode);
+    workRows(c, a, k, e, work, at, mode, fold_id);
 }
 
 /// The settled work line, "Worked for 17m 31s": it closes the work above a
@@ -2264,7 +2264,20 @@ fn workLabel(c: *ui.Context, lb: []u8, work: []const tr.Part, live: bool) []cons
 
 const WorkRows = enum { live, grouped, details };
 
-fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, mode: WorkRows) void {
+/// When the checklist changes, its previous snapshot moves back into
+/// the work list. Don't insert that row above text already being read.
+/// Compact the frame's copy only. History and disclosures keep every call.
+fn liveToolRows(parts: []tr.Part) []const tr.Part {
+    var n: usize = 0;
+    for (parts, 0..) |*p, i| {
+        if (p.tool == .todo and p.todo_items.len != 0 and p.resolved and !p.is_error) continue;
+        if (i != n) parts[n] = p.*;
+        n += 1;
+    }
+    return parts[0..n];
+}
+
+fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: []const tr.Part, at: At, mode: WorkRows, fold_id: u64) void {
     const buf = c.alloc().alloc(tools.Run, work.len) catch {
         ui.text(c, "Unable to render reply: out of memory", .{ .size = 12, .color = k.danger });
         return;
@@ -2307,10 +2320,22 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             }
             continue;
         }
-        if (mode == .details or (mode == .live and tool_run_count == 1)) {
+        // Preserve only an already displayed run. A chat first opened with
+        // multiple runs keeps its compact groups, as does settled history.
+        const tree = @import("view_tool_tree.zig");
+        const anchor = tree.groupAnchor(tool_parts.items);
+        const individual = mode == .live and blk: {
+            const id = state.key(at.chat_id, e.id, anchor);
+            const fold = a.view.tool_ui.folds.getPtr(fold_id) orelse break :blk tool_run_count == 1;
+            if (tool_run_count == 1) fold.live_rows = id;
+            break :blk fold.live_rows == id;
+        };
+        if (mode == .details or individual) {
             // Show reopened steps in the same order as when they arrived.
-            ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, tool_parts.items[0].id }));
-            @import("view_tool_tree.zig").rows(c, a, k, e, tool_parts.items, at.chat_id);
+            const visible = if (individual) liveToolRows(tool_parts.items) else tool_parts.items;
+            if (visible.len == 0) continue;
+            ui.key(c, c.print("work-tools-{s}-{s}", .{ e.id, anchor }));
+            tree.rows(c, a, k, e, visible, at.chat_id);
         } else {
             group(c, a, k, e, tool_parts.items, false, at.chat_id);
         }
