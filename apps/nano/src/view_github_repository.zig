@@ -10,6 +10,7 @@ const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const kit = @import("view_kit.zig");
 const flow = @import("app_github_repository.zig");
+const browser = @import("app_browser.zig");
 const icons = @import("icons.zig");
 const behavior = @import("control_behavior.zig");
 const groups = @import("control_group.zig");
@@ -38,10 +39,13 @@ pub fn view(c: *ui.Context, a: *App, k: theme.Colors) void {
     kit.hairline(c, k);
     var page = s.current();
     {
+        // The list's scroll offset belongs to its page, never to the short
+        // loading view or to the review that temporarily takes its place.
+        const in_list = s.kind == .pulls or s.kind == .issues;
+        ui.key(c, if (in_list) "github-list" else "github-detail");
         const viewport = ui.div(c).column().wFull().grow().h(0).scrollY();
         defer viewport.end();
         if (s.error_text) |text| errorBanner(c, k, text);
-        const in_list = s.kind == .pulls or s.kind == .issues;
         if (in_list) {
             // With nothing loaded and an error showing, the tabs would only
             // repeat the failed request: the header's Refresh is the remedy.
@@ -49,7 +53,10 @@ pub fn view(c: *ui.Context, a: *App, k: theme.Colors) void {
                 listControls(c, a, k, compact, ready);
                 kit.hairline(c, k);
             }
-        } else detailHeader(c, a, k, width, ready);
+        } else {
+            detailHeader(c, a, k, width, ready);
+            if (s.kind == .pulls or s.kind == .issues) return;
+        }
         page = s.current();
         const current = page orelse {
             if (!ready and in_list) return skeleton(c, k, width);
@@ -208,15 +215,15 @@ fn detailHeader(c: *ui.Context, a: *App, k: theme.Colors, width: f32, ready: boo
         var bar = ui.div(c).wFull().px(inset).pt(12).gap(8);
         bar = if (width < compact_width) bar.column().itemsStart() else bar.row().itemsCenter();
         defer bar.end();
-        if (kit.actionButton(c, k, if (s.list_kind == .pulls) "Pull requests" else "Issues", .{ .kind = .quiet, .icon = .@"arrow-left", .enabled = ready, .key = "github-detail-back" })) flow.back(a);
+        if (kit.actionButton(c, k, if (s.list_kind == .pulls) "Pull requests" else "Issues", .{ .kind = .quiet, .icon = .@"arrow-left", .key = "github-detail-back" })) return flow.back(a);
         if (width >= compact_width) ui.spacer(c);
         if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right", .enabled = s.repository() != null and s.number != null })) {
             const url = flow.itemUrl(c.alloc(), s.repository().?, s.number.?, pull) catch return;
-            _ = @import("app_browser.zig").open_external_url(url);
+            browser.openOnGitHub(a, url);
         }
     }
     const detail = if (s.details) |d| d.page.detail else null;
-    if (detail) |item| detailHeading(c, a, k, item, width, pull);
+    detailHeading(c, a, k, detail, width, pull);
     {
         const tabs = ui.div(c).row().wFull().px(inset - 4).pt(4).gap(6).itemsCenter();
         defer tabs.end();
@@ -229,20 +236,27 @@ fn detailHeader(c: *ui.Context, a: *App, k: theme.Colors, width: f32, ready: boo
     kit.hairline(c, k);
 }
 
-fn detailHeading(c: *ui.Context, a: *App, k: theme.Colors, detail: flow.Detail, width: f32, pull: bool) void {
+fn detailHeading(c: *ui.Context, a: *App, k: theme.Colors, loaded: ?flow.Detail, width: f32, pull: bool) void {
+    const s = &a.panels.github_repository;
+    const number = s.number orelse return;
     var heading = ui.div(c).column().wFull().px(inset).pt(8).pb(4).gap(6);
     if (pull) heading = heading.maxW(pull_measure);
     defer heading.end();
-    const state = display.stateOf(detail.state, detail.isDraft);
-    const tone = kit.roleTone(display.role(if (pull) .pull else .issue, state));
-    const headline = pull and a.panels.github_repository.kind == .pull;
-    ui.text(c, detail.title, .{
+    const headline = pull and s.kind == .pull;
+    const title = if (loaded) |item| item.title else if (s.listedItem(number)) |item| item.title else if (pull) "Pull request" else "Issue";
+    ui.text(c, title, .{
         .size = if (headline) 22 else kit.text_title,
         .line_height = if (headline) 28 else 19,
         .weight = if (headline) .semibold else .medium,
         .wrap = true,
         .color = k.text,
     });
+    const detail = loaded orelse {
+        ui.text(c, c.print("#{d}", .{number}), .{ .size = kit.text_body, .tabular = true, .weight = .medium, .color = k.muted });
+        return;
+    };
+    const state = display.stateOf(detail.state, detail.isDraft);
+    const tone = kit.roleTone(display.role(if (pull) .pull else .issue, state));
     {
         const meta = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer meta.end();
@@ -320,6 +334,16 @@ fn separator(c: *ui.Context, k: theme.Colors) void {
     kit.hairline(c, k);
 }
 
+/// Inside GitHub, a row ordinarily opens in place. PR rows also support
+/// the same one-click browser override as badges and transcript links.
+pub const RowAction = enum { none, review, external };
+pub fn rowAction(c: *ui.Context, k: theme.Colors, row: ui.Div, title: []const u8, enabled: bool, pull: bool) RowAction {
+    const activated = behavior.activate(c, row, k, title, enabled, false);
+    if (!enabled or (!activated and !(pull and browser.LinkClick.controlPress(c, row.interaction())))) return .none;
+    if (pull and !browser.LinkClick.from(c).inPanel(.pull, true)) return .external;
+    return .review;
+}
+
 fn list(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page, width: f32, enabled: bool) void {
     const s = &a.panels.github_repository;
     const is_pull = s.list_kind == .pulls;
@@ -342,7 +366,7 @@ fn list(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page, width: f32, e
         var row = ui.div(c).column().wFull().px(8).py(10).gap(6).rounded(kit.radius_control);
         if (enabled) row = kit.pressFeedback(row.hover(k.hover).control());
         defer row.end();
-        const activated = behavior.activate(c, row, k, item.title, enabled, false);
+        const action = rowAction(c, k, row, item.title, enabled, is_pull);
         ui.text(c, item.title, .{ .size = kit.text_title, .line_height = 18, .weight = .medium, .color = k.text, .wrap = true });
         {
             const meta = ui.div(c).row().wFull().gap(8).itemsCenter();
@@ -369,7 +393,14 @@ fn list(c: *ui.Context, a: *App, k: theme.Colors, page: flow.Page, width: f32, e
                 for (item.labels[0..n]) |lbl| kit.statusChip(c, k, lbl, .{ .max_w = label_max_w });
             }
         }
-        if (activated) flow.openItem(a, item.number);
+        switch (action) {
+            .none => {},
+            .review => flow.openItem(a, item.number),
+            .external => {
+                const url = flow.itemUrl(c.alloc(), page.repository, item.number, true) catch continue;
+                browser.openOnGitHub(a, url);
+            },
+        }
     }
     if (shown == 0) {
         const empty = ui.div(c).column().wFull().py(24).itemsCenter();

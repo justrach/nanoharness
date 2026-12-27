@@ -1954,7 +1954,7 @@ pub const SearchRow = struct {
     say_archived: bool = false,
 };
 
-pub const SearchHit = struct { clicked: bool = false, pressed: bool = false };
+pub const SearchHit = struct { clicked: bool = false, pressed: bool = false, pr_clicked: bool = false };
 
 /// A long title with its opening words, then the first match: "Import
 /// notes… Reading list". Null when even one opening word leaves no room.
@@ -2063,7 +2063,9 @@ pub fn searchRow(c: *ui.Context, a: *App, k: theme.Colors, ch: workspace.Chat, o
             defer t.end();
             kit.highlightText(c, k, b, .{ .size = 11, .line_height = 14, .color = subline }, room - 15, o.query);
         } else ui.spacer(c);
-        if (o.pr) |pr| @import("view_change_requests.zig").badgeQuery(c, k, pr[0], pr[1], .sidebar, true, o.query);
+        if (o.pr) |pr| {
+            if (@import("view_change_requests.zig").badgeQuery(c, a, k, pr[0], pr[1], .sidebar, o.query)) return .{ .pr_clicked = true };
+        }
     }
     if (archive) {
         a.setArchived(ch.id, !ch.archived);

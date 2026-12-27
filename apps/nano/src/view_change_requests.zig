@@ -17,6 +17,8 @@ const merging = @import("app_change_requests.zig");
 const workspace = @import("workspace.zig");
 const App = @import("app.zig").App;
 const display = @import("github_display.zig");
+const browser = @import("app_browser.zig");
+const links = @import("github_link.zig");
 
 const phi: f32 = 1.618;
 
@@ -48,15 +50,33 @@ pub fn badgeColor(k: theme.Colors, s: cr.Summary, p: cr.Provenance) ui.Color {
     return kit.roleColor(k, badgeRole(s, p));
 }
 
-/// The badge; `interactive` false is the drag preview's
-/// (`pull_request_badge_preview`): the same geometry, no hover, card or click.
+/// Standalone badge and drag preview. Chat surfaces supply their owner so
+/// the native review always opens beside the conversation that was clicked.
 pub fn badge(c: *ui.Context, k: theme.Colors, s: cr.Summary, p: cr.Provenance, surface: Surface, interactive: bool) void {
-    badgeQuery(c, k, s, p, surface, interactive, "");
+    const enabled = interactive and @import("browser_url.zig").allowedNavigation(s.url);
+    if (drawBadge(c, k, s, p, surface, enabled, "", null)) _ = browser.open_external_url(s.url);
 }
 
-/// `badge` with a search's words washed in its number, as the command
-/// palette's results show it (`pull_request_badge_with_query`).
-pub fn badgeQuery(c: *ui.Context, k: theme.Colors, s: cr.Summary, p: cr.Provenance, surface: Surface, interactive: bool, query: []const u8) void {
+pub fn pullTarget(s: cr.Summary) ?links.Target {
+    const target = links.parse(s.url) orelse return null;
+    if (target.kind != .pull or target.number != s.number) return null;
+    return target;
+}
+
+pub fn composerBadge(c: *ui.Context, a: *App, k: theme.Colors, chat: []const u8, s: cr.Summary, p: cr.Provenance) void {
+    if (!badgeQuery(c, a, k, s, p, .composer, "")) return;
+    if (pullTarget(s) == null) return browser.openExternalLink(a, chat, s.url);
+    browser.openClickedLink(a, chat, s.url, .from(c));
+}
+
+/// Return the activation to the owner. A search result has to open its chat
+/// before it can route a link through the conversation's pane.
+pub fn badgeQuery(c: *ui.Context, a: *const App, k: theme.Colors, s: cr.Summary, p: cr.Provenance, surface: Surface, query: []const u8) bool {
+    const preferred = if (pullTarget(s) != null) a.settings.get(.open_github_links_in_harness) else null;
+    return drawBadge(c, k, s, p, surface, @import("browser_url.zig").allowedNavigation(s.url), query, preferred);
+}
+
+fn drawBadge(c: *ui.Context, k: theme.Colors, s: cr.Summary, p: cr.Provenance, surface: Surface, interactive: bool, query: []const u8, preferred: ?bool) bool {
     const m = cr.model(c.alloc(), s);
     const color = badgeColor(k, s, p);
     const composer = surface == .composer;
@@ -68,7 +88,7 @@ pub fn badgeQuery(c: *ui.Context, k: theme.Colors, s: cr.Summary, p: cr.Provenan
         if (comptime @hasDecl(ui.Div, "tooltipWith")) {
             const card = c.alloc().create(Card) catch null;
             if (card) |x| {
-                x.* = .{ .k = k, .m = m, .note = p.note(c.alloc(), s) };
+                x.* = .{ .k = k, .m = m, .note = p.note(c.alloc(), s), .preferred = preferred };
                 b = b.tooltipWith(@as(*const Card, x), Card.draw, .{
                     .delay = 0.35,
                     .background = k.composer,
@@ -82,12 +102,13 @@ pub fn badgeQuery(c: *ui.Context, k: theme.Colors, s: cr.Summary, p: cr.Provenan
     }
     defer b.end();
     if (hot) c.cursor_hand = true;
-    if (interactive and b.clicked()) _ = @import("app_browser.zig").open_external_url(s.url);
+    const clicked = interactive and (@import("control_behavior.zig").activate(c, b.control(), k, c.print("Open PR {s} · {s}", .{ m.number, m.title }), true, false) or
+        browser.LinkClick.controlPress(c, b.interaction()));
     if (composer) icons.icon(c, .@"pull-request", 11, color.alpha(0.85), 0);
     const size: f32 = if (composer) 11 else 10;
     const st: ui.TextStyle = .{ .size = size, .line_height = size * phi, .weight = .medium, .mono = true, .color = if (hot) color else color.alpha(0.85) };
-    if (query.len > 0) return kit.highlightText(c, k, m.number, st, c.text.width(m.number, st) + 1, query);
-    ui.text(c, m.number, st);
+    if (query.len > 0) kit.highlightText(c, k, m.number, st, c.text.width(m.number, st) + 1, query) else ui.text(c, m.number, st);
+    return clicked;
 }
 
 /// `ChangeRequestTooltip`: "PR #N · State" in the tone, the title in one
@@ -96,6 +117,7 @@ const Card = struct {
     k: theme.Colors,
     m: cr.Model,
     note: ?[]const u8,
+    preferred: ?bool,
 
     fn draw(x: *const Card, c: *ui.Context) void {
         const col = ui.div(c).column().gap(3);
@@ -113,6 +135,10 @@ const Card = struct {
             note.color = x.k.muted.alpha(0.8);
             note.wrap = true;
             ui.text(c, n, note);
+        }
+        if (x.preferred) |native| {
+            const hint = if (native) "Shift-click to open in browser" else "Shift-click to open in CodeGraff";
+            ui.text(c, hint, title);
         }
     }
 };

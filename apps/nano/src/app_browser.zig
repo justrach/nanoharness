@@ -373,6 +373,32 @@ pub fn linkOwner(a: *const App, parent: []const u8, url: []const u8) ?LinkOwner 
 /// Injectable OS boundary; tests record the destination without opening a browser.
 pub var open_external_url: *const fn ([]const u8) bool = nanoui.shell.openUrl;
 
+/// A one-click override. Explicit destinations (including the context menu)
+/// bypass this choice and never change the saved preference.
+pub const LinkClick = struct {
+    shift: bool = false,
+    browser: bool = false,
+
+    pub fn from(c: *const nanoui.ui.Context) LinkClick {
+        return .{ .shift = c.input.shift, .browser = c.input.cmd or c.input.ctrl };
+    }
+
+    pub fn inPanel(click: LinkClick, kind: @import("github_link.zig").Kind, preferred: bool) bool {
+        if (kind != .pull) return preferred;
+        return !click.browser and (preferred != click.shift);
+    }
+
+    /// macOS reports Control-click as a secondary press.
+    pub fn controlPress(c: *const nanoui.ui.Context, action: nanoui.ui.Interaction) bool {
+        return builtin.os.tag == .macos and c.input.ctrl and action.right_clicked;
+    }
+};
+
+pub fn openOnGitHub(a: *App, url: []const u8) void {
+    if (!web.allowedNavigation(url)) return a.setNotice("The GitHub link is invalid.");
+    if (!open_external_url(url)) a.setNotice("Couldn’t open GitHub. Check your default browser.");
+}
+
 pub fn openInternalLink(a: *App, parent: []const u8, url: []const u8) void {
     if (linkOwner(a, parent, url) == null) return;
     open(a, parent, url, null);
@@ -452,11 +478,15 @@ pub fn syncPreviewConsumers(a: *App) void {
 /// Transcript links are explicit HTTP(S), not address-bar guesses. A bad
 /// link never falls through to an OS opener or a privileged URL scheme.
 pub fn openLink(a: *App, parent: []const u8, url: []const u8) void {
+    openClickedLink(a, parent, url, .{});
+}
+
+pub fn openClickedLink(a: *App, parent: []const u8, url: []const u8, click: LinkClick) void {
     if (linkOwner(a, parent, url) == null) return;
     // Honor the GitHub preference before the test/offscreen browser fallback.
     // Explicit internal/external actions bypass this default dispatcher.
-    if (@import("github_link.zig").parse(url) != null) {
-        if (a.settings.get(.open_github_links_in_harness)) return openInternalLink(a, parent, url);
+    if (@import("github_link.zig").parse(url)) |target| {
+        if (click.inPanel(target.kind, a.settings.get(.open_github_links_in_harness))) return openInternalLink(a, parent, url);
         return openExternalLink(a, parent, url);
     }
     if (@import("ux_rules.zig").BrowseConnect.routeUrl(url) == .local_preview) {

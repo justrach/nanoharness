@@ -4,6 +4,7 @@ const std = @import("std");
 const App = @import("app.zig").App;
 const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
+const links = @import("github_link.zig");
 pub const Kind = requests.GitHubKind;
 pub const Filter = requests.GitHubFilter;
 pub const Repository = struct { key: []const u8, host: []const u8, owner: []const u8, name: []const u8, url: []const u8 };
@@ -129,6 +130,17 @@ pub const State = struct {
         if (s.list) |l| return l.page.repository;
         return if (s.details) |d| d.page.repository else null;
     }
+    pub fn listedItem(s: *const State, number: u64) ?Item {
+        const page = if (s.list) |l| l.page else return null;
+        for (page.items) |item| if (item.number == number) return item;
+        return null;
+    }
+    fn reviewing(s: *const State, target: links.Target) bool {
+        if (!s.open or s.error_text != null or s.kind == .pulls or s.kind == .issues) return false;
+        if (target.kind != .pull or s.selected_kind != .pull or s.number != target.number) return false;
+        const repo = s.repository() orelse return false;
+        return std.ascii.eqlIgnoreCase(repo.owner, target.owner) and std.ascii.eqlIgnoreCase(repo.name, target.name);
+    }
     pub fn current(s: *const State) ?Page {
         return switch (s.kind) {
             .pulls, .issues => if (s.list) |l| (if (l.page.kind == s.kind) l.page else null) else null,
@@ -236,9 +248,14 @@ fn clearSnapshots(a: *App) void {
     s.after_detail = null;
     s.expanded_file = null;
 }
-pub fn reset(a: *App) void {
+fn cancelPending(a: *App) void {
     const s = &a.panels.github_repository;
     if (s.pending) |id| a.engine.cancel(id);
+    s.pending = null;
+}
+pub fn reset(a: *App) void {
+    const s = &a.panels.github_repository;
+    cancelPending(a);
     clearSnapshots(a);
     clearError(a);
     if (s.target) |t| a.retireArena(t.arena);
@@ -246,6 +263,13 @@ pub fn reset(a: *App) void {
     if (s.linked) |link| a.retireArena(link.arena);
     const images = s.images;
     s.* = .{ .images = images };
+}
+fn resetForOwner(a: *App) void {
+    const s = &a.panels.github_repository;
+    const owner = s.owner;
+    s.owner = null;
+    reset(a);
+    s.owner = owner;
 }
 pub fn reconcile(a: *App) void {
     const s = &a.panels.github_repository;
@@ -259,21 +283,42 @@ pub fn reconcile(a: *App) void {
     if (ch) |chat| if (std.mem.eql(u8, t.chat, chat.id) and std.mem.eql(u8, t.cwd, chat.cwd orelse "") and
         std.mem.eql(u8, t.device, chat.device_id orelse "") and std.mem.eql(u8, t.branch, chat.branch orelse "")) return;
     const was_open = s.open;
-    const owner = if (s.owner) |id| a.gpa.dupe(u8, id) catch null else null;
-    reset(a);
-    s.owner = owner;
+    resetForOwner(a);
     if (was_open and ch != null and a.panels.host_open) show(a);
 }
 /// Called pre-tree after the transcript link's conversation owner is revalidated.
 /// Opens a specific item directly: it need not appear on the first open-PR page.
-pub fn openLinked(a: *App, target: @import("github_link.zig").Target) void {
+pub fn openLinked(a: *App, target: links.Target) void {
     if (!validPart(target.owner) or !validPart(target.name) or target.number == 0 or target.number > std.math.maxInt(i64)) return;
-    const link = makeLinked(a.gpa, target) catch return;
-    reset(a);
+    bind(a);
+    openInPane(a, target);
     @import("app_git.zig").open(a, .github);
-    a.view.strip.focused = .host;
     a.view.strip.expanded = null;
+}
+
+/// The session list already has an owner, even when a neighboring split has
+/// keyboard focus. Navigating inside that pane must keep its host and chat.
+pub fn openInPane(a: *App, target: links.Target) void {
     const s = &a.panels.github_repository;
+    const section_kind: ?Kind = switch (target.section) {
+        .summary => null,
+        .code => .files,
+        .activity => .activity,
+    };
+    // A plain link reveals the review as it is. A specific link can redirect
+    // the pending detail's next section or replace just the section request.
+    if (s.reviewing(target)) {
+        const next = section_kind orelse return;
+        if (s.kind == next) return;
+        if (s.details == null) {
+            s.after_detail = next;
+            return;
+        }
+        cancelPending(a);
+        return section(a, next);
+    }
+    const link = makeLinked(a.gpa, target) catch return;
+    resetForOwner(a);
     s.linked = link;
     s.open = true;
     s.list_kind = if (target.kind == .pull) .pulls else .issues;
@@ -281,15 +326,11 @@ pub fn openLinked(a: *App, target: @import("github_link.zig").Target) void {
     s.kind = s.selected_kind;
     s.number = target.number;
     s.filter = .all;
-    s.after_detail = switch (target.section) {
-        .summary => null,
-        .code => .files,
-        .activity => .activity,
-    };
+    s.after_detail = section_kind;
     load(a, s.selected_kind, 1);
 }
 
-fn makeLinked(gpa: std.mem.Allocator, target: @import("github_link.zig").Target) !Linked {
+fn makeLinked(gpa: std.mem.Allocator, target: links.Target) !Linked {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
     const alloc = arena.allocator();
@@ -368,13 +409,10 @@ pub fn hide(a: *App) void {
     const s = &a.panels.github_repository;
     // Sessions belong to the current checkout, not an explicitly linked repo.
     if (s.linked != null) {
-        const owner = if (s.owner) |id| a.gpa.dupe(u8, id) catch null else null;
-        reset(a);
-        s.owner = owner;
+        resetForOwner(a);
         return a.redraw();
     }
-    if (s.pending) |id| a.engine.cancel(id);
-    s.pending = null;
+    cancelPending(a);
     s.open = false;
     // An interrupted detail request must not leave an unpopulated detail view.
     s.kind = s.list_kind;
@@ -405,22 +443,22 @@ pub fn list(a: *App, kind: Kind, filter: Filter) void {
 pub fn openItem(a: *App, number: u64) void {
     const s = &a.panels.github_repository;
     if (s.pending != null or number == 0 or s.error_text != null) return;
-    const page = if (s.list) |l| l.page else return;
-    for (page.items) |item| if (item.number == number) {
-        s.images.reset();
-        s.number = number;
-        s.selected_kind = if (s.list_kind == .pulls) .pull else .issue;
-        s.expanded_file = null;
-        if (s.details) |old| a.retireArena(old.arena);
-        if (s.content) |old| a.retireArena(old.arena);
-        s.details = null;
-        s.content = null;
-        return load(a, s.selected_kind, 1);
-    };
+    if (s.listedItem(number) == null) return;
+    s.images.reset();
+    s.number = number;
+    s.selected_kind = if (s.list_kind == .pulls) .pull else .issue;
+    s.expanded_file = null;
+    if (s.details) |old| a.retireArena(old.arena);
+    if (s.content) |old| a.retireArena(old.arena);
+    s.details = null;
+    s.content = null;
+    load(a, s.selected_kind, 1);
 }
 pub fn back(a: *App) void {
     const s = &a.panels.github_repository;
-    if (s.pending != null) return;
+    if (s.kind == .pulls or s.kind == .issues) return;
+    cancelPending(a);
+    clearError(a);
     s.kind = s.list_kind;
     s.number = null;
     s.after_detail = null;

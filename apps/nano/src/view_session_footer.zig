@@ -266,7 +266,7 @@ fn checkoutLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32, follo
     spring.end();
     if (pr) |p| {
         prs.mergeControls(c, a, k, chat, p[0]);
-        prs.badge(c, k, p[0], p[1], .composer, true);
+        prs.composerBadge(c, a, k, chat.id, p[0], p[1]);
     }
     return true;
 }
@@ -306,7 +306,7 @@ fn zenSessionLocation(c: *ui.Context, a: *App, k: theme.Colors, slot_w: f32, fol
     spring.end();
     if (space != null and space.?.git and slot_w >= 260) {
         if (@import("app_change_requests.zig").forChat(a, chat)) |pr| {
-            prs.badge(c, k, pr[0], pr[1], .composer, true);
+            prs.composerBadge(c, a, k, chat.id, pr[0], pr[1]);
         }
     }
     return true;
