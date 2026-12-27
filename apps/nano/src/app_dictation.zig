@@ -342,9 +342,12 @@ pub const Local = struct {
 const builtin = @import("builtin");
 const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
 
-pub const setup_text = "Parakeet speech model isn't downloaded yet (731 MB). Download it to dictate on this Mac.";
-pub const cohere_setup_text = "Cohere Transcribe speech model isn't downloaded yet (472 MB). Download it to dictate on this Mac.";
-pub const cohere_2b_setup_text = "Cohere Transcribe 2.0 (2B) speech model isn't downloaded yet (2.4 GB). Download it to dictate on this Mac.";
+/// Only the on-device route offers a model download. Keep the size in its
+/// action so the explanation can focus on what happens to the spoken words.
+const setup_copy = " turns your speech into an editable draft on this Mac.";
+pub const setup_text = "Parakeet" ++ setup_copy;
+pub const cohere_setup_text = "Cohere Transcribe" ++ setup_copy;
+pub const cohere_2b_setup_text = "Cohere Transcribe 2.0 (2B)" ++ setup_copy;
 const microphone_text = "The microphone could not be opened. Check that CodeGraff may use it in System Settings.";
 const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long "Didn't catch anything." stays.
@@ -377,6 +380,8 @@ pub fn currentProvider(a: *const App) local.Provider {
 pub fn setProvider(a: *App, provider: local.Provider) void {
     const l = &a.dictation.local;
     l.refusal_len = 0;
+    // A download offer belongs to the model the user asked about.
+    if (a.noticeAction() == .download_dictation and currentProvider(a) != provider) a.clearNotice();
     a.settings.setDictationProvider(provider.key());
     a.settings.set(.local_dictation, provider.isLocal());
     switch (provider) {
@@ -387,7 +392,6 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
                 l.session = .off;
                 l.take_id += 1;
             }
-            if (a.noticeAction() == .download_dictation) a.clearNotice();
         },
         .parakeet, .cohere, .cohere_2b => {
             const switching_model = l.provider != provider;

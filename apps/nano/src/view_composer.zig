@@ -402,8 +402,6 @@ const dictate = @import("app_dictation.zig");
 fn attachButtons(c: *ui.Context, a: *App, k: theme.Colors, show_mic: bool) void {
     if (kit.iconButton(c, k, .paperclip, .{ .size = 28, .radius = 14, .icon = 18, .tip = .{ .text = "Attach files" } }))
         attachments.pick(a);
-    // The mic shows where the device's Codex voice was found, and while a
-    // session is live.
     if (!show_mic) return;
     _ = c.leaf(.{ .width = .{ .px = 2 } }, .none, null);
     if (micButton(c, a, k)) dictate.toggle(a);
@@ -419,13 +417,16 @@ fn micButton(c: *ui.Context, a: *App, k: theme.Colors) bool {
     const busy = (s.running != null and !listening) or s.local.session == .transcribing;
     const level = std.math.clamp(s.level, 0, 1);
     ui.key(c, "composer-dictate");
-    // What a click does now (`dictate.toggle`): start, finish, or cancel.
-    const label: []const u8 = if (listening) "Stop dictation" else if (busy) "Cancel dictation" else "Dictate";
+    const label: []const u8 = if (listening) "Stop dictation" else if (busy) "Cancel dictation" else switch (dictate.routeFor(a)) {
+        .setup => "Set up dictation",
+        .downloading => dictate.caption(a) orelse "Preparing dictation…",
+        else => "Dictate",
+    };
     const base = @import("view_tooltip.zig").on(ui.div(c).row().size(28, 28).center().roundedFull().circular(), k, .{ .text = label });
     const b = if (listening) base.bg(k.danger.alpha(0.10 + 0.30 * level)) else kit.listenerHover(&a.view.hovers, base, k.ink(0.10)).div;
     defer b.end();
     icons.icon(c, .microphone, 17, if (listening) k.danger else if (busy) k.faint else k.muted, 0);
-    return b.clicked();
+    return @import("control_behavior.zig").activate(c, b.control(), k, label, !s.global.isBusy(), false);
 }
 
 /// `render_dictation_status`: one quiet caption over the composer while
@@ -475,39 +476,67 @@ fn stoppingBanner(c: *ui.Context, a: *const App, k: theme.Colors, w: f32) void {
     ui.text(c, "Stopping…", .{ .size = 12, .color = k.muted });
 }
 
+/// The mic opens this offer above its own composer. Keep it in the dock's
+/// layout so neither the draft nor the last line of chat sits behind it.
+fn voiceSetup(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
+    const width = @min(w, 324);
+    const inset: f32 = if (width < 220) 8 else 16;
+    ui.key(c, "composer-voice-setup");
+    const enter = ui.motion.springFrame(c, .fast, .{
+        .initial = .{ .opacity = 0.4, .y = 3 },
+        .target = .{ .opacity = 1, .y = 0 },
+    });
+    const card = kit.shadowLg(ui.div(c).column().w(width).pt(6).pb(16).rounded(12)
+        .bg(k.composer).border(k.border).borderW(1).motion(enter));
+    defer card.end();
+    {
+        const row = ui.div(c).row().wFull().pl(inset).pr(4).itemsCenter();
+        defer row.end();
+        ui.text(c, "Use your voice", .{ .size = kit.type_title, .line_height = 20, .weight = .medium, .color = k.text });
+        ui.spacer(c);
+        ui.key(c, "composer-notice-dismiss");
+        if (kit.iconButton(c, k, .close, .{ .size = kit.hit_target, .icon = 15, .color = k.muted, .label = "Dismiss voice setup" })) {
+            return dismissNotice(c, a);
+        }
+    }
+    const body = ui.div(c).column().wFull().px(inset).gap(12).itemsStart();
+    defer body.end();
+    ui.text(c, dictate.setupText(a), .{ .size = kit.type_body, .line_height = 19, .color = k.muted, .wrap = true });
+    if (kit.actionButton(c, k, dictate.downloadButtonLabel(a), .{ .key = "composer-notice-action", .icon = if (width >= 208) .@"download-minimalistic" else null, .tabular = true })) {
+        dictate.startDownloadFromComposer(a);
+    }
+}
+
+fn dismissNotice(c: *ui.Context, a: *App) void {
+    a.clearNotice();
+    a.view.focus_composer = true;
+    c.changed = true;
+    a.redraw();
+}
+
 /// Separate, width-bounded composer status region (#44). Lives above the keyed
 /// composer surface so long notices wrap cleanly without taking horizontal
 /// space from the editable field or resetting caret, focus, selection, or undo.
 fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool) void {
     const text = a.noticeText() orelse return;
-    const action = a.noticeAction();
-    const is_setup_prompt = action != null;
     const wrap = ui.div(c).row().w(w).pb(if (has_gap) 0 else 6);
     defer wrap.end();
+    if (a.noticeAction()) |action| switch (action) {
+        .download_dictation => return voiceSetup(c, a, k, w),
+    };
     const pad_x: f32 = 10;
     const icon_w: f32 = 14;
     const close_w: f32 = 18;
     const gap: f32 = 8;
     const border_w: f32 = 2;
     // A progress notice needs no warning or clock. Give its text the room.
-    const calm = a.notice_calm and !is_setup_prompt;
+    const calm = a.notice_calm;
     const show_icon = w >= 160 and !calm;
     const chrome_w = border_w + pad_x * 2 + (if (show_icon) icon_w + gap else 0) + gap + close_w;
     const text_w = @max(1, w - chrome_w);
     const tone = if (calm) k.muted else k.danger;
-    const card_bg = if (is_setup_prompt)
-        k.accent.alpha(if (k.dark) 0.12 else 0.08)
-    else if (calm)
-        k.ink(if (k.dark) 0.08 else 0.05)
-    else
-        k.danger.alpha(if (k.dark) 0.14 else 0.08);
-    const card_border = if (is_setup_prompt)
-        k.accent.alpha(if (k.dark) 0.28 else 0.24)
-    else if (calm)
-        k.border
-    else
-        k.danger.alpha(if (k.dark) 0.30 else 0.22);
-    const fg = if (is_setup_prompt) k.text else tone;
+    const card_bg = if (calm) k.ink(if (k.dark) 0.08 else 0.05) else k.danger.alpha(if (k.dark) 0.14 else 0.08);
+    const card_border = if (calm) k.border else k.danger.alpha(if (k.dark) 0.30 else 0.22);
     const card = ui.div(c).row().wFull().px(pad_x).py(6).gap(gap).itemsStart().rounded(10)
         .bg(card_bg)
         .border(card_border).borderW(1);
@@ -515,18 +544,12 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
     if (show_icon) {
         const ic = ui.div(c).row().pt(1.5);
         defer ic.end();
-        icons.icon(
-            c,
-            if (is_setup_prompt) .microphone else .@"danger-triangle",
-            icon_w,
-            if (is_setup_prompt) k.accent else tone,
-            0,
-        );
+        icons.icon(c, .@"danger-triangle", icon_w, tone, 0);
     }
     {
         const body = ui.div(c).column().w(text_w).maxH(120).scrollY();
         defer body.end();
-        ui.text(c, text, .{ .size = 12, .line_height = 17, .color = fg, .wrap = true });
+        ui.text(c, text, .{ .size = 12, .line_height = 17, .color = tone, .wrap = true });
         // Its one remedy, when that is a place to go (System Settings).
         if (a.noticeLink()) |link| {
             ui.key(c, "composer-notice-link");
@@ -538,40 +561,15 @@ fn noticeBanner(c: *ui.Context, a: *App, k: theme.Colors, w: f32, has_gap: bool)
                 a.redraw();
             }
         }
-        // Its one in-app remedy button (one-click Parakeet model download).
-        if (action) |act| {
-            ui.key(c, "composer-notice-action");
-            const row = ui.div(c).row().pt(6).maxW(text_w);
-            defer row.end();
-            const label = switch (act) {
-                .download_dictation => dictate.downloadButtonLabel(a),
-            };
-            const b = ui.div(c).row().h(32).px(10).itemsCenter().rounded(6)
-                .bg(k.accent.alpha(if (k.dark) 0.22 else 0.16))
-                .border(k.accent.alpha(if (k.dark) 0.42 else 0.34)).borderW(1)
-                .hover(k.accent.alpha(if (k.dark) 0.30 else 0.24)).control();
-            defer b.end();
-            ui.text(c, label, .{ .size = 12, .line_height = 16, .weight = .medium, .color = k.text });
-            if (@import("control_behavior.zig").activate(c, b, k, label, true, false)) {
-                switch (act) {
-                    .download_dictation => dictate.startDownloadFromComposer(a),
-                }
-            }
-        }
     }
     ui.key(c, "composer-notice-dismiss");
     if (kit.iconButton(c, k, .close, .{
         .size = close_w,
         .radius = 4,
         .icon = 11,
-        .color = if (is_setup_prompt) k.muted else tone.alpha(0.78),
+        .color = tone.alpha(0.78),
         .label = "Dismiss notice",
-    })) {
-        a.clearNotice();
-        a.view.focus_composer = true;
-        c.changed = true;
-        a.redraw();
-    }
+    })) dismissNotice(c, a);
 }
 
 // nanoui draws even a multiline field's placeholder as one unwrapped line.
