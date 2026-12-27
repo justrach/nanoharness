@@ -1,0 +1,252 @@
+{
+  "width": 1344,
+  "height": 680,
+  "scale": 2,
+  "surface": "opaque",
+  "uiMode": "developer",
+  "dark": false,
+  "darkTheme": "codegraff-dark",
+  "lightTheme": "codegraff-light",
+  "replies": {
+    "FocusChat": {},
+    "WatchDocMessages": [],
+    "ListProjectActions": {
+      "actions": []
+    }
+  },
+  "devices": [
+    {
+      "id": "d",
+      "name": "Local"
+    },
+    {
+      "id": "far",
+      "name": "Studio"
+    }
+  ],
+  "spaces": [
+    {
+      "id": "cedar",
+      "deviceId": "d",
+      "path": "/synthetic/cedar"
+    },
+    {
+      "id": "harbor",
+      "deviceId": "d",
+      "path": "/synthetic/harbor"
+    },
+    {
+      "id": "orchard",
+      "deviceId": "d",
+      "path": "/synthetic/orchard"
+    },
+    {
+      "id": "print",
+      "deviceId": "far",
+      "path": "/synthetic/print"
+    },
+    {
+      "id": "maps",
+      "deviceId": "far",
+      "path": "/synthetic/maps"
+    }
+  ],
+  "chats": [
+    {
+      "id": "cedar",
+      "deviceId": "d",
+      "cwd": "/synthetic/cedar",
+      "title": "Check the import",
+      "config": {
+        "harness": "graff"
+      },
+      "spaceId": "cedar"
+    },
+    {
+      "id": "guide",
+      "deviceId": "d",
+      "cwd": "/synthetic/guide",
+      "title": "Draft a guide",
+      "config": {
+        "harness": "graff"
+      }
+    },
+    {
+      "id": "harbor",
+      "deviceId": "d",
+      "cwd": "/synthetic/harbor",
+      "title": "Pull latest changes",
+      "config": {
+        "harness": "graff"
+      },
+      "spaceId": "harbor"
+    },
+    {
+      "id": "orchard",
+      "deviceId": "d",
+      "cwd": "/synthetic/orchard",
+      "title": "Check the layout",
+      "config": {
+        "harness": "graff"
+      },
+      "spaceId": "orchard"
+    },
+    {
+      "id": "print",
+      "deviceId": "far",
+      "cwd": "/synthetic/print",
+      "title": "Review print styles",
+      "config": {
+        "harness": "graff"
+      },
+      "spaceId": "print"
+    },
+    {
+      "id": "maps",
+      "deviceId": "far",
+      "cwd": "/synthetic/maps",
+      "title": "Compare routes",
+      "config": {
+        "harness": "graff"
+      },
+      "spaceId": "maps"
+    }
+  ],
+  "open": "cedar",
+  "transcripts": {
+    "cedar": [
+      {
+        "id": "user",
+        "role": "user",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Check the import"
+          }
+        ]
+      }
+    ],
+    "guide": [
+      {
+        "id": "user",
+        "role": "user",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Draft a guide"
+          }
+        ]
+      }
+    ],
+    "harbor": [
+      {
+        "id": "user",
+        "role": "user",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Pull latest changes"
+          }
+        ]
+      }
+    ],
+    "orchard": [
+      {
+        "id": "user",
+        "role": "user",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Check the layout"
+          }
+        ]
+      }
+    ],
+    "print": [
+      {
+        "id": "user",
+        "role": "user",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Review print styles"
+          }
+        ]
+      }
+    ],
+    "maps": [
+      {
+        "id": "user",
+        "role": "user",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Compare routes"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "press": "cmd+b"
+    },
+    {
+      "splitWith": "guide"
+    },
+    {
+      "splitWith": "harbor"
+    },
+    {
+      "splitWith": "orchard"
+    },
+    {
+      "splitWith": "print"
+    },
+    {
+      "splitWith": "maps"
+    },
+    {
+      "focusPane": 3
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "window"
+    },
+    {
+      "fullScreen": true
+    },
+    {
+      "hover": [
+        600,
+        300
+      ]
+    },
+    {
+      "wait": 0.5
+    },
+    {
+      "snap": "fullscreen"
+    },
+    {
+      "expectExact": "cedar"
+    },
+    {
+      "expectExact": "guide"
+    },
+    {
+      "expectExact": "harbor"
+    },
+    {
+      "expectExact": "orchard"
+    },
+    {
+      "expectExact": "print"
+    },
+    {
+      "expectExact": "maps"
+    }
+  ]
+}

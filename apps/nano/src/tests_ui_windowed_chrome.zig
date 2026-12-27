@@ -39,12 +39,23 @@ fn paneTexts(h: *Harness, text: []const u8) usize {
 
 const Names = struct { alpha: usize, beta: usize, alpha_project: usize, beta_project: usize };
 
+// The focused project's name also appears in the Zen composer footer.
+// Only project names inside the header count toward its layout contract.
+fn projectLabels(h: *Harness, text: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+        if (node.rect.x >= h.a.view.sidebar_width and node.rect.y < h.a.view.chrome.y and node.rect.w > 0) n += 1;
+    }
+    return n;
+}
+
 fn names(h: *Harness) Names {
     return .{
         .alpha = paneTexts(h, "Alpha"),
         .beta = paneTexts(h, "Beta"),
-        .alpha_project = paneTexts(h, "fieldnotes"),
-        .beta_project = paneTexts(h, "remote-project"),
+        .alpha_project = projectLabels(h, "fieldnotes"),
+        .beta_project = projectLabels(h, "remote-project"),
     };
 }
 
@@ -97,8 +108,7 @@ fn splitNamesOnce() !void {
     var h: Harness = undefined;
     try initSplit(&h, .horizontal);
     defer h.deinit();
-    // Compare the layout with room for the inline project on both platforms.
-    // Narrow panes reveal the same information on hover.
+    // Compare both layouts with room for full titles and project names.
     h.t.resize(1600, 840);
     h.t.settle(1);
     const window = names(&h);
@@ -108,14 +118,17 @@ fn splitNamesOnce() !void {
     // Only the focused pane names its project (TBD-15, TBD-29): the
     // unfocused card doesn't name it either.
     try testing.expectEqual(@as(usize, 0), window.alpha_project);
+    try testing.expectEqual(@as(usize, 1), window.beta_project);
 
     h.a.setFullScreen(true);
     h.t.settle(1);
     const full = names(&h);
     try testing.expectEqual(@as(usize, 1), full.alpha);
     try testing.expectEqual(@as(usize, 1), full.beta);
-    // The same information, as often, in both.
-    try testing.expectEqual(full, window);
+    // Fullscreen hides the sidebar. Each pane must identify its project
+    // exactly once, including the pane without keyboard focus.
+    try testing.expectEqual(@as(usize, 1), full.alpha_project);
+    try testing.expectEqual(@as(usize, 1), full.beta_project);
 }
 
 test "windowed chrome WC-3: a stacked split, with no pane row, keeps each card's own header" {
