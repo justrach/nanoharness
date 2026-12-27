@@ -135,6 +135,26 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
 }
 
 final class ComposerTextView: UITextView {
+    private var measured: (width: CGFloat, font: UIFont?, height: CGFloat)?
+
+    /// Storage notifications also cover marked text, dictation and direct
+    /// replacements that don't go through textViewDidChange.
+    @objc fileprivate func invalidateMeasurement(_ notification: Notification) {
+        measured = nil
+    }
+
+    func composerSize(width: CGFloat, maxLines: Int) -> CGSize {
+        let line = font?.lineHeight ?? 22
+        let height: CGFloat
+        if let measured, measured.width == width, measured.font == font {
+            height = measured.height
+        } else {
+            height = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            measured = (width, font, height)
+        }
+        return CGSize(width: width, height: ceil(min(max(line, height), line * CGFloat(maxLines))))
+    }
+
     var modifiedSubmit: () -> Void = {}
     /// Pasted images go here instead of being dropped (a UITextView only
     /// pastes text); nil while attachments aren't allowed.
@@ -202,7 +222,7 @@ struct ComposerEditor: UIViewRepresentable {
     var onManualEdit: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context: Context) -> ComposerTextView {
         Self.makeTextView(controller: controller)
     }
 
@@ -212,6 +232,8 @@ struct ComposerEditor: UIViewRepresentable {
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
+        NotificationCenter.default.addObserver(view, selector: #selector(ComposerTextView.invalidateMeasurement(_:)),
+                                               name: NSTextStorage.didProcessEditingNotification, object: view.textStorage)
         view.showsVerticalScrollIndicator = false
         // A swipe down that starts in the prompt drags the keyboard away, as
         // in the Write sheet. Bouncing lets a short draft, which has nothing
@@ -227,18 +249,20 @@ struct ComposerEditor: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
-        (view as? ComposerTextView)?.modifiedSubmit = onModifiedSubmit
-        (view as? ComposerTextView)?.pasteImages = onPasteImages
+    func updateUIView(_ view: ComposerTextView, context: Context) {
+        view.modifiedSubmit = onModifiedSubmit
+        view.pasteImages = onPasteImages
         controller.attachmentDraft = attachmentDraft
         controller.onManualEdit = onManualEdit
         controller.textChanged = { if text != $0 { text = $0 } }
         controller.focusChanged = { if focused != $0 { focused = $0 } }
-        view.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(
             for: Theme.sansUI(17),
             compatibleWith: UITraitCollection(preferredContentSizeCategory: dynamicTypeSize.uiCategory))
+        if view.font != font { view.font = font }
         if dimmedRange == nil {
-            view.textColor = UIColor(Theme.text)
+            let color = UIColor(Theme.text)
+            if view.textColor != color { view.textColor = color }
         }
         // The caret takes the theme caret, as on the desktop.
         view.tintColor = UIColor(Theme.caret)
@@ -252,11 +276,9 @@ struct ComposerEditor: UIViewRepresentable {
         else if !focused, view.isFirstResponder { view.resignFirstResponder() }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let line = uiView.font?.lineHeight ?? 22
-        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: ceil(min(max(line, height), line * CGFloat(maxLines))))
+        return uiView.composerSize(width: width, maxLines: maxLines)
     }
 }
 

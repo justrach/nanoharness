@@ -583,6 +583,7 @@ pub const App = struct {
     visuals: @import("app_visuals.zig").Cache = .{},
     /// UI-only feedback until the engine echoes a locally submitted message.
     pending_sends: std.ArrayList(*@import("app_send_feedback.zig").Pending) = .empty,
+    send_motion: ?@import("app_send_feedback.zig").SendMotion = null,
     /// Full tool output, keyed by its owned sidecar reference.
     tool_blobs: std.StringHashMapUnmanaged(*ToolBlob) = .empty,
     /// What `select` let go of: the frame that let go may have drawn it
@@ -2717,6 +2718,7 @@ pub const App = struct {
             a.setNotice("Couldn't prepare the message. Please try again.");
             return a.redraw();
         };
+        a.send_motion = .{ .chat = std.hash.Wyhash.hash(0, chat_id), .message = message_buf, .started = a.now };
         run.promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes;
         a.request(requests.run(chat_id, message_id, run), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.

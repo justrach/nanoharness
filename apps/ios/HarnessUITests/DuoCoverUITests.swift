@@ -25,19 +25,34 @@ final class DuoCoverUITests: XCTestCase {
         app.descendants(matching: .any)[id].firstMatch
     }
 
+    /// XCTest's typeText can switch to hardware input midway through a
+    /// draft. Tap the software keys whose space these tests measure.
+    private func typeCoverDraft(_ draft: String, in input: XCUIElement) {
+        input.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let lesson = app.otherElements["UIContinuousPathIntroductionView"].firstMatch
+        if lesson.exists {
+            lesson.buttons["Continue"].tap()
+            XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
+        }
+        for character in draft {
+            keyboard.keys[character == " " ? "space" : String(character)].tap()
+        }
+        XCTAssertEqual(input.value as? String, draft)
+    }
+
     /// While typing on the cover, the editor needs a row of its own above the controls.
     func testTypingKeepsComposerAndTranscriptInsideTheCover() throws {
         launch()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 15))
-        let initialTranscriptX = element("transcript").frame.minX
-        input.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        input.typeText("Synthetic cover draft")
         let window = app.windows.firstMatch.frame
         let back = app.buttons["BackButton"]
         try XCTSkipUnless(window.width == 466 && back.exists && back.frame.minX > window.width - 84,
                           "the cover display's vertical bar only")
+        let initialTranscriptX = element("transcript").frame.minX
+        typeCoverDraft("Synthetic cover draft", in: input)
         let transcript = element("transcript")
         let send = app.buttons["composer-send"]
         let token = app.buttons["composer-token"]
@@ -81,12 +96,13 @@ final class DuoCoverUITests: XCTestCase {
         let back = app.buttons["BackButton"]
         try XCTSkipUnless(window.width == 466 && back.exists && back.frame.minX > window.width - 84,
                           "the cover display's vertical bar only")
-        input.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         let draft = "Synthetic cover draft"
-        input.typeText(draft)
+        typeCoverDraft(draft, in: input)
         XCTAssertTrue(window.contains(app.keyboards.firstMatch.frame))
-        app.buttons["composer-token"].tap()
+        let token = app.buttons["composer-token"]
+        XCTAssertTrue(token.isHittable)
+        XCTAssertLessThanOrEqual(token.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        token.tap()
         let close = app.buttons["model-picker-confirm"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertEqual(close.label, "Close")

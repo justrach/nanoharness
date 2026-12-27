@@ -404,9 +404,12 @@ final class TextSelectionTests: XCTestCase {
         let code = faded.attribute(.foregroundColor, at: ("A👩🏽‍💻" as NSString).length,
                                    effectiveRange: nil) as! UIColor
         XCTAssertGreaterThan(settled.cgColor.alpha, 0.9)
-        XCTAssertEqual(emoji.cgColor.alpha, 0, accuracy: 0.001)
-        XCTAssertEqual(code.cgColor.alpha, 0, accuracy: 0.001)
-        now = 1000
+        let arrival = CGFloat(veil.segments(totalLength: 6).last!.alpha)
+        XCTAssertGreaterThanOrEqual(arrival, 0.65)
+        XCTAssertLessThan(arrival, 1)
+        XCTAssertEqual(emoji.cgColor.alpha, settled.cgColor.alpha * arrival, accuracy: 0.001)
+        XCTAssertEqual(code.cgColor.alpha, UIColor(Theme.inlineCodeText).cgColor.alpha * arrival, accuracy: 0.001)
+        now = 120
         let finished = runs.selectableAttributed(veil: veil)
         let restored = finished.attribute(.foregroundColor, at: 1, effectiveRange: nil) as! UIColor
         XCTAssertGreaterThan(restored.cgColor.alpha, 0.9)

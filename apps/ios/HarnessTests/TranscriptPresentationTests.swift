@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Harness
 
@@ -24,8 +25,88 @@ final class TranscriptPresentationTests: XCTestCase {
         XCTAssertEqual(segments.first?.range, 0..<5)
         XCTAssertEqual(segments.first?.alpha, 1)
         XCTAssertEqual(segments.last?.range, 5..<10)
-        XCTAssertLessThan(segments.last!.alpha, 0.1)
+        XCTAssertGreaterThanOrEqual(segments.last!.alpha, 0.65)
         XCTAssertTrue(registry.veil(for: "row", seededLength: 10) === updated)
+    }
+
+    func testNewWordsStartReadableAndFadeSmoothlyWithin120Milliseconds() throws {
+        var now: Double = 0
+        let veil = RowVeil(seededLength: 4, clock: { now })
+        veil.noteLength(9)
+        var previous: Double = 0
+        for time in stride(from: 0, through: 120, by: 8) {
+            now = Double(time)
+            let segments = veil.segments(totalLength: 9)
+            let alpha = try XCTUnwrap(segments.first { $0.range.contains(4) }).alpha
+            XCTAssertEqual(segments.first?.alpha, 1)
+            XCTAssertGreaterThanOrEqual(alpha, 0.65)
+            XCTAssertLessThanOrEqual(alpha, 1)
+            XCTAssertGreaterThanOrEqual(alpha, previous)
+            if time == 8 {
+                XCTAssertGreaterThan(alpha, previous, "the first frame should already be brightening")
+                XCTAssertLessThan(alpha, 1, "keep a gradual arrival")
+            }
+            previous = alpha
+        }
+        XCTAssertEqual(previous, 1)
+        XCTAssertFalse(veil.isFading)
+    }
+
+    func testFastBurstsNeverExtendAnEarlierWordsDeadline() {
+        var now: Double = 0
+        let seed = 3
+        let count = 48
+        let length = seed + count
+        let veil = RowVeil(seededLength: seed, clock: { now })
+        // One character every 5 ms for 240 ms. The first half must finish
+        // while the second half is still arriving.
+        for tick in 0..<count {
+            now = Double(tick * 5)
+            veil.noteLength(seed + tick + 1)
+        }
+        let segments = veil.segments(totalLength: length)
+        XCTAssertEqual(segments.flatMap { $0.range }, Array(0..<length))
+        XCTAssertTrue(segments.allSatisfy { $0.alpha >= 0.65 })
+        let due = seed + count / 2
+        XCTAssertTrue(segments.filter { $0.range.lowerBound < due }.allSatisfy { $0.alpha == 1 })
+        now += 120
+        XCTAssertFalse(veil.isFading)
+        XCTAssertTrue(veil.segments(totalLength: length).allSatisfy { $0.alpha == 1 })
+        veil.noteLength(length + 1)
+        let resumed = veil.segments(totalLength: length + 1)
+        XCTAssertEqual(resumed.flatMap { $0.range }, Array(0..<(length + 1)))
+        XCTAssertTrue(resumed.filter { $0.range.lowerBound < length }.allSatisfy { $0.alpha == 1 })
+    }
+
+    /// MarkdownRowView passes no veil for Reduce Motion, even when text is streaming.
+    func testUnveiledTextUsesFullStyleOpacityImmediately() throws {
+        let runs = [InlineRun(text: "Read ", style: .plain),
+                    InlineRun(text: "now", style: InlineStyle(code: true))]
+        let text = runs.selectableAttributed(veil: nil)
+        XCTAssertEqual(text.string, "Read now")
+        for (index, base) in [(0, UIColor(Theme.text)), (5, UIColor(Theme.inlineCodeText))] {
+            let color = try XCTUnwrap(text.attribute(.foregroundColor, at: index, effectiveRange: nil) as? UIColor)
+            XCTAssertEqual(color.cgColor.alpha, base.cgColor.alpha, accuracy: 0.001)
+        }
+    }
+
+    func testTurningReduceMotionOffMidReplyKeepsVisibleWordsBright() throws {
+        let registry = VeilStore()
+        let first = "Hello"
+        let visible = first + " 👋🏽 שלום"
+        XCTAssertNotNil(registry.veil(for: "row", seededLength: first.count, reduceMotion: false))
+        XCTAssertNil(registry.veil(for: "row", seededLength: visible.count, reduceMotion: true))
+
+        let resumed = try XCTUnwrap(registry.veil(for: "row", seededLength: visible.count, reduceMotion: false))
+        XCTAssertFalse(resumed.isFading)
+        XCTAssertTrue(resumed.segments(totalLength: visible.count).allSatisfy { $0.alpha == 1 })
+
+        let total = visible.count + 1
+        let appended = try XCTUnwrap(registry.veil(for: "row", seededLength: total, reduceMotion: false))
+        let segments = appended.segments(totalLength: total)
+        XCTAssertEqual(segments.map(\.range), [0..<visible.count, visible.count..<total])
+        XCTAssertEqual(segments.first?.alpha, 1)
+        XCTAssertLessThan(try XCTUnwrap(segments.last).alpha, 1)
     }
 
     func testVisibleSuffixNeverDimsAcrossBurstsOrMarkdownLengthChanges() {
@@ -36,7 +117,9 @@ final class TranscriptPresentationTests: XCTestCase {
         for length in [10, 15, 13, 18, 25, 24, 30] {
             now += 40
             veil.noteLength(length)
-            let next = veil.segments(totalLength: length).first { $0.range.contains(7) }!.alpha
+            let segments = veil.segments(totalLength: length)
+            XCTAssertEqual(segments.flatMap { $0.range }, Array(0..<length))
+            let next = segments.first { $0.range.contains(7) }!.alpha
             XCTAssertGreaterThanOrEqual(next, alpha)
             alpha = next
         }

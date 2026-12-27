@@ -24,6 +24,79 @@ final class SessionStoreDurabilityTests: XCTestCase {
         try part.insert(key: "text", v: text)
     }
 
+    func testRunAndSteerEchoWithoutReadingCommandHistory() throws {
+        let store = SessionStore(chatId: "echo-history", config: config())
+        defer { store.stop() }
+        try checkLocalEchoCost(store)
+        XCTAssertTrue(store.questionCommands.isEmpty)
+    }
+
+    func testQuestionWritesRefreshImmediatelyAlongsideRunAndSteer() throws {
+        let store = SessionStore(chatId: "echo-questions", config: config())
+        defer { store.stop() }
+        store.respondInput(requestId: "first", answers: [UserInputAnswer(questionId: "q", labels: ["Blue"])])
+        let answer = try XCTUnwrap(store.questionCommands.first)
+        XCTAssertEqual(answer.kind, .answer)
+        XCTAssertEqual(answer.requestId, "first")
+        XCTAssertEqual(answer.labels, ["Blue"])
+        XCTAssertEqual(answer.status, "pending")
+        try checkLocalEchoCost(store)
+        XCTAssertEqual(store.questionCommands, [answer])
+        store.dismissInput(requestId: "second")
+        XCTAssertEqual(store.questionCommands.map(\.kind), [.answer, .dismiss])
+        XCTAssertEqual(store.questionCommands.map(\.requestId), ["first", "second"])
+        XCTAssertEqual(store.questionCommands.last?.status, "pending")
+    }
+
+    /// A free document exercises synchronous local writes. No host, room or disk is involved.
+    /// A full question refresh on this same ledger gives a machine-relative cost baseline.
+    private func checkLocalEchoCost(_ store: SessionStore) throws {
+        let chat = Chat(id: store.chatId, deviceId: "desk", title: "Echo", archived: false,
+                        cwd: nil, branch: nil, checkoutId: nil, config: nil, lastMessagePreview: nil,
+                        lastMessageAt: nil, createdAt: 1, spaceId: nil, lastSeenAt: nil)
+        let commands = store.doc.getList(id: "commands")
+        for i in 0..<512 {
+            try addImageRun(to: store, id: "run-\(i)", message: "previous-\(i)", upload: "image-\(i)")
+        }
+        store.doc.commit()
+        let startCount = Int(commands.len())
+        let questions = store.questionCommands
+        var refresh: [UInt64] = []
+        var runs: [UInt64] = []
+        var steers: [UInt64] = []
+        for i in 0..<7 {
+            let before = DispatchTime.now().uptimeNanoseconds
+            store.refreshQuestionCommands()
+            refresh.append(DispatchTime.now().uptimeNanoseconds - before)
+            for steer in [false, true] {
+                let prompt = steer ? "Change \(i)" : "Draft \(i)"
+                let revision = store.revision
+                let start = DispatchTime.now().uptimeNanoseconds
+                let accepted = steer ? store.sendSteer(prompt: prompt) : store.sendRun(prompt: prompt, chat: chat)
+                let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                if steer { steers.append(elapsed) } else { runs.append(elapsed) }
+                XCTAssertTrue(accepted)
+                XCTAssertEqual(store.questionCommands, questions)
+                XCTAssertGreaterThan(store.revision, revision)
+                XCTAssertEqual(store.pendingSends.count, runs.count + steers.count)
+                let echo = try XCTUnwrap(store.pendingSends.last)
+                XCTAssertEqual(echo.text, prompt)
+                XCTAssertEqual(echo.messageId, store.lastSubmittedMessageId)
+            }
+        }
+        let sent = try XCTUnwrap(commands.getDeepValue().listValue).dropFirst(startCount)
+        XCTAssertEqual(sent.count, 14)
+        XCTAssertEqual(Set(store.pendingSends.map(\.messageId)).count, 14)
+        XCTAssertEqual(sent.compactMap { $0.mapValue?["kind"]?.stringValue },
+                       (0..<7).flatMap { _ in ["run", "steer"] })
+        XCTAssertEqual(sent.compactMap { $0.mapValue?["payload"]?.mapValue?["messageId"]?.stringValue },
+                       store.pendingSends.map(\.messageId))
+        let scan = refresh.sorted()[3], run = runs.sorted()[3], steer = steers.sorted()[3]
+        print("Local echo median ns, run \(run), steer \(steer), question refresh \(scan)")
+        XCTAssertLessThan(run * 5, scan, "Run should avoid a synchronous scan of earlier commands")
+        XCTAssertLessThan(steer * 5, scan, "Steer should avoid a synchronous scan of earlier commands")
+    }
+
     func testSecondAttachmentWriteFailureDoesNotPublishCommandOrRemoveOtherBytes() throws {
         let root = isolatedImageSendDirectory()
         defer { cleanImageSendDirectory(root) }

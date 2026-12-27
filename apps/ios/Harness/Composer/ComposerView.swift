@@ -215,7 +215,7 @@ struct ComposerShell<Chips: View>: View {
                     .padding(.vertical, expanded && !singleLine ? 4 : 5)
                     .frame(minWidth: editorMinWidth,
                            maxWidth: singleLine ? .infinity : nil,
-                           minHeight: expanded && !compact && !singleLine ? 64 : nil, alignment: .topLeading)
+                           minHeight: expanded && !compact && !singleLine ? Theme.hitTarget : nil, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .topTrailing) {
                         if showsExpand { expandButton }

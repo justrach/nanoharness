@@ -1268,7 +1268,11 @@ final class SessionStore {
             // (#412). The commit's batch joins the outbox on the next main-actor
             // turn, so arm after it and nudge again once the room has it.
             Task { @MainActor [weak self] in self?.nudgeWhenOutboxDrains = true }
-            self?.refreshQuestionCommands()
+            // A run or steer cannot change an answer. Reading all old payloads
+            // here would block the local echo when the document is idle.
+            if QuestionCommandKind(rawValue: kind) != nil {
+                self?.refreshQuestionCommands()
+            }
         })
         nudgeHost()
         return id

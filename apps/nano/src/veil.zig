@@ -8,7 +8,7 @@
 //!    words dissolve in by multiplying a fading alpha into `ui.Span` colors.
 //! 2. **Left-to-right word wave on multi-word bursts**: when a network/IPC
 //!    delta delivers multiple words at once, `wordSubranges` splits the append
-//!    at word boundaries and staggers the whole burst by at most `50ms` so
+//!    at word boundaries and staggers the whole burst by at most `24ms` so
 //!    words flow in sequentially from left to right at 120Hz instead of flashing
 //!    as a flat block.
 //! 3. **Zero raw-marker flash on in-flight Markdown**: while a reply is actively
@@ -201,7 +201,8 @@ pub const ElemVeil = struct {
                     self.chunks.append(gpa, .{
                         .start = w.start,
                         .end = w.end,
-                        .started_ms = now_ms + @as(f64, @floatFromInt(idx)) * step_ms,
+                        // A fractional step may round up past the last frame.
+                        .started_ms = now_ms + @min(stagger_ms, @as(f64, @floatFromInt(idx)) * step_ms),
                         .duration_ms = fade_ms,
                     }) catch break;
                 }
@@ -226,23 +227,28 @@ pub const ElemVeil = struct {
             out.append(arena, .{
                 .start = c.start,
                 .end = c.end,
-                .alpha = arrivalOpacity(elapsed / c.duration_ms),
+                .alpha = wordOpacity(elapsed / c.duration_ms),
             }) catch break;
         }
         return out.items;
     }
 };
 
-pub const word_fade_ms = 180;
-const stagger_ms = 50;
-pub const actions_start_ms = 90;
-pub const actions_fade_ms = 140;
+pub const word_fade_ms = 96;
+const stagger_ms = 24;
+pub const actions_start_ms = 48;
+pub const actions_fade_ms = 96;
 pub const arrival_ms = @max(word_fade_ms + stagger_ms, actions_start_ms + actions_fade_ms);
 
 /// A single cubic ease-out for live text, short answers and their actions.
 pub fn arrivalOpacity(progress: f32) f32 {
     const left = 1 - std.math.clamp(progress, 0, 1);
     return 1 - left * left * left;
+}
+
+/// Newly laid-out words must already be readable on their first frame.
+fn wordOpacity(progress: f32) f32 {
+    return 0.72 + 0.28 * arrivalOpacity(progress);
 }
 
 fn arrivalStepMs(count: usize) f32 {
@@ -267,7 +273,7 @@ fn arrivalSpans(arena: Allocator, text: []const u8, ms: f32) []const VeilSpan {
         span.* = .{
             .start = word.start,
             .end = word.end,
-            .alpha = 0.16 + 0.84 * arrivalOpacity((ms - delay) / word_fade_ms),
+            .alpha = wordOpacity((ms - delay) / word_fade_ms),
         };
     }
     return spans;
@@ -385,6 +391,15 @@ pub fn sliceSpans(arena: Allocator, spans: []const VeilSpan, start: usize, end: 
     return out.items;
 }
 
+fn orderedStarts(runs: anytype) bool {
+    var previous: usize = 0;
+    for (runs) |run| {
+        if (run.start < previous) return false;
+        previous = run.start;
+    }
+    return true;
+}
+
 /// Multiplies `veil_spans` opacities into `spans` and uncovered plain-text
 /// ranges of `0..text_len`, splitting at span boundaries while preserving all
 /// font weights, italics, inline-code boxes, and exact byte lengths.
@@ -422,6 +437,13 @@ pub fn applyVeil(
     }
     std.mem.sort(usize, cuts.items, {}, std.sort.asc(usize));
 
+    // Both Markdown and highlighted code emit runs in byte order. Walk
+    // forward with the cuts, retaining first-match precedence for overlaps
+    // and unsorted input. A gap no longer scans the whole paragraph.
+    const styles_ordered = orderedStarts(spans);
+    const veils_ordered = orderedStarts(veil_spans);
+    var styles = spans;
+    var veils = veil_spans;
     var out = std.ArrayList(ui.Span).empty;
     var prev_cut: usize = 0;
     for (cuts.items) |cut| {
@@ -431,14 +453,18 @@ pub fn applyVeil(
         prev_cut = cut;
 
         var orig: ?ui.Span = null;
-        for (spans) |sp| {
+        while (styles.len > 0 and styles[0].end <= s) styles = styles[1..];
+        for (styles) |sp| {
+            if (styles_ordered and sp.start > s) break;
             if (@as(usize, sp.start) <= s and e <= @as(usize, sp.end)) {
                 orig = sp;
                 break;
             }
         }
         var v_alpha: ?f32 = null;
-        for (veil_spans) |v| {
+        while (veils.len > 0 and veils[0].end <= s) veils = veils[1..];
+        for (veils) |v| {
+            if (veils_ordered and v.start > s) break;
             if (v.start <= s and e <= v.end and v.alpha < 0.999) {
                 v_alpha = v.alpha;
                 break;
@@ -615,35 +641,39 @@ fn findClosingMark(src: []const u8, from: usize, mark: []const u8) ?usize {
 
 const testing = std.testing;
 
-test "short reply motion eases over 180ms and caps the whole word stagger at 50ms" {
+test "short reply motion eases from readable ink and finishes the word wave by 120ms" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const first = arrivalSpans(alloc, "Hello", 0);
-    try testing.expectEqual(@as(f32, 0.16), first[0].alpha);
-    const mid = arrivalSpans(alloc, "Hello", 90);
+    const floor = first[0].alpha;
+    try testing.expect(floor >= 0.65 and floor < 1);
+    try testing.expect(word_fade_ms > 0 and stagger_ms > 0 and word_fade_ms + stagger_ms <= 120);
+    const midpoint = @as(f32, word_fade_ms) / 2;
+    const mid = arrivalSpans(alloc, "Hello", midpoint);
     // Halfway through a cubic ease-out, 7/8 of the fade is complete.
-    try testing.expectApproxEqAbs(@as(f32, 0.895), mid[0].alpha, 0.0001);
-    const pair = arrivalSpans(alloc, "Hey there!", 108.79167);
+    try testing.expectApproxEqAbs(floor + (1 - floor) * 0.875, mid[0].alpha, 0.0001);
+    try testing.expect(arrivalStepMs(2) > 0 and arrivalStepMs(2) <= stagger_ms);
+    const pair = arrivalSpans(alloc, "Hey there!", midpoint + arrivalStepMs(2));
     try testing.expectApproxEqAbs(mid[0].alpha, pair[1].alpha, 0.0001);
     const line = "a b c d e f g h i j k l m n o p q r s t u v w x";
-    const many = arrivalSpans(alloc, line, 140);
+    const many = arrivalSpans(alloc, line, midpoint + stagger_ms);
     try testing.expectEqual(24, many.len);
     try testing.expectApproxEqAbs(mid[0].alpha, many[23].alpha, 0.0001);
-    try testing.expectEqual(0, arrivalSpans(alloc, line, 230).len);
+    try testing.expectEqual(0, arrivalSpans(alloc, line, 120).len);
 }
 
-test "short reply motion staggers intact words and finishes the last by 230ms" {
+test "short reply motion staggers intact words and finishes the last by 120ms" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const text = "Hi café 👋";
-    var row: RowVeil = .{ .elapsed_ms = 70 };
+    var row: RowVeil = .{ .elapsed_ms = 48 };
     const spans = row.advance(testing.allocator, arena.allocator(), 0, text, 1000);
     try testing.expectEqual(3, spans.len);
     try testing.expect(spans[0].alpha > spans[1].alpha and spans[1].alpha > spans[2].alpha);
     try testing.expectEqualStrings("café ", text[spans[1].start..spans[1].end]);
     try testing.expectEqualStrings("👋", text[spans[2].start..spans[2].end]);
-    row.elapsed_ms = 230;
+    row.elapsed_ms = 120;
     try testing.expectEqual(0, row.advance(testing.allocator, arena.allocator(), 0, text, 1200).len);
     try testing.expectEqual(0, row.elems.count());
 }
@@ -690,19 +720,20 @@ test "ElemVeil staggers multi-word bursts left-to-right and settles once" {
 
     const s0 = v.advance(testing.allocator, arena.allocator(), "one two three", 1000.0);
     try testing.expectEqual(@as(usize, 3), s0.len);
-    try testing.expectEqual(@as(f32, 0.0), s0[0].alpha);
-    try testing.expectEqual(@as(f32, 0.0), s0[1].alpha);
-    try testing.expectEqual(@as(f32, 0.0), s0[2].alpha);
+    const first = s0[0].alpha;
+    try testing.expect(first >= 0.65 and first < 1);
+    try testing.expectEqual(first, s0[1].alpha);
+    try testing.expectEqual(first, s0[2].alpha);
 
     // 55ms into the burst: word 1 is strictly ahead of word 2, which is ahead of word 3.
     const s1 = v.advance(testing.allocator, arena.allocator(), "one two three", 1055.0);
     try testing.expectEqual(@as(usize, 3), s1.len);
     try testing.expect(s1[0].alpha > s1[1].alpha);
     try testing.expect(s1[1].alpha > s1[2].alpha);
-    try testing.expect(s1[2].alpha > 0.0);
+    try testing.expect(s1[2].alpha > first);
 
     // Once settled, no spans are emitted and later appends only veil the new suffix.
-    const settled = v.advance(testing.allocator, arena.allocator(), "one two three", 1600.0);
+    const settled = v.advance(testing.allocator, arena.allocator(), "one two three", 1120.0);
     try testing.expectEqual(@as(usize, 0), settled.len);
     try testing.expect(!v.isFading());
 
@@ -710,6 +741,24 @@ test "ElemVeil staggers multi-word bursts left-to-right and settles once" {
     try testing.expectEqual(@as(usize, 1), tail.len);
     try testing.expectEqual(@as(usize, 13), tail[0].start);
     try testing.expectEqual(@as(usize, 18), tail[0].end);
+}
+
+test "live streaming reply releases every burst size at the 120ms deadline" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = "a b c d e f g h i j k l m n o p";
+    // Six words split 24ms into five 4.8ms steps. Rounding up the
+    // delay must not keep a fully opaque chunk alive for another frame.
+    for (1..17) |count| {
+        var v: ElemVeil = .{};
+        defer v.deinit(testing.allocator);
+        const text = words[0 .. count * 2 - 1];
+        const first = v.advance(testing.allocator, arena.allocator(), text, 1000);
+        try testing.expectEqual(count, first.len);
+        const settled = v.advance(testing.allocator, arena.allocator(), text, 1120);
+        try testing.expectEqual(@as(usize, 0), settled.len);
+        try testing.expect(!v.isFading());
+    }
 }
 
 test "applyVeil preserves inline spans and multiplies fade alpha into text and backgrounds" {
@@ -796,4 +845,85 @@ test "in-place markdown syntax settlement never replays fades on already-shown t
     try testing.expect(spans.len >= 1);
     // Only the newly appended suffix (" now") fades; already-shown prefix stays opaque.
     try testing.expect(spans[0].start >= "Compute 23 and check INFO ready".len);
+}
+
+test "applyVeil keeps the first matching style and fade when both start out of order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const base = ui.Color.hex(0xf0f0f0);
+    const styles = [_]ui.Span{
+        .{ .start = 4, .end = 8, .mono = true },
+        .{ .start = 0, .end = 7, .italic = true },
+    };
+    const fades = [_]VeilSpan{
+        .{ .start = 5, .end = 8, .alpha = 0.5 },
+        .{ .start = 0, .end = 8, .alpha = 0.75 },
+    };
+    const expected = [_]ui.Span{
+        .{ .start = 0, .end = 4, .italic = true, .color = base.alpha(0.75) },
+        .{ .start = 4, .end = 5, .mono = true, .color = base.alpha(0.75) },
+        .{ .start = 5, .end = 8, .mono = true, .color = base.alpha(0.5) },
+    };
+    try testing.expectEqualSlices(ui.Span, &expected, applyVeil(arena.allocator(), 8, &styles, &fades, base));
+}
+
+test "applyVeil scales with styled words when only the suffix fades" {
+    const word = "café ";
+    const base = ui.Color.hex(0xf0f0f0);
+    const ink = ui.Color.hex(0xffb400);
+    const bg = ui.Color.hex(0x282828).alpha(0.5);
+    const small = 384;
+    const large = 4 * small;
+    const text = try testing.allocator.alloc(u8, large * word.len);
+    defer testing.allocator.free(text);
+    const styles = try testing.allocator.alloc(ui.Span, large);
+    defer testing.allocator.free(styles);
+    for (styles, 0..) |*style, i| {
+        const start = i * word.len;
+        @memcpy(text[start..][0..word.len], word);
+        style.* = .{ .start = @intCast(start), .end = @intCast(start + word.len - 1), .mono = true, .color = ink, .background = bg };
+    }
+
+    // Interleave both sizes, discard the warm-up and keep allocation setup
+    // and correctness checks out of the measured frame.
+    var frame = std.heap.ArenaAllocator.init(testing.allocator);
+    defer frame.deinit();
+    var samples: [2][7]i96 = undefined;
+    for (0..samples[0].len + 1) |round| {
+        for ([_]usize{ small, large }, 0..) |n, size| {
+            _ = frame.reset(.retain_capacity);
+            const len = n * word.len;
+            const last = len - word.len;
+            const fades = [_]VeilSpan{
+                .{ .start = last - 1, .end = last + "caf".len, .alpha = 0.5 },
+                .{ .start = last + "caf".len, .end = len, .alpha = 0.75 },
+            };
+            const start = std.Io.Clock.awake.now(testing.io).toNanoseconds();
+            const out = applyVeil(frame.allocator(), len, styles[0..n], &fades, base);
+            std.mem.doNotOptimizeAway(out);
+            const elapsed = std.Io.Clock.awake.now(testing.io).toNanoseconds() - start;
+            if (round > 0) samples[size][round - 1] = elapsed;
+
+            // Untouched words retain their gaps. The two fades cover the
+            // preceding space, split the last styled word and end in a gap.
+            try testing.expectEqual(n + 3, out.len);
+            if (round != 0) continue;
+            try testing.expectEqualSlices(ui.Span, styles[0 .. n - 1], out[0 .. n - 1]);
+            const tail = out[n - 1 ..];
+            for (tail, [_][]const u8{ " ", "caf", "é", " " }, 0..) |piece, expected, i| {
+                try testing.expectEqualStrings(expected, text[piece.start..piece.end]);
+                const alpha: f32 = if (i < 2) 0.5 else 0.75;
+                const styled = i == 1 or i == 2;
+                try testing.expectEqual(styled, piece.mono);
+                try testing.expectEqual((if (styled) ink else base).alpha(alpha), piece.color.?);
+                try testing.expectEqual(if (styled) bg.alpha(alpha) else null, piece.background);
+            }
+        }
+    }
+    for (&samples) |*times| std.mem.sort(i96, times, {}, std.sort.asc(i96));
+    const short_ns = samples[0][samples[0].len / 2];
+    const long_ns = samples[1][samples[1].len / 2];
+    std.debug.print("\napplyVeil median: {d} words={d}ns, {d} words={d}ns\n", .{ small, short_ns, large, long_ns });
+    // Re-scanning every style for each word and gap costs about 16x here.
+    try testing.expect(long_ns < 8 * short_ns);
 }

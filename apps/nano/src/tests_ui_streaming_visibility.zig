@@ -58,6 +58,61 @@ fn textOpacity(t: *ui.Tester, label: []const u8) !f32 {
     return error.MissingLiveText;
 }
 
+// The column and the word can both fade. What reaches the reader is their
+// product, including any span that overrides the normal text colour.
+fn inkOpacity(t: *ui.Tester, label: []const u8, byte: usize) !f32 {
+    const opacity = try textOpacity(t, label);
+    for (t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, label)) continue;
+        const tx = node.content.text;
+        const base = tx.style.color orelse t.ctx.theme.text;
+        for (tx.spans) |span| {
+            if (span.start <= byte and byte < span.end) return opacity * (span.color orelse base).a;
+        }
+        return opacity * base.a;
+    }
+    return error.MissingLiveText;
+}
+
+test "short reply motion keeps streamed and complete words readable from the first frame" {
+    const stream_delta =
+        \\{"upsert":[{"after":"u","entry":{"id":"a","role":"assistant","status":"streaming","parts":[{"id":"p","kind":"text","text":"Hey there!"}]}}],"count":2}
+    ;
+    for ([_]bool{ false, true }) |streaming| for ([_]bool{ false, true }) |reduced| {
+        var h: Harness = undefined;
+        try h.init(streaming);
+        defer h.deinit();
+        h.a.offscreen = false;
+        h.t.ctx.reduced_motion = reduced;
+        try liveFrame(&h, prompt_reset);
+        const start = h.t.time;
+        try liveFrame(&h, if (streaming) stream_delta else answer_delta);
+        try visible(&h.t, "Hey there!");
+        var previous = [_]f32{ 0, 0 };
+        for ([_]f64{ 0, 24, 48, 72, 96, 120 }) |ms| {
+            if (ms != 0) {
+                h.t.time = start + ms / 1000;
+                h.t.frame();
+            }
+            for ([_]usize{ 0, "Hey ".len }, 0..) |byte, i| {
+                const ink = try inkOpacity(&h.t, "Hey there!", byte);
+                if (ms == 0 and !reduced) {
+                    if (ink < 0.65) std.debug.print("streaming={} first frame ink={d:.3}\n", .{ streaming, ink });
+                    try testing.expect(ink >= 0.65 and ink < 1);
+                }
+                try testing.expect(ink >= previous[i]);
+                if (reduced or ms == 120) try testing.expectEqual(@as(f32, 1), ink);
+                previous[i] = ink;
+            }
+            if (!reduced and ms == 24) try testing.expect(previous[0] > previous[1]);
+        }
+        // The final upsert of a stream must not start a second fade.
+        try liveFrame(&h, answer_delta);
+        try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", 0));
+        try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", "Hey ".len));
+    };
+}
+
 test "short reply motion reveals a complete answer once without reflow" {
     var h: Harness = undefined;
     try h.init(false);
@@ -67,33 +122,32 @@ test "short reply motion reveals a complete answer once without reflow" {
     try liveFrame(&h, answer_delta);
     try visible(&h.t, "Hey there!");
     const rect = h.t.findText("Hey there!").?;
-    const first = try textOpacity(&h.t, "Hey there!");
-    try testing.expectApproxEqAbs(@as(f32, 0.35), first, 0.0001);
+    const first = try inkOpacity(&h.t, "Hey there!", 0);
+    try testing.expect(first >= 0.65 and first < 1);
+    try testing.expect(!h.t.hasText("Copy answer"));
     try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hello!"));
     try testing.expect(h.t.ctx.animating or (h.t.ctx.frame_in orelse 1) <= h.t.dt);
 
     try liveFrame(&h, "{\"count\":2}");
     h.t.frame();
-    const next = try textOpacity(&h.t, "Hey there!");
+    const next = try inkOpacity(&h.t, "Hey there!", 0);
     try testing.expect(next > first and next < 1);
-    h.t.time = started + 0.09;
-    h.t.frame();
-    try testing.expectApproxEqAbs(@as(f32, 0.91875), try textOpacity(&h.t, "Hey there!"), 0.0001);
-    try testing.expect(!h.t.hasText("Copy answer"));
-    h.t.time = started + 0.16;
+    const veil = @import("veil.zig");
+    try testing.expect(veil.actions_start_ms > 0 and veil.actions_fade_ms > 0 and veil.arrival_ms <= 150);
+    h.t.time = started + (@as(f64, veil.actions_start_ms) + @as(f64, veil.actions_fade_ms) / 2) / 1000;
     h.t.frame();
     try testing.expectApproxEqAbs(@as(f32, 0.875), try textOpacity(&h.t, "Copy answer"), 0.0001);
-    h.t.time = started + 0.231;
+    h.t.time = started + 0.15;
     h.t.frame();
     try testing.expect(h.a.transcript.arrival == null);
     try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Copy answer"));
     try testing.expectEqual(rect, h.t.findText("Hey there!").?);
     h.t.time = started + 0.4;
     h.t.frame();
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", 0));
     try testing.expectEqual(rect, h.t.findText("Hey there!").?);
     try liveFrame(&h, "{\"count\":2}");
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", 0));
 }
 
 test "answer copy: short reply motion keeps invisible actions out of the tab order" {
@@ -106,11 +160,11 @@ test "answer copy: short reply motion keeps invisible actions out of the tab ord
         const start = h.t.time;
         try liveFrame(&h, answer_delta);
         const rect = h.t.findText("Hey there!") orelse return error.MissingLiveText;
-        for ([_]f64{ 0.05, 0.2, 0.4 }) |elapsed| {
+        for ([_]f64{ 0, 0.15, 0.4 }) |elapsed| {
             h.t.time = start + elapsed;
             h.t.frame();
             const alpha = textOpacity(&h.t, "Copy answer") catch 0;
-            const shown = reduced or elapsed > 0.05;
+            const shown = reduced or elapsed > 0;
             try testing.expectEqual(shown, alpha > 0);
             const focusable = for (h.t.ctx.a11y_items.items) |item| {
                 if (!item.enabled or !std.mem.eql(u8, "Copy answer", item.label)) continue;
@@ -128,17 +182,17 @@ test "short reply motion skips history and stops on reset" {
     try h.init(true);
     defer h.deinit();
     try liveFrame(&h, answer_reset);
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", 0));
     try testing.expectError(error.Desync, liveFrame(&h,
         \\{"append":[{"entry":"a","part":"p","text":"?","len":99}],"count":2}
     ));
     h.t.frame();
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", 0));
     try liveFrame(&h, prompt_reset);
     try liveFrame(&h, answer_delta);
-    try testing.expect(try textOpacity(&h.t, "Hey there!") < 1);
+    try testing.expect(try inkOpacity(&h.t, "Hey there!", 0) < 1);
     try liveFrame(&h, answer_reset);
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "Hey there!"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "Hey there!", 0));
 }
 
 test "short reply motion reveals the first text in an empty row once" {
@@ -155,18 +209,18 @@ test "short reply motion reveals the first text in an empty row once" {
         \\{"upsert":[{"after":"u","entry":{"id":"a","role":"assistant","status":"complete","parts":[{"id":"p","kind":"text","text":"مرحبا 👋"}]}}],"count":2}
     ;
     try liveFrame(&h, done);
-    const first = try textOpacity(&h.t, "مرحبا 👋");
-    try testing.expect(first > 0 and first < 1);
+    const first = try inkOpacity(&h.t, "مرحبا 👋", 0);
+    try testing.expect(first >= 0.65 and first < 1);
     h.t.time += 0.4;
     try liveFrame(&h, done);
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "مرحبا 👋"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "مرحبا 👋", 0));
     try liveFrame(&h,
         \\{"upsert":[{"after":"a","entry":{"id":"next","role":"user","parts":[{"id":"p","kind":"text","text":"Again?"}]}}],"count":3}
     );
     try liveFrame(&h,
         \\{"remove":["next"],"count":2}
     );
-    try testing.expectEqual(@as(f32, 1), try textOpacity(&h.t, "مرحبا 👋"));
+    try testing.expectEqual(@as(f32, 1), try inkOpacity(&h.t, "مرحبا 👋", 0));
 }
 
 test "short reply motion respects reduced motion on arrival" {
@@ -177,7 +231,7 @@ test "short reply motion respects reduced motion on arrival" {
         h.t.ctx.reduced_motion = reduced;
         try liveFrame(&h, prompt_reset);
         try liveFrame(&h, answer_delta);
-        const alpha = try textOpacity(&h.t, "Hey there!");
+        const alpha = try inkOpacity(&h.t, "Hey there!", 0);
         if (reduced) try testing.expectEqual(@as(f32, 1), alpha) else try testing.expect(alpha < 1);
     }
 }
@@ -451,13 +505,15 @@ test "live streaming reply matches short-answer timing without resetting visible
     defer veil.deinit(testing.allocator);
     const a = arena.allocator();
     const gpa = testing.allocator;
-    _ = veil.advance(gpa, a, "Hello ", 0);
-    const half = veil.advance(gpa, a, "Hello ", 90);
-    try testing.expectApproxEqAbs(@as(f32, 0.875), half[0].alpha, 0.001);
+    const first = veil.advance(gpa, a, "Hello ", 0)[0].alpha;
+    try testing.expect(first >= 0.65 and first < 1);
+    const midpoint = @as(f64, @import("veil.zig").word_fade_ms) / 2;
+    const half = veil.advance(gpa, a, "Hello ", midpoint);
+    try testing.expectApproxEqAbs(first + (1 - first) * 0.875, half[0].alpha, 0.001);
     const text = "Hello there, this longer burst should not flash the first word.";
-    const burst = veil.advance(gpa, a, text, 90);
+    const burst = veil.advance(gpa, a, text, midpoint);
     try testing.expectApproxEqAbs(half[0].alpha, burst[0].alpha, 0.001);
-    try testing.expectEqual(@as(usize, 0), veil.advance(gpa, a, text, 90 + 230).len);
+    try testing.expectEqual(@as(usize, 0), veil.advance(gpa, a, text, midpoint + 120).len);
 }
 
 test "live streaming reply never dims a word as earlier words finish fading" {
@@ -476,7 +532,7 @@ test "live streaming reply never dims a word as earlier words finish fading" {
         const alpha: f32 = for (spans) |span| {
             if (span.end == burst.len) break span.alpha;
         } else 1;
-        if (frame == 0) try testing.expectEqual(@as(f32, 0), alpha);
+        if (frame == 0) try testing.expect(alpha >= 0.65 and alpha < 1);
         if (alpha < previous) std.debug.print("word opacity at {d:.2} ms fell from {d:.4} to {d:.4}\n", .{ ms, previous, alpha });
         try testing.expect(alpha >= previous);
         previous = alpha;
@@ -663,4 +719,33 @@ test "build.zig keeps src/main.zig as the single root module so std and nanoui n
     try testing.expect(std.mem.indexOf(u8, build_src, ".root_source_file = b.path(\"src/main.zig\")") != null);
     try testing.expect(std.mem.indexOf(u8, build_src, "entry.zig") == null);
     _ = @import("main.zig");
+}
+
+test "short reply motion shares streamed word readability with iOS" {
+    const Sample = struct { elapsedMs: f64, minimumAlpha: f32 };
+    const Arrival = struct { word: []const u8, samples: []const Sample };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = try std.fs.path.join(alloc, &.{ @import("parity_options").vectors_dir, "chat-arrival.json" });
+    const data = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, alloc, .limited(1 << 20));
+    const arrival = try std.json.parseFromSliceLeaky(Arrival, alloc, data, .{});
+    var veil: @import("veil.zig").ElemVeil = .{};
+    defer veil.deinit(testing.allocator);
+    var previous: f32 = 0;
+    for (arrival.samples) |sample| {
+        const spans = veil.advance(testing.allocator, alloc, arrival.word, sample.elapsedMs);
+        // Settled text has no paint override, so it uses the full foreground color.
+        var alpha: f32 = 1;
+        if (spans.len != 0) {
+            try testing.expectEqual(@as(usize, 1), spans.len);
+            try testing.expectEqual(@as(usize, 0), spans[0].start);
+            try testing.expectEqual(arrival.word.len, spans[0].end);
+            alpha = spans[0].alpha;
+        }
+        try testing.expect(alpha >= @max(previous, sample.minimumAlpha) and alpha <= 1);
+        if (sample.elapsedMs == 0) try testing.expect(alpha < 1);
+        if (sample.minimumAlpha == 1) try testing.expect(!veil.isFading());
+        previous = alpha;
+    }
 }
