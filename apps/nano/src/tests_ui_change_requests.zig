@@ -30,7 +30,7 @@ const chats =
 ;
 
 fn pr(state: cr.State) cr.Summary {
-    return .{ .provider = "github", .number = 90, .title = "Add pull request badges", .url = "https://example.invalid/acme/fieldnotes/pull/90", .state = state, .base_ref = "main", .head_ref = "feat/badges" };
+    return .{ .provider = "github", .number = 90, .title = "Add pull request badges", .url = "https://github.com/acme/fieldnotes/pull/90", .state = state, .base_ref = "main", .head_ref = "feat/badges" };
 }
 
 const Harness = struct {
@@ -331,4 +331,107 @@ test "the Sidebar surface: 16 tall, 4 round, 10-point number, no glyph" {
         else => {},
     };
     return error.TextNotFound;
+}
+
+const browser = @import("app_browser.zig");
+
+const Capture = struct {
+    var count: usize = 0;
+    fn open(url: []const u8) bool {
+        if (!std.mem.eql(u8, pr(.open).url, url)) @panic("unexpected external PR destination");
+        count += 1;
+        return true;
+    }
+};
+
+fn expectOwnReview(h: *Harness) !void {
+    try testing.expectEqual(@as(usize, 0), Capture.count);
+    const s = &h.a.panels.github_repository;
+    try testing.expect(s.open and h.a.panels.host_open);
+    try testing.expectEqualStrings("own", h.a.selected.?);
+    try testing.expectEqualStrings("own", s.owner.?);
+    try testing.expectEqual(@as(?u64, 90), s.number);
+    try testing.expectEqualStrings("github.com/acme/fieldnotes", s.repository().?.key);
+    try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
+    try testing.expect(!h.a.change_requests.isArmed("own", 90));
+    // Offline, the same host remedy as the transcript still applies.
+    try testing.expect(h.t.containsText("Connect to the checkout's host"));
+    try testing.expect(h.t.hasText("Refresh"));
+}
+
+test "pr navigation composer badge follows the preference and one-click overrides" {
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    const Case = struct { native: bool = true, shift: bool = false, cmd: bool = false, ctrl: bool = false, external: bool };
+    for ([_]Case{
+        .{ .external = false },
+        .{ .native = false, .external = true },
+        .{ .shift = true, .external = true },
+        .{ .native = false, .shift = true, .external = false },
+        .{ .cmd = true, .external = true },
+        .{ .ctrl = true, .external = true },
+    }) |case| {
+        var h: Harness = undefined;
+        try h.init("own", .open);
+        defer h.deinit();
+        Capture.count = 0;
+        h.a.settings.set(.open_github_links_in_harness, case.native);
+        h.t.setMods(.{ .shift = case.shift, .cmd = case.cmd, .ctrl = case.ctrl });
+        try h.t.clickText("#90");
+        h.t.settle(0.3);
+        try testing.expectEqual(case.native, h.a.settings.get(.open_github_links_in_harness));
+        if (case.external) {
+            try testing.expectEqual(@as(usize, 1), Capture.count);
+            try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+        } else try expectOwnReview(&h);
+    }
+}
+
+test "pr navigation session title opens a review while explicit GitHub and Merge stay separate" {
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    var h: Harness = undefined;
+    try h.init("own", .open);
+    defer h.deinit();
+    Capture.count = 0;
+    @import("app_git.zig").open(&h.a, .github);
+    h.t.settle(0.2);
+    try h.t.clickText("Open on GitHub");
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 1), Capture.count);
+    try testing.expect(h.t.hasText("Session pull requests"));
+    try testing.expect(h.t.hasText("Merge"));
+    Capture.count = 0;
+    try h.t.clickText(pr(.open).title);
+    h.t.settle(0.2);
+    try expectOwnReview(&h);
+    try h.t.clickText("Open on GitHub");
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 1), Capture.count);
+    try testing.expect(h.a.panels.github_repository.open);
+}
+
+test "pr navigation palette badge opens the result's review once without routing through the current chat" {
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    var h: Harness = undefined;
+    try h.init("own", .open);
+    defer h.deinit();
+    Capture.count = 0;
+    h.a.openChat("main", null);
+    h.t.settle(0.2);
+    try testing.expect(!h.t.hasText("#90"));
+    _ = h.t.shortcut(.{ .key = 'k', .cmd = true });
+    h.t.settle(0.2);
+    h.t.typeText("badges");
+    h.t.settle(0.2);
+    try testing.expect(h.a.view.palette.open);
+    try h.t.clickText("#90");
+    h.t.settle(0.3);
+    try expectOwnReview(&h);
+    try testing.expect(!h.a.view.palette.open);
+    try testing.expectEqual(@as(usize, 2), @import("view_tab_strip_render.zig").singleSpec(&h.a).n);
 }

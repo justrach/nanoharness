@@ -82,7 +82,7 @@ pub fn badgeQuery(c: *ui.Context, k: theme.Colors, s: cr.Summary, p: cr.Provenan
     }
     defer b.end();
     if (hot) c.cursor_hand = true;
-    if (interactive and b.clicked()) _ = nanoui.shell.openUrl(s.url);
+    if (interactive and b.clicked()) _ = @import("app_browser.zig").open_external_url(s.url);
     if (composer) icons.icon(c, .@"pull-request", 11, color.alpha(0.85), 0);
     const size: f32 = if (composer) 11 else 10;
     const st: ui.TextStyle = .{ .size = size, .line_height = size * phi, .weight = .medium, .mono = true, .color = if (hot) color else color.alpha(0.85) };

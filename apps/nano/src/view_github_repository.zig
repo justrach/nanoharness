@@ -212,7 +212,7 @@ fn detailHeader(c: *ui.Context, a: *App, k: theme.Colors, width: f32, ready: boo
         if (width >= compact_width) ui.spacer(c);
         if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right", .enabled = s.repository() != null and s.number != null })) {
             const url = flow.itemUrl(c.alloc(), s.repository().?, s.number.?, pull) catch return;
-            _ = nanoui.shell.openUrl(url);
+            _ = @import("app_browser.zig").open_external_url(url);
         }
     }
     const detail = if (s.details) |d| d.page.detail else null;

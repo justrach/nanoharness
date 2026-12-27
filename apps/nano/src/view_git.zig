@@ -162,7 +162,7 @@ pub fn github(c: *ui.Context, a: *App, k: theme.Colors) void {
         {
             const actions = ui.div(c).row().wFull().gap(8).itemsCenter();
             defer actions.end();
-            if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right" })) _ = nanoui.shell.openUrl(pr.url);
+            if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right" })) _ = @import("app_browser.zig").open_external_url(pr.url);
             const selected = if (a.selected) |id| std.mem.eql(u8, id, item.chat_id) else false;
             if (!selected) {
                 if (kit.actionButton(c, k, "Open session", .{})) a.openChatInTab(item.chat_id);

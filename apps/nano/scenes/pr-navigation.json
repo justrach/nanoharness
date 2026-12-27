@@ -1,0 +1,60 @@
+{
+  "width": 1280, "height": 800, "scale": 1,
+  "surface": "opaque", "dark": false,
+  "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "workspaceScope": "local", "transcriptCompactMode": false,
+  "devices": [{"id": "local", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/synthetic/orchard", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "local", "spaceId": "s", "title": "Irrigation schedule", "cwd": "/synthetic/orchard", "branch": "spring", "archived": false}],
+  "open": "a",
+  "transcripts": {
+    "a": [
+      {"id": "u", "role": "user", "parts": [{"id":"p", "kind":"text", "text":"Move the spring watering time to six."}]},
+      {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id":"t", "kind":"text", "text":"Updated the schedule in [pull request #42](https://github.com/demo/orchard/pull/42)."}]}
+    ]
+  },
+  "replies": {
+    "BrowseCheckoutGitHub": {"$seq": [
+      {
+        "repository": {"key":"github.com/demo/orchard", "host":"github.com", "owner":"demo", "name":"orchard", "url":"https://github.com/demo/orchard"},
+        "kind":"pull",
+        "detail": {
+          "number":42, "title":"Water the orchard at six", "url":"https://github.com/demo/orchard/pull/42",
+          "state":"open", "author":"demo", "createdAt":"2026-11-12", "updatedAt":"2026-11-13",
+          "headRef":"spring", "baseRef":"main", "additions":2, "deletions":2, "changedFiles":2,
+          "body":"Start the morning cycle an hour earlier to reduce evaporation."
+        }
+      },
+      {
+        "repository": {"key":"github.com/demo/orchard", "host":"github.com", "owner":"demo", "name":"orchard", "url":"https://github.com/demo/orchard"},
+        "kind":"files",
+        "files":[
+          {"filename":"src/watering.zig", "status":"modified", "additions":1, "deletions":1, "patch":"@@ -1,2 +1,2 @@\n-pub const start = 7;\n+pub const start = 6;\n pub const minutes = 30;"},
+          {"filename":"schedule.md", "status":"modified", "additions":1, "deletions":1, "patch":"@@ -1 +1 @@\n-Start at 7 am.\n+Start at 6 am."}
+        ]
+      },
+      {
+        "repository": {"key":"github.com/demo/orchard", "host":"github.com", "owner":"demo", "name":"orchard", "url":"https://github.com/demo/orchard"},
+        "kind":"pull",
+        "detail": {
+          "number":42, "title":"Water the orchard at six", "url":"https://github.com/demo/orchard/pull/42",
+          "state":"open", "author":"demo", "createdAt":"2026-11-12", "updatedAt":"2026-11-13",
+          "headRef":"spring", "baseRef":"main", "additions":2, "deletions":2, "changedFiles":2,
+          "body":"Start the morning cycle an hour earlier to reduce evaporation."
+        }
+      }
+    ]}
+  },
+  "steps": [
+    {"openGitHubLink": "https://github.com/demo/orchard/pull/42"},
+    {"click": "Code"},
+    {"click": "src/watering.zig"},
+    {"expect": "pub const start = 6;"},
+    {"openGitHubLink": "https://github.com/demo/orchard/pull/42"},
+    {"snap": "review-window"},
+    {"fullScreen": true},
+    {"snap": "review-fullscreen"},
+    {"expect": "pub const start = 6;"},
+    {"expectNot": "Start the morning cycle"}
+  ]
+}
