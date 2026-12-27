@@ -89,6 +89,16 @@ pub fn applyScroll(c: *Context, dy: f32) bool {
             if (h.wheel or h.occlude) return false;
             const gop = c.scroll.getOrPut(c.gpa, h.id) catch return false;
             if (!gop.found_existing) gop.value_ptr.* = 0;
+            // At a short turn's padded end there is no offset change for
+            // layout to observe. A downward pull still asks this box to
+            // follow new rows. Never let residual momentum opt a reader in.
+            if (dy < 0 and c.input.scroll_phase != .momentum) {
+                if (c.scroll_max.get(h.id)) |end| {
+                    if (gop.value_ptr.* >= end) {
+                        if (c.scroll_follow.getPtr(h.id)) |follow| follow.* = true;
+                    }
+                }
+            }
             if (!isHolding(c)) {
                 const previous = gop.value_ptr.*;
                 const next = @max(0, previous - dy);

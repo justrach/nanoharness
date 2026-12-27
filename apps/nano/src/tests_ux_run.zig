@@ -445,6 +445,62 @@ test "ux run: a follow-up goes to the top of the page at once, and its answer is
     }
 }
 
+fn growNextAnswer(h: *Harness, count: usize) !void {
+    const ar = h.arena.allocator();
+    const line = "\n\nAnother line of the synthetic answer.";
+    const delta = try ar.alloc(u8, count * line.len);
+    for (0..count) |i| @memcpy(delta[i * line.len ..][0..line.len], line);
+    const entries = h.a.transcript.entries.items;
+    const len = entries[entries.len - 1].parts.items[0].text.items.len + delta.len;
+    try h.apply(try std.json.Stringify.valueAlloc(ar, .{ .append = .{.{
+        .entry = "next",
+        .part = "p",
+        .text = delta,
+        .len = len,
+    }} }, .{}));
+    h.t.settle(0.35);
+}
+
+test "ux run: bottom pin follows an overflowing local follow-up without another wheel event" {
+    for ([_]bool{ false, true }) |reduced| for ([_]usize{ 3, 0 }) |frames| {
+        var h: Harness = undefined;
+        try h.init(.{});
+        defer h.deinit();
+        try connect(&h);
+        try h.turn(.{ .status = "complete", .history = 8, .paragraphs = 24 });
+        h.t.settle(1);
+        h.t.scroll(550, 400, -9000);
+        h.t.settle(1);
+        const box = h.a.view.jump_box;
+        try testing.expectApproxEqAbs(h.t.ctx.scroll_max.get(box).?, h.offset(), 1);
+        const text = "Repeat the synthetic exercise";
+        h.a.offscreen = reduced;
+        h.t.ctx.reduced_motion = reduced;
+        h.t.ctx.reduce_motion = reduced;
+        h.a.composer.set(text);
+        h.a.send();
+        const id = try h.arena.allocator().dupe(u8, h.a.pending_sends.items[0].message);
+        for (0..frames) |_| h.t.frame();
+        try h.status("chat", "working");
+        try follow(&h, "a", id, text);
+        h.t.settle(0.5);
+        const start = h.offset();
+        try growNextAnswer(&h, 32);
+        try testing.expect(h.t.ctx.scroll_max.get(box).? > start + 100);
+        try testing.expectApproxEqAbs(h.t.ctx.scroll_max.get(box).?, h.offset(), 1);
+        try testing.expect(!h.t.hasText("Scroll to bottom"));
+        h.t.scroll(550, 400, 160);
+        h.t.settle(0.4);
+        const reading_at = h.offset();
+        try growNextAnswer(&h, 3);
+        try testing.expectApproxEqAbs(reading_at, h.offset(), 1);
+        h.t.scroll(550, 400, -9000);
+        h.t.settle(0.4);
+        try growNextAnswer(&h, 3);
+        try testing.expectApproxEqAbs(h.t.ctx.scroll_max.get(box).?, h.offset(), 1);
+    };
+}
+
 test "ux run: the page can be scrolled while a sent message waits for the engine" {
     var h: Harness = undefined;
     try h.init(.{});
@@ -460,6 +516,12 @@ test "ux run: the page can be scrolled while a sent message waits for the engine
     h.t.settle(1);
     const back = try h.y("And the second synthetic note");
     try testing.expect(back > at + 100);
+    try h.expectStill("And the second synthetic note", back);
+    // An echo must not recapture a reader who left while it was pending.
+    const id = try h.arena.allocator().dupe(u8, h.a.pending_sends.items[0].message);
+    try h.status("chat", "working");
+    try follow(&h, "a", id, "And the second synthetic note");
+    try growNextAnswer(&h, 32);
     try h.expectStill("And the second synthetic note", back);
 }
 

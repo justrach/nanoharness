@@ -213,11 +213,12 @@ const glide_salt: u32 = 0x7363_6361;
 const finish_salt: u32 = 0x6669_6e69;
 const glide_seconds: f32 = 0.1;
 
-/// A live turn is positioned once, not chased as its content grows. Only an
-/// explicit send starts another anchor; manual scrolling always remains free.
+/// Place a sent prompt at the top. A reader at the end follows it once the
+/// reply fills the viewport, unless they scrolled away during placement.
 pub const TurnAnchor = struct {
     turn: u64,
     pending: bool = true,
+    resume_follow: bool = false,
     /// A message sent from here that the document doesn't hold yet: its turn
     /// is kept at the top until it does, or until the person scrolls.
     held: bool = false,
@@ -437,6 +438,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const viewport_chat = if (subagent == null) chat_id else null;
     const restored_position = if (viewport_chat) |id| a.transcriptPosition(id) else null;
     const just_stuck = subagent == null and t == &a.transcript and a.view.stick_end;
+    const sent_here = just_stuck and a.view.local_send;
+    if (just_stuck) a.view.local_send = false;
     const sent_on = subagent == null and t == &a.transcript and a.view.next_turn;
     if (just_stuck or sent_on) if (restored_position) |position| {
         // An explicit new send wins over the startup viewport restoration.
@@ -470,7 +473,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         const previous = a.view.reply_anchors.get(drawn.box);
         const session = if (chat_id) |id| @import("workspace.zig").sessionOf(a.sessions.items, id) else null;
         const pending = if (chat_id) |id| @import("app_send_feedback.zig").active(a, id, t) != null else false;
-        const live = own != null or streaming or (entries_[entries_.len - 1].role == .user and (pending or (session != null and session.?.status == .working)));
+        const live = own != null or streaming or (entries_[entries_.len - 1].role == .user and (sent_here or pending or (session != null and session.?.status == .working)));
         // A later turn can also come whole, from another computer or after a
         // sleep: the page someone has in front of them is held for it too.
         const held = if (previous) |x| x.turn == turn or c.rects.contains(x.turn) else false;
@@ -510,6 +513,9 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     };
     if (just_stuck and anchor != null) {
         a.view.stick_end = false;
+        const at = c.scroll.get(drawn.box) orelse 0;
+        const max = c.scroll_max.get(drawn.box) orelse 0;
+        anchor.?.resume_follow = sent_here and (at >= max - 1 or followsEnd(c, a, drawn.box));
         if (own == null) anchor.?.pending = true else anchor.?.held = true;
     } else if (just_stuck or (sent_on and anchor == null)) {
         a.view.stick_end = false;
@@ -601,13 +607,31 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         follow_to = null;
     };
     if (subagent == null and t == &a.transcript) {
-        if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
+        const sig = if (streaming) blk: {
             const last_e = &entries_[entries_.len - 1];
-            var sig: u64 = @as(u64, last_e.parts.items.len) << 32;
-            for (last_e.parts.items) |*p| sig +%= @as(u64, p.text.items.len) *% 0x9e3779b97f4a7c15;
-            const appended = sig != a.view.stream_sig;
-            a.view.stream_sig = sig;
-            const follow = c.scroll_follow.get(drawn.box) orelse true;
+            var value: u64 = @as(u64, last_e.parts.items.len) << 32;
+            for (last_e.parts.items) |*p| value +%= @as(u64, p.text.items.len) *% 0x9e3779b97f4a7c15;
+            break :blk value;
+        } else 0;
+        const appended = streaming and sig != a.view.stream_sig;
+        if (anchor) |x| if (x.resume_follow) {
+            const at = c.scroll.get(drawn.box) orelse 0;
+            const end = c.scroll_max.get(drawn.box) orelse at;
+            if (!just_stuck and at < (c.scroll_seen.get(drawn.box) orelse at)) {
+                x.resume_follow = false;
+            } else if (!x.held and !x.pending and appended and a.view.stream_sig != 0) {
+                // Resume on growth of the placed reply. Opening a complete
+                // page of history or a different turn cannot opt us in.
+                x.resume_follow = false;
+                if (at >= end - 1) c.scroll_follow.put(c.gpa, drawn.box, true) catch {};
+            }
+        };
+        const follow = c.scroll_follow.get(drawn.box) orelse true;
+        // A short reply's cap comes from the last layout. Even with reduced
+        // motion, measure once more when the reply grows past that cap.
+        if (appended and follow) c.animationFrame();
+        a.view.stream_sig = sig;
+        if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
             if (follow and hold == .end) {
                 // Uncapped, this layout pins the re-broken end; the glide
                 // starts from there in the next.
@@ -636,14 +660,11 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 // each new target at the current displayed position.
                 const cap = ui.tween(c, drawn.box, glide_salt, max_s, glide_seconds, .linear);
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
-                // New height is known only after this layout.
-                if (appended) c.animationFrame();
             } else {
                 ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
                 _ = c.scroll_cap.remove(drawn.box);
             }
         } else {
-            a.view.stream_sig = 0;
             ui.jump(c, drawn.box, glide_salt, follow_to orelse c.scroll_max.get(drawn.box) orelse 0);
             if (follow_to) |to| c.scroll_cap.put(c.gpa, drawn.box, to) catch {} else _ = c.scroll_cap.remove(drawn.box);
         }
