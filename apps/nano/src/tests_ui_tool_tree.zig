@@ -435,6 +435,54 @@ test "tool access summary expands the selected diagnostic in place and collapses
     try testing.expect(t.containsText("user declined this tool call"));
 }
 
+test "tool access summary tabs through changed files, failures and denials with Enter and Space" {
+    var h: Harness = undefined;
+    try h.panel(
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\ {"id":"write","kind":"tool","call":{"kind":"writeFile","path":"src/記録.zig"},"resolved":true},
+        \\ {"id":"fail","kind":"tool","call":{"kind":"exec","command":"make check"},"resolved":true,"isError":true,"output":"Fixture missing"},
+        \\ {"id":"deny","kind":"tool","call":{"kind":"editFile","path":"src/ملف.zig"},"resolved":true,"isError":true,"output":"user declined this tool call"}]}]}
+    , 300, 600);
+    defer h.deinit();
+    for ([_][]const u8{ "src/記録.zig", "Fixture missing", "user declined this tool call" }) |detail| {
+        try testing.expect(!h.t.hasText(detail));
+        h.t.key(.tab);
+        try testing.expect(h.t.ctx.focus != 0);
+        h.t.key(.enter);
+        h.t.settle(1);
+        try testing.expect(h.t.hasText(detail));
+        h.t.typeText(" ");
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText(detail));
+    }
+}
+
+test "tool access summary separates repeated calls and bounds long Unicode diagnostics" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tr = @import("transcript.zig");
+    var first: tr.Entry = .{ .id = @constCast("before"), .role = .assistant, .status = .complete };
+    var next: tr.Entry = .{ .id = @constCast("after"), .role = .assistant, .status = .streaming };
+    // A four-byte character straddles the diagnostic excerpt boundary.
+    const prefix: [4095]u8 = @splat('x');
+    const message = prefix ++ "🧪" ++ @as([16000]u8, @splat('y'));
+    var part: tr.Part = .{ .id = @constCast("repeat"), .kind = .tool, .tool = .exec, .is_error = true, .resolved = true, .output = @constCast(message) };
+    try part.text.appendSlice(a, "cat ملف.txt");
+    try first.parts.append(a, part);
+    part.output = @constCast(" \t\n");
+    try next.parts.append(a, part);
+    try next.parts.append(a, .{ .id = @constCast("pending"), .kind = .tool, .tool = .writeFile, .path = @constCast("later.zig") });
+    const result = try @import("tool_access.zig").snapshot(a, "synthetic", "graff", &.{ first, next });
+    try testing.expectEqual(0, result.files.len);
+    const rows = result.failures.rows.items;
+    try testing.expectEqual(2, rows.len);
+    try testing.expect(rows[0].id != rows[1].id);
+    try testing.expectEqualStrings("cat ملف.txt", rows[0].label);
+    try testing.expectEqualStrings("No diagnostic was recorded.", rows[0].output);
+    try testing.expectEqualStrings(prefix ++ "…", rows[1].output);
+}
+
 test "tool access summary scrolls vertically in a narrow panel" {
     var h: Harness = undefined;
     try h.panel(outcomes, 300, 190);
