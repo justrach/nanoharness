@@ -47,12 +47,12 @@ final class DuoCoverUITests: XCTestCase {
         launch()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 15))
-        let initialTranscriptX = element("transcript").frame.minX
-        typeCoverDraft("Synthetic cover draft", in: input)
         let window = app.windows.firstMatch.frame
         let back = app.buttons["BackButton"]
         try XCTSkipUnless(window.width == 466 && back.exists && back.frame.minX > window.width - 84,
                           "the cover display's vertical bar only")
+        let initialTranscriptX = element("transcript").frame.minX
+        typeCoverDraft("Synthetic cover draft", in: input)
         let transcript = element("transcript")
         let send = app.buttons["composer-send"]
         let token = app.buttons["composer-token"]
