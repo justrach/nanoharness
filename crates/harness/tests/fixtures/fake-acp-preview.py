@@ -71,8 +71,28 @@ for line in sys.stdin:
             if version == 1:
                 assert 'clientCapabilities' in params
             result = {'protocolVersion': 1}
+            if mode.startswith('v1-restore-'):
+                caps = {'sessionCapabilities': {'resume': {}}}
+                if mode != 'v1-restore-implicit':
+                    caps['loadSession'] = mode == 'v1-restore-both'
+                result['agentCapabilities'] = caps
         else:
             result = {'protocolVersion': 2, 'info': {'name': 'fixture', 'version': '1'}}
+    elif version == 1 and method in ('session/load', 'session/resume'):
+        record(method)
+        assert params['sessionId'] == session_id and os.path.samefile(params['cwd'], '.')
+        assert params['mcpServers'] == [] and 'replayFrom' not in params
+        if method == 'session/load' and mode != 'v1-restore-both':
+            write({'id': req['id'], 'error': {'code': -32601, 'message': 'No session/load'}})
+            continue
+        if mode == 'v1-restore-error':
+            write({'id': req['id'], 'error': {'code': -32603, 'message': 'Session busy'}})
+            continue
+        if mode == 'v1-restore-auth':
+            write({'id': req['id'], 'error': {'code': -32000, 'message': 'Authentication required'}})
+            continue
+        update(session_id, 'available_commands_update',
+               availableCommands=[{'name': 'saved', 'description': 'Saved command'}])
     elif method in ('session/new', 'session/resume'):
         record(method)
         if method == 'session/resume':
