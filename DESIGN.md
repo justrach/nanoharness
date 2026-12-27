@@ -6,7 +6,7 @@ This document records the interface that the CodeGraff app currently ships. It i
 
 The CodeGraff app is a native workspace for coding agents. Its persistent sidebar holds spaces, sessions, navigation, and account status; the main panel holds a conversation, files, terminal, or settings. A compact composer stays close to the transcript. Settings use a quiet left navigation and a centered content column. The interface favors readable work over decorative chrome, and the workspace mode decides how much chrome is on screen (see [Workspace modes](#workspace-modes)).
 
-New installs select **Codegraff Light** and **Codegraff Dark** and follow the system's appearance; Settings → Appearance can fix it to Light or Dark. These are two authored palettes of the same paper-and-ink scheme, not a color inversion: Dark is Light at night. Users can choose other bundled or imported themes, pick an independent accent, and choose a frosted or opaque surface preference. UI components consume semantic theme roles (`theme.Colors`) instead of hard-coded theme colors.
+New installs select **Codegraff Light** and **Codegraff Dark** and follow the system's appearance; Settings → Appearance can fix it to Light or Dark. Light uses warm paper tones. Dark uses charcoal surfaces, cool selections and peach actions. Users can choose other bundled or imported themes, pick an independent accent, and choose a frosted or opaque surface preference. UI components consume semantic theme roles (`theme.Colors`) instead of hard-coded theme colors.
 
 ## Design philosophy
 
@@ -24,14 +24,15 @@ New installs select **Codegraff Light** and **Codegraff Dark** and follow the sy
 
 | Role | Codegraff Light | Codegraff Dark |
 | --- | --- | --- |
-| Main background | `#faf8f3` | `#000000` |
-| Sidebar and shell | `#eae5dc` | `#100f0e` |
-| Cards and raised controls | `#f4efe6` | `#1A1816` |
-| Primary text | `#29251f` | `#E6E1D8` |
-| Muted text | `#635a4e` | `#B4A99F` |
-| Faint text | `#635a4e` | `#9E948A` |
-| Hairline border | `#ded7ca` | `#524B45` |
-| Accent | `#b57931` | `#ED8723` |
+| Main background | `#faf8f3` | `#191A1D` |
+| Sidebar and shell | `#eae5dc` | `#131416` |
+| Cards | `#f4efe6` | `#212226` |
+| Raised controls | `#f4efe6` | `#26272B` |
+| Primary text | `#29251f` | `#EDEEF2` |
+| Muted text | `#635a4e` | `#B8BBC3` |
+| Faint text | `#635a4e` | `#A4A7B0` |
+| Hairline border | `#ded7ca` | `#55575D` |
+| Accent | `#b57931` | `#EFB183` |
 
 Both Codegraff variants recommend frost, so a new install starts frosted on macOS, the platform where the app draws frost; Windows and Linux, and fullscreen, use opaque surfaces (`apps/nano/src/app_surface.zig`). The **Frosted glass** switch in Settings → Appearance saves an explicit frosted or opaque choice instead (`apps/nano/src/surface_palette.zig`); frost blurs what sits behind the window, tinted from the mapped shell roles, and the composer's writing plane stays opaque over it. In light mode the content plane advances and the warmer sidebar recedes; in dark mode the content plane is darkest and raised controls get lighter. Borders and restrained shadows separate light cards. Accent marks send, caret, focus, spinner, and selection. Warning, danger, success, diff, syntax, and terminal colors keep their own meanings. Inline code chips are a tinted accent wash with accent-hue text: Light's amber chips, and Codegraff Dark's warm chips (`#F5D8BF`) as a translucent accent tint over the raised surface (`#342518`), not body text on raised. Chip text is 9:1 or better on that wash. Every theme uses a tinted selection wash with body text still readable, the same wash on the active sidebar row and on search matches, and dusty syntax colors in code fences. Zig and diff fences paint keywords, functions, types, strings, numbers and comments as distinct roles at 4.5:1 on the code surface (7:1 in Codegraff Dark); added and removed diff lines take dusty sage and rose washes. The palettes are defined in [`apps/nano/themes.json`](apps/nano/themes.json), and [`protocol/desktop/theme.json`](protocol/desktop/theme.json) pins the roles they resolve to. **Codegraff Dark** is true black with orange send (`#ED8723`) and warm text softened to `#E6E1D8` (16:1 on black, 13.6:1 on the raised plane) so it reads without glaring. Its text has three tiers: muted `#B4A99F` (9:1 on black) and faint `#9E948A` (7:1 on black, 4.5:1 or better on every ground it sits on, the selected and hovered rows included). Hairlines are a quiet warm grey (`#524B45`, `#6E655E` where a control needs its 3:1 edge), hover is `#30271E`, and the selection wash is the accent at 17% so the active sidebar row is no brighter than a hovered one; a lit row's time and project take the faint role (`sublineInk` in `apps/nano/src/view_sidebar.zig`). The caret is a brighter orange (`#F78B2C`), and the composer's focus edge is the same 1px hairline in that orange at 55% as every theme. A saved `graff-moon` id aliases to this default.
 
