@@ -33,3 +33,28 @@ A separate native probe agreed with a longest-common-subsequence oracle on every
 DS6 exposed quadratic work for disjoint interiors. Before the fix, the native replacement took 242 ms against a 4.7 ms sparse edit. Portable debug took 1,139 ms against 7.1 ms. The test uses the fastest of repeated runs to limit scheduling noise.
 
 After filtering out IDs found on only one side, DS6 met the 16× budget. DS7 confirmed that filtering still counts discarded lines and preserves the order of shared lines. All five Rust tests passed 20 consecutive runs on each backend.
+
+## Measured effect on the engine
+
+These are cumulative sizes of the stripped macOS arm64 executable before distribution signing, with Fire 0.0.3.13. The table separates the port from the other size changes on this branch. Link-time optimization and Mach-O alignment can change the savings on another build.
+
+| Change | Executable bytes | Bytes saved in this step |
+| --- | ---: | ---: |
+| v0.2.300 candidate | 14,967,312 | — |
+| Compact unwind from #502 | 14,257,296 | 710,016 |
+| Fire line counts, with `similar` retained for tests only | 14,240,624 | 16,672 |
+| Omit unused SQLite full-text, spatial and dbstat modules | 14,024,160 | 216,464 |
+| Share Tokio task code across long-lived adapter workers | 13,974,192 | 49,968 |
+
+The SQLite change keeps the bundled library, WAL, JSON and API armor. Synthetic store and usage tests passed. A separate smoke test opened a database with an unrelated FTS5 table read-only, then verified writes to ordinary tables, triggers and integrity with the original library. The smaller engine cannot query that FTS5 index itself. Restore its module before adding such queries.
+
+The adapter change allocates once per worker. Typed results, per-event processing and cancellation stay on their existing paths. For the last step alone, `--max-ratio=0.998` failed on the unchanged binary and passed after sharing workers. The synthetic transcript survived restart between the first and last builds in both directions.
+
+```sh
+# Build at each revision with HARNESS_FIREC set and save each binary outside target.
+scripts/heavy-build.sh scripts/engine-size.sh build
+node scripts/bench-engine-size.mjs --port-parity --repeat=200 before="$BEFORE" after="$AFTER"
+node scripts/bench-engine-size.mjs --samples=24 --repeat=200 before="$BEFORE" after="$AFTER"
+```
+
+For the first and last builds, median startup took 24.07 and 24.46 ms respectively. Reopening the 115,264-byte synthetic transcript took 1.99 and 2.03 ms. The size reduction is 993,120 bytes. The executable would need to lose another 4,974,193 bytes to fall below 9,000,000 bytes.
