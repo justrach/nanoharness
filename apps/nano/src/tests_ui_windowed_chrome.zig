@@ -97,8 +97,7 @@ fn splitNamesOnce() !void {
     var h: Harness = undefined;
     try initSplit(&h, .horizontal);
     defer h.deinit();
-    // Compare the layout with room for the inline project on both platforms.
-    // Narrow panes reveal the same information on hover.
+    // Compare both layouts with room for full titles and project names.
     h.t.resize(1600, 840);
     h.t.settle(1);
     const window = names(&h);
@@ -108,14 +107,17 @@ fn splitNamesOnce() !void {
     // Only the focused pane names its project (TBD-15, TBD-29): the
     // unfocused card doesn't name it either.
     try testing.expectEqual(@as(usize, 0), window.alpha_project);
+    try testing.expectEqual(@as(usize, 1), window.beta_project);
 
     h.a.setFullScreen(true);
     h.t.settle(1);
     const full = names(&h);
     try testing.expectEqual(@as(usize, 1), full.alpha);
     try testing.expectEqual(@as(usize, 1), full.beta);
-    // The same information, as often, in both.
-    try testing.expectEqual(full, window);
+    // Fullscreen hides the sidebar. Each pane must identify its project
+    // exactly once, including the pane without keyboard focus.
+    try testing.expectEqual(@as(usize, 1), full.alpha_project);
+    try testing.expectEqual(@as(usize, 1), full.beta_project);
 }
 
 test "windowed chrome WC-3: a stacked split, with no pane row, keeps each card's own header" {
