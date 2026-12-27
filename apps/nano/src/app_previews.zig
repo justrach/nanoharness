@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const App = @import("app.zig").App;
 const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
+const preview_url = @import("preview_url.zig");
 
 pub const Service = struct {
     id: []const u8,
@@ -54,11 +55,15 @@ pub const State = struct {
         s.generation +%= 1;
     }
 
-    pub fn deinit(s: *State, gpa: Allocator) void {
-        s.clearData();
+    pub fn clearConsumedOpenSeq(s: *State, gpa: Allocator) void {
         var it = s.consumed_open_seq.keyIterator();
         while (it.next()) |k| gpa.free(k.*);
-        s.consumed_open_seq.deinit(gpa);
+        s.consumed_open_seq.clearAndFree(gpa);
+    }
+
+    pub fn deinit(s: *State, gpa: Allocator) void {
+        s.clearData();
+        s.clearConsumedOpenSeq(gpa);
         if (s.chat_id) |cid| gpa.free(cid);
         s.chat_id = null;
         s.watch_id = null;
@@ -147,20 +152,29 @@ pub const State = struct {
             if (rv != .object) break :blk null;
             const ro = rv.object;
             const seq_v = ro.get("seq") orelse break :blk null;
-            if (seq_v != .integer or seq_v.integer <= 0) break :blk null;
+            const seq: u64 = switch (seq_v) {
+                .integer => |n| if (n > 0) @intCast(n) else break :blk null,
+                .number_string => |ns| sblk: {
+                    if (ns.len == 0) break :blk null;
+                    for (ns) |b| if (!std.ascii.isDigit(b)) break :blk null;
+                    break :sblk std.fmt.parseInt(u64, ns, 10) catch break :blk null;
+                },
+                else => break :blk null,
+            };
+            if (seq == 0) break :blk null;
             const url_v = ro.get("url") orelse break :blk null;
             if (url_v != .string or url_v.string.len == 0) break :blk null;
             const title: ?[]const u8 = if (ro.get("title")) |tv| switch (tv) {
                 .null => null,
                 .string => tblk: {
-                    const trimmed = std.mem.trim(u8, tv.string, " \t\r\n");
-                    if (trimmed.len == 0) break :tblk null;
-                    break :tblk ar.dupe(u8, trimmed) catch break :blk null;
+                    const cleaned = preview_url.cleanTitle(tv.string) catch break :blk null;
+                    if (cleaned) |t| break :tblk ar.dupe(u8, t) catch break :blk null;
+                    break :tblk null;
                 },
                 else => break :blk null,
             } else null;
             const url = ar.dupe(u8, url_v.string) catch break :blk null;
-            break :blk .{ .seq = @intCast(seq_v.integer), .url = url, .title = title };
+            break :blk .{ .seq = seq, .url = url, .title = title };
         };
 
         if (s.arena) |*old| old.deinit();
@@ -189,6 +203,9 @@ pub fn disconnected(a: *App) void {
     if (a.previews.request != null) a.setCalmNotice("Preview discovery stopped. Reconnect to the engine and ask again.");
     a.previews.watch_id = null;
     a.previews.clearData();
+    // An engine restart resets next_open_seq to 1, so drop stale per-chat seq
+    // high-water marks when the engine connection drops.
+    a.previews.clearConsumedOpenSeq(a.gpa);
 }
 
 /// Only auto-subscribe when talking to a live engine socket, or a scene that
@@ -399,12 +416,7 @@ fn tryRequestedPreview(a: *App) void {
 }
 
 fn isAllowedAgentPreviewUrl(url: []const u8) bool {
-    if (url.len == 0 or url.len > 2048) return false;
-    if (!(std.ascii.startsWithIgnoreCase(url, "http://") or std.ascii.startsWithIgnoreCase(url, "https://"))) return false;
-    const web = @import("browser_url.zig");
-    return web.allowedNavigation(url) and
-        web.loopbackPort(url) != null and
-        @import("ux_rules.zig").BrowseConnect.routeUrl(url) == .local_preview;
+    return preview_url.isAllowed(url);
 }
 
 fn tryAgentOpenPreview(a: *App) void {
@@ -432,7 +444,7 @@ fn tryAgentOpenPreview(a: *App) void {
         if (ch.archived) return;
     } else if (a.chats_synced) return;
     const app_browser = @import("app_browser.zig");
-    if (app_browser.sourceOwner(a, chat) == null) return;
+    if (app_browser.previewSourceOwner(a, chat) == null) return;
     // Clear any pending manual preview wait without bumping generation so
     // unrelated in-flight sends keep their correlation.
     p.request = null;

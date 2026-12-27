@@ -48,31 +48,34 @@ fn is_loopback_host(host: &str) -> bool {
     let suffix = ".localhost";
     if host.len() > suffix.len() && host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
         let sub = &host[..host.len() - suffix.len()];
-        if sub.starts_with('.') || sub.ends_with('.') {
-            return false;
-        }
-        let mut prev_dot = false;
-        for b in sub.bytes() {
-            if b == b'.' {
-                if prev_dot {
-                    return false;
-                }
-                prev_dot = true;
-                continue;
-            }
-            prev_dot = false;
-            if !b.is_ascii_alphanumeric() && b != b'-' {
-                return false;
-            }
-        }
-        return true;
+        return sub.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
     }
     false
 }
 
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Validate and normalize a loopback HTTP(S) URL for `open_preview`.
 pub fn validate_preview_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim_ascii();
+    // Trim only space/tab/CR/LF so form feed (`\x0c`) and other control
+    // characters are rejected consistently with the desktop client.
+    let trimmed = raw.trim_matches([' ', '\t', '\r', '\n']);
     if trimmed.is_empty() {
         return Err("preview URL cannot be empty".into());
     }
@@ -91,6 +94,12 @@ pub fn validate_preview_url(raw: &str) -> Result<String, String> {
         {
             return Err("preview URL contains a malformed percent escape".into());
         }
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control(c))
+    {
+        return Err("preview URL contains invalid control characters".into());
     }
     let scheme_end = trimmed
         .find("://")
@@ -165,7 +174,8 @@ pub fn clean_preview_title(raw: Option<&str>) -> Result<Option<String>, String> 
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let trimmed = raw.trim();
+    // Preserve U+0085 (NEL, a C1 control) so edge NEL is rejected instead of stripped.
+    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() && c != '\u{0085}');
     if trimmed.is_empty() {
         return Ok(None);
     }

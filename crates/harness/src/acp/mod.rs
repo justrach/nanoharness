@@ -3584,14 +3584,21 @@ fn prompt_turn(
 /// `agentCapabilities.mcpCapabilities.http`.
 const ANTIGRAVITY_PREVIEW_SYSTEM_PROMPT: &str = "When you build or serve a local web page or app for the user, start the dev server and call `open_preview` on the `harness` MCP server with the exact `http://localhost:<port>/path` URL so it opens in CodeGraff's built-in Web preview pane.";
 
-pub(crate) fn parse_antigravity_version(version: &str) -> Option<(u64, u64, u64)> {
+fn parse_antigravity_version_info(version: &str) -> Option<((u64, u64, u64), bool)> {
     let trimmed = version.trim();
     let start = trimmed.find(|c: char| c.is_ascii_digit())?;
     let prefix = &trimmed[..start];
-    if !prefix.is_empty()
-        && !prefix.eq_ignore_ascii_case("v")
-        && !prefix.ends_with(|c: char| matches!(c, '_' | '-' | ' ' | 'v' | 'V'))
-    {
+    let prefix_ok = if prefix.is_empty() || prefix.eq_ignore_ascii_case("v") {
+        true
+    } else if let Some(last) = prefix.chars().last() {
+        matches!(last, '_' | '-' | ' ')
+            || ((last == 'v' || last == 'V')
+                && prefix[..prefix.len() - last.len_utf8()]
+                    .ends_with(|c: char| matches!(c, '_' | '-' | ' ')))
+    } else {
+        false
+    };
+    if !prefix_ok {
         return None;
     }
     let mut parts = trimmed[start..].split('.');
@@ -3602,11 +3609,21 @@ pub(crate) fn parse_antigravity_version(version: &str) -> Option<(u64, u64, u64)
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(patch_raw.len());
     let suffix = &patch_raw[patch_end..];
-    if !suffix.is_empty() && !suffix.starts_with('-') && !suffix.starts_with('+') {
+    let has_extra = parts.next().is_some();
+    if suffix.is_empty() {
+        if has_extra {
+            return None;
+        }
+    } else if !suffix.starts_with('-') && !suffix.starts_with('+') {
         return None;
     }
     let patch = patch_raw[..patch_end].parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    Some(((major, minor, patch), suffix.starts_with('-')))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_antigravity_version(version: &str) -> Option<(u64, u64, u64)> {
+    parse_antigravity_version_info(version).map(|(triple, _)| triple)
 }
 
 pub(crate) fn antigravity_session_meta(
@@ -3629,8 +3646,10 @@ pub(crate) fn antigravity_session_meta(
     let version = init
         .pointer("/agentInfo/version")
         .and_then(Value::as_str)
-        .and_then(parse_antigravity_version);
-    if version >= Some((1, 5, 26)) {
+        .and_then(parse_antigravity_version_info);
+    if version.is_some_and(|(triple, is_prerelease)| {
+        triple > (1, 5, 26) || (triple == (1, 5, 26) && !is_prerelease)
+    }) {
         ag.insert("eagerMcpServers".into(), json!(["harness"]));
     }
     if init
