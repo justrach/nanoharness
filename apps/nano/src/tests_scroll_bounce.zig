@@ -581,6 +581,72 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
     }
 }
 
+fn liveWork(f: *Fixture, tail: []const u8) !void {
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(testing.allocator);
+    try json.appendSlice(testing.allocator,
+        \\{"upsert":[{"after":"reply-23","entry":{"id":"work","role":"assistant","status":"streaming","parts":[{"id":"why","kind":"reasoning","text":"
+    );
+    for (0..10) |_| try json.appendSlice(testing.allocator, "Compare each seasonal total with the notes in the index.\\n\\n");
+    try json.appendSlice(testing.allocator, "Ready to compare.\"}");
+    try json.appendSlice(testing.allocator, tail);
+    try json.appendSlice(testing.allocator, "]}}]}");
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json.items, .{});
+    defer parsed.deinit();
+    try f.a.transcript.apply(parsed.value);
+}
+
+test "bottom pin starts from the visible command when long reasoning gives way to tools" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    f.a.settings.set(.transcript_compact_mode, true);
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    // There is already enough text in this turn to fill the viewport,
+    // even after the reasoning disappears. Track its last visible line.
+    try appendLines(&f, 24);
+    try liveWork(&f, "");
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+    t.dt = 1.0 / 120.0;
+    const before = t.ctx.scroll_max.get(f.box).?;
+    const command =
+        \\,{"id":"first","kind":"tool","resolved":true,"call":{"kind":"exec","command":"inspect-spring"}}
+    ;
+    try liveWork(&f, command);
+    // Give layout four frames to clamp to the shorter page, then add
+    // work before the previous 100 ms glide would have finished.
+    for (0..4) |_| t.frame();
+    const short = t.ctx.scroll_max.get(f.box).?;
+    try testing.expect(before > short + 120);
+    try testing.expectApproxEqAbs(short, t.ctx.scroll.get(f.box).?, 1);
+    const start = try lastReplyLine(&t);
+    try liveWork(&f, command ++
+        \\,{"id":"second","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"notes/spring.md"}}
+        \\,{"id":"summary","kind":"text","text":"The spring totals match. Checking the next season."}
+    );
+    var prev = start;
+    var peak: f32 = 0;
+    var reverse: f32 = 0;
+    for (0..18) |i| {
+        if (i % 3 == 2) gesture(&t, .momentum, -9) else t.frame();
+        const y = try lastReplyLine(&t);
+        peak = @max(peak, prev - y);
+        reverse += @max(0, y - prev);
+        prev = y;
+        try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    }
+    const growth = t.ctx.scroll_max.get(f.box).? - short;
+    errdefer std.debug.print("reasoning shrank by {d}, new work grew by {d}, peak {d}, reverse {d}\n", .{ before - short, growth, peak, reverse });
+    try testing.expect(growth > 40);
+    // A stale cap from the tall page spends the whole new block at once.
+    try testing.expect(peak < growth / 4 and reverse <= 1);
+    try testing.expectApproxEqAbs(start - growth, prev, 1);
+}
+
 test "bottom pin finishes a partial glide before the next wheel event" {
     try completeDuringGlide(false);
     try completeDuringGlide(true);

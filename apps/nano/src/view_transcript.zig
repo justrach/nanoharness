@@ -681,7 +681,10 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 } else if (at > seen) {
                     ui.jump(c, drawn.box, glide_salt, @min(at, max_s));
                     if (at < max_s) c.scroll_seen.put(c.gpa, drawn.box, at) catch {};
-                } else if (layout.repin) {
+                } else if (layout.repin or max_s <= seen) {
+                    // When a live thought gives way to a shorter tool row, layout
+                    // clamps immediately. The old tween can still be hundreds of
+                    // points past the visible edge when the next line arrives.
                     ui.jump(c, drawn.box, glide_salt, max_s);
                 }
                 layout.repin = false;
