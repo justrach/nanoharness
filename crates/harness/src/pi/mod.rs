@@ -142,7 +142,7 @@ impl PiHarness {
         let mut child = Child::new(cmd.spawn()?);
         let tail = crate::StderrTail::default();
         let stderr = child.stderr.take().expect("piped stderr");
-        let stderr_task = tokio::spawn(crate::stdio::drain_stderr(stderr, tail.clone()));
+        let stderr_task = crate::spawn_worker(crate::stdio::drain_stderr(stderr, tail.clone()));
         let transport = rpc::Transport::new(
             child.stdin.take().expect("piped stdin"),
             child.stdout.take().expect("piped stdout"),
@@ -337,7 +337,7 @@ impl Harness for PiHarness {
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;
         let interrupt_grace = self.interrupt_grace;
-        tokio::spawn(async move {
+        crate::spawn_worker(async move {
             let mut runner = Runner {
                 store,
                 interrupted: false,

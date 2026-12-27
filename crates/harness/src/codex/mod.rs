@@ -736,12 +736,12 @@ impl CodexHarness {
             .ok_or_else(|| HarnessError::Protocol("codex child has no stdout".into()))?;
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
+            crate::spawn_worker(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
 
         let (client, incoming) = RpcClient::new(stdin, stdout);
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
-        tokio::spawn(run_session(Session {
+        crate::spawn_worker(run_session(Session {
             title_only,
             child,
             client,

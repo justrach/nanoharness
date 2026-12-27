@@ -24,6 +24,16 @@ use harness_proto::{
     UserInputAnswer, UserInputQuestion,
 };
 
+// Share Tokio's task implementation across the long-lived session loops.
+// Box once per worker, never per streamed event. Keep each handle so callers
+// that own subprocess pipes can still abort or join their tasks.
+fn spawn_worker(
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let worker: futures::future::BoxFuture<'static, ()> = Box::pin(future);
+    tokio::spawn(worker)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
     #[error("harness binary not found: {0}")]

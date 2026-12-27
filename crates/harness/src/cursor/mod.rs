@@ -379,11 +379,11 @@ impl Harness for CursorHarness {
             .ok_or_else(|| HarnessError::Protocol("cursor shim has no stdout".into()))?;
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
+            crate::spawn_worker(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
 
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
-        tokio::spawn(stdin_writer(stdin, stdin_rx));
+        crate::spawn_worker(stdin_writer(stdin, stdin_rx));
         let first = json!({
             "op": "run",
             "prompt": request.prompt,
@@ -398,7 +398,7 @@ impl Harness for CursorHarness {
         let _ = stdin_tx.send(first.to_string());
 
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
-        tokio::spawn(run_session(Session {
+        crate::spawn_worker(run_session(Session {
             lease,
             child,
             stdout_lines: Frames::new(stdout),

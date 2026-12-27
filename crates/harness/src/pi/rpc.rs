@@ -51,7 +51,7 @@ impl Transport {
         let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
         let (tx, incoming) = mpsc::channel(256);
         let errors = tx.clone();
-        let writer = tokio::spawn(async move {
+        let writer = crate::spawn_worker(async move {
             let mut input = input;
             while let Some(frame) = writer_rx.recv().await {
                 let mut bytes = serde_json::to_vec(&frame).expect("JSON value");
@@ -67,7 +67,7 @@ impl Transport {
                 }
             }
         });
-        let reader = tokio::spawn(async move {
+        let reader = crate::spawn_worker(async move {
             let mut frames = crate::stdio::Frames::new(output);
             loop {
                 let bytes = match frames.next().await {

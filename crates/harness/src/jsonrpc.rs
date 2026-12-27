@@ -78,11 +78,11 @@ impl RpcClient {
         observer: Option<StdoutObserver>,
     ) -> (Self, mpsc::Receiver<Incoming>) {
         let (writer_tx, writer_rx) = mpsc::unbounded_channel::<String>();
-        tokio::spawn(write_loop(stdin, writer_rx));
+        crate::spawn_worker(write_loop(stdin, writer_rx));
         let pending: Pending = Arc::default();
         let (incoming_tx, incoming_rx) = mpsc::channel(256);
         let closed = Arc::new(AtomicBool::new(false));
-        tokio::spawn(read_loop(
+        crate::spawn_worker(read_loop(
             stdout,
             Arc::clone(&pending),
             incoming_tx,

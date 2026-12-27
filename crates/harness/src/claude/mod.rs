@@ -615,7 +615,7 @@ impl ClaudeHarness {
             .as_ref()
             .filter(|_| !title_only)
             .map(|origin| self.turn_interrupts.register(&origin.chat_id));
-        tokio::spawn(run_session(Session {
+        crate::spawn_worker(run_session(Session {
             title_only,
             child,
             stdout_lines: Frames::new(stdout),

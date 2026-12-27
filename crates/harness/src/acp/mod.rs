@@ -1873,7 +1873,7 @@ impl AcpHarness {
         let mut child = Child::new(child);
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
+            crate::spawn_worker(crate::stdio::drain_stderr(stderr, stderr_tail.clone()));
         }
         Ok((scratch, child, stderr_tail))
     }
@@ -2709,9 +2709,9 @@ impl Harness for AcpHarness {
             handed_secrets: handed_secrets.clone(),
         };
         if let Some(init) = preview_init {
-            tokio::spawn(preview::run(session, init, self.preview_targets.clone()));
+            crate::spawn_worker(preview::run(session, init, self.preview_targets.clone()));
         } else {
-            tokio::spawn(run_session(session));
+            crate::spawn_worker(run_session(session));
         }
 
         let events = futures::stream::unfold(event_rx, |mut rx| async move {
