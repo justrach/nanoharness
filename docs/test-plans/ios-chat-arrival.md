@@ -16,3 +16,7 @@ The opacity multiplier applies to the original text color for each style.
 For an end-to-end check, enable Reduce Motion in the simulator and stream a
 synthetic reply. Confirm that words appear with no fade. The unit test for
 CA-5 covers the renderer once the row has passed it a nil veil.
+
+Mutation pass (1 tried, 1 killed, 0 surviving). CA-1 caught a first frame at
+64% opacity. The separate CA-6 check exposed a second fade on visible words
+when Reduce Motion was switched off mid-reply.

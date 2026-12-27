@@ -10,3 +10,6 @@ The store never starts a connection. Measure seven samples per operation against
 the same document. The interval ends when the send call returns, before any host
 reply or display refresh. Existing remote control and host outcome tests cover
 blocked sends and questions that only the computer can answer.
+
+Mutation pass (1 tried, 1 killed, 0 surviving). CS-1 failed both latency
+checks when every command refreshed the entire question history.

@@ -10,3 +10,6 @@
 
 Run `HarnessTests/ComposerEditorTests` on a simulator. All inputs are synthetic.
 The benchmark measures synchronous layout on the main actor, excluding typing, network and rendering.
+
+Mutation pass (1 tried, 1 killed, 0 surviving). CT-3 failed when the editor
+reused the previous height after the available width changed.
