@@ -190,13 +190,13 @@ test "minimal full screen keeps project, chat title, branch, host, and clickable
 /// A text node in the fullscreen pane captions (above the pane cards).
 fn captionText(h: *Harness, text: []const u8) bool {
     for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y < chrome.fs_top_inset) return true,
+        .text => |tx| if (std.mem.eql(u8, tx.str, text) and node.rect.y < h.a.view.chrome.y) return true,
         else => {},
     };
     return false;
 }
 
-test "split panes display each pane's own title, and the focused pane its project, in minimal full screen" {
+test "fullscreen project names stay with both chat titles as focus changes" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
@@ -205,17 +205,16 @@ test "split panes display each pane's own title, and the focused pane its projec
     h.a.setFullScreen(true);
     h.t.settle(1);
 
-    // Every pane names its chat; only the focused pane (rowan, harbor) names
-    // its project, as the window's pane headers do.
+    // The project remains readable in each pane even when the sidebar is hidden.
     try testing.expect(h.t.hasText("Cedar layout audit for desktop shell"));
     try testing.expect(h.t.hasText("Rowan palette review"));
     try testing.expect(captionText(&h, "harbor"));
-    try testing.expect(!captionText(&h, "fieldnotes"));
-    // Focus moves: the project follows it.
+    try testing.expect(captionText(&h, "fieldnotes"));
+    // Changing focus must not hide the other pane’s project.
     h.a.focusPane(0);
     h.t.settle(1);
     try testing.expect(captionText(&h, "fieldnotes"));
-    try testing.expect(!captionText(&h, "harbor"));
+    try testing.expect(captionText(&h, "harbor"));
 }
 
 test "non-git projects show folder and title cleanly without leaking git branch text" {
@@ -291,4 +290,83 @@ test "browse-style Cmd+K switcher previews selected items, splits with Cmd+D, an
     try testing.expect(!h.a.view.palette.open);
     try testing.expect(h.a.tabs.layout() != null);
     try testing.expectEqual(@as(usize, 2), h.a.tabs.layout().?.panes.items.len);
+}
+
+test "fullscreen project captions keep all six folders visible beside Web preview" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.t.resize(1344, 680);
+    try replace(&h.a.chats,
+        \\[{"id":"cedar","deviceId":"studio","spaceId":"fieldnotes","cwd":"/work/fieldnotes/.graff/worktrees/feature","title":"Cedar layout audit","archived":false},
+        \\ {"id":"guide","deviceId":"studio","cwd":"/work/guide/","title":"Guide to trails","archived":false},
+        \\ {"id":"rowan","deviceId":"builder","spaceId":"harbor","title":"Rowan palette review","archived":false},
+        \\ {"id":"orchard","deviceId":"studio","cwd":"/work/orchard","title":"Review the orchard","archived":false},
+        \\ {"id":"print","deviceId":"builder","cwd":"/work/print","title":"Print references","archived":false},
+        \\ {"id":"maps","deviceId":"studio","cwd":"/work/maps","title":"Map routes","archived":false}]
+    );
+    // Let the fullscreen width replace the initial window with its sidebar
+    // before splitPane checks how many chats can fit.
+    h.a.setFullScreen(true);
+    h.t.settle(1);
+    for ([_][]const u8{ "guide", "rowan", "orchard", "print", "maps" }) |id| {
+        h.a.splitPane(.horizontal);
+        h.a.openChat(id, null);
+        h.t.settle(1);
+    }
+    try testing.expectEqual(6, h.a.tabs.layout().?.panes.items.len);
+    try replace(&h.a.sessions,
+        \\[{"chatId":"cedar","status":"awaitingInput"}]
+    );
+    for ([_]usize{ 3, 0, 2, 1, 4, 5 }) |focus| {
+        h.a.focusPane(focus);
+        h.t.settle(1);
+        const y = h.a.view.chrome.y;
+        const top = y - chrome.fs_pane_header_h;
+        // A second baseline pushed the title against the pane edge even
+        // when all six folders were present. Check every visible text run.
+        var labels: usize = 0;
+        for (h.t.ctx.nodes.items) |node| {
+            const r = node.rect;
+            if (node.content != .text or r.y >= y or r.y + r.h <= top or r.w == 0) continue;
+            try testing.expect(@abs(r.y + r.h / 2 - (top + y) / 2) <= 1);
+            try testing.expect(r.y >= top + 4 and r.y + r.h <= y - 4);
+            labels += 1;
+        }
+        try testing.expectEqual(6, labels);
+        var prev: f32 = 0;
+        var focused: ui.Rect = undefined;
+        for ([_][]const u8{ "fieldnotes", "guide", "harbor", "orchard", "print", "maps" }, 0..) |name, i| {
+            const r = for (h.t.ctx.nodes.items) |node| {
+                if (node.content != .text or !std.mem.eql(u8, node.content.text.str, name)) continue;
+                if (node.rect.y >= top and node.rect.y + node.rect.h <= y) break node.rect;
+            } else return error.MissingFullscreenProject;
+            try testing.expect(r.x > prev and r.w > 0 and r.x + r.w < 1344);
+            if (focus == i) focused = r;
+            prev = r.x + r.w;
+        }
+        if (focus == 3) {
+            try h.t.hoverText("guide");
+            h.t.advance(1);
+            h.t.frame();
+            const hint = h.t.tooltipText() orelse return error.MissingProjectTooltip;
+            // NanoUI renders this tooltip on one line and drops newlines.
+            try testing.expectEqualStrings("Guide to trails · /work/guide/", hint);
+            h.t.moveTo(600, 300);
+            h.t.settle(1);
+        }
+        if (builtin.os.tag == .macos) {
+            const button = for (h.t.ctx.a11y_items.items) |item| {
+                if (item.role == .button and item.enabled and !item.hidden and std.mem.eql(u8, item.label, "Web preview"))
+                    break h.t.ctx.node(item.node_index).rect;
+            } else return error.MissingPreview;
+            try testing.expect(button.x >= focused.x + focused.w and button.y >= y - chrome.fs_pane_header_h);
+            try testing.expect(button.y + button.h <= y and button.w <= 32);
+            if (focus == 5) {
+                h.t.click(button.x + button.w / 2, button.y + button.h / 2);
+                h.t.settle(1);
+                try testing.expect(@import("app_browser.zig").activeWebPreview(&h.a) != null);
+            }
+        }
+    }
 }
