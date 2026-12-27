@@ -33,7 +33,8 @@ def sized_file(directory: Path, name: str, size: int) -> Path:
 
 
 def run(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-    full_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_ENGINE_MAX_BYTES", "PROFILE")}
+    full_env = {k: v for k, v in os.environ.items()
+                if k not in ("HARNESS_ENGINE_MAX_BYTES", "PROFILE", "LIBSQLITE3_FLAGS")}
     full_env.update(env or {})
     return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=full_env, check=False)
 
@@ -44,6 +45,7 @@ printf '%s\\n' "$*" >>"$FAKE_CARGO_LOG"
 case "$1" in
   metadata) printf '{"packages":[],"target_directory":"%s","version":1}\\n' "$FAKE_TARGET_DIR" ;;
   build)
+    printf '%s' "$LIBSQLITE3_FLAGS" > "$FAKE_CARGO_LOG.sqlite"
     profile=""
     while [ $# -gt 0 ]; do
       [ "$1" = "--profile" ] && profile="$2"
@@ -164,6 +166,24 @@ class BuildTests(unittest.TestCase):
         build = self.log.read_text(encoding="utf-8").splitlines()[0]
         self.assertNotIn("compact-unwind", build)
         self.assertIn("--remap-path-prefix=", build)
+
+    def test_only_shipped_macos_builds_trim_unused_sqlite_extensions(self) -> None:
+        flags = Path(f"{self.log}.sqlite")
+        for os_name, profile in [("Darwin", "headless"), ("Darwin", "release"), ("Linux", "headless")]:
+            with self.subTest(platform=os_name, profile=profile):
+                self.fake_uname(os_name)
+                self.assertEqual(self.build(1000, PROFILE=profile).returncode, 0)
+                expected = set()
+                if (os_name, profile) == ("Darwin", "headless"):
+                    expected = {"-USQLITE_ENABLE_FTS3", "-USQLITE_ENABLE_FTS3_PARENTHESIS",
+                                "-USQLITE_ENABLE_FTS5", "-USQLITE_ENABLE_RTREE", "-USQLITE_ENABLE_DBSTAT_VTAB"}
+                self.assertEqual(set(flags.read_text().split()), expected)
+
+    def test_custom_sqlite_build_is_preserved(self) -> None:
+        self.fake_uname("Darwin")
+        flags = "-DSQLITE_ENABLE_FTS5"
+        self.assertEqual(self.build(1000, LIBSQLITE3_FLAGS=flags).returncode, 0)
+        self.assertEqual(Path(f"{self.log}.sqlite").read_text(), flags)
 
     def test_an_engine_over_the_budget_fails_the_build(self) -> None:
         result = self.build(BUDGET + 1)

@@ -67,6 +67,12 @@ build() {
   # engine links one. Functions compact unwind can't describe keep DWARF.
   if [[ "$(uname -s)" == "Darwin" ]]; then
     configs+=(--config "target.'cfg(target_os = \"macos\")'.rustflags=['-Cllvm-args=-emit-compact-unwind-non-canonical']")
+    # Our migrations use ordinary tables. Omit unused full-text, spatial
+    # and dbstat modules from the bundled library. Keep SQLite's WAL, JSON,
+    # virtual-table support and safety checks, and honor explicit builds.
+    if [[ "$profile" == "headless" && -z "${LIBSQLITE3_FLAGS+x}" ]]; then
+      export LIBSQLITE3_FLAGS="-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB"
+    fi
   fi
   cargo build "${configs[@]}" --profile "$profile" -p harness-engine --bin harness-engine >&2
   local target_dir
