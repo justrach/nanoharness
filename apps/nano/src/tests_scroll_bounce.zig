@@ -321,6 +321,33 @@ fn followGrowingTurn(initial_lines: usize) !void {
     try testing.expectApproxEqAbs(reading, f.bodyY(&t), 0.1);
 }
 
+test "bottom pin a downward gesture at an already clamped turn resumes follow" {
+    for ([_]bool{ false, true }) |trackpad| {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.a.deinit();
+        f.a.offscreen = false;
+        const entries = f.a.transcript.entries.items;
+        entries[entries.len - 2].role = .user;
+        entries[entries.len - 1].status = .streaming;
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 1000, .height = 700, .dark = true });
+        defer t.deinit();
+        t.settle(1);
+        try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+        try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 1);
+        if (trackpad) {
+            gesture(&t, .began, -8);
+            gesture(&t, .ended, 0);
+        } else t.scroll(500, 350, -8);
+        t.settle(0.3);
+        try appendLines(&f, 40);
+        t.settle(1);
+        try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 1);
+        try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    }
+}
+
 test "transcript scroll bounce keeps following a long streaming reply during downward pulls" {
     try followGrowingTurn(32);
 }

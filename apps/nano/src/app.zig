@@ -151,6 +151,9 @@ pub const View = struct {
     /// A prompt was just sent: position the new turn near the top, even
     /// when the reader was browsing older work.
     stick_end: bool = false,
+    /// Opening a live chat also sets stick_end. Only a local send carries
+    /// the reader's bottom-follow preference into the newly placed turn.
+    local_send: bool = false,
     /// The person sent a waiting message on, or steered the running turn:
     /// the turn it starts goes to the top of the page when it arrives.
     next_turn: bool = false,
@@ -2404,7 +2407,10 @@ pub const App = struct {
             (if (a.transcriptPosition(id)) |position| position.pending else false)
         else
             false;
-        if (!same) a.view.stick_end = !promoted_peer and !restoring_viewport;
+        if (!same) {
+            a.view.stick_end = !promoted_peer and !restoring_viewport;
+            a.view.local_send = false;
+        }
         if (space_id) |s| {
             if (a.space) |old| a.retireSlice(old);
             a.space = a.gpa.dupe(u8, s) catch null;
@@ -2719,11 +2725,12 @@ pub const App = struct {
         attachments.clear(a);
         quotes.clear(a);
         a.composer.clear();
-        a.view.stick_end = true;
         if (a.selected == null) {
             a.tabs.setCurrent(chat_id);
             a.select(chat_id, null);
         }
+        a.view.stick_end = true;
+        a.view.local_send = true;
         a.redraw();
     }
 
