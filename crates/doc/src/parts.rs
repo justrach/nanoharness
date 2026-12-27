@@ -159,19 +159,7 @@ pub struct ToolDiffStat {
 pub fn diff_stat(diff: &ToolDiff) -> ToolDiffStat {
     let (additions, deletions) = match &diff.old_text {
         None => (diff.new_text.lines().count() as u64, 0),
-        Some(old) => {
-            let text_diff = similar::TextDiff::from_lines(old.as_str(), diff.new_text.as_str());
-            let mut additions = 0u64;
-            let mut deletions = 0u64;
-            for change in text_diff.iter_all_changes() {
-                match change.tag() {
-                    similar::ChangeTag::Insert => additions += 1,
-                    similar::ChangeTag::Delete => deletions += 1,
-                    similar::ChangeTag::Equal => {}
-                }
-            }
-            (additions, deletions)
-        }
+        Some(old) => crate::diff_stat::counts(old, &diff.new_text),
     };
     ToolDiffStat {
         path: diff.path.clone(),

@@ -10,6 +10,7 @@
 
 pub mod commands;
 pub mod constants;
+mod diff_stat;
 pub mod parts;
 pub mod queue;
 #[cfg(test)]

@@ -1,0 +1,32 @@
+-- Myers frontier indexed by deletions, descending so both predecessors still
+-- belong to the preceding depth. Store the number of matching lines, rather
+-- than signed diagonal coordinates. Each input line is one interned u32.
+def get(s : MutBytes, i : u64) : u64
+  ensures result <= 4294967295
+:= if i >= byteLen(s) / 4 then 0 else byteGet32(s, i * 4)
+
+partial def extend(a : Bytes, b : Bytes, x : u64, y : u64, count : u64) : u64 :=
+  if x >= byteLen(a) / 4 || y >= byteLen(b) / 4 || count >= 4294967295 then count else
+  if byteGet32(a, x * 4) != byteGet32(b, y * 4) then count else
+  extend(a, b, x + 1, y + 1, count + 1)
+
+partial def scan(s : MutBytes, a : Bytes, b : Bytes, d : u64, del : u64) : u64 :=
+  let n := byteLen(a) / 4;
+  let m := byteLen(b) / 4;
+  if n > 4294967295 || m > 4294967295 || d > n + m || del > d || del > n || del >= byteLen(s) / 4 then 18446744073709551615 else
+  let ins := d - del;
+  if ins > m then 18446744073709551615 else
+  let left := if del = 0 then 0 else get(s, del - 1);
+  let right := if ins = 0 then 0 else get(s, del);
+  let best := if left > right then left else right;
+  let limit := if n - del < m - ins then n - del else m - ins;
+  let start := if best > limit then limit else best;
+  let count := extend(a, b, del + start, ins + start, start);
+  if count = n - del && count = m - ins then d else
+  let saved := byteSet32(s, del * 4, count);
+  if del > 0 && ins < m then scan(s, a, b, d, del - 1) else
+  scan(s, a, b, d + 1, if d < n then d + 1 else n)
+
+partial def main(s : MutBytes, a : Bytes, b : Bytes) : u64 :=
+  if byteLen(a) % 4 != 0 || byteLen(b) % 4 != 0 || byteLen(s) / 4 <= byteLen(a) / 4 then 18446744073709551615 else
+  scan(s, a, b, 0, 0)
