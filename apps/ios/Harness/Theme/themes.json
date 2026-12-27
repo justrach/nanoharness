@@ -373,7 +373,7 @@
             "activity": "#EFB183",
             "glyph": [
               "#f6bd8c",
-              "#ED8723",
+              "#EFB183",
               "#BC6017"
             ]
           },
@@ -432,7 +432,7 @@
             "url": "https://github.com/justrach/nanoharness",
             "revision": "codegraff-dark-charcoal-v1",
             "license": "Harness LICENSE (modified AGPL-3.0)",
-            "assetHash": "sha256:396737fa2b6f26eecce76cb7e836885c59fcba802efb98c0c8997526fd9215b8"
+            "assetHash": "sha256:1ce682c3301154564fc81f6ab3bfc2760b13615cf8def96d4c060b0b0c4d1849"
           }
         }
       ]
