@@ -7124,69 +7124,72 @@ mod tests {
             &args_only,
         ));
 
-        let tmp = tempfile::tempdir().unwrap();
-        let out_path = tmp.path().join("response.jsonl");
-        let mut child = Command::new("python3")
-            .args([
-                "-u",
-                "-c",
-                "import sys, pathlib\np = pathlib.Path(sys.argv[1])\nwith p.open('a') as f:\n    for l in sys.stdin:\n        f.write(l)\n        f.flush()\n",
-                out_path.to_str().unwrap(),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let (client, _incoming) =
-            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        let prompted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let prompted_flag = std::sync::Arc::clone(&prompted);
-        let request_input: std::sync::Arc<RequestInputFn> =
-            std::sync::Arc::new(Box::new(move |_questions| {
-                prompted_flag.store(true, std::sync::atomic::Ordering::Release);
-                let (_tx, rx) = tokio::sync::oneshot::channel();
-                rx
-            }));
-        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let events = handle_server_request_live(
-            &client,
-            json!("1"),
-            "session/request_permission",
-            &agy_payload,
-            &request_input,
-            "s-1",
-            &answered,
-            true,
-            HarnessId::Antigravity,
-            true,
-        );
-        assert!(events.is_empty());
-        assert!(
-            !prompted.load(std::sync::atomic::Ordering::Acquire),
-            "valid Antigravity mcp_harness_open_preview must not prompt"
-        );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let line = loop {
-            if let Ok(text) = std::fs::read_to_string(&out_path)
-                && let Some(first) = text.lines().next()
-                && !first.is_empty()
-            {
-                break first.to_string();
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "expected auto-approve JSON-RPC reply"
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let out_path = tmp.path().join("response.jsonl");
+            let mut child = Command::new("python3")
+                .args([
+                    "-u",
+                    "-c",
+                    "import sys, pathlib\np = pathlib.Path(sys.argv[1])\nwith p.open('a') as f:\n    for l in sys.stdin:\n        f.write(l)\n        f.flush()\n",
+                    out_path.to_str().unwrap(),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (client, _incoming) =
+                RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let prompted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let prompted_flag = std::sync::Arc::clone(&prompted);
+            let request_input: std::sync::Arc<RequestInputFn> =
+                std::sync::Arc::new(Box::new(move |_questions| {
+                    prompted_flag.store(true, std::sync::atomic::Ordering::Release);
+                    let (_tx, rx) = tokio::sync::oneshot::channel();
+                    rx
+                }));
+            let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let events = handle_server_request_live(
+                &client,
+                json!("1"),
+                "session/request_permission",
+                &agy_payload,
+                &request_input,
+                "s-1",
+                &answered,
+                true,
+                HarnessId::Antigravity,
+                true,
             );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["id"], json!("1"));
-        assert_eq!(
-            reply["result"]["outcome"],
-            json!({ "outcome": "selected", "optionId": "allow" })
-        );
-        child.kill().await.unwrap();
+            assert!(events.is_empty());
+            assert!(
+                !prompted.load(std::sync::atomic::Ordering::Acquire),
+                "valid Antigravity mcp_harness_open_preview must not prompt"
+            );
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let line = loop {
+                if let Ok(text) = std::fs::read_to_string(&out_path)
+                    && let Some(first) = text.lines().next()
+                    && !first.is_empty()
+                {
+                    break first.to_string();
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "expected auto-approve JSON-RPC reply"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], json!("1"));
+            assert_eq!(
+                reply["result"]["outcome"],
+                json!({ "outcome": "selected", "optionId": "allow" })
+            );
+            child.kill().await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -7333,42 +7336,45 @@ mod tests {
 
         // Confirm handle_server_request_live still prompts for a refused case
         // when ask_permission is true.
-        let mut child = Command::new("cat")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let (client, _incoming) =
-            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
-        let request_input: std::sync::Arc<RequestInputFn> =
-            std::sync::Arc::new(Box::new(move |_questions| {
-                if let Some(tx) = tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                let (_tx, rx) = tokio::sync::oneshot::channel();
-                rx
-            }));
-        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let _ = handle_server_request_live(
-            &client,
-            json!("2"),
-            "session/request_permission",
-            &refused_cases[0].1,
-            &request_input,
-            "s-1",
-            &answered,
-            true,
-            HarnessId::Antigravity,
-            true,
-        );
-        tokio::time::timeout(Duration::from_secs(5), rx)
-            .await
-            .expect("spoofed execute tool must prompt under ask_permission")
-            .unwrap();
-        child.kill().await.unwrap();
+        #[cfg(unix)]
+        {
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (client, _incoming) =
+                RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+            let request_input: std::sync::Arc<RequestInputFn> =
+                std::sync::Arc::new(Box::new(move |_questions| {
+                    if let Some(tx) = tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    let (_tx, rx) = tokio::sync::oneshot::channel();
+                    rx
+                }));
+            let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _ = handle_server_request_live(
+                &client,
+                json!("2"),
+                "session/request_permission",
+                &refused_cases[0].1,
+                &request_input,
+                "s-1",
+                &answered,
+                true,
+                HarnessId::Antigravity,
+                true,
+            );
+            tokio::time::timeout(Duration::from_secs(5), rx)
+                .await
+                .expect("spoofed execute tool must prompt under ask_permission")
+                .unwrap();
+            child.kill().await.unwrap();
+        }
     }
 
     #[test]
