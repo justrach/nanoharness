@@ -11,9 +11,25 @@
   "open": "a",
   "localDictation": {"provider": "parakeet", "installed": false, "phase": "idle"},
   "steps": [
+    {"composer": "Outline the release notes"},
+    {"expectNot": "Download ("},
+    {"expectNot": "Use your voice"},
     {"clickMic": true},
-    {"expect": "Download (731 MB)"},
+    {"hover": [570, 290]},
+    {"expectExact": "Use your voice"},
+    {"expect": "Parakeet"},
+    {"expectExact": "Download (731 MB)"},
     {"expectNot": "Starting dictation…"},
-    {"snap": "composer-download-prompt"}
+    {"snap": "composer-download-prompt"},
+    {"press": "ctrl+cmd+f"},
+    {"resize": [1440, 900]},
+    {"expectExact": "Use your voice"},
+    {"expectExact": "Download (731 MB)"},
+    {"snap": "composer-download-fullscreen"},
+    {"press": "ctrl+cmd+f"},
+    {"resize": [600, 560]},
+    {"expectExact": "Use your voice"},
+    {"expectExact": "Download (731 MB)"},
+    {"snap": "composer-download-compact"}
   ]
 }

@@ -1,0 +1,23 @@
+# Composer voice setup
+
+The composer uses the existing NanoAttention speech models on Apple Silicon. Setup is transient. The mic opens it only when a local model is missing. Only the Download button starts a model transfer.
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| VG-1 | Selects Parakeet, Cohere Transcribe or Cohere 2B and presses the mic without the weights | Setup names that model, describes local, editable dictation and offers the matching download size. No microphone prompt, recording, transfer or external link opens. | Rule and state | `voice guidance: setup names the local model and explains that the prompt stays editable` |
+| VG-2 | Switches from Parakeet to Cohere 2B while setup is visible, then to hosted voice | The old offer clears or updates in full. The next local offer matches the new model and size. Hosted voice leaves no offer. | State | `voice guidance: switching speech models cannot pair an old description with a new download` |
+| VG-3 | Tries the mic after the model becomes available but permission is denied | The permission remedy replaces setup. No recording begins. | Failure | `voice guidance: switching speech models cannot pair an old description with a new download` |
+| VG-4 | Types a draft, tabs from Attach to the mic and presses Return | Typing stays quiet. The mic tooltip and accessible name describe setup. Return opens the card without sending the draft, installing anything or starting capture. Ready, listening and transcribing states name the action available. | UI tree | `voice guidance: mic explains setup and opens it by keyboard without sending or recording` |
+| VG-5 | Clicks the mic, dismisses setup, types more and opens it again in regular and compact windows | The title, benefit, one sized download and upper-right close fit above the draft. Dismissal restores focus and retains the editable text. | UI tree | `voice guidance: compact and regular cards keep the action and close clear of the draft` |
+| VG-6 | Clicks Download with model transfers disabled | The refusal gives its reason in place of the setup title and action. The draft remains, and no transfer begins. | Failure | `voice guidance: a refused download replaces the offer with the reason` |
+| VG-7 | Enters a draft, clicks the mic and switches between windowed, fullscreen and compact layouts in Light and Dark | Setup appears on demand, names Parakeet and offers its 731 MB download. The draft stays visible. | End to end | `scenes/transcription-composer-download.json` |
+
+Run from `apps/nano` on an Apple Silicon Mac. The scene uses synthetic state and never accepts the download.
+
+```sh
+../../scripts/heavy-build.sh zig build test -Dtest-filter='voice guidance'
+../../scripts/heavy-build.sh zig build test -Dtest-filter='the paperclip and microphone'
+../../scripts/heavy-build.sh zig build snap -- scenes/transcription-composer-download.json /tmp/voice-guidance-light
+sed 's/"dark": false/"dark": true/' scenes/transcription-composer-download.json > /tmp/voice-guidance-scene-dark.json
+../../scripts/heavy-build.sh zig build snap -- /tmp/voice-guidance-scene-dark.json /tmp/voice-guidance-dark
+```

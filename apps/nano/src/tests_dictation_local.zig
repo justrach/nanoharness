@@ -221,6 +221,76 @@ test "on-device dictation: Parakeet without the model prompts in the composer, n
     try testing.expectEqual(@as(u32, 0), f.cap.starts);
 }
 
+test "voice guidance: setup names the local model and explains that the prompt stays editable" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.mic.permission = .unknown;
+    f.a.dictation.local.installed = false;
+
+    const Case = struct { provider: local.Provider, model: []const u8, action: []const u8 };
+    for ([_]Case{
+        .{ .provider = .parakeet, .model = "Parakeet", .action = "Download (731 MB)" },
+        .{ .provider = .cohere, .model = "Cohere", .action = "Download (472 MB)" },
+        .{ .provider = .cohere_2b, .model = "Cohere", .action = "Download (2.4 GB)" },
+    }) |case| {
+        dictate.setProvider(&f.a, case.provider);
+        try testing.expectEqual(local.Route.setup, dictate.routeFor(&f.a));
+        const text = dictate.setupText(&f.a);
+        try testing.expect(std.mem.indexOf(u8, text, case.model) != null);
+        try testing.expectEqual(case.provider == .cohere_2b, std.mem.indexOf(u8, text, "2B") != null);
+        try testing.expect(std.ascii.findIgnoreCase(text, "edit") != null);
+        try testing.expect(std.ascii.findIgnoreCase(text, "on-device") != null or
+            std.ascii.findIgnoreCase(text, "this Mac") != null or
+            std.ascii.findIgnoreCase(text, "local") != null);
+        try testing.expectEqualStrings(case.action, dictate.downloadButtonLabel(&f.a));
+
+        dictate.toggle(&f.a);
+        try testing.expectEqualStrings(text, f.a.noticeText() orelse return error.MissingSetup);
+        try testing.expect(f.a.noticeLink() == null and f.a.view.last_opened_url == null);
+        try testing.expect(f.a.dictation.local.download == null and f.a.dictation.running == null);
+        try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+        try testing.expectEqual(@as(u32, 0), f.cap.starts);
+        try testing.expectEqual(@as(u32, 0), f.mic.asked);
+        f.a.clearNotice();
+    }
+}
+
+test "voice guidance: switching speech models cannot pair an old description with a new download" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.a.dictation.local.installed = false;
+    dictate.toggle(&f.a);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), f.a.noticeAction());
+
+    // A still-visible offer must update as a unit. Dismissing it is also safe.
+    dictate.setProvider(&f.a, .cohere_2b);
+    if (f.a.noticeAction() != null) {
+        try testing.expectEqualStrings(dictate.setupText(&f.a), f.a.noticeText() orelse return error.MissingSetup);
+    }
+    dictate.toggle(&f.a);
+    try testing.expectEqualStrings(dictate.setupText(&f.a), f.a.noticeText() orelse return error.MissingSetup);
+    try testing.expectEqualStrings("Download (2.4 GB)", dictate.downloadButtonLabel(&f.a));
+    try testing.expect(f.a.dictation.local.download == null);
+    dictate.setProvider(&f.a, .codex);
+    try testing.expect(f.a.noticeAction() == null and f.a.noticeText() == null);
+    try testing.expectEqual(local.Route.hosted, dictate.routeFor(&f.a));
+
+    // If the model becomes available but permission is denied, only the
+    // permission remedy applies, with no download left over.
+    dictate.setProvider(&f.a, .parakeet);
+    dictate.toggle(&f.a);
+    f.a.dictation.local.installed = true;
+    f.mic.permission = .denied;
+    dictate.toggle(&f.a);
+    try testing.expect(f.a.noticeAction() == null);
+    try testing.expectEqualStrings("Open System Settings", (f.a.noticeLink() orelse return error.NoPermissionRemedy).label);
+    try testing.expectEqual(@as(u32, 0), f.cap.starts);
+}
+
 test "on-device dictation: a model that won't load says so and nothing falls back to the existing path" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
