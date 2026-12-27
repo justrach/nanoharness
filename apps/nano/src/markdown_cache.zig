@@ -23,6 +23,7 @@ pub const Cache = struct {
     gpa: ?std.mem.Allocator = null,
     entries: std.ArrayList(Entry) = .empty,
     bytes: usize = 0,
+    byte_limit: usize = max_bytes,
     clock: u64 = 0,
     want_slots: usize = 0,
     want_bytes: usize = 0,
@@ -43,7 +44,7 @@ pub const Cache = struct {
     pub fn beginFrame(self: *Cache) void {
         var evicted: usize = 0;
         while (evicted < max_evictions and self.entries.items.len != 0 and
-            (self.entries.items.len + self.want_slots > limit or self.bytes + self.want_bytes > max_bytes)) : (evicted += 1)
+            (self.entries.items.len + self.want_slots > limit or self.bytes + self.want_bytes > self.byte_limit)) : (evicted += 1)
         {
             var oldest: usize = 0;
             for (self.entries.items, 0..) |entry, i| {
@@ -68,7 +69,7 @@ pub const Cache = struct {
             self.want_slots = @min(self.want_slots + 1, max_evictions);
             return false;
         }
-        if (len > max_bytes - self.bytes) {
+        if (len > self.byte_limit -| self.bytes) {
             self.want_bytes = @max(self.want_bytes, len);
             return false;
         }
@@ -78,8 +79,8 @@ pub const Cache = struct {
     /// Ownership of the arena passes to the cache only on admission.
     fn add(self: *Cache, gpa: std.mem.Allocator, entry: Entry) bool {
         const size = entry.arena.queryCapacity();
-        if (size > max_bytes) return false;
-        if (size > max_bytes - self.bytes) {
+        if (size > self.byte_limit) return false;
+        if (size > self.byte_limit -| self.bytes) {
             self.want_bytes = @max(self.want_bytes, size);
             return false;
         }
@@ -156,9 +157,13 @@ pub const Cache = struct {
 pub const Stream = struct {
     slots: [slot_count]Slot = @splat(.{}),
     retired: std.ArrayList(Cache) = .empty,
+    retired_bytes: usize = 0,
     gpa: ?std.mem.Allocator = null,
     frame: u64 = 0,
-    pub const slot_count = 4;
+    // Each narration between tool calls needs a slot, even between chunks.
+    // Keep the old four caches' combined ceiling, including borrowed parses.
+    pub const slot_count = 32;
+    const max_bytes = 4 * Cache.max_bytes;
 
     pub const Slot = struct {
         key: u64 = 0,
@@ -186,6 +191,7 @@ pub const Stream = struct {
     pub fn beginFrame(self: *Stream) void {
         for (self.retired.items) |*c| c.deinit();
         self.retired.clearRetainingCapacity();
+        self.retired_bytes = 0;
         self.frame +%= 1;
         for (&self.slots) |*s| if (s.live and s.used + 1 < self.frame) {
             s.cache.deinit();
@@ -196,8 +202,10 @@ pub const Stream = struct {
 
     /// The slot for live part `key` now showing `source`. Its `blocks` are
     /// still good when the text is the one it last parsed; otherwise they are
-    /// null and its cache is fresh. Null when memory runs out.
+    /// null and its cache is fresh. Finish drawing this part before asking
+    /// for the next slot. Null falls back to the frame allocator.
     pub fn slot(self: *Stream, gpa: std.mem.Allocator, key: u64, source: []const u8) ?*Slot {
+        if (source.len > Cache.max_source) return null;
         if (self.gpa == null) self.gpa = gpa;
         const alloc = self.gpa.?;
         var found: ?*Slot = null;
@@ -214,6 +222,8 @@ pub const Stream = struct {
                 }
                 if (s.used < pick.used) pick = s;
             }
+            // Don't evict another visible part just to miss again next frame.
+            if (pick.live and pick.used == self.frame) return null;
             if (!self.retire(pick)) return null;
             alloc.free(pick.source);
             pick.* = .{ .key = key, .live = true };
@@ -221,11 +231,19 @@ pub const Stream = struct {
         }
         const s = found.?;
         s.used = self.frame;
-        if (s.blocks != null and std.mem.eql(u8, s.source, source)) return s;
-        if (!self.retire(s)) return null;
-        const copy = alloc.dupe(u8, source) catch return null;
-        alloc.free(s.source);
-        s.source = copy;
+        const hit = s.blocks != null and std.mem.eql(u8, s.source, source);
+        if (!hit and !self.retire(s)) return null;
+        var room: usize = max_bytes -| self.retired_bytes;
+        for (&self.slots) |*other| {
+            if (other != s) room -|= other.source.len + other.cache.bytes;
+        }
+        if (source.len > room) return null;
+        s.cache.byte_limit = @min(Cache.max_bytes, room - source.len);
+        if (!hit) {
+            const copy = alloc.dupe(u8, source) catch return null;
+            alloc.free(s.source);
+            s.source = copy;
+        }
         return s;
     }
 
@@ -233,6 +251,7 @@ pub const Stream = struct {
     fn retire(self: *Stream, s: *Slot) bool {
         if (s.cache.gpa != null or s.cache.entries.items.len != 0) {
             self.retired.append(self.gpa.?, s.cache) catch return false;
+            self.retired_bytes += s.cache.bytes;
         }
         s.cache = .{};
         s.blocks = null;
@@ -269,13 +288,79 @@ test "perceived speed: a streaming slot keeps its parse while the text is unchan
     const next = stream.slot(testing.allocator, 1, "Streaming **text** more").?;
     try testing.expect(next.blocks == null);
     try testing.expectEqual(@as(usize, 1), stream.retired.items.len);
+    try testing.expect(stream.retired_bytes > 0);
     try testing.expectEqualStrings("Streaming ", blocks[0].paragraph.text[0..10]);
     stream.beginFrame();
     try testing.expectEqual(@as(usize, 0), stream.retired.items.len);
+    try testing.expectEqual(@as(usize, 0), stream.retired_bytes);
     // A part no longer drawn lets go of its slot.
     stream.beginFrame();
     stream.beginFrame();
     for (stream.slots) |s| try testing.expect(!s.live);
+}
+
+test "perceived speed: a streaming turn reuses narrations between tools across frames" {
+    const testing = std.testing;
+    var stream: Stream = .{};
+    defer stream.deinit();
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const colors = @import("theme.zig").colors(true);
+    const palette: md.Palette = .{ .code = colors.accent, .code_bg = colors.accent_wash, .link = colors.text, .muted = colors.muted };
+    // The transcript draws every text part of a live turn on each spinner
+    // frame. Only the last part changes when the next chunk arrives.
+    const parts = 12;
+    const before = md.test_parse_calls;
+    for (0..11) |tick| {
+        stream.beginFrame();
+        _ = frame.reset(.retain_capacity);
+        for (0..parts) |i| {
+            const suffix: []const u8 = if (tick == 10 and i == parts - 1) " done" else "";
+            const text = try std.fmt.allocPrint(frame.allocator(), "Checking `synthetic_task_{d}`{s}", .{ i, suffix });
+            const s = stream.slot(testing.allocator, i, text) orelse return error.NoSlot;
+            if (s.blocks == null) {
+                const blocks = s.cache.parse(testing.allocator, frame.allocator(), text, palette);
+                try testing.expect(s.cache.holds(blocks));
+                s.blocks = blocks;
+                s.palette = palette;
+            }
+        }
+        if (tick == 0) try testing.expectEqual(@as(usize, parts), md.test_parse_calls - before);
+    }
+    const reparses = md.test_parse_calls - before - parts;
+    try testing.expectEqual(@as(usize, 1), reparses);
+}
+
+test "perceived speed: a streaming turn under pressure preserves visible slots and bounds retained bytes" {
+    const testing = std.testing;
+    var stream: Stream = .{};
+    defer stream.deinit();
+    stream.beginFrame();
+    // Model the last few bytes of the budget without allocating 64 MiB.
+    stream.retired_bytes = Stream.max_bytes - 10;
+    const first = stream.slot(testing.allocator, 1, "first").?;
+    try testing.expectEqual(@as(usize, 5), first.cache.byte_limit);
+    var frame: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer frame.deinit();
+    const colors = @import("theme.zig").colors(true);
+    const blocks = first.cache.parse(testing.allocator, frame.allocator(), "first", .{
+        .code = colors.accent,
+        .code_bg = colors.accent_wash,
+        .link = colors.text,
+        .muted = colors.muted,
+    });
+    try testing.expectEqualStrings("first", blocks[0].paragraph.text);
+    try testing.expect(!first.cache.holds(blocks));
+    try testing.expect(stream.slot(testing.allocator, 2, "second") == null);
+    stream.beginFrame();
+    for (0..Stream.slot_count) |i| {
+        const s = stream.slot(testing.allocator, i, "synthetic").?;
+        try testing.expectEqual(Cache.max_bytes, s.cache.byte_limit);
+    }
+    try testing.expect(stream.slot(testing.allocator, Stream.slot_count, "overflow") == null);
+    try testing.expectEqual(@as(u64, 1), first.key);
+    stream.beginFrame();
+    try testing.expect(stream.slot(testing.allocator, Stream.slot_count, "overflow") != null);
 }
 
 test "render cache keys include text, language and theme, and evict only cold entries between frames" {

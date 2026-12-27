@@ -958,12 +958,10 @@ fn textLineWithLinks(c: *ui.Context, a: ?*App, parent: ?[]const u8, k: theme.Col
         );
         defer hit.end();
         const action = c.interact(hit.index, .{ .focusable = true });
-        if (a) |app| @import("view_link_menu.zig").track(c, app, parent, url, hit.index, action.right_clicked or action.secondary_clicked);
-        const activate = action.clicked or (action.focused and (c.shortcut(.{ .key = ui.Shortcut.enter }) or c.shortcut(.{ .key = ' ' })));
-        if (activate) {
+        if (@import("view_link_menu.zig").activate(c, a, parent, url, hit.index, action)) {
             if (a) |app| {
                 if (parent) |pid| {
-                    @import("app_browser.zig").openLink(app, pid, url);
+                    @import("app_browser.zig").openClickedLink(app, pid, url, .from(c));
                 } else {
                     _ = @import("nanoui").shell.openUrl(url);
                 }

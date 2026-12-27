@@ -746,6 +746,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = hairline(k) }, .none, null);
     var picked: ?Entry = null;
+    var picked_pull: ?[]const u8 = null;
     var closed_entry: ?Entry = null;
     var preview_action: PreviewAction = .none;
     const active_entry: ?Entry = if (list.len > 0) list[@min(p.active, list.len - 1)] else null;
@@ -799,7 +800,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
                 const lit = @import("view_menu_kit.zig").track(content, ix, &p.active);
                 if (history) {
                     if (historyRow(c, a, k, e, lit, query_text, list_w - 18)) picked = e;
-                } else if (row(c, a, k, e, lit, query_text, list_w - 18, &closed_entry, &row_hovered)) {
+                } else if (row(c, a, k, e, lit, query_text, list_w - 18, &closed_entry, &row_hovered, &picked_pull)) {
                     picked = e;
                 }
                 if (ix == p.active and p.reveal) reveal(c, id, wrap);
@@ -851,7 +852,10 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         },
     }
-    if (picked) |e| activateWith(c, a, e);
+    if (picked) |e| {
+        activateWith(c, a, e);
+        if (picked_pull) |url| @import("app_browser.zig").openInternalLink(a, e.chat, url);
+    }
 }
 
 /// Desktop's MENU_BLUR and composer_sidebar_tint, without Liquid Glass's
@@ -1039,7 +1043,7 @@ fn keyHint(c: *ui.Context, k: theme.Colors, keys_: []const u8, label: []const u8
 }
 
 /// One result, `inner` wide less its own sides; true when clicked.
-fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []const u8, inner: f32, closed: *?Entry, hovered_out: *bool) bool {
+fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []const u8, inner: f32, closed: *?Entry, hovered_out: *bool, picked_pull: *?[]const u8) bool {
     switch (e) {
         .chat => |id| {
             const ch = a.findChat(id) orelse return false;
@@ -1049,6 +1053,18 @@ fn row(c: *ui.Context, a: *App, k: theme.Colors, e: Entry, lit: bool, query: []c
             const branch: ?[]const u8 = if (a.settings.get(.sidebar_show_branch)) if (ch.branch) |b| (if (std.mem.trim(u8, b, " ").len > 0) std.mem.trim(u8, b, " ") else null) else null else null;
             const pr = @import("app_change_requests.zig").forChat(a, ch);
             const hit = sidebar.searchRow(c, a, k, ch, .{ .folder = folder, .lit = lit, .query = query, .inner = inner - 16, .branch = branch, .pr = if (pr) |x| .{ x[0], x[1] } else null, .hover_fill = false, .say_archived = true });
+            if (hit.pr_clicked) {
+                const browser = @import("app_browser.zig");
+                const summary = pr.?[0];
+                const native = browser.LinkClick.from(c).inPanel(.pull, a.settings.get(.open_github_links_in_harness));
+                if (!native or @import("view_change_requests.zig").pullTarget(summary) == null) {
+                    browser.openOnGitHub(a, summary.url);
+                    return false;
+                }
+                // Keep the URL while activating the row parks the old chat.
+                picked_pull.* = c.alloc().dupe(u8, summary.url) catch return false;
+                return true;
+            }
             return hit.clicked;
         },
         else => {},

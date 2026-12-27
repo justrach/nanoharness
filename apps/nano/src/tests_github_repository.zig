@@ -849,3 +849,106 @@ test "repository github analytics dashboard renders overview charts and filters 
         }
     }
 }
+
+test "pr navigation a slow review identifies the chosen pull before its details arrive" {
+    var h: Harness = undefined;
+    try setup(&h, true, &.{ pulls, detail });
+    defer h.deinit();
+    try h.t.clickText("Browse repository");
+    h.a.engine.hold = true;
+    try h.t.clickText(pulls.items[0].title);
+    h.t.settle(0.2);
+    const s = &h.a.panels.github_repository;
+    try testing.expect(s.pending != null and s.details == null);
+    try testing.expect(h.t.hasText("Summary"));
+    try screenshot(&h, "loading-review");
+    try testing.expect(h.t.hasText(pulls.items[0].title));
+    try testing.expect(h.t.containsText("#42"));
+    try testing.expect(!h.t.containsText("Make repository navigation clearer."));
+    for (h.a.engine.held.items) |reply| try h.a.engine.mux.dispatch(reply);
+    h.t.settle(0.2);
+    try testing.expect(h.t.containsText("Make repository navigation clearer."));
+}
+
+test "pr navigation Back cancels an outstanding review and ignores its late reply" {
+    var h: Harness = undefined;
+    try setup(&h, true, &.{ pulls, detail });
+    defer h.deinit();
+    try h.t.clickText("Browse repository");
+    h.a.engine.hold = true;
+    try h.t.clickText(pulls.items[0].title);
+    h.t.settle(0.2);
+    const s = &h.a.panels.github_repository;
+    const id = s.pending orelse return error.MissingPendingReview;
+    try h.t.clickText("Pull requests");
+    h.t.settle(0.2);
+    try testing.expect(!h.a.engine.mux.pending.contains(id));
+    for (h.a.engine.held.items) |reply| try h.a.engine.mux.dispatch(reply);
+    h.t.settle(0.2);
+    try testing.expect(s.pending == null and s.number == null);
+    try testing.expectEqual(flow.Kind.pulls, s.kind);
+    try testing.expect(h.t.hasText("1 loaded · 1 open · more on next page"));
+    try testing.expect(!h.t.hasText("Summary"));
+    try testing.expectEqual(@as(usize, 2), try githubCalls(&h));
+}
+
+test "pr navigation Back restores the filtered list at the row being read" {
+    var rows: [20]flow.Item = @splat(pulls.items[0]);
+    for (&rows, 0..) |*row, ix| {
+        row.number = ix + 1;
+        row.title = "Other changes";
+    }
+    rows[8] = pulls.items[0];
+    var h: Harness = undefined;
+    try setup(&h, true, &.{ .{ .repository = repo, .kind = .pulls, .items = &rows }, detail });
+    defer h.deinit();
+    try h.t.clickText("Browse repository");
+    flow.toggleAuthorFilter(&h.a, "demo-author");
+    h.t.settle(0.2);
+    const title = rows[8].title;
+    const initial = h.t.findText(title) orelse return error.MissingListRow;
+    h.t.scroll(initial.x + 10, 350, -360);
+    h.t.settle(0.5);
+    const reading = h.t.findText(title) orelse return error.MissingScrolledRow;
+    try testing.expect(reading.y < initial.y - 100);
+    try h.t.clickText(title);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Summary"));
+    try h.t.clickText("Pull requests");
+    h.t.settle(0.5);
+    const restored = h.t.findText(title) orelse return error.MissingRestoredRow;
+    try testing.expectApproxEqAbs(reading.y, restored.y, 1);
+    try testing.expectEqualStrings("demo-author", h.a.panels.github_repository.author_filter.?);
+    try testing.expectEqual(@as(usize, 2), try githubCalls(&h));
+}
+
+test "pr navigation a modified list click opens the selected pull externally without losing the list" {
+    const browser = @import("app_browser.zig");
+    const Capture = struct {
+        var count: usize = 0;
+        fn open(url: []const u8) bool {
+            if (!std.mem.eql(u8, pulls.items[0].url, url)) return false;
+            count += 1;
+            return true;
+        }
+    };
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    Capture.count = 0;
+    var h: Harness = undefined;
+    try setup(&h, true, &.{pulls});
+    defer h.deinit();
+    try h.t.clickText("Browse repository");
+    h.t.settle(0.2);
+    flow.toggleAuthorFilter(&h.a, "demo-author");
+    h.t.settle(0.2);
+    h.t.setMods(.{ .shift = true });
+    try h.t.clickText(pulls.items[0].title);
+    h.t.settle(0.2);
+    const s = &h.a.panels.github_repository;
+    try testing.expectEqual(@as(usize, 1), Capture.count);
+    try testing.expectEqual(@as(usize, 1), try githubCalls(&h));
+    try testing.expect(s.number == null and s.kind == .pulls);
+    try testing.expectEqualStrings("demo-author", s.author_filter.?);
+}

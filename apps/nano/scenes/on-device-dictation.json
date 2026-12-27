@@ -9,14 +9,14 @@
   "devices": [{"id": "dev-syn", "name": "Studio"}],
   "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
   "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Tidy the release notes", "archived": false, "spaceId": "s"}],
-  "localDictation": {"enabled": true, "phase": "downloading", "partBytes": 365678784},
+  "localDictation": {"enabled": true, "phase": "downloading", "partBytes": 236246784},
   "steps": [
-    {"expect": "On-device dictation"},
-    {"expect": "Downloading speech model… 366 of 731 MB"},
+    {"expect": "Transcription"},
+    {"expect": "Downloading speech model… 236 of 472 MB"},
     {"expect": "Cancel"},
     {"snap": "downloading"},
     {"click": "Cancel"},
-    {"expect": "Download paused at 366 of 731 MB."},
+    {"expect": "Download paused at 236 of 472 MB."},
     {"expect": "Resume"},
     {"snap": "paused"}
   ]

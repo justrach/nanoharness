@@ -93,7 +93,13 @@ pub fn noSpaceText(buf: []u8, space: Space) []const u8 {
 pub const failed_check_text = "The download failed its check and was deleted.";
 pub const not_found_text = "The speech model isn't at its download address any more (HTTP 404). A newer CodeGraff points to a current copy.";
 pub const wrong_copy_text = "The speech model in that folder isn't the expected version. Choose a folder with an unchanged copy, or download it.";
-pub const missing_text = "That folder has no copy of the speech model. Choose a folder with parakeet-unified-en-0.6b-Q8_0.gguf, or a converted copy of it.";
+
+pub fn missingText(model: models.Model) []const u8 {
+    return switch (model.format) {
+        .prebuilt => "Choose a folder containing both " ++ models.weights_name ++ " and " ++ models.config_name ++ " for the selected Cohere model.",
+        .gguf => "Choose a folder containing " ++ models.parakeet.file_name ++ " or a converted copy of it.",
+    };
+}
 
 /// curl's arguments for a fetch into `part`, from `offset` when resuming.
 /// HTTPS only, redirects included; a connect timeout and a stall timeout.

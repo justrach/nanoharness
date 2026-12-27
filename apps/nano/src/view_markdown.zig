@@ -417,13 +417,13 @@ fn rich(c: *ui.Context, in: md.Inline, style: ui.TextStyle) void {
             const action = c.interact(hit.index, .{ .focusable = true });
             @import("control_behavior.zig").indicate(c, hit, k, action.focused);
             c.addA11y(hit.index, .link, in.text[link.start..link.end], link.url, false, true);
-            if (link_owner) |owner| @import("view_link_menu.zig").track(c, owner.app, owner.parent, link.url, hit.index, action.right_clicked or action.secondary_clicked);
-            const activate = action.clicked or (action.focused and (c.shortcut(.{ .key = ui.Shortcut.enter }) or c.shortcut(.{ .key = ' ' })));
-            if (activate) {
+            const app = if (link_owner) |owner| owner.app else null;
+            const parent = if (link_owner) |owner| owner.parent else null;
+            if (@import("view_link_menu.zig").activate(c, app, parent, link.url, hit.index, action)) {
                 if (link_owner) |owner| {
                     if (local_artifact) {
                         @import("artifact_links.zig").openReference(owner.app, owner.parent, link.url);
-                    } else @import("app_browser.zig").openLink(owner.app, owner.parent, link.url);
+                    } else @import("app_browser.zig").openClickedLink(owner.app, owner.parent, link.url, .from(c));
                 } else {
                     _ = nanoui.shell.openUrl(link.url);
                 }

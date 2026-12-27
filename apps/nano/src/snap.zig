@@ -577,8 +577,7 @@ fn localDictation(a: *App, o: json.ObjectMap) void {
             dictate.setProvider(a, p);
         }
     } else if (o.get("enabled")) |v| if (v == .bool) {
-        a.settings.set(.local_dictation, v.bool);
-        dictate.setProvider(a, if (v.bool) .parakeet else .codex);
+        dictate.setProvider(a, if (v.bool) local.resolveProvider(true, null, true) else .codex);
     };
     if (o.get("installed")) |v| if (v == .bool) {
         l.installed = v.bool;

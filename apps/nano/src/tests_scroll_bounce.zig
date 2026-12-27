@@ -502,6 +502,44 @@ test "bottom pin does not rearm a fling with each arriving line" {
     try testing.expect(start - y > 100);
 }
 
+test "bottom pin returns from reading while a new paragraph arrives without reversing" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    try appendLines(&f, 32);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+
+    for ([_]f32{ 60, 120 }) |hz| {
+        t.dt = 1 / hz;
+        const y = try lastReplyLine(&t);
+        gesture(&t, .began, 24);
+        try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+        try testing.expectApproxEqAbs(y + 24, try lastReplyLine(&t), 0.1);
+        // The wheel reaches the last measured bottom in the same frame
+        // that layout discovers more text. Track the same line throughout.
+        try appendText(&f, "\n\nThe next paragraph arrives.");
+        gesture(&t, .changed, -40);
+        var prev = try lastReplyLine(&t);
+        var reversal: f32 = 0;
+        for (0..16) |i| {
+            if (i == 0) gesture(&t, .ended, 0) else t.frame();
+            const now = try lastReplyLine(&t);
+            reversal = @max(reversal, now - prev);
+            prev = now;
+            try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+        }
+        try testing.expectApproxEqAbs(@as(f32, 0), reversal, 0.1);
+        try testing.expect(y - prev > 10);
+        try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 0.1);
+    }
+}
+
 test "bottom pin distributes incoming lines across frames even under repeated scroll input" {
     var f: Fixture = undefined;
     try f.init();
@@ -520,7 +558,9 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
     for ([_]f32{ 60, 120 }) |hz| {
         t.dt = 1 / hz;
         const frames: usize = @intFromFloat(hz / 10);
-        for ([_]ui.ScrollPhase{ .none, .began, .changed, .momentum, .none }) |phase| {
+        // A light first detent is smaller than a line. A hard fling crosses
+        // the edge immediately, exercising the separate overscroll path.
+        for ([_]ui.ScrollPhase{ .none, .began, .changed, .momentum, .none, .began, .began }, [_]f32{ -120, -120, -120, -120, -120, -9, -5 }) |phase, dy| {
             const start = f.bodyY(&t);
             try appendLines(&f, 1);
             t.frame();
@@ -529,7 +569,7 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
             const mean = distance / @as(f32, @floatFromInt(frames));
             var prev = start;
             for (0..frames) |i| {
-                if (phase == .none and i < 2) t.frame() else gesture(&t, phase, -120);
+                if (phase == .none and i < 2) t.frame() else gesture(&t, phase, dy);
                 const y = f.bodyY(&t);
                 try testing.expect(t.ctx.scroll_follow.get(f.box).?);
                 try testing.expect(prev - y >= -0.1);
@@ -539,6 +579,72 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
             try testing.expectApproxEqAbs(start - distance, prev, 1);
         }
     }
+}
+
+fn liveWork(f: *Fixture, tail: []const u8) !void {
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(testing.allocator);
+    try json.appendSlice(testing.allocator,
+        \\{"upsert":[{"after":"reply-23","entry":{"id":"work","role":"assistant","status":"streaming","parts":[{"id":"why","kind":"reasoning","text":"
+    );
+    for (0..10) |_| try json.appendSlice(testing.allocator, "Compare each seasonal total with the notes in the index.\\n\\n");
+    try json.appendSlice(testing.allocator, "Ready to compare.\"}");
+    try json.appendSlice(testing.allocator, tail);
+    try json.appendSlice(testing.allocator, "]}}]}");
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json.items, .{});
+    defer parsed.deinit();
+    try f.a.transcript.apply(parsed.value);
+}
+
+test "bottom pin starts from the visible command when long reasoning gives way to tools" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    f.a.settings.set(.transcript_compact_mode, true);
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    // There is already enough text in this turn to fill the viewport,
+    // even after the reasoning disappears. Track its last visible line.
+    try appendLines(&f, 24);
+    try liveWork(&f, "");
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+    t.dt = 1.0 / 120.0;
+    const before = t.ctx.scroll_max.get(f.box).?;
+    const command =
+        \\,{"id":"first","kind":"tool","resolved":true,"call":{"kind":"exec","command":"inspect-spring"}}
+    ;
+    try liveWork(&f, command);
+    // Give layout four frames to clamp to the shorter page, then add
+    // work before the previous 100 ms glide would have finished.
+    for (0..4) |_| t.frame();
+    const short = t.ctx.scroll_max.get(f.box).?;
+    try testing.expect(before > short + 120);
+    try testing.expectApproxEqAbs(short, t.ctx.scroll.get(f.box).?, 1);
+    const start = try lastReplyLine(&t);
+    try liveWork(&f, command ++
+        \\,{"id":"second","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"notes/spring.md"}}
+        \\,{"id":"summary","kind":"text","text":"The spring totals match. Checking the next season."}
+    );
+    var prev = start;
+    var peak: f32 = 0;
+    var reverse: f32 = 0;
+    for (0..18) |i| {
+        if (i % 3 == 2) gesture(&t, .momentum, -9) else t.frame();
+        const y = try lastReplyLine(&t);
+        peak = @max(peak, prev - y);
+        reverse += @max(0, y - prev);
+        prev = y;
+        try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+    }
+    const growth = t.ctx.scroll_max.get(f.box).? - short;
+    errdefer std.debug.print("reasoning shrank by {d}, new work grew by {d}, peak {d}, reverse {d}\n", .{ before - short, growth, peak, reverse });
+    try testing.expect(growth > 40);
+    // A stale cap from the tall page spends the whole new block at once.
+    try testing.expect(peak < growth / 4 and reverse <= 1);
+    try testing.expectApproxEqAbs(start - growth, prev, 1);
 }
 
 test "bottom pin finishes a partial glide before the next wheel event" {

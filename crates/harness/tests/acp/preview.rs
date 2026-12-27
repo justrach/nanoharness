@@ -6,13 +6,21 @@ mod environment;
 mod lifecycle;
 
 fn fixture(mode: &str, preview: bool) -> (tempfile::TempDir, AcpHarness, RunRequest) {
+    fixture_for(AcpHarness::grok(), mode, preview)
+}
+
+fn fixture_for(
+    agent: AcpHarness,
+    mode: &str,
+    preview: bool,
+) -> (tempfile::TempDir, AcpHarness, RunRequest) {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let executable = root.path().join("agent.py");
     std::fs::write(&executable, include_str!("../fixtures/fake-acp-preview.py")).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(root.path().join("mode"), mode).unwrap();
-    let harness = AcpHarness::grok()
+    let harness = agent
         .with_executable(executable)
         .with_preview_stdio(preview);
     let mut req = request("Synthetic submission");
@@ -49,6 +57,141 @@ async fn preview_default_and_fallback_each_submit_once() {
         assert_eq!(
             traffic(&root),
             format!("{handshakes}session/new\nsession/prompt v1\n")
+        );
+    }
+}
+
+#[tokio::test]
+async fn v1_restore_uses_advertised_method_and_retains_setup_commands() {
+    for (mode, method) in [
+        ("v1-restore-resume", "session/resume"),
+        ("v1-restore-implicit", "session/resume"),
+        ("v1-restore-both", "session/load"),
+    ] {
+        let (root, harness, mut req) = fixture(mode, false);
+        req.resume = Some("synthetic-session".into());
+        let (ctl, _, _) = controls();
+        let events = run_to_end(&harness, req, ctl).await;
+        assert_eq!(
+            traffic(&root),
+            format!("initialize 1\n{method}\nsession/prompt v1\n"),
+            "{mode}"
+        );
+        assert_eq!(
+            dones(&events),
+            [(DoneStatus::Completed, None)],
+            "{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event, AgentEvent::AvailableCommands { commands }
+                if commands.len() == 1 && commands[0].name == "saved"
+        )));
+    }
+}
+
+#[tokio::test]
+async fn v1_restore_failure_keeps_context_and_does_not_send_the_prompt() {
+    for (mode, error) in [
+        ("v1-restore-error", "Session busy"),
+        ("v1-restore-auth", "isn't signed in"),
+    ] {
+        let (root, harness, mut req) = fixture(mode, false);
+        req.resume = Some("synthetic-session".into());
+        let (ctl, _, _) = controls();
+        let events = run_to_end(&harness, req, ctl).await;
+        assert_eq!(traffic(&root), "initialize 1\nsession/resume\n", "{mode}");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Done { status: DoneStatus::Errored, session_id: None,
+                    error: Some(message), .. }] if message.contains(error)
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn antigravity_restore_skips_replay() {
+    let load = restored_prompt_ns("v1-restore-load-timed", "session/load").await;
+    let resume = restored_prompt_ns("v1-restore-both-timed", "session/resume").await;
+    assert!(resume * 3 < load, "resume {resume} ns, load {load} ns");
+}
+
+#[tokio::test]
+async fn antigravity_restore_loads_once_on_hint() {
+    restored_prompt_ns("v1-restore-both-hint", "session/resume\nsession/load").await;
+}
+
+async fn restored_prompt_ns(mode: &str, methods: &str) -> u64 {
+    let (root, harness, mut req) = fixture_for(AcpHarness::antigravity(), mode, false);
+    req.resume = Some("synthetic-session".into());
+    let (ctl, _, _) = controls();
+    let events = run_to_end(&harness, req, ctl).await;
+    assert_eq!(
+        traffic(&root),
+        format!("initialize 1\n{methods}\nsession/prompt v1\n"),
+        "{mode}: {events:?}"
+    );
+    assert_eq!(
+        dones(&events),
+        [(DoneStatus::Completed, None)],
+        "{events:?}"
+    );
+    assert!(events.iter().any(|event| matches!(
+        event, AgentEvent::AvailableCommands { commands }
+            if commands.len() == 1 && commands[0].name == "saved"
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::TextDelta { .. }))
+    );
+    std::fs::read_to_string(root.path().join("prompt_ns"))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn antigravity_restore_stops_after_a_failed_load() {
+    let (root, harness, mut req) =
+        fixture_for(AcpHarness::antigravity(), "v1-restore-both-repeat", false);
+    req.resume = Some("synthetic-session".into());
+    let (ctl, _, _) = controls();
+    let events = run_to_end(&harness, req, ctl).await;
+    assert_eq!(
+        traffic(&root),
+        "initialize 1\nsession/resume\nsession/load\n"
+    );
+    assert!(
+        matches!(events.as_slice(), [AgentEvent::Done { status: DoneStatus::Errored,
+            session_id: None, error: Some(message), .. }] if message.contains("Still inactive")),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn antigravity_restore_refuses_unsafe_fallbacks() {
+    for (mode, error) in [
+        ("v1-restore-both-error", "Session busy"),
+        ("v1-restore-both-auth", "isn't signed in"),
+        ("v1-restore-both-missing", "Session not found"),
+        (
+            "v1-restore-both-corrupt",
+            "database disk image is malformed",
+        ),
+        ("v1-restore-hint", "load it with session/load"),
+    ] {
+        let (root, harness, mut req) = fixture_for(AcpHarness::antigravity(), mode, false);
+        req.resume = Some("synthetic-session".into());
+        let (ctl, _, _) = controls();
+        let events = run_to_end(&harness, req, ctl).await;
+        assert_eq!(traffic(&root), "initialize 1\nsession/resume\n", "{mode}");
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::Done { status: DoneStatus::Errored,
+                session_id: None, error: Some(message), .. }] if message.contains(error)),
+            "{mode}: {events:?}"
         );
     }
 }

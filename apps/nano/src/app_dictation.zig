@@ -342,28 +342,29 @@ pub const Local = struct {
 const builtin = @import("builtin");
 const mac = if (local.supported) @import("dictation_mac.zig") else struct {};
 
-pub const setup_text = "Parakeet speech model isn't downloaded yet (731 MB). Download it to dictate on this Mac.";
-pub const cohere_setup_text = "Cohere Transcribe speech model isn't downloaded yet (472 MB). Download it to dictate on this Mac.";
-pub const cohere_2b_setup_text = "Cohere Transcribe 2.0 (2B) speech model isn't downloaded yet (2.4 GB). Download it to dictate on this Mac.";
 const microphone_text = "The microphone could not be opened. Check that CodeGraff may use it in System Settings.";
 const microphone_settings = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long "Didn't catch anything." stays.
 const nothing_s: f64 = 3;
 
+/// The copy, download size and action must all refer to the same local model.
+fn downloadProvider(a: *const App) local.Provider {
+    const provider = currentProvider(a);
+    return if (provider.isLocal()) provider else .cohere;
+}
+
 pub fn setupText(a: *const App) []const u8 {
-    return switch (currentProvider(a)) {
-        .cohere => cohere_setup_text,
-        .cohere_2b => cohere_2b_setup_text,
-        else => setup_text,
+    const copy = " runs on this Mac. You can edit your prompt before sending.";
+    return switch (downloadProvider(a)) {
+        .cohere => "Cohere Transcribe 2.0 Nano" ++ copy,
+        .cohere_2b => "Cohere Transcribe 2.0 (2B)" ++ copy,
+        .parakeet => "Parakeet" ++ copy,
+        .codex => unreachable,
     };
 }
 
 pub fn downloadButtonLabel(a: *const App) []const u8 {
-    return switch (currentProvider(a)) {
-        .cohere => "Download (472 MB)",
-        .cohere_2b => "Download (2.4 GB)",
-        else => "Download (731 MB)",
-    };
+    return downloadProvider(a).downloadLabel();
 }
 
 /// The effective dictation provider for this Mac.
@@ -377,6 +378,8 @@ pub fn currentProvider(a: *const App) local.Provider {
 pub fn setProvider(a: *App, provider: local.Provider) void {
     const l = &a.dictation.local;
     l.refusal_len = 0;
+    // A download offer belongs to the model the user asked about.
+    if (a.noticeAction() == .download_dictation and currentProvider(a) != provider) a.clearNotice();
     a.settings.setDictationProvider(provider.key());
     a.settings.set(.local_dictation, provider.isLocal());
     switch (provider) {
@@ -387,7 +390,6 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
                 l.session = .off;
                 l.take_id += 1;
             }
-            if (a.noticeAction() == .download_dictation) a.clearNotice();
         },
         .parakeet, .cohere, .cohere_2b => {
             const switching_model = l.provider != provider;
@@ -432,7 +434,7 @@ pub fn setProvider(a: *App, provider: local.Provider) void {
 /// Starts downloading the active on-device model directly from the composer notice action.
 pub fn startDownloadFromComposer(a: *App) void {
     const l = &a.dictation.local;
-    const target: local.Provider = if (currentProvider(a).isLocal()) currentProvider(a) else .cohere;
+    const target = downloadProvider(a);
     a.settings.setDictationProvider(target.key());
     a.settings.set(.local_dictation, true);
     if (l.provider != target) {
@@ -834,7 +836,7 @@ fn refused(a: *App, refusal: dl.Refusal) void {
         .off => |why| why,
         .no_space => |space| dl.noSpaceText(&buf, space),
         .busy => "The speech model is already being downloaded.",
-        .missing => dl.missing_text,
+        .missing => dl.missingText(a.dictation.local.model),
     });
 }
 

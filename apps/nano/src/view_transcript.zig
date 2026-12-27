@@ -213,22 +213,33 @@ const glide_salt: u32 = 0x7363_6361;
 const finish_salt: u32 = 0x6669_6e69;
 const glide_seconds: f32 = 0.1;
 
+/// One per scroll box. A split peer also renders live answers, including
+/// when the composer changes panes in the middle of a glide.
+pub const TranscriptLayout = struct {
+    wrap: @import("motion_rules.zig").WrapCol = .{},
+    stream_sig: u64 = 0,
+    /// Start the next glide from the end pinned by a rewrap.
+    repin: bool = false,
+    gliding: bool = false,
+};
+
 /// Place a sent prompt at the top. A reader at the end follows it once the
 /// reply fills the viewport, unless they scrolled away during placement.
 pub const TurnAnchor = struct {
     turn: u64,
     pending: bool = true,
     resume_follow: bool = false,
+    /// Folding the work brought the prompt back into view above the answer.
+    /// Its former top alignment is no longer a reachable scroll target.
+    folded_back: f32 = 0,
     /// A message sent from here that the document doesn't hold yet: its turn
     /// is kept at the top until it does, or until the person scrolls.
     held: bool = false,
     /// The person sent a waiting message on, or steered this turn: the turn
     /// that starts with it goes to the top as a sent message's does.
     next: bool = false,
-    /// The tallest its box has been at this window height. A card over the
-    /// message box shortens the box for a while; the blank space under a
-    /// short turn keeps this height, so that when the card goes the box can
-    /// grow without pulling the text down with it.
+    /// The tallest viewport at this window height. Used to detect growth
+    /// that pulled a short turn down, never to size the turn itself.
     tallest: f32 = 0,
     window_h: f32 = 0,
     /// Which of the transcript's entries the turn starts at, and the frame
@@ -450,7 +461,22 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const entries_ = t.entries.items;
     const complete = t.complete;
     const streaming = entries_.len > 0 and entries_[entries_.len - 1].status == .streaming;
-    if (subagent == null) if (a.view.tool_ui.settles.getPtr(drawn.box)) |s| s.tick(c.time);
+    if (subagent == null) if (a.view.tool_ui.settles.getPtr(drawn.box)) |s| {
+        s.tick(c.time);
+        // The fold reserves enough room to keep the answer still as the
+        // heading appears. This isn't extra content to scroll through. Stop
+        // wheel travel before either the turn or the paragraph can save it,
+        // even if a shrinking draft left the end above the bottom padding.
+        if (!streaming and !just_stuck and (s.live or s.until > 0)) {
+            const following = if (s.live) c.scroll_follow.get(drawn.box) orelse true else s.follow;
+            const seen = c.scroll_seen.get(drawn.box) orelse 0;
+            const at = c.scroll.get(drawn.box) orelse seen;
+            if (at < seen) s.follow = false;
+            if (following and at > seen and at <= (c.scroll_max.get(drawn.box) orelse 0) and c.input.key != .page_down) {
+                c.scroll.put(c.gpa, drawn.box, seen) catch {};
+            }
+        }
+    };
     // Keep the prompt and current reply near the top, with enough runway
     // below a short turn to position it there. Completed history retains its
     // normal end position until a live turn has established an anchor.
@@ -571,10 +597,11 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     };
     // A new column re-breaks the rows, and the rest of a chat's history can
     // arrive over the turn: what the reader looked at stays.
+    var fallback: TranscriptLayout = .{};
+    const layout = if (a.view.transcript_layouts.getOrPutValue(a.gpa, drawn.box, .{})) |slot| slot.value_ptr else |_| &fallback;
     const hold = blk: {
         const rules = @import("motion_rules.zig");
-        const wrap = a.view.wrap_cols.getOrPutValue(a.gpa, drawn.box, .{}) catch null;
-        const was = if (wrap) |x| x.value_ptr.was(c.frame, col, if (resizing) .resizing else if (tweening) .sliding else .still) else 0;
+        const was = layout.wrap.was(c.frame, col, if (resizing) .resizing else if (tweening) .sliding else .still);
         const viewport = c.rects.get(drawn.box);
         const turn_rect = if (anchor) |x| (if (x.pending) null else c.rects.get(x.turn)) else null;
         const placed = if (anchor) |x| x.placed_in == c.frame else false;
@@ -606,20 +633,21 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         x.keep = 0;
         follow_to = null;
     };
-    if (subagent == null and t == &a.transcript) {
+    const rail_gliding = if (a.view.rail.glide) |g| g.box == drawn.box else false;
+    if (subagent == null) {
         const sig = if (streaming) blk: {
             const last_e = &entries_[entries_.len - 1];
             var value: u64 = @as(u64, last_e.parts.items.len) << 32;
             for (last_e.parts.items) |*p| value +%= @as(u64, p.text.items.len) *% 0x9e3779b97f4a7c15;
             break :blk value;
         } else 0;
-        const appended = streaming and sig != a.view.stream_sig;
+        const appended = streaming and sig != layout.stream_sig;
         if (anchor) |x| if (x.resume_follow) {
             const at = c.scroll.get(drawn.box) orelse 0;
             const end = c.scroll_max.get(drawn.box) orelse at;
             if (!just_stuck and at < (c.scroll_seen.get(drawn.box) orelse at)) {
                 x.resume_follow = false;
-            } else if (!x.held and !x.pending and appended and a.view.stream_sig != 0) {
+            } else if (!x.held and !x.pending and appended and layout.stream_sig != 0) {
                 // Resume on growth of the placed reply. Opening a complete
                 // page of history or a different turn cannot opt us in.
                 x.resume_follow = false;
@@ -630,39 +658,49 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         // A short reply's cap comes from the last layout. Even with reduced
         // motion, measure once more when the reply grows past that cap.
         if (appended and follow) c.animationFrame();
-        a.view.stream_sig = sig;
-        if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and a.view.rail.glide == null) {
+        layout.stream_sig = sig;
+        const gliding = layout.gliding;
+        layout.gliding = false;
+        if (streaming and !a.offscreen and !c.reduced_motion and !just_stuck and !rail_gliding) {
             if (follow and hold == .end) {
                 // Uncapped, this layout pins the re-broken end; the glide
                 // starts from there in the next.
                 _ = c.scroll_cap.remove(drawn.box);
-                a.view.stream_repin = true;
+                layout.repin = true;
                 c.animationFrame();
             } else if (follow) {
                 const max_s = follow_to orelse c.scroll_max.get(drawn.box) orelse 0;
                 const seen = c.scroll_seen.get(drawn.box) orelse 0;
                 const at = c.scroll.get(drawn.box) orelse seen;
-                const fresh_drag = c.input.scroll_phase == .began and !pulled_past_end;
-                if (at > seen and at <= max_s and !fresh_drag and c.input.key == null) {
+                const landed = !gliding and c.input.scroll_phase == .began and !pulled_past_end and at == max_s;
+                if (at > seen and at <= max_s and !landed and c.input.key != .page_down) {
                     // Already following. Wheel and momentum events must not
                     // spend the remaining glide in a single frame. Leave
-                    // upward movement, deliberate drags and jumps alone.
+                    // upward movement, exact edge landings and jumps alone.
                     c.scroll.put(c.gpa, drawn.box, seen) catch {};
                 } else if (at > seen) {
                     ui.jump(c, drawn.box, glide_salt, @min(at, max_s));
                     if (at < max_s) c.scroll_seen.put(c.gpa, drawn.box, at) catch {};
-                } else if (a.view.stream_repin) {
+                } else if (layout.repin or max_s <= seen) {
+                    // When a live thought gives way to a shorter tool row, layout
+                    // clamps immediately. The old tween can still be hundreds of
+                    // points past the visible edge when the next line arrives.
                     ui.jump(c, drawn.box, glide_salt, max_s);
                 }
-                a.view.stream_repin = false;
+                layout.repin = false;
                 // A separate spring kick on every arriving line makes the
                 // whole page pulse. Spread the distance over 100 ms, starting
                 // each new target at the current displayed position.
                 const cap = ui.tween(c, drawn.box, glide_salt, max_s, glide_seconds, .linear);
+                layout.gliding = cap < max_s;
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
             } else {
-                ui.jump(c, drawn.box, glide_salt, c.scroll.get(drawn.box) orelse 0);
-                _ = c.scroll_cap.remove(drawn.box);
+                // Layout can re-enable follow on this very frame. If new
+                // text arrived too, start the glide at the wheel's landing
+                // point so we never show the new end and then go backwards.
+                const at = c.scroll.get(drawn.box) orelse 0;
+                ui.jump(c, drawn.box, glide_salt, at);
+                c.scroll_cap.put(c.gpa, drawn.box, at) catch {};
             }
         } else {
             ui.jump(c, drawn.box, glide_salt, follow_to orelse c.scroll_max.get(drawn.box) orelse 0);
@@ -700,7 +738,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     // selection's own row span is pinned while unselected history stays
     // culled. A one-shot scan runs only when an endpoint is offscreen and
     // not yet pinned.
-    const cull_offscreen = !need_full_for_selection and (!a.offscreen or tweening or resizing) and a.view.rail.glide == null;
+    const cull_offscreen = !need_full_for_selection and (!a.offscreen or tweening or resizing) and !rail_gliding;
     // The clipped column above already precludes shifting a retained scene.
     // Tell paint before it prepares offscreen text for that path.
     if (cull_offscreen) c.retain.virtual_list = true;
@@ -771,12 +809,14 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     const capture_ready = viewport_chat != null and !loading and (if (restored_position) |position| !position.pending else true);
     var turn_node: ?u32 = null;
     defer if (turn_node) |index| {
-        if (anchor) |x| c.node(scroll).style.scroll_tail = .{ .index = index, .past = x.past };
+        if (anchor) |x| {
+            c.node(scroll).style.scroll_tail = .{ .index = index, .past = x.past - x.folded_back };
+        }
         c.end();
     };
     for (entries_, 0..) |*e, i| {
         if (turn_start != null and i == turn_start.?) {
-            turn_node = openTurn(c, drawn.box, e.id, anchor, top + st.padding.bottom);
+            turn_node = openTurn(c, drawn.box, e.id);
             if (anchor != null and anchor.?.pending) {
                 if (scroll_rect) |viewport| if (c.rects.get(anchor.?.turn)) |r| {
                     const anchored_offset = @max(0, (c.scroll.get(drawn.box) orelse 0) + r.y - viewport.y - top);
@@ -893,7 +933,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 c.scroll_seen.put(c.gpa, drawn.box, restored_offset) catch {};
                 c.scroll_follow.put(c.gpa, drawn.box, follow_end) catch {};
                 _ = c.scroll_cap.remove(drawn.box);
-                a.view.stream_sig = 0;
+                layout.stream_sig = 0;
                 // An initial jump can replace estimated spacers with measured
                 // rows. Confirm against the resulting layout before handing
                 // control back, with a bounded number of frame corrections.
@@ -912,7 +952,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
     remeasure.apply(c, drawn.box);
     if (anchor != null and anchor.?.held) {
         c.node(scroll).style.scroll_anchor = .{ .id = anchor.?.turn, .y = top };
-    } else if (settle) |x| if (c.time < x.until and !just_stuck and a.view.rail.glide == null and !(anchor != null and anchor.?.pending)) {
+    } else if (settle) |x| if (c.time < x.until and !just_stuck and !rail_gliding and !(anchor != null and anchor.?.pending)) {
         const reading: ?u64 = if (if (place) |l| l.found else null) |ix| c.node(ix).id else null;
         if (reading) |id| x.box = id;
         if (if (x.at_end) turn_end else reading) |id| {
@@ -930,7 +970,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         var pending_count: usize = 0;
         if (chat_id) |id| if (here) for (a.pending_sends.items) |pending| {
             if (!@import("app_send_feedback.zig").visible(pending, id, t)) continue;
-            if (pending == own) turn_node = openTurn(c, drawn.box, pending.message, anchor, top + st.padding.bottom);
+            if (pending == own) turn_node = openTurn(c, drawn.box, pending.message);
             if (entries_.len > 0 or pending_count > 0) _ = c.leaf(.{ .height = .{ .px = 16 } }, .none, null);
             ui.key(c, c.print("pending-{s}-{s}", .{ pending.chat, pending.message }));
             const entry = pending.entry();
@@ -1020,13 +1060,12 @@ fn turnId(box: u64, message: []const u8) u64 {
     return std.hash.Wyhash.hash(box, message);
 }
 
-/// Opens the last turn's box, from its message to the end. With an anchor it
-/// is as tall as the page less `pad`, so its message can be at the top. It
-/// remains after the turn ends, so tool and detail identities do not change
-/// when streaming stops or resumes.
-fn openTurn(c: *ui.Context, box: u64, message: []const u8, anchor: ?*const TurnAnchor, pad: f32) u32 {
-    const height = if (anchor) |x| @max(0, x.tallest + x.past - pad) else 0;
-    const node = c.open(.{ .direction = .column, .width = .fill, .min_height = height }, null);
+/// scroll_tail supplies the room to put a short turn at the top using
+/// this layout's viewport. A minimum height from the formerly taller pane
+/// would let the wheel scroll into empty space when the composer returns.
+/// Keep the node after completion so tool and detail IDs remain stable.
+fn openTurn(c: *ui.Context, box: u64, message: []const u8) u32 {
+    const node = c.open(.{ .direction = .column, .width = .fill }, null);
     c.node(node).id = turnId(box, message);
     return node;
 }
@@ -1229,13 +1268,16 @@ fn settleTurn(c: *ui.Context, a: *App, box: u64, entries_: []const tr.Entry, sen
     if (s.until == 0) return s;
     if (c.time >= s.until) {
         s.until = 0;
+        if (s.follow and s.folds_in != 0) if (anchor) |x| {
+            if (at < (x.start orelse 0) - 1) {
+                x.folded_back = x.start.? - at;
+                c.scroll_follow.put(c.gpa, box, true) catch {};
+            }
+        };
         // Still at the end: it follows it again.
         if (s.follow and at >= (c.scroll_max.get(box) orelse 0) - 1) c.scroll_follow.put(c.gpa, box, true) catch {};
     } else if (s.frame != c.frame) {
         s.frame = c.frame;
-        // Momentum at a followed end must not interrupt the last glide.
-        // A reversal still releases it immediately, as does a jump request.
-        if (s.at_end and moved > 0 and at <= (c.scroll_max.get(box) orelse 0) and c.input.key == null) return s;
         // Scrolled: from here the words are held, not the end, since a
         // message that lands now has an end of its own.
         if (s.at_end and moved != 0) if (c.rects.get(box)) |view| if (c.rects.get(s.box)) |r| {

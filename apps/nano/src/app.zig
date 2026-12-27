@@ -161,9 +161,8 @@ pub const View = struct {
     steer: @import("steer_order.zig").Store = .{},
     /// Each transcript owns its current-turn anchor, including split peers.
     reply_anchors: std.AutoHashMapUnmanaged(u64, @import("view_transcript.zig").TurnAnchor) = .empty,
-    /// The column each transcript's scroll box last laid out in: a new one
-    /// re-breaks its text (`motion_rules.rewrapHold`).
-    wrap_cols: std.AutoHashMapUnmanaged(u64, @import("motion_rules.zig").WrapCol) = .empty,
+    /// Width and live reply motion follow each chat across pane changes.
+    transcript_layouts: std.AutoHashMapUnmanaged(u64, @import("view_transcript.zig").TranscriptLayout) = .empty,
     /// Captured and pending durable viewport state, keyed by the chat's scroll box.
     transcript_positions: std.AutoHashMapUnmanaged(u64, TranscriptPosition) = .empty,
     /// The jump pill is up. It stays until the reader is near the end.
@@ -385,11 +384,6 @@ pub const View = struct {
     last_win_w: f32 = 0,
     last_win_h: f32 = 0,
     resize_until: f64 = 0,
-    /// The last streaming content measured for bottom-follow.
-    stream_sig: u64 = 0,
-    /// The open chat's column changed width while it followed its live
-    /// reply: the glide starts again from the end that layout pinned.
-    stream_repin: bool = false,
     /// Active rendered-selection scope signature and whitespace-origin drag state.
     selection_scope: u64 = 0,
     selection_had_text: bool = false,
@@ -432,7 +426,7 @@ pub const View = struct {
         v.tool_ui.deinit(gpa);
         v.image_zoom.deinit(gpa);
         v.reply_anchors.deinit(gpa);
-        v.wrap_cols.deinit(gpa);
+        v.transcript_layouts.deinit(gpa);
         var viewport_it = v.transcript_positions.valueIterator();
         while (viewport_it.next()) |position| {
             gpa.free(position.chat);

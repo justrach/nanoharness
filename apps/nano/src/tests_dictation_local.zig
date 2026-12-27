@@ -221,6 +221,114 @@ test "on-device dictation: Parakeet without the model prompts in the composer, n
     try testing.expectEqual(@as(u32, 0), f.cap.starts);
 }
 
+test "voice guidance: setup names the local model and explains that the prompt stays editable" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.mic.permission = .unknown;
+    f.a.dictation.local.installed = false;
+
+    const Case = struct { provider: local.Provider, model: []const u8, action: []const u8 };
+    for ([_]Case{
+        .{ .provider = .parakeet, .model = "Parakeet", .action = "Download (731 MB)" },
+        .{ .provider = .cohere, .model = "Cohere", .action = "Download (472 MB)" },
+        .{ .provider = .cohere_2b, .model = "Cohere", .action = "Download (2.4 GB)" },
+    }) |case| {
+        dictate.setProvider(&f.a, case.provider);
+        try testing.expectEqual(local.Route.setup, dictate.routeFor(&f.a));
+        const text = dictate.setupText(&f.a);
+        try testing.expect(std.mem.indexOf(u8, text, case.model) != null);
+        try testing.expectEqual(case.provider == .cohere_2b, std.mem.indexOf(u8, text, "2B") != null);
+        try testing.expect(std.ascii.findIgnoreCase(text, "edit") != null);
+        try testing.expect(std.ascii.findIgnoreCase(text, "on-device") != null or
+            std.ascii.findIgnoreCase(text, "this Mac") != null or
+            std.ascii.findIgnoreCase(text, "local") != null);
+        try testing.expectEqualStrings(case.action, dictate.downloadButtonLabel(&f.a));
+
+        dictate.toggle(&f.a);
+        try testing.expectEqualStrings(text, f.a.noticeText() orelse return error.MissingSetup);
+        try testing.expect(f.a.noticeLink() == null and f.a.view.last_opened_url == null);
+        try testing.expect(f.a.dictation.local.download == null and f.a.dictation.running == null);
+        try testing.expectEqual(dictate.Session.off, f.a.dictation.local.session);
+        try testing.expectEqual(@as(u32, 0), f.cap.starts);
+        try testing.expectEqual(@as(u32, 0), f.mic.asked);
+        f.a.clearNotice();
+    }
+}
+
+test "voice guidance: a fresh Mac offers Nano and keeps the model size out of the explanation" {
+    if (!local.supported) return error.SkipZigTest;
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    dictate.toggle(&a);
+    try testing.expectEqual(local.Provider.cohere, dictate.currentProvider(&a));
+    try testing.expectEqualStrings(models.cohere.id, a.dictation.local.model.id);
+    const copy = a.noticeText() orelse return error.MissingSetup;
+    try testing.expect(std.mem.indexOf(u8, copy, "Cohere Transcribe 2.0 Nano") != null);
+    try testing.expect(std.mem.indexOf(u8, copy, "before sending") != null);
+    try testing.expect(std.mem.indexOf(u8, copy, "MB") == null);
+    try testing.expectEqualStrings("Download (472 MB)", dictate.downloadButtonLabel(&a));
+    try testing.expect(a.dictation.local.download == null);
+}
+
+test "voice guidance: each Cohere model points to its own import files" {
+    if (!local.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    var a: App = .init(testing.allocator, testing.io, 1);
+    defer a.deinit();
+    a.offscreen = true;
+    a.dictation.local.root = try testing.allocator.dupe(u8, dir);
+    for ([_]local.Provider{ .cohere, .cohere_2b, .parakeet }) |provider| {
+        dictate.setProvider(&a, provider);
+        dictate.importFolder(&a, dir);
+        const reason = dictate.cardFailure(&a) orelse return error.MissingReason;
+        try testing.expect(std.mem.indexOf(u8, reason, provider.model().?.file_name) != null);
+        if (provider != .parakeet) {
+            try testing.expect(std.mem.indexOf(u8, reason, models.config_name) != null);
+            try testing.expect(std.ascii.findIgnoreCase(reason, "parakeet") == null);
+        }
+    }
+}
+
+test "voice guidance: switching speech models cannot pair an old description with a new download" {
+    if (!local.supported) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    f.init();
+    defer f.deinit();
+    f.a.dictation.local.installed = false;
+    dictate.toggle(&f.a);
+    try testing.expectEqual(@as(?App.NoticeAction, .download_dictation), f.a.noticeAction());
+
+    // A still-visible offer must update as a unit. Dismissing it is also safe.
+    dictate.setProvider(&f.a, .cohere_2b);
+    if (f.a.noticeAction() != null) {
+        try testing.expectEqualStrings(dictate.setupText(&f.a), f.a.noticeText() orelse return error.MissingSetup);
+    }
+    dictate.toggle(&f.a);
+    try testing.expectEqualStrings(dictate.setupText(&f.a), f.a.noticeText() orelse return error.MissingSetup);
+    try testing.expectEqualStrings("Download (2.4 GB)", dictate.downloadButtonLabel(&f.a));
+    try testing.expect(f.a.dictation.local.download == null);
+    dictate.setProvider(&f.a, .codex);
+    try testing.expect(f.a.noticeAction() == null and f.a.noticeText() == null);
+    try testing.expectEqual(local.Route.hosted, dictate.routeFor(&f.a));
+
+    // If the model becomes available but permission is denied, only the
+    // permission remedy applies, with no download left over.
+    dictate.setProvider(&f.a, .parakeet);
+    dictate.toggle(&f.a);
+    f.a.dictation.local.installed = true;
+    f.mic.permission = .denied;
+    dictate.toggle(&f.a);
+    try testing.expect(f.a.noticeAction() == null);
+    try testing.expectEqualStrings("Open System Settings", (f.a.noticeLink() orelse return error.NoPermissionRemedy).label);
+    try testing.expectEqual(@as(u32, 0), f.cap.starts);
+}
+
 test "on-device dictation: a model that won't load says so and nothing falls back to the existing path" {
     if (!local.supported) return error.SkipZigTest;
     var f: Fixture = undefined;
@@ -561,6 +669,23 @@ const Page = struct {
 };
 
 const title = "Transcription";
+test "voice guidance: settings puts both Cohere models first and binds each to its own download" {
+    if (!local.supported) return error.SkipZigTest;
+    var p: Page = undefined;
+    try p.open(false);
+    try p.draw();
+    defer p.deinit();
+    const nano = p.t.findText(local.Provider.cohere.label()) orelse return error.MissingNano;
+    const large = p.t.findText(local.Provider.cohere_2b.label()) orelse return error.Missing2B;
+    const other = p.t.findText(local.Provider.parakeet.label()) orelse return error.MissingOther;
+    try testing.expect(nano.x < large.x and large.x < other.x);
+    try testing.expect(p.t.hasText("Download (472 MB)"));
+    try p.t.clickText(local.Provider.cohere_2b.label());
+    p.t.settle(0.3);
+    try testing.expect(p.t.hasText("Download (2.4 GB)"));
+    try testing.expectEqualStrings(models.cohere_2b.id, p.a.dictation.local.model.id);
+}
+
 const licence_line = "Speech model: NVIDIA Parakeet Unified English 0.6B, licensed by NVIDIA Corporation under the NVIDIA Open Model License.";
 
 test "on-device dictation: the card, not downloaded, offers Download (731 MB) and Choose folder…" {
@@ -1623,7 +1748,7 @@ test "parakeet transcription picker: duplicate composer download click clears no
     try testing.expect(first_dl != null);
 
     // 2. A rapid repeat call while downloading must clear any notice without setting a refusal error.
-    a.setNoticeAction(dictate.setup_text, .download_dictation);
+    a.setNoticeAction(dictate.setupText(&a), .download_dictation);
     dictate.startDownloadFromComposer(&a);
     try testing.expectEqual(first_dl, a.dictation.local.download);
     try testing.expect(a.noticeText() == null);

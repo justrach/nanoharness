@@ -303,7 +303,7 @@ test "theme: the Codegraff roles" {
             .{ "hover", k.hover },           .{ "border", k.border },            .{ "borderStrong", k.border_strong },
             .{ "danger", k.danger },         .{ "dangerMuted", k.danger_muted }, .{ "warning", k.warning },
             .{ "success", k.success },       .{ "solid", k.solid },              .{ "onSolid", k.on_solid },
-            .{ "diffAdd", k.diff_add },      .{ "diffDelete", k.diff_del },
+            .{ "diffAdd", k.diff_add },      .{ "diffDelete", k.diff_del },      .{ "card", k.card },
         };
         var buf: [16]u8 = undefined;
         inline for (roles) |r| {
@@ -314,6 +314,8 @@ test "theme: the Codegraff roles" {
         }
         const acc = variant.object.get("accent").?;
         try testing.expectEqualStrings(str(acc, "primary"), hex(&buf, k.accent));
+        // The working spinner passes through the same accent on desktop and iOS.
+        try testing.expectEqualStrings(str(acc, "primary"), hex(&buf, k.glyph[1]));
         try testing.expectEqualStrings(str(acc, "wash"), hex(&buf, k.accent_wash));
         for (items(acc, "glyph"), k.glyph, 0..) |g, c, i| {
             testing.expectEqualStrings(g.string, hex(&buf, c)) catch |e| {

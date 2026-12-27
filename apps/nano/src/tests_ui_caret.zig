@@ -81,6 +81,24 @@ const Harness = struct {
     }
 };
 
+test "Codegraff Dark paints a charcoal composer with a readable peach focus edge" {
+    for ([_]composer.Shape{ .compact, .expanded }) |shape| {
+        var h: Harness = undefined;
+        try h.init(shape);
+        defer h.deinit();
+        h.t.typeText("Synthetic draft");
+        const pill = h.a.view.composer_anchor orelse return error.MissingComposer;
+        const style = for (h.t.ctx.nodes.items) |n| {
+            if (std.meta.eql(n.rect, pill) and n.style.border != null) break n.style;
+        } else return error.MissingComposerEdge;
+        const fill = style.background orelse return error.MissingComposerFill;
+        const edge = style.border.?;
+        try testing.expectEqual(ui.Color.hex(0x2f3034), fill);
+        try testing.expectEqual(ui.Color.hex(0xf8b27f).alpha(0.55), edge);
+        try testing.expect(theme.contrast(@import("themes.zig").over(fill, edge), fill) >= 3);
+    }
+}
+
 test "compact and expanded composer carets stay 1.5 points wide before punctuation" {
     for ([_]composer.Shape{ .compact, .expanded }) |shape| {
         var h: Harness = undefined;

@@ -179,6 +179,375 @@ const Harness = struct {
     }
 };
 
+fn liveSplitWork(h: *Harness, t: *@import("transcript.zig").Transcript, name: []const u8, commands: usize) !void {
+    const ar = h.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(ar, "{\"reset\":[");
+    for (0..12) |i| try out.print(ar, "{{\"id\":\"prev-{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"A synthetic reply.\"}}]}},", .{i});
+    try out.appendSlice(ar,
+        \\{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Check these notes"}]},
+        \\{"id":"a","role":"assistant","status":"streaming","parts":[{"id":"n","kind":"text","text":"I’ll compare the notes to the local index."}
+    );
+    for (0..commands) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"exec\",\"command\":\"inspect-{s}-{d} --with-files notes/spring/notes.md notes/summer/notes.md\"}}}}", .{ i, name, i });
+    try out.appendSlice(ar, "]}]}");
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, out.items, .{});
+    defer parsed.deinit();
+    try t.apply(parsed.value);
+}
+
+test "ux run: narrow split tool rows follow one line at a time under repeated downward gestures" {
+    var h: Harness = undefined;
+    try h.init(.{ .width = 904, .height = 680 });
+    defer h.deinit();
+    h.a.offscreen = false;
+    try connect(&h);
+    try h.list(&h.a.sessions,
+        \\[{"chatId":"chat","status":"working"},{"chatId":"copy","status":"working"}]
+    );
+    for (h.a.sessions.items) |*s| {
+        s.updated_ms = h.a.nowMs();
+        s.started_ms = h.a.nowMs();
+    }
+    try liveSplitWork(&h, &h.a.transcript, "left", 7);
+    h.t.settle(1);
+    h.a.splitOpening(.horizontal, "copy");
+    try liveSplitWork(&h, &h.a.transcript, "right", 7);
+    h.t.settle(1);
+    // The composer takes room back from a pane that was briefly taller.
+    // The blank padding that holds a turn in place isn't more work to read.
+    h.a.focusPane(0);
+    h.t.settle(1);
+    h.t.dt = 1.0 / 120.0;
+    h.t.scroll(680, 300, -9000);
+    h.t.scroll(220, 300, -9000);
+    h.t.advance(1);
+    const box = h.a.view.jump_box;
+    const c = &h.t.ctx;
+    var left = try h.y("inspect-left-5");
+    var right = try h.y("inspect-right-5");
+    const last_row = try h.y("inspect-left-6");
+    const peer_start = right;
+    var peak: f32 = 0;
+    var peer_peak: f32 = 0;
+    var reverse: f32 = 0;
+    var followed = c.scroll_follow.get(box).?;
+    var still: f32 = 0;
+    // Repeated short pulls, initially at rest, then while both agents
+    // append a command. Keep tracing after the last fling has stopped.
+    for (0..160) |i| {
+        if (i == 40 or i == 84 or i == 120) {
+            const count: usize = if (i == 40) 8 else if (i == 84) 9 else 10;
+            try liveSplitWork(&h, &h.a.transcript, "left", count);
+            try liveSplitWork(&h, &h.a.peer("copy").?.transcript, "right", count);
+        }
+        const frame = c.frame;
+        if (i % 3 == 0 and i < 144) {
+            c.input.precise = true;
+            c.input.scroll_phase = switch (i % 24) {
+                0 => .began,
+                15 => .ended,
+                18, 21 => .momentum,
+                else => .changed,
+            };
+            c.scroll_holding = i % 24 < 15;
+            h.t.scroll(220, 300, -8);
+        }
+        if (c.frame == frame) h.t.frame();
+        const y = try h.y("inspect-left-5");
+        const z = try h.y("inspect-right-5");
+        followed = followed and c.scroll_follow.get(box).?;
+        if (i < 40) still = @max(still, @abs((try h.y("inspect-left-6")) - last_row));
+        peak = @max(peak, @abs(y - left));
+        peer_peak = @max(peer_peak, @abs(z - right));
+        reverse += @max(0, y - left);
+        left = y;
+        right = z;
+    }
+    errdefer std.debug.print("split follow={any}, drift={d}, reverse={d}, peak={d}, peer peak={d}\n", .{ followed, still, reverse, peak, peer_peak });
+    try testing.expect(followed);
+    try testing.expect(still <= 1 and reverse <= 1);
+    // A 39-point row should glide over several frames in either pane.
+    try testing.expect(peak <= 10 and peer_peak <= 10);
+    try testing.expectApproxEqAbs(last_row, try h.y("inspect-left-9"), 1);
+    try testing.expect(peer_start - right > 30);
+}
+
+test "ux run: narrow draft wraps and clears without scrolling into space below the finished answer" {
+    _ = try simulateDraft(.{ .height = 680 }, .reading, null);
+    const natural = try simulateDraft(.{}, .natural, null);
+    _ = try simulateDraft(.{}, .pulling, &natural);
+}
+
+const DraftScenario = struct {
+    width: f32 = 330,
+    height: f32 = 800,
+    hz: f32 = 120,
+    chunk: usize = 1,
+    missed_frames: bool = false,
+};
+const DraftMotion = enum { reading, natural, pulling, light, wheel, fling, after_idle };
+const DraftTrace = struct {
+    y: [320]f32 = undefined,
+    gap: f32 = 0,
+    peak: f32 = 0,
+    reverse: f32 = 0,
+    deviation: f32 = 0,
+};
+
+test "ux run: narrow draft stays on the same trajectory across input and display rates" {
+    // Changing the frame interval and chunk boundaries exercises coincidences
+    // between tool folds, text wrapping, the composer and the user's wheel.
+    for ([_]DraftScenario{
+        .{ .hz = 60, .height = 680 },
+        .{ .hz = 90, .width = 380, .chunk = 3 },
+        .{ .hz = 120, .width = 447, .height = 680, .chunk = 5 },
+        .{ .hz = 120, .missed_frames = true },
+    }) |scenario| {
+        const natural = try simulateDraft(scenario, .natural, null);
+        for ([_]DraftMotion{ .light, .wheel, .fling }) |mode| {
+            _ = try simulateDraft(scenario, mode, &natural);
+        }
+    }
+}
+
+/// Replay the same data with and without input. Track a particular line
+/// in screen coordinates. Offsets alone hide jumps when rows above fold.
+fn simulateDraft(scenario: DraftScenario, mode: DraftMotion, reference: ?*const DraftTrace) !DraftTrace {
+    var trace: DraftTrace = .{};
+    errdefer std.debug.print("draft {any} {s} peak={d} reverse={d} gap={d} deviation={d}\n", .{ scenario, @tagName(mode), trace.peak, trace.reverse, trace.gap, trace.deviation });
+    var h: Harness = undefined;
+    try h.init(.{ .width = scenario.width * 2 + 10, .height = scenario.height });
+    defer h.deinit();
+    h.a.offscreen = false;
+    try connect(&h);
+    try h.status("chat", "working");
+    const prefix =
+        \\,{"id":"r7","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check --dry-run notes/spring/notes.md notes/summer/notes.md notes/autumn/notes.md"}}
+        \\,{"id":"r8","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"notes/index.md"}}
+        \\,{"id":"next","kind":"text","text":"Checking `spring-index` with `season_override=autumn` and `season_override=winter` in the local catalog. Every file has an identifier like `spring-notes-archive-a4435235166481d108565eb1c` to match. Waiting for the synthetic result to arrive.
+    ;
+    const suffix = "\"}";
+    const extra = " Here are the results for `spring-notes-archive-a4435235166481d108565eb1c-continued` in spring.";
+    try h.turn(.{ .history = 8, .paragraphs = 16, .tail = prefix ++ suffix });
+    h.t.settle(1);
+    h.a.splitOpening(.horizontal, "copy");
+    try liveSplitWork(&h, &h.a.transcript, "right", 7);
+    h.t.settle(1);
+    h.a.focusPane(0);
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    h.t.dt = 1.0 / scenario.hz;
+    h.t.scroll(160, 300, -9000);
+    h.t.advance(1);
+    if (mode == .reading) {
+        h.t.scroll(160, 300, 190);
+        h.t.advance(1);
+    }
+    const box = h.a.view.jump_box;
+    const c = &h.t.ctx;
+    const label = "Checking";
+    var last = try h.y(label);
+    const start = last;
+    const initial_h = c.rects.get(box).?.h;
+    try testing.expectApproxEqAbs(scenario.width, c.rects.get(box).?.w, 1);
+    const draft = "Check the totals for each season. Include a short list of notes in the final report.";
+    var min_h = initial_h;
+    // Stream through an inline code span as the draft grows to three
+    // lines then clears. Keep pulling through the fold and let it settle.
+    const finish = 202;
+    for (0..trace.y.len) |i| {
+        h.t.dt = (if (scenario.missed_frames and i % 13 == 0) @as(f32, 3) else 1) / scenario.hz;
+        const n = if (i < 110) @min(i, draft.len) else draft.len -| (i - 110);
+        h.a.composer.set(draft[0..n]);
+        if (i % (2 * scenario.chunk) == 0 and i / 2 < extra.len) {
+            const entries = h.a.transcript.entries.items;
+            const parts = entries[entries.len - 1].parts.items;
+            const part = &parts[parts.len - 1];
+            const delta = extra[i / 2 .. @min(i / 2 + scenario.chunk, extra.len)];
+            try h.apply(try std.json.Stringify.valueAlloc(h.arena.allocator(), .{ .append = .{.{
+                .entry = "a",
+                .part = "next",
+                .text = delta,
+                .len = part.text.items.len + delta.len,
+            }} }, .{}));
+        }
+        if (i == finish) {
+            try h.status("chat", "idle");
+            try h.turn(.{ .history = 8, .paragraphs = 16, .status = "complete", .tail = prefix ++ extra ++ suffix });
+        }
+        const frame = c.frame;
+        if (mode != .reading and mode != .natural and mode != .after_idle and i % 3 == 0 and i < 264) {
+            c.input.precise = mode != .wheel;
+            c.input.scroll_phase = if (mode == .wheel) .none else switch (i % 24) {
+                0 => .began,
+                15 => .ended,
+                18, 21 => .momentum,
+                else => .changed,
+            };
+            c.scroll_holding = c.input.precise and i % 24 < 15;
+            h.t.scroll(160, 300, switch (mode) {
+                .light => -8,
+                .fling => -90,
+                else => -32,
+            });
+        }
+        if (c.frame == frame) h.t.frame();
+        const y = try h.y(label);
+        const viewport = c.rects.get(box).?;
+        min_h = @min(min_h, viewport.h);
+        if (i < finish) try testing.expectEqual(mode != .reading, c.scroll_follow.get(box).?);
+        if (mode == .reading) try testing.expectApproxEqAbs(start, y, 1);
+        trace.y[i] = start - y;
+        if (reference) |ref| trace.deviation = @max(trace.deviation, @abs(trace.y[i] - ref.y[i]));
+        trace.peak = @max(trace.peak, @abs(y - last));
+        trace.reverse += @max(0, y - last);
+        last = y;
+    }
+    if (scenario.width == 330) try testing.expect(initial_h - min_h >= 24);
+    if (mode == .reading) return trace;
+    const view = c.rects.get(box).?;
+    const copy = h.button("Copy answer") orelse return error.NoCopyAnswer;
+    trace.gap = view.y + view.h - copy.y - copy.h;
+    if (mode == .after_idle) {
+        h.t.advance(3);
+        const text_y = try h.y(label);
+        const copy_y = (h.button("Copy answer") orelse return error.NoCopyAnswer).y;
+        const field_y = c.rects.get(h.a.view.composer_id).?.y;
+        for (0..120) |i| {
+            try coalescedPull(&h.t, i);
+            const point = [_]f32{ try h.y(label), (h.button("Copy answer") orelse return error.NoCopyAnswer).y, c.rects.get(h.a.view.composer_id).?.y };
+            errdefer std.debug.print("After idle frame {d} text {d} to {d}, gap {d}\n", .{ i, text_y, point[0], trace.gap });
+            try testing.expectEqual(text_y, point[0]);
+            try testing.expectEqual(copy_y, point[1]);
+            try testing.expectEqual(field_y, point[2]);
+        }
+        try testing.expect(c.scroll_follow.get(box).?);
+    }
+    if (scenario.width == 330 and scenario.height == 800) {
+        try testing.expect(start - last >= 48);
+        try testing.expect(trace.gap >= 0 and trace.gap <= 64);
+    }
+    try testing.expect(trace.reverse <= 1);
+    if (reference) |ref| {
+        try testing.expect(trace.peak <= 3 * ref.peak);
+        try testing.expect(trace.gap <= ref.gap + 1);
+        try testing.expectEqual(@as(f32, 0), trace.deviation);
+        try testing.expect(c.scroll_follow.get(box).?);
+    }
+    return trace;
+}
+
+test "ux run: scrolling down again after an idle completed answer and a cleared draft" {
+    _ = try simulateDraft(.{}, .after_idle, null);
+}
+
+// macOS probes each event, then applies the accumulated delta once on the
+// display beat. In particular, Ended and momentum can share a refresh.
+fn coalescedPull(t: *ui.Tester, i: usize) !void {
+    const c = &t.ctx;
+    c.input.mouse = .{ .x = 150, .y = 320 };
+    c.input.precise = true;
+    const phases = [_]ui.ScrollPhase{ .began, .changed, .changed, .changed, .ended, .momentum, .momentum, .momentum };
+    const deltas = [_]f32{ -0.5, -8, -32, -90, 0, -12, -4, -1 };
+    var total: f32 = 0;
+    for (0..2) |j| {
+        const which = (i * 2 + j) % phases.len;
+        const phase = phases[which];
+        if (c.input.scroll_phase == .none or c.input.scroll_phase == .changed or phase == .began or phase == .ended)
+            c.input.scroll_phase = phase;
+        c.scroll_holding = phase == .began or phase == .changed;
+        if (deltas[which] != 0) try testing.expect(c.applyScroll(0));
+        total += deltas[which];
+    }
+    try testing.expect(c.applyScroll(total));
+    t.frame();
+    c.updateHot();
+    try testing.expect(!c.stats.retained);
+}
+
+// Scroll only after the completed reply, tool fold and scrollbar are at
+// rest. The full app view snaps text to pixels just as the desktop does.
+test "ux run: scrolling down again at the bottom of a finished split chat moves no pixels" {
+    for ([_]bool{ true, false }) |finish_here| {
+        for ([_]f32{ 1, 2 }) |scale| try finishedPulls(finish_here, scale);
+    }
+}
+
+fn finishedMarkers(h: *Harness) ![3]f32 {
+    const copy = h.button("Copy answer") orelse return error.NoCopyAnswer;
+    const field = h.t.ctx.rects.get(h.a.view.composer_id) orelse return error.MissingComposerField;
+    return .{ try h.y("Spring totals"), copy.y, field.y };
+}
+
+fn finishedPulls(finish_here: bool, scale: f32) !void {
+    var h: Harness = undefined;
+    try h.init(.{ .width = if (scale == 1) 673 else 670, .height = if (scale == 1) 799 else 800 });
+    defer h.deinit();
+    h.t.scale = scale;
+    h.a.offscreen = false;
+    try connect(&h);
+    const tail =
+        \\,{"id":"edit","kind":"tool","resolved":true,"call":{"kind":"editFile","path":"orchard.md"},"diffStats":[{"path":"orchard.md","additions":12,"deletions":3}]}
+        \\,{"id":"result","kind":"text","text":"```bash\norchard report --months 12 --json > totals.json\norchard compare --months 12 --before totals.json\n```\n\nThe updated report groups the harvest by month and keeps the comparison against the previous season.\n\n**Checks** passed for all twelve samples, including the two without any harvest.\n\nSpring totals are ready to review. The report can also be rebuilt locally using the same commands."}
+    ;
+    if (finish_here) try h.status("chat", "working");
+    try h.turn(.{ .history = 18, .paragraphs = 10, .status = if (finish_here) "streaming" else "complete", .tail = tail });
+    h.t.settle(1);
+    h.a.splitOpening(.horizontal, "other");
+    h.t.settle(1);
+    h.a.focusPane(0);
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    h.t.scroll(150, 320, -20000);
+    h.t.advance(1);
+    if (finish_here) {
+        try h.status("chat", "idle");
+        try h.turn(.{ .history = 18, .paragraphs = 10, .status = "complete", .tail = tail });
+    }
+    h.t.advance(3);
+    const c = &h.t.ctx;
+    const box = h.a.view.jump_box;
+    const markers = try finishedMarkers(&h);
+    const edge = c.scroll.get(box).?;
+    errdefer std.debug.print("finished here={} scale={d} at {d}/{d} markers={any}\n", .{ finish_here, scale, edge, c.scroll_max.get(box).?, markers });
+    try testing.expect(edge > 100);
+    for (0..3) |round| {
+        if (round > 0) {
+            h.t.scroll(150, 320, 127);
+            h.t.advance(0.25);
+            try testing.expectApproxEqAbs(edge - 127, c.scroll.get(box).?, 1);
+            h.t.scroll(150, 320, -2000);
+            h.t.advance(0.5);
+        }
+        const landed = c.scroll.get(box).?;
+        for (0..120) |i| {
+            const phase: ui.ScrollPhase = if (round == 1) .none else switch (i % 12) {
+                0 => .began,
+                1...4 => .changed,
+                5 => .ended,
+                else => .momentum,
+            };
+            h.t.dt = switch (round) {
+                0 => 1.0 / 120.0,
+                1 => 1.0 / 60.0,
+                else => if (i % 6 == 0) 1.0 / 30.0 else 1.0 / 120.0,
+            };
+            c.input.precise = phase != .none;
+            c.input.scroll_phase = phase;
+            c.scroll_holding = phase == .began or phase == .changed;
+            const dy = [_]f32{ -0.5, -32, -120, -8, -2, 0 };
+            if (dy[i % 6] == 0) h.t.frame() else h.t.scroll(150, 320, dy[i % 6]);
+            const now = try finishedMarkers(&h);
+            errdefer std.debug.print("pull {d} frame {d} now={any} at {d}/{d}\n", .{ round, i, now, c.scroll.get(box).?, c.scroll_max.get(box).? });
+            try testing.expectEqualSlices(f32, &markers, &now);
+            try testing.expectEqual(@as(f32, 0), c.overscroll.get(box) orelse 0);
+            try testing.expectEqual(landed, c.scroll.get(box).?);
+        }
+        h.t.advance(1);
+        try testing.expectEqualSlices(f32, &markers, &(try finishedMarkers(&h)));
+    }
+}
+
 const grouped_plan =
     \\,{"id":"more","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"index.md"}},
     \\{"id":"command","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check --dry-run notes/spring/notes.md notes/summer/notes.md notes/autumn/notes.md notes/winter/notes.md notes/shared/index.md"}},

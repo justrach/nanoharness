@@ -539,6 +539,7 @@ test "control audit: the paperclip and microphone say what they do" {
     var h: Harness = undefined;
     try h.init(true);
     defer h.deinit();
+    dictate.setProvider(&h.a, .codex);
     h.a.dictation.probed.store(1, .release);
     h.a.view.focus_composer = true;
     h.t.settle(1);
@@ -546,6 +547,216 @@ test "control audit: the paperclip and microphone say what they do" {
     try testing.expect(std.mem.indexOf(u8, tipAt(&h, rectOf(&h, clip)) orelse "", "Attach") != null);
     const mic = iconBox(&h, "microphone", 28, 28, 300) orelse return error.MissingMic;
     try testing.expectEqualStrings("Dictate", tipAt(&h, h.t.ctx.nodes.items[mic].rect) orelse return error.MissingMicTooltip);
+}
+
+const dictate = @import("app_dictation.zig");
+const voice_title = "Use your voice";
+const voice_draft = "Outline the release notes";
+
+fn voiceSetup(h: *Harness, dark: bool) !void {
+    if (!@import("dictation_local.zig").supported) return error.SkipZigTest;
+    try h.init(dark);
+    h.a.dictation.probed.store(1, .release);
+    dictate.setProvider(&h.a, .cohere_2b);
+    h.a.view.focus_composer = true;
+    h.t.settle(1);
+    h.t.typeText(voice_draft);
+    h.t.settle(0.2);
+}
+
+test "voice guidance: mic explains setup and opens it by keyboard without sending or recording" {
+    var h: Harness = undefined;
+    try voiceSetup(&h, false);
+    defer h.deinit();
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+    try testing.expect(!h.t.hasText(voice_title) and !h.t.containsText("Download ("));
+    try testing.expect(h.a.dictation.local.download == null);
+    const mic = iconBox(&h, "microphone", 28, 28, 300) orelse return error.MissingMic;
+    const tip = tipAt(&h, h.t.ctx.nodes.items[mic].rect) orelse return error.MissingMicTooltip;
+    try testing.expect(std.ascii.findIgnoreCase(tip, "set up") != null or std.ascii.findIgnoreCase(tip, "setup") != null);
+    const setup = button(&h, tip) orelse return error.MissingAccessibleMic;
+    try testing.expect(setup.role == .button and setup.enabled);
+    try testing.expectEqual(mic, setup.node_index);
+    h.t.ctx.focus = (button(&h, "Attach") orelse return error.MissingAttach).id;
+    h.t.frame();
+    h.t.key(.tab);
+    try testing.expectEqual(setup.id, h.t.ctx.focus);
+    const sent = h.a.engine.sent.items.len;
+    h.t.key(.enter);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText(voice_title));
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+    try testing.expect(h.a.dictation.local.download == null and h.a.dictation.running == null);
+    try testing.expectEqual(dictate.Session.off, h.a.dictation.local.session);
+    try testing.expect(!h.a.view.settings_open and h.a.view.last_opened_url == null);
+
+    h.a.clearNotice();
+    h.a.dictation.local.installed = true;
+    h.t.settle(0.2);
+    try testing.expect(button(&h, "Dictate") != null);
+    h.a.dictation.local.session = .listening;
+    h.t.settle(0.2);
+    try testing.expect(button(&h, "Stop dictation") != null);
+    h.a.dictation.local.session = .transcribing;
+    h.t.settle(0.2);
+    try testing.expect(button(&h, "Cancel dictation") != null);
+    try testing.expect(!h.t.hasText(voice_title));
+}
+
+test "voice guidance: compact and regular cards keep the action and close clear of the draft" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try voiceSetup(&h, dark);
+        defer h.deinit();
+        if (dark) h.t.resize(600, 560);
+        h.t.settle(0.3);
+        const field = h.a.view.composer_id;
+        const mic = iconBox(&h, "microphone", 28, 28, 300) orelse return error.MissingMic;
+        const p = center(h.t.ctx.nodes.items[mic].rect);
+        h.t.click(p[0], p[1]);
+        h.t.settle(0.3);
+        const pill = h.a.view.composer_anchor orelse return error.MissingComposer;
+        const title = h.t.findText(voice_title) orelse return error.MissingVoiceTitle;
+        const body = h.t.findText(dictate.setupText(&h.a)) orelse return error.MissingVoiceBenefit;
+        const close = button(&h, "Dismiss") orelse return error.MissingDismiss;
+        const x = rectOf(&h, close);
+        const download = button(&h, "Download (2.4 GB)") orelse return error.MissingDownload;
+        const action = rectOf(&h, download);
+        try testing.expect(h.t.hasText("Download (2.4 GB)") and download.enabled and close.enabled);
+        var actions: usize = 0;
+        for (h.t.ctx.a11y_items.items) |item| {
+            if (item.role == .button and std.mem.startsWith(u8, item.label, "Download (")) actions += 1;
+        }
+        try testing.expectEqual(@as(usize, 1), actions);
+        for ([_]ui.Rect{ title, body, action, x }) |r| {
+            try testing.expect(r.w > 0 and r.h > 0);
+            try testing.expect(r.x >= pill.x - 1 and r.x + r.w <= pill.x + pill.w + 1);
+            try testing.expect(r.y >= 0 and r.y + r.h <= pill.y);
+        }
+        try testing.expect(title.x + title.w <= x.x + 1 and x.y < title.y + title.h);
+        try testing.expect(title.y + title.h <= body.y + 1);
+        try testing.expect(body.y + body.h <= action.y + 1);
+        try testing.expect(x.y + x.h <= body.y + 1 or body.x + body.w <= x.x + 1);
+
+        const at = center(x);
+        h.t.click(at[0], at[1]);
+        h.t.settle(0.3);
+        try testing.expect(!h.t.hasText(voice_title) and !h.t.containsText("Download ("));
+        try testing.expect(h.a.noticeAction() == null and h.a.dictation.local.download == null);
+        try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+        try testing.expectEqual(field, h.t.ctx.focus);
+        h.t.typeText(".");
+        try testing.expectEqualStrings(voice_draft ++ ".", h.a.composer.text());
+        dictate.toggle(&h.a);
+        h.t.settle(0.2);
+        try testing.expect(h.t.hasText(voice_title));
+    }
+}
+
+test "voice guidance: a refused download replaces the offer with the reason" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("DO_NOT_TRACK", "1");
+    var h: Harness = undefined;
+    try voiceSetup(&h, false);
+    defer h.deinit();
+    h.a.env = &env;
+    dictate.toggle(&h.a);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText(voice_title));
+    try h.t.clickText("Download (2.4 GB)");
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Speech model downloads are off because DO_NOT_TRACK is on."));
+    try testing.expect(!h.t.hasText(voice_title) and !h.t.containsText("Download ("));
+    try testing.expect(h.a.noticeAction() == null and h.a.dictation.local.download == null);
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+}
+
+test "voice guidance: assistive Download keeps the selected model even on refusal" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("DO_NOT_TRACK", "1");
+    var h: Harness = undefined;
+    try voiceSetup(&h, true);
+    defer h.deinit();
+    h.a.env = &env;
+    const Provider = @import("dictation_local.zig").Provider;
+    for ([_]Provider{ .parakeet, .cohere, .cohere_2b }) |provider| {
+        dictate.setProvider(&h.a, provider);
+        h.t.settle(0.2);
+        const mic = button(&h, "Set up dictation") orelse return error.MissingAccessibleMic;
+        h.t.ctx.a11yPress(mic.id);
+        h.t.settle(0.2);
+        try testing.expect(h.t.hasText(dictate.setupText(&h.a)));
+        const action = button(&h, dictate.downloadButtonLabel(&h.a)) orelse return error.MissingDownload;
+        h.t.ctx.a11yPress(action.id);
+        h.t.settle(0.2);
+        try testing.expectEqual(provider, dictate.currentProvider(&h.a));
+        try testing.expectEqual(provider, h.a.dictation.local.provider);
+        try testing.expectEqualStrings(provider.model().?.id, h.a.dictation.local.model.id);
+        try testing.expect(h.t.hasText("Speech model downloads are off because DO_NOT_TRACK is on."));
+        try testing.expect(h.a.noticeAction() == null and h.a.dictation.local.download == null);
+    }
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+}
+
+test "voice guidance: mic announces preparation and cannot interrupt global dictation" {
+    var h: Harness = undefined;
+    try voiceSetup(&h, false);
+    defer h.deinit();
+    h.a.dictation.global.translation_in_flight = true;
+    h.t.settle(0.2);
+    const disabled = button(&h, "Set up dictation") orelse return error.MissingAccessibleMic;
+    try testing.expect(!disabled.enabled);
+    h.t.ctx.a11yPress(disabled.id);
+    h.t.settle(0.2);
+    try testing.expect(h.a.noticeText() == null);
+    h.a.dictation.global.translation_in_flight = false;
+
+    const Phase = @import("dictation_download.zig").Phase;
+    for ([_]Phase{ .downloading, .checking, .installing }) |phase| {
+        h.a.dictation.local.phase = phase;
+        h.t.settle(0.2);
+        const caption = dictate.caption(&h.a) orelse return error.MissingProgress;
+        const mic = button(&h, caption) orelse return error.MissingAccessibleProgress;
+        try testing.expect(mic.role == .button and mic.enabled);
+        try testing.expectEqualStrings(caption, tipAt(&h, rectOf(&h, mic)) orelse return error.MissingMicTooltip);
+        h.t.ctx.a11yPress(mic.id);
+        h.t.settle(0.2);
+        try testing.expect(!h.t.hasText(voice_title) and !h.t.containsText("Download ("));
+        try testing.expectEqual(phase, h.a.dictation.local.phase);
+        try testing.expect(h.a.dictation.local.download == null and h.a.dictation.running == null);
+        try testing.expectEqual(dictate.Session.off, h.a.dictation.local.session);
+    }
+    try testing.expectEqualStrings(voice_draft, h.a.composer.text());
+}
+
+test "voice guidance: repeated assistive setup and dismissal preserve empty and multilingual drafts offline" {
+    var h: Harness = undefined;
+    try voiceSetup(&h, true);
+    defer h.deinit();
+    h.a.engine.state = .disconnected;
+    h.t.resize(600, 560);
+    const phrase = "你好, café. ";
+    const long: [256][phrase.len]u8 = @splat(phrase.*);
+    for ([_][]const u8{ "", "מחר נבדוק את הגרסה", std.mem.asBytes(&long) }) |draft| {
+        h.a.composer.set(draft);
+        h.t.settle(0.2);
+        for (0..2) |_| {
+            const mic = button(&h, "Set up dictation") orelse return error.MissingAccessibleMic;
+            h.t.ctx.a11yPress(mic.id);
+            h.t.settle(0.2);
+            try testing.expect(h.t.hasText(voice_title));
+            try testing.expect(h.a.dictation.local.download == null and h.a.dictation.running == null);
+        }
+        const close = button(&h, "Dismiss voice setup") orelse return error.MissingDismiss;
+        h.t.ctx.a11yPress(close.id);
+        h.t.settle(0.2);
+        try testing.expect(h.a.noticeText() == null and h.a.noticeAction() == null);
+        try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+        try testing.expectEqualStrings(draft, h.a.composer.text());
+    }
 }
 
 // ---- Side panels ----

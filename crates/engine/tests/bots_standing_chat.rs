@@ -47,8 +47,8 @@ impl BotCli for Canned {
     }
 }
 
-async fn chats(rpc: &dyn RpcService) -> Vec<Value> {
-    match rpc.handle(methods::WATCH_CHATS, json!({})).await.unwrap() {
+async fn snapshot(rpc: &dyn RpcService, method: &str) -> Vec<Value> {
+    match rpc.handle(method, json!({})).await.unwrap() {
         reply @ (RpcReply::Stream(_) | RpcReply::StreamRaw(_)) => reply
             .into_stream()
             .unwrap()
@@ -64,15 +64,25 @@ async fn chats(rpc: &dyn RpcService) -> Vec<Value> {
     }
 }
 
-/// The chat `id`, once the engine's chat list has it.
-async fn chat(rpc: &dyn RpcService, id: &str) -> Value {
+/// Mutation replies can precede publication to the workspace watches.
+/// Keep the last matching row for the assertion if the rename never arrives.
+async fn published(rpc: &dyn RpcService, method: &str, id: &str, wait_for_title: bool) -> Value {
+    let mut last = Value::Null;
     for _ in 0..100 {
-        if let Some(found) = chats(rpc).await.into_iter().find(|c| c["id"] == id) {
-            return found;
+        if let Some(row) = snapshot(rpc, method)
+            .await
+            .into_iter()
+            .find(|c| c["id"] == id)
+        {
+            if !wait_for_title || row["title"].is_string() {
+                return row;
+            }
+            last = row;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("the engine never listed chat {id}");
+    assert!(!last.is_null(), "{method} never published {id}");
+    last
 }
 
 fn params(value: Value) -> RunBotParams {
@@ -103,6 +113,8 @@ async fn a_bots_run_is_a_titled_chat_in_its_project_and_later_runs_reuse_it() {
     .await
     .expect("the project is created");
 
+    // The bot chooses its project from the first spaces snapshot it sees.
+    published(rpc.as_ref(), methods::WATCH_SPACES, "space-comet", false).await;
     let cli = Arc::new(Canned {
         project: project_dir.clone(),
         chat: Mutex::new(String::new()),
@@ -121,7 +133,9 @@ async fn a_bots_run_is_a_titled_chat_in_its_project_and_later_runs_reuse_it() {
         chat_id,
         "graff was told the chat"
     );
-    let made = chat(rpc.as_ref(), &chat_id).await;
+    // Creating and naming a chat are separate mutations. An untitled
+    // intermediate snapshot does not yet describe the finished operation.
+    let made = published(rpc.as_ref(), methods::WATCH_CHATS, &chat_id, true).await;
     assert_eq!(made["title"], "notes");
     assert_eq!(made["spaceId"], "space-comet");
     assert_eq!(made["config"]["harness"], "graff");
@@ -138,5 +152,5 @@ async fn a_bots_run_is_a_titled_chat_in_its_project_and_later_runs_reuse_it() {
             .expect("a later run starts");
         assert_eq!(again["chatId"], chat_id);
     }
-    assert_eq!(chats(rpc.as_ref()).await.len(), 1);
+    assert_eq!(snapshot(rpc.as_ref(), methods::WATCH_CHATS).await.len(), 1);
 }

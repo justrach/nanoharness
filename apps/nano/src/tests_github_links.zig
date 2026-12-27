@@ -443,3 +443,117 @@ test "github links clicking the GitHub pane body reactivates it while child cont
     try testing.expectEqual(flow.Kind.files, h.a.panels.github_repository.kind);
     try testing.expect(h.t.hasText("src/synthetic.zig"));
 }
+
+test "pr navigation transcript modifiers override the preference only for pulls" {
+    const saved = browser.open_external_url;
+    browser.open_external_url = Opener.open;
+    defer browser.open_external_url = saved;
+    const Case = struct { native: bool = true, shift: bool = false, cmd: bool = false, ctrl: bool = false, external: bool };
+    for ([_]Case{
+        .{ .shift = true, .external = true },
+        .{ .native = false, .shift = true, .external = false },
+        .{ .cmd = true, .external = true },
+        .{ .ctrl = true, .external = true },
+        .{ .native = false, .shift = true, .cmd = true, .external = true },
+    }) |case| {
+        Opener.count = 0;
+        var h: Harness = undefined;
+        try setup(&h, if (case.external) &.{issue} else &.{pull});
+        defer h.deinit();
+        h.a.settings.set(.open_github_links_in_harness, case.native);
+        h.t.setMods(.{ .shift = case.shift, .cmd = case.cmd, .ctrl = case.ctrl });
+        try clickPull(&h, false);
+        try testing.expectEqual(case.native, h.a.settings.get(.open_github_links_in_harness));
+        if (case.external) {
+            try testing.expectEqual(@as(usize, 1), Opener.count);
+            try testing.expectEqual(@as(usize, 0), try githubCalls(&h));
+            try testing.expectEqual(@as(usize, 0), h.a.panels.tabs.items.len);
+        } else {
+            try nativeOnly(&h);
+            try request(&h, "pull", 42);
+        }
+        if (case.native) {
+            Opener.count = 0;
+            const rect = h.t.findText("Native issue") orelse return error.MissingIssueLink;
+            h.t.click(rect.x + 8, rect.y + rect.h / 2);
+            h.t.settle(0.2);
+            try nativeOnly(&h);
+            try request(&h, "issue", 51);
+        }
+    }
+}
+
+test "pr navigation a repeat click keeps the expanded diff and an explicit section still wins" {
+    Opener.count = 0;
+    var h: Harness = undefined;
+    try setup(&h, &.{ pull, files, activity });
+    defer h.deinit();
+    try clickPull(&h, false);
+    try h.t.clickText("Code");
+    h.t.settle(0.2);
+    try h.t.clickText("src/synthetic.zig");
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("const synthetic = true;"));
+    try clickPull(&h, false);
+    try nativeOnly(&h);
+    try testing.expectEqual(@as(usize, 2), try githubCalls(&h));
+    try testing.expect(h.t.hasText("const synthetic = true;"));
+    try testing.expect(h.a.view.strip.focused == .host);
+
+    browser.openInternalLink(&h.a, "a", pull_url ++ "/commits");
+    browser.settleFrame(&h.a);
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 3), try githubCalls(&h));
+    try request(&h, "activity", 42);
+    try testing.expect(h.t.hasText("Synthetic linked review activity."));
+}
+
+test "pr navigation a repeated pending link shares its request and Back cancels a direct deep link" {
+    var h: Harness = undefined;
+    try setup(&h, &.{ pull, pulls });
+    defer h.deinit();
+    h.a.engine.hold = true;
+    flow.openLinked(&h.a, links.parse(pull_url ++ "/files").?);
+    const id = h.a.panels.github_repository.pending orelse return error.MissingPendingDetail;
+    h.t.settle(0.2);
+    flow.openLinked(&h.a, links.parse(pull_url).?);
+    h.t.settle(0.2);
+    try testing.expectEqual(id, h.a.panels.github_repository.pending);
+    try testing.expectEqual(@as(usize, 1), try githubCalls(&h));
+    h.a.engine.hold = false;
+    try h.t.clickText("Pull requests");
+    h.t.settle(0.2);
+    try testing.expect(!h.a.engine.mux.pending.contains(id));
+    for (h.a.engine.held.items) |reply| try h.a.engine.mux.dispatch(reply);
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("No pull requests yet"));
+    try testing.expect(!h.t.hasText(pull.detail.?.title));
+    try request(&h, "pulls", null);
+    try testing.expectEqual(@as(usize, 2), try githubCalls(&h));
+}
+
+test "pr navigation newest section wins during loading and ignores the superseded reply" {
+    var h: Harness = undefined;
+    try setup(&h, &.{ pull, files, activity });
+    defer h.deinit();
+    h.a.engine.hold = true;
+    const s = &h.a.panels.github_repository;
+    flow.openLinked(&h.a, links.parse(pull_url ++ "/commits").?);
+    const id = s.pending orelse return error.MissingPendingDetail;
+    flow.openLinked(&h.a, links.parse("https://github.com/Demo/OTHER/pull/42/files").?);
+    try testing.expectEqual(id, s.pending);
+    try testing.expectEqual(@as(usize, 1), try githubCalls(&h));
+    try h.a.engine.mux.dispatch(h.a.engine.held.items[0]);
+    const old = s.pending orelse return error.MissingPendingFiles;
+    try testing.expectEqual(flow.Kind.files, s.kind);
+    h.a.engine.hold = false;
+    flow.openLinked(&h.a, links.parse(pull_url ++ "/commits").?);
+    try testing.expect(!h.a.engine.mux.pending.contains(old));
+    h.t.settle(0.2);
+    try h.a.engine.mux.dispatch(h.a.engine.held.items[1]);
+    h.t.settle(0.2);
+    try testing.expectEqual(@as(usize, 3), try githubCalls(&h));
+    try testing.expectEqual(flow.Kind.activity, s.kind);
+    try testing.expect(h.t.hasText("Synthetic linked review activity."));
+    try testing.expect(!h.t.hasText("src/synthetic.zig"));
+}

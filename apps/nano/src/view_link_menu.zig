@@ -28,6 +28,14 @@ fn linkOwner(a: *const App, parent: []const u8, url: []const u8) ?browser.LinkOw
     return browser.linkOwner(a, parent, url);
 }
 
+/// Only GitHub items use Control-click as a primary activation on macOS.
+/// Right-click and other addresses keep their ordinary link menu.
+pub fn activate(c: *ui.Context, app: ?*App, parent: ?[]const u8, url: []const u8, index: u32, action: ui.Interaction) bool {
+    const ctrl = browser.LinkClick.controlPress(c, action) and @import("github_link.zig").parse(url) != null;
+    if (app) |a| track(c, a, parent, url, index, !ctrl and (action.right_clicked or action.secondary_clicked));
+    return action.clicked or ctrl or (action.focused and (c.shortcut(.{ .key = ui.Shortcut.enter }) or c.shortcut(.{ .key = ' ' })));
+}
+
 /// Seeing the same live hit target revalidates an open menu. A streamed-away
 /// URL, replaced pane, hidden chat or changed project cannot leave stale actions.
 pub fn track(c: *ui.Context, a: *App, parent: ?[]const u8, url: []const u8, index: u32, secondary: bool) void {

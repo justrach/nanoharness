@@ -68,6 +68,15 @@ pub const Provider = enum {
             .codex => "Codex voice",
         };
     }
+
+    pub fn downloadLabel(p: Provider) []const u8 {
+        return switch (p) {
+            .cohere => "Download (472 MB)",
+            .cohere_2b => "Download (2.4 GB)",
+            .parakeet => "Download (731 MB)",
+            .codex => "Download",
+        };
+    }
 };
 
 /// Resolves the effective dictation provider for this host.
@@ -84,9 +93,9 @@ pub fn resolveProvider(apple_silicon: bool, saved: ?[]const u8, legacy_local_dic
 pub const Route = enum {
     /// Recognized on this Mac.
     local,
-    /// Parakeet is selected and the model download/install is in flight.
+    /// The selected speech model is downloading or installing.
     downloading,
-    /// Parakeet is selected, its model isn't here yet: prompt to download.
+    /// The selected speech model needs a download.
     setup,
     /// The existing dictation path (Codex voice).
     hosted,

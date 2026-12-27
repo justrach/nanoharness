@@ -145,24 +145,37 @@ pub fn github(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         // The repository list's row: title first, then the state chip, the
         // number and the branches on one quiet line; actions under them.
-        const row = ui.div(c).column().wFull().px(8).py(12).gap(8);
+        const row = ui.div(c).column().wFull().py(4);
         defer row.end();
         const model = cr.model(c.alloc(), pr);
         const prs_view = @import("view_change_requests.zig");
-        ui.text(c, model.title, .{ .size = kit.text_title, .line_height = 18, .weight = .medium, .wrap = true, .color = k.text });
+        const target = prs_view.pullTarget(pr);
+        const external = @import("browser_url.zig").allowedNavigation(pr.url);
         {
-            const meta = ui.div(c).row().wFull().gap(8).itemsCenter().clip();
-            defer meta.end();
-            kit.statusChip(c, k, model.state_label, .{ .tone = kit.roleTone(prs_view.badgeRole(pr, item.provenance)) });
-            ui.text(c, model.number, .{ .size = kit.text_body, .line_height = 16, .tabular = true, .color = k.muted });
-            icons.icon(c, .@"git-branch", 12, k.muted, 0);
-            kit.ellipsisText(c, c.print("{s} → {s}", .{ pr.head_ref, pr.base_ref }), .{ .size = kit.text_body, .line_height = 16, .mono = true, .color = k.muted }, @max(60, a.view.chrome.host_width - 200));
+            var summary = ui.div(c).column().wFull().p(8).gap(8).rounded(kit.radius_control);
+            if (target != null) summary = kit.pressFeedback(summary.hover(k.hover).control());
+            defer summary.end();
+            const action = @import("view_github_repository.zig").rowAction(c, k, summary, model.title, target != null, true);
+            ui.text(c, model.title, .{ .size = kit.text_title, .line_height = 18, .weight = .medium, .wrap = true, .color = k.text });
+            {
+                const meta = ui.div(c).row().wFull().gap(8).itemsCenter().clip();
+                defer meta.end();
+                kit.statusChip(c, k, model.state_label, .{ .tone = kit.roleTone(prs_view.badgeRole(pr, item.provenance)) });
+                ui.text(c, model.number, .{ .size = kit.text_body, .line_height = 16, .tabular = true, .color = k.muted });
+                icons.icon(c, .@"git-branch", 12, k.muted, 0);
+                kit.ellipsisText(c, c.print("{s} → {s}", .{ pr.head_ref, pr.base_ref }), .{ .size = kit.text_body, .line_height = 16, .mono = true, .color = k.muted }, @max(60, a.view.chrome.host_width - 200));
+            }
+            if (item.provenance.note(c.alloc(), pr)) |note| ui.text(c, note, .{ .size = kit.text_caption, .wrap = true, .color = k.muted });
+            switch (action) {
+                .none => {},
+                .review => @import("app_github_repository.zig").openInPane(a, target.?),
+                .external => @import("app_browser.zig").openOnGitHub(a, pr.url),
+            }
         }
-        if (item.provenance.note(c.alloc(), pr)) |note| ui.text(c, note, .{ .size = kit.text_caption, .wrap = true, .color = k.muted });
         {
-            const actions = ui.div(c).row().wFull().gap(8).itemsCenter();
+            const actions = ui.div(c).row().wFull().px(8).pb(8).gap(8).itemsCenter();
             defer actions.end();
-            if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right" })) _ = nanoui.shell.openUrl(pr.url);
+            if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right", .enabled = external })) @import("app_browser.zig").openOnGitHub(a, pr.url);
             const selected = if (a.selected) |id| std.mem.eql(u8, id, item.chat_id) else false;
             if (!selected) {
                 if (kit.actionButton(c, k, "Open session", .{})) a.openChatInTab(item.chat_id);
