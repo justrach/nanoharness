@@ -722,6 +722,24 @@ test "ElemVeil staggers multi-word bursts left-to-right and settles once" {
     try testing.expectEqual(@as(usize, 18), tail[0].end);
 }
 
+test "live streaming reply releases every burst size at the 120ms deadline" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = "a b c d e f g h i j k l m n o p";
+    // Six words split 24ms into five 4.8ms steps. Rounding up the
+    // delay must not keep a fully opaque chunk alive for another frame.
+    for (1..17) |count| {
+        var v: ElemVeil = .{};
+        defer v.deinit(testing.allocator);
+        const text = words[0 .. count * 2 - 1];
+        const first = v.advance(testing.allocator, arena.allocator(), text, 1000);
+        try testing.expectEqual(count, first.len);
+        const settled = v.advance(testing.allocator, arena.allocator(), text, 1120);
+        try testing.expectEqual(@as(usize, 0), settled.len);
+        try testing.expect(!v.isFading());
+    }
+}
+
 test "applyVeil preserves inline spans and multiplies fade alpha into text and backgrounds" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
