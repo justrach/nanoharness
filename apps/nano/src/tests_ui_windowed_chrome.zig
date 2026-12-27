@@ -39,12 +39,23 @@ fn paneTexts(h: *Harness, text: []const u8) usize {
 
 const Names = struct { alpha: usize, beta: usize, alpha_project: usize, beta_project: usize };
 
+// The focused project's name also appears in the Zen composer footer.
+// Only project names inside the header count toward its layout contract.
+fn projectLabels(h: *Harness, text: []const u8) usize {
+    var n: usize = 0;
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+        if (node.rect.x >= h.a.view.sidebar_width and node.rect.y < h.a.view.chrome.y and node.rect.w > 0) n += 1;
+    }
+    return n;
+}
+
 fn names(h: *Harness) Names {
     return .{
         .alpha = paneTexts(h, "Alpha"),
         .beta = paneTexts(h, "Beta"),
-        .alpha_project = paneTexts(h, "fieldnotes"),
-        .beta_project = paneTexts(h, "remote-project"),
+        .alpha_project = projectLabels(h, "fieldnotes"),
+        .beta_project = projectLabels(h, "remote-project"),
     };
 }
 
