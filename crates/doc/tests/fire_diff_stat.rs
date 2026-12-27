@@ -108,6 +108,33 @@ fn large_sparse_edit() {
 }
 
 #[test]
+fn partially_shared_lines_at_filter_boundary() {
+    fn file(side: &str, len: usize, shift: usize) -> String {
+        let mut text = String::from("header\r\nshared 0\n");
+        // Different first and last lines leave exactly len lines after trimming.
+        // Reorder shared IDs and mix in unique and repeated side-only lines.
+        text.push_str(&format!("{side} start\n"));
+        for i in 1..len - 1 {
+            match i % 4 {
+                0 => text.push_str(&format!("{side} {i}\n")),
+                1 => text.push_str(&format!("{side} repeated\n")),
+                2 => text.push_str(&format!("shared {}\n", (i + shift) % 7)),
+                _ => text.push_str(&format!("مشترك {}\r\n", i + shift)),
+            }
+        }
+        text.push_str(&format!("{side} end\nshared 1\nfooter"));
+        text
+    }
+
+    for len in [63, 64, 65, 521] {
+        let old = file("old", len, 0);
+        let new = file("new", len + 7, 8);
+        check(Some(&old), &new);
+        check(Some(&new), &old);
+    }
+}
+
+#[test]
 fn disjoint_replacement_scales_like_a_sparse_edit() {
     use std::time::{Duration, Instant};
 

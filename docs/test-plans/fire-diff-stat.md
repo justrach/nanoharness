@@ -10,6 +10,7 @@ The public `harness_doc::diff_stat` result is persisted with a tool edit. Preser
 | DS4 | Replace a line and append a line to a 65,537-line file | Distinguish IDs above 16 bits and retain the path | differential | `large_sparse_edit` |
 | DS5 | Supply exact or undersized scratch, or truncate an input by one byte | Accept exact scratch, reject malformed buffers with the sentinel and preserve guard words | Fire ABI | `test_line_ids` |
 | DS6 | Rewrite 8,192 repeated lines between unchanged first and last lines | Report all additions and deletions in under 16 times the cost of an equal-size sparse edit | host cost | `disjoint_replacement_scales_like_a_sparse_edit` |
+| DS7 | Mix unique, repeated and reordered shared lines in trimmed interiors of 63, 64, 65 and 521 lines | Match the original counts in both directions across the filter threshold, including additions and deletions of lines unique to each side | differential | `partially_shared_lines_at_filter_boundary` |
 
 For native verification set `HARNESS_FIREC` to the absolute path of the Fire 0.0.3.13 macOS arm64 driver. Run `python3 crates/doc/tests/test_fire_diff_stat.py` and `scripts/heavy-build.sh cargo test --locked -p harness-doc --test fire_diff_stat`. Repeat the Rust tests with the variable unset to check portability. Compare the same optimized headless builds and check that the native runtime dependency graph drops `similar` before reporting size changes.
 
@@ -30,3 +31,5 @@ Applied each mutation independently to `9a2cf151` and restored the original afte
 A separate native probe agreed with a longest-common-subsequence oracle on every pair of ID sequences of lengths zero through seven over `{0, u32::MAX}` (65,025 pairs). Exact scratch guards and read-only inputs survived. Identical, insert-only and delete-only inputs of 100,000 lines passed. DS1 and DS5 passed 20 consecutive runs.
 
 DS6 exposed quadratic work for disjoint interiors. Before the fix, the native replacement took 242 ms against a 4.7 ms sparse edit. Portable debug took 1,139 ms against 7.1 ms. The test uses the fastest of repeated runs to limit scheduling noise.
+
+After filtering out IDs found on only one side, DS6 met the 16× budget. DS7 confirmed that filtering still counts discarded lines and preserves the order of shared lines. All five Rust tests passed 20 consecutive runs on each backend.
