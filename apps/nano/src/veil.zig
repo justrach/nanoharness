@@ -201,7 +201,8 @@ pub const ElemVeil = struct {
                     self.chunks.append(gpa, .{
                         .start = w.start,
                         .end = w.end,
-                        .started_ms = now_ms + @as(f64, @floatFromInt(idx)) * step_ms,
+                        // A fractional step may round up past the last frame.
+                        .started_ms = now_ms + @min(stagger_ms, @as(f64, @floatFromInt(idx)) * step_ms),
                         .duration_ms = fade_ms,
                     }) catch break;
                 }
@@ -390,6 +391,15 @@ pub fn sliceSpans(arena: Allocator, spans: []const VeilSpan, start: usize, end: 
     return out.items;
 }
 
+fn orderedStarts(runs: anytype) bool {
+    var previous: usize = 0;
+    for (runs) |run| {
+        if (run.start < previous) return false;
+        previous = run.start;
+    }
+    return true;
+}
+
 /// Multiplies `veil_spans` opacities into `spans` and uncovered plain-text
 /// ranges of `0..text_len`, splitting at span boundaries while preserving all
 /// font weights, italics, inline-code boxes, and exact byte lengths.
@@ -427,6 +437,13 @@ pub fn applyVeil(
     }
     std.mem.sort(usize, cuts.items, {}, std.sort.asc(usize));
 
+    // Both Markdown and highlighted code emit runs in byte order. Walk
+    // forward with the cuts, retaining first-match precedence for overlaps
+    // and unsorted input. A gap no longer scans the whole paragraph.
+    const styles_ordered = orderedStarts(spans);
+    const veils_ordered = orderedStarts(veil_spans);
+    var styles = spans;
+    var veils = veil_spans;
     var out = std.ArrayList(ui.Span).empty;
     var prev_cut: usize = 0;
     for (cuts.items) |cut| {
@@ -436,14 +453,18 @@ pub fn applyVeil(
         prev_cut = cut;
 
         var orig: ?ui.Span = null;
-        for (spans) |sp| {
+        while (styles.len > 0 and styles[0].end <= s) styles = styles[1..];
+        for (styles) |sp| {
+            if (styles_ordered and sp.start > s) break;
             if (@as(usize, sp.start) <= s and e <= @as(usize, sp.end)) {
                 orig = sp;
                 break;
             }
         }
         var v_alpha: ?f32 = null;
-        for (veil_spans) |v| {
+        while (veils.len > 0 and veils[0].end <= s) veils = veils[1..];
+        for (veils) |v| {
+            if (veils_ordered and v.start > s) break;
             if (v.start <= s and e <= v.end and v.alpha < 0.999) {
                 v_alpha = v.alpha;
                 break;
