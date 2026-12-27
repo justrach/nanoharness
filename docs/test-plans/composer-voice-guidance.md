@@ -11,6 +11,9 @@ The composer uses the existing NanoAttention speech models on Apple Silicon. Set
 | VG-5 | Clicks the mic, dismisses setup, types more and opens it again in regular and compact windows | The title, benefit, one sized download and upper-right close fit above the draft. Dismissal restores focus and retains the editable text. | UI tree | `voice guidance: compact and regular cards keep the action and close clear of the draft` |
 | VG-6 | Clicks Download with model transfers disabled | The refusal gives its reason in place of the setup title and action. The draft remains, and no transfer begins. | Failure | `voice guidance: a refused download replaces the offer with the reason` |
 | VG-7 | Enters a draft, clicks the mic and switches between windowed, fullscreen and compact layouts in Light and Dark | Setup appears on demand, names Parakeet and offers its 731 MB download. The draft stays visible. | End to end | `scenes/transcription-composer-download.json` |
+| VG-8 | Uses assistive presses on the mic and Download for each local provider with transfers disabled | The refusal leaves the selected provider, model ID and draft unchanged. | UI tree and state | `voice guidance: assistive Download keeps the selected model even on refusal` |
+| VG-9 | Tries the mic during a global translation, then during download, verification and installation | Global work disables the mic. During each preparation stage its accessible label and tooltip match the caption, and pressing it starts neither setup nor capture. | UI tree | `voice guidance: mic announces preparation and cannot interrupt global dictation` |
+| VG-10 | Activates setup twice and dismisses it with assistive presses in a compact, offline window | Focus returns to the field, with empty, right-to-left and long multilingual drafts intact. | UI tree | `voice guidance: repeated assistive setup and dismissal preserve empty and multilingual drafts offline` |
 
 Run from `apps/nano` on an Apple Silicon Mac. The scene uses synthetic state and never accepts the download.
 
@@ -21,3 +24,20 @@ Run from `apps/nano` on an Apple Silicon Mac. The scene uses synthetic state and
 sed 's/"dark": false/"dark": true/' scenes/transcription-composer-download.json > /tmp/voice-guidance-scene-dark.json
 ../../scripts/heavy-build.sh zig build snap -- /tmp/voice-guidance-scene-dark.json /tmp/voice-guidance-dark
 ```
+
+## Mutation and attack results
+
+Each change ran separately against `3638887b` with the `voice guidance` filter. The original tests caught four of six mutations. VG-8 and VG-9 caught both survivors on rerun, for **6 tried, 6 killed, 0 surviving**.
+
+| Mutation | First pass | Regression check |
+|---|---|---|
+| Shorten the title to “Voice” | Killed | VG-4, VG-5, VG-6 missed the expected title. |
+| Omit clearing the notice on dismissal | Killed | VG-5 still found the card after closing it. |
+| Invert the provider-change check | Killed | VG-2 found Parakeet copy after selecting Cohere 2B. |
+| Always expose “Dictate” as the accessible mic name | Killed | VG-4 could no longer locate the mic by its setup tooltip. |
+| Send every composer download to Cohere Transcribe | Survived | The refusal looked identical. VG-8 caught the provider changing from Parakeet to Cohere. |
+| Label the mic “Dictate” during model preparation | Survived | VG-9 could no longer locate the mic by its progress caption. |
+
+VG-10 also exercised repeated setup and assistive dismissal offline at 600 × 560 with synthetic drafts. These tests use an offscreen UI, simulated transfer phases and a local download refusal. They never open the system microphone or fetch weights.
+
+After restoring the implementation, all eight voice guidance tests passed in 20 consecutive runs of the filtered binary.
