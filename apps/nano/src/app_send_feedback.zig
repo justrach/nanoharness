@@ -45,6 +45,21 @@ fn parseQuotes(gpa: std.mem.Allocator, raw: ?std.json.Value) ![]requests.PromptQ
     return cloneQuotes(gpa, parsed.value);
 }
 
+/// Keep the local UUID and original clock across the handoff from pending
+/// to document row. Neither a queue snapshot nor a document echo starts it.
+pub const SendMotion = struct {
+    chat: u64,
+    message: [36]u8,
+    started: f64,
+
+    pub const duration = 0.14;
+
+    pub fn remaining(m: *const SendMotion, now: f64) f32 {
+        const t: f32 = @floatCast(std.math.clamp((now - m.started) / duration, 0, 1));
+        return 1 - @import("nanoui").ui.motion.catalog.ease_out_quint.sample(t)[0];
+    }
+};
+
 pub const Pending = struct {
     app: *App,
     chat: []u8,
@@ -211,6 +226,9 @@ pub fn clearRemote(a: *App, chat: []const u8) void {
 /// At a frame boundary only: the previous layout can still reference the
 /// prompt, and a pending RPC handler must outlive even an early doc echo.
 pub fn reap(a: *App) void {
+    if (a.send_motion) |m| {
+        if (a.now - m.started >= SendMotion.duration) a.send_motion = null;
+    }
     var i: usize = 0;
     while (i < a.pending_sends.items.len) {
         const p = a.pending_sends.items[i];
