@@ -217,9 +217,13 @@ pub const Browser = struct {
     }
 
     pub fn navigate(b: *Browser, input: []const u8) void {
+        b.navigateFor(input, b.web_preview and activeWebPreview(b.app) == b);
+    }
+
+    fn navigateFor(b: *Browser, input: []const u8, in_preview: bool) void {
         if (b.saved_view != null or b.artifact_id != null) return;
         if (b.web_preview and !b.belongsTo(b.app.selected)) return;
-        if (sourceForPane(b.app, b.parent, b.web_preview and activeWebPreview(b.app) == b) == null) return;
+        if (sourceForPane(b.app, b.parent, in_preview) == null) return;
         const url = web.normalize(b.app.gpa, input) catch |err| {
             b.notice.set(web.message(err));
             b.app.redraw();
@@ -365,6 +369,12 @@ pub fn sourceOwner(a: *const App, parent: []const u8) ?LinkOwner {
     return source(a, parent);
 }
 
+/// Ownership check for local preview targets, allowing an expanded host
+/// preview pane so agent `open_preview` updates still land in the active tab.
+pub fn previewSourceOwner(a: *const App, parent: []const u8) ?LinkOwner {
+    return sourceForPane(a, parent, true);
+}
+
 pub fn linkOwner(a: *const App, parent: []const u8, url: []const u8) ?LinkOwner {
     if (!web.allowedNavigation(url)) return null;
     return source(a, parent);
@@ -502,7 +512,9 @@ pub fn openClickedLink(a: *App, parent: []const u8, url: []const u8, click: Link
 
 /// Open or focus a local dev-server preview inside the embedded loopback WKWebView.
 pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const u8) void {
-    if (linkOwner(a, parent, url) == null) return;
+    if (!web.allowedNavigation(url)) return;
+    const in_preview = @import("ux_rules.zig").BrowseConnect.routeUrl(url) == .local_preview;
+    const owner = sourceForPane(a, parent, in_preview) orelse return;
     const norm = web.normalize(a.gpa, url) catch return;
     defer a.gpa.free(norm);
     for (a.panels.tabs.items, 0..) |tab, idx| {
@@ -520,10 +532,9 @@ pub fn openPreview(a: *App, parent: []const u8, url: []const u8, title: []const 
         a.redraw();
         return;
     }
-    const owner = source(a, parent) orelse return;
     const b = Browser.create(a, parent) catch return;
     b.pending_source = owner;
-    b.navigate(norm);
+    b.navigateFor(norm, in_preview);
     if (title.len > 0) b.title.set(title);
     if (a.panels.pending_browser) |old| old.destroy();
     a.panels.pending_browser = b;
@@ -647,7 +658,7 @@ pub fn settleFrame(a: *App) void {
     const b = a.panels.pending_browser orelse return;
     a.panels.pending_browser = null;
     const original = b.pending_source orelse return b.destroy();
-    const owner = source(a, b.parent) orelse return b.destroy();
+    const owner = sourceForPane(a, b.parent, b.web_preview or b.isLocalPreview()) orelse return b.destroy();
     if (owner.tab != original.tab or owner.pane != original.pane or
         (original.project != null and original.project != owner.project)) return b.destroy();
     // A peer link is delivered before deferred pointer promotion. Promote

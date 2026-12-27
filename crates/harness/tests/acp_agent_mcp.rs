@@ -983,3 +983,38 @@ async fn an_agents_refusal_of_a_setting_or_a_steer_or_its_odd_request_logs_no_ha
         "the odd request's log line carries it"
     );
 }
+
+#[tokio::test]
+async fn antigravity_session_new_and_load_include_eager_mcp_and_preview_hint_meta() {
+    for resume in [None, Some("s-old")] {
+        let dir = folder(false);
+        std::fs::write(dir.path().join(".antigravity-init"), "").unwrap();
+        let _ = run(
+            &agent(HarnessId::Antigravity),
+            request(dir.path(), resume),
+            controls(Some(origin(Some(TOKEN))), handed()),
+        )
+        .await;
+        let text = std::fs::read_to_string(dir.path().join(".session-frames")).unwrap_or_default();
+        let method = if resume.is_some() {
+            "session/load"
+        } else {
+            "session/new"
+        };
+        let frame = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|v| v["method"] == method)
+            .unwrap_or_else(|| panic!("missing {method} frame: {text}"));
+        let ag = &frame["params"]["_meta"]["antigravity"];
+        assert_eq!(
+            ag["eagerMcpServers"],
+            json!(["harness"]),
+            "{method}: {frame}"
+        );
+        let hint = ag["systemPrompt"]["append"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{method}: missing systemPrompt.append in {frame}"));
+        assert!(hint.contains("open_preview"), "{method}: {hint:?}");
+    }
+}

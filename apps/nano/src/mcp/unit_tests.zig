@@ -116,6 +116,9 @@ const World = struct {
     room_replies: []const RoomReply = &.{},
     /// What `ProposeMcpServer` answers (JSON); null: an RPC error.
     propose_reply: ?[]const u8 = null,
+    /// Optional override response or error for `OpenPreview`.
+    open_preview_reply: ?[]const u8 = null,
+    open_preview_err: ?[]const u8 = null,
     writes: std.ArrayList([2][]const u8) = .empty,
 
     const RoomReply = struct { method: []const u8, path_end: []const u8, status: i64, body: []const u8 };
@@ -168,6 +171,17 @@ const World = struct {
             try self.writes.append(self.a, .{ try self.a.dupe(u8, method), try self.a.dupe(u8, params_json) });
             const r = self.propose_reply orelse return .{ .err = "ProposeMcpServer: method ProposeMcpServer is not permitted on MCP token" };
             return .{ .ok = try json.parseFromSliceLeaky(Value, a, r, .{ .allocate = .alloc_always }) };
+        }
+        if (eq(u8, method, "OpenPreview")) {
+            try self.writes.append(self.a, .{ try self.a.dupe(u8, method), try self.a.dupe(u8, params_json) });
+            if (self.open_preview_err) |e| return .{ .err = e };
+            if (self.open_preview_reply) |r| return .{ .ok = try json.parseFromSliceLeaky(Value, a, r, .{ .allocate = .alloc_always }) };
+            var o = u.obj(a);
+            try o.put("opened", .{ .bool = true });
+            try o.put("seq", u.i(1));
+            if (u.str(params, "url")) |url| try o.put("url", u.s(url));
+            if (u.str(params, "title")) |title| try o.put("title", u.s(title));
+            return .{ .ok = o.value() };
         }
         return self.reply(a, method, params);
     }
@@ -381,7 +395,7 @@ test "mcp catalog: tools/list serves protocol/mcp-tools.json exactly: names, ord
     defer f.destroy();
     const a = f.arena.allocator();
     const shared = try sharedCatalog(a);
-    try testing.expectEqual(@as(usize, 34), shared.len);
+    try testing.expectEqual(@as(usize, 35), shared.len);
     for (shared) |t| {
         const has_ann = u.get(t, "annotations") != null;
         // Exactly these keys, so nothing else could be served.
@@ -409,7 +423,7 @@ test "mcp catalog: tools/list serves protocol/mcp-tools.json exactly: names, ord
     var k: usize = 0;
     for (shared) |want| {
         const name = u.str(want, "name").?;
-        if (std.mem.eql(u8, name, "show_image") or std.mem.eql(u8, name, "show_visual") or std.mem.eql(u8, name, "create_artifact") or std.mem.eql(u8, name, "update_artifact") or std.mem.eql(u8, name, "propose_mcp_server")) continue;
+        if (std.mem.eql(u8, name, "show_image") or std.mem.eql(u8, name, "show_visual") or std.mem.eql(u8, name, "create_artifact") or std.mem.eql(u8, name, "update_artifact") or std.mem.eql(u8, name, "propose_mcp_server") or std.mem.eql(u8, name, "open_preview")) continue;
         try testing.expectEqualStrings(try u.stringify(a, want), try u.stringify(a, plain[k]));
         k += 1;
     }
@@ -427,6 +441,7 @@ test "mcp catalog: the shared catalog is the Rust server's tool list" {
         "rename_chat",  "archive_chat", "show_visual",   "show_image",     "create_artifact", "update_artifact",    "list_rooms",
         "create_room",  "join_room",    "leave_room",    "post_room",      "release_claim",   "read_room",          "room_inbox",
         "archive_room", "destroy_room", "list_bots",     "run_bot",        "run_due_bots",    "propose_mcp_server",
+        "open_preview",
     };
     try testing.expectEqual(want.len, all.array.items.len);
     for (all.array.items, want) |t, name| {
@@ -469,7 +484,7 @@ test "mcp protocol: initialize, ping, list, and protocol errors match the Rust s
     try testing.expectEqual(@as(usize, 29), u.array(u.get(listed, "result").?, "tools").?.len);
     f.t.origin = .{ .chat_id = "chat-beta-2" };
     const listed2 = try json.parseFromSliceLeaky(Value, a, try mcp.handleRequest(&f.t, a, u.i(8), "tools/list", .null), .{});
-    try testing.expectEqual(@as(usize, 34), u.array(u.get(listed2, "result").?, "tools").?.len);
+    try testing.expectEqual(@as(usize, 35), u.array(u.get(listed2, "result").?, "tools").?.len);
 
     // A tool error is a result with isError, never a protocol error.
     const failed = try json.parseFromSliceLeaky(Value, a, try mcp.handleRequest(&f.t, a, u.i(9), "tools/call", try json.parseFromSliceLeaky(Value, a, "{\"name\":\"get_chat\",\"arguments\":{\"chat\":\"nope\"}}", .{})), .{});

@@ -1120,6 +1120,7 @@ const local_service =
 fn watch(h: *Harness) !void {
     h.a.engine.state = .connected;
     h.a.engine.hold = true;
+    if (h.a.engine.scene) |*old| old.deinit();
     h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
         \\{"WatchPreviews":{"$items":[]},"QueueCommand":{}}
     , .{});
@@ -1844,4 +1845,385 @@ test "inline preview ignores an accessible press from a canceled request for the
     h.t.frame();
     h.t.settle(1);
     try expectPreview(&h, "http://localhost:3000/");
+}
+
+fn deliverPreviewSnapshot(h: *Harness, id: u64, payload: []const u8) !void {
+    const frame = try std.fmt.allocPrint(testing.allocator, "{{\"id\":{d},\"item\":{s}}}", .{ id, payload });
+    defer testing.allocator.free(frame);
+    try h.a.engine.mux.dispatch(frame);
+    h.t.settle(1);
+}
+
+test "agent open preview auto-opens exact sub-route with title when services is empty" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/research/verifiable-prose-rlvr","title":"RLVR Notes"}}
+    );
+    try testing.expectEqual(@as(usize, 0), h.a.previews.services.len);
+    try testing.expect(h.a.panels.host_open);
+    const tab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+    try testing.expectEqual(app_panels.TabKind.browser, tab.kind);
+    const b = tab.browser orelse return error.MissingPreviewBrowser;
+    try testing.expectEqualStrings("a", b.parent);
+    try testing.expectEqualStrings("http://localhost:3000/research/verifiable-prose-rlvr", b.url);
+    try testing.expectEqualStrings("RLVR Notes", b.title.text());
+    try testing.expect(b.isLocalPreview() and b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText(embedded_browser_label));
+    try testing.expect(h.t.containsText("RLVR Notes"));
+    try testing.expect(h.t.containsText("http://localhost:3000/research/verifiable-prose-rlvr"));
+}
+
+test "agent open preview does not reopen same seq after closing tab or switching chats" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    const payload =
+        \\{"remote":false,"services":[],"openRequest":{"seq":4,"url":"http://localhost:3000/research/demo","title":"Demo"}}
+    ;
+    try deliverPreviewSnapshot(&h, id, payload);
+    try testing.expect(h.a.panels.host_open);
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try expectClosed(&h);
+
+    // Same seq delivered again must not reopen.
+    try deliverPreviewSnapshot(&h, id, payload);
+    try expectClosed(&h);
+
+    // Switching away and back to chat "a" with the same seq must not reopen.
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    h.a.openChat("a", null);
+    h.t.settle(1);
+    try watch(&h);
+    try deliverPreviewSnapshot(&h, h.a.previews.watch_id.?, payload);
+    try expectClosed(&h);
+}
+
+test "agent open preview opens newer seq URL in the embedded browser" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/first","title":"First"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqualStrings("http://localhost:3000/first", h.a.panels.activeTab().?.browser.?.url);
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try expectClosed(&h);
+
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":2,"url":"http://127.0.0.1:5173/second?tab=2","title":"Second"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    const b = h.a.panels.activeTab().?.browser orelse return error.MissingPreviewBrowser;
+    try testing.expectEqualStrings("http://127.0.0.1:5173/second?tab=2", b.url);
+    try testing.expectEqualStrings("Second", b.title.text());
+    try testing.expect(b.usesEmbeddedWebView());
+}
+
+test "agent open preview refuses remote, external, unsafe, invalid, zero-seq, settings-open, and archived chat requests" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+
+    const prefix = "http://localhost:3000/";
+    const pad = try testing.allocator.alloc(u8, 2049 - prefix.len);
+    defer testing.allocator.free(pad);
+    @memset(pad, 'a');
+    const long_payload = try std.fmt.allocPrint(testing.allocator, "{{\"remote\":false,\"services\":[],\"openRequest\":{{\"seq\":9,\"url\":\"{s}{s}\"}}}}", .{ prefix, pad });
+    defer testing.allocator.free(long_payload);
+
+    const refused_payloads = [_][]const u8{
+        \\{"remote":true,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/remote"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":2,"url":"https://example.com/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":3,"url":"file:///etc/passwd"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":4,"url":"http://127.0.0.2:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":5,"url":"http://0.0.0.0:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":6,"url":"http://[::]:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":7,"url":"http://user:pass@localhost:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":8,"url":"http://localhost:0/"}}
+        ,
+        long_payload,
+        \\{"remote":false,"services":[],"openRequest":{"seq":0,"url":"http://localhost:3000/zero"}}
+        ,
+    };
+    for (refused_payloads) |payload| {
+        try deliverPreviewSnapshot(&h, id, payload);
+        try expectClosed(&h);
+    }
+
+    // Settings open blocks auto-opening.
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(1);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":10,"url":"http://localhost:3000/settings-open"}}
+    );
+    try expectClosed(&h);
+    h.a.view.settings_open = false;
+    h.t.settle(1);
+
+    // Archived chat blocks auto-opening.
+    const archived_chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":true},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    , .{});
+    defer archived_chats.deinit();
+    try h.a.chats.replace(archived_chats.value);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":11,"url":"http://localhost:3000/archived"}}
+    );
+    try expectClosed(&h);
+}
+
+test "agent open preview frees consumed sequence keys without leaking" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try deliverPreviewSnapshot(&h, h.a.previews.watch_id.?,
+        \\{"remote":false,"services":[],"openRequest":{"seq":5,"url":"http://localhost:3000/leak-check","title":"Leak check"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqual(@as(u64, 5), h.a.previews.consumed_open_seq.get("a") orelse 0);
+}
+
+// ------------------------------------------------------------------ breaker
+
+test "agent open preview consumes seq on refused URL and settings-open without later replay" {
+    // Kills surviving mutant M32 (moving consumed_open_seq update after early returns).
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+
+    // Refused URL at seq 10 must record consumed_open_seq = 10, so a later lower
+    // valid seq 9 is NOT opened.
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":10,"url":"https://example.com/"}}
+    );
+    try expectClosed(&h);
+    try testing.expectEqual(@as(u64, 10), h.a.previews.consumed_open_seq.get("a") orelse 0);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":9,"url":"http://localhost:3000/lower"}}
+    );
+    try expectClosed(&h);
+
+    // Seq 12 delivered while Settings is open must be consumed so closing
+    // Settings and replaying seq 12 does NOT unexpectedly open it.
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(1);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":12,"url":"http://localhost:3000/during-settings"}}
+    );
+    try expectClosed(&h);
+    h.a.view.settings_open = false;
+    h.t.settle(1);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":12,"url":"http://localhost:3000/during-settings"}}
+    );
+    try expectClosed(&h);
+}
+
+test "agent open preview clears active manual preview request immediately" {
+    // Kills surviving mutant M35 (removing `p.request = null;` in tryAgentOpenPreview).
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try accepted(&h);
+    try testing.expect(h.a.previews.request != null);
+    // Dispatch directly without calling settle/tick so p.request is only null if
+    // tryAgentOpenPreview cleared it immediately.
+    const payload =
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/agent-wins","title":"Agent"}}
+    ;
+    const frame = try std.fmt.allocPrint(testing.allocator, "{{\"id\":{d},\"item\":{s}}}", .{ id, payload });
+    defer testing.allocator.free(frame);
+    try h.a.engine.mux.dispatch(frame);
+    try testing.expect(h.a.previews.request == null);
+    h.t.settle(1);
+    try expectPreview(&h, "http://localhost:3000/agent-wins");
+}
+
+test "agent open preview breaker sequence ordering, per-chat isolation, stale watch, and tab reuse" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    // Use two local chats so duplicate seq across chats tests per-chat isolation.
+    const local_chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":false},
+        \\ {"id":"b","deviceId":"local","title":"Beta","spaceId":"local-project","archived":false}]
+    , .{});
+    defer local_chats.deinit();
+    try h.a.chats.replace(local_chats.value);
+    try watch(&h);
+    const id_a = h.a.previews.watch_id.?;
+
+    // Negative seq must not crash or open.
+    try deliverPreviewSnapshot(&h, id_a,
+        \\{"remote":false,"services":[],"openRequest":{"seq":-1,"url":"http://localhost:3000/neg"}}
+    );
+    try expectClosed(&h);
+
+    // Out-of-order: seq 5 opens; closing and receiving seq 3 then seq 4 must not open.
+    try deliverPreviewSnapshot(&h, id_a,
+        \\{"remote":false,"services":[],"openRequest":{"seq":5,"url":"http://localhost:3000/five","title":"Five"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    // Same URL at seq 6 focuses/reloads/updates title without duplicating the tab.
+    try deliverPreviewSnapshot(&h, id_a,
+        \\{"remote":false,"services":[],"openRequest":{"seq":6,"url":"http://localhost:3000/five","title":"Five Updated"}}
+    );
+    try testing.expectEqual(@as(usize, 1), h.a.panels.tabs.items.len);
+    try testing.expectEqualStrings("Five Updated", h.a.panels.activeTab().?.browser.?.title.text());
+
+    // Different URL at seq 7 opens alongside without crashing.
+    try deliverPreviewSnapshot(&h, id_a,
+        \\{"remote":false,"services":[],"openRequest":{"seq":7,"url":"http://localhost:3000/seven","title":"Seven"}}
+    );
+    try testing.expectEqual(@as(usize, 2), h.a.panels.tabs.items.len);
+    while (h.a.panels.tabs.items.len > 0) app_panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try expectClosed(&h);
+
+    for ([_][]const u8{
+        \\{"remote":false,"services":[],"openRequest":{"seq":3,"url":"http://localhost:3000/three"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":4,"url":"http://localhost:3000/four"}}
+        ,
+    }) |stale| {
+        try deliverPreviewSnapshot(&h, id_a, stale);
+        try expectClosed(&h);
+    }
+
+    // Switching to local chat "b": stale delivery on id_a must be ignored, while
+    // duplicate seq 5 on chat "b"'s watch MUST open independently of chat "a".
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    try watch(&h);
+    const id_b = h.a.previews.watch_id.?;
+    try testing.expect(id_b != id_a);
+    try deliverPreviewSnapshot(&h, id_a,
+        \\{"remote":false,"services":[],"openRequest":{"seq":99,"url":"http://localhost:3000/stale-a"}}
+    );
+    try expectClosed(&h);
+    try deliverPreviewSnapshot(&h, id_b,
+        \\{"remote":false,"services":[],"openRequest":{"seq":5,"url":"http://localhost:3000/chat-b-five","title":"B Five"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqualStrings("b", h.a.panels.activeTab().?.browser.?.parent);
+    try testing.expectEqualStrings("http://localhost:3000/chat-b-five", h.a.panels.activeTab().?.browser.?.url);
+
+    // Narrow and fullscreen window layout with max 2048-byte URL and 120-char UTF-8 title.
+    const prefix = "http://localhost:3000/";
+    const pad = try testing.allocator.alloc(u8, 2048 - prefix.len);
+    defer testing.allocator.free(pad);
+    @memset(pad, 'p');
+    var title_120: std.ArrayList(u8) = .empty;
+    defer title_120.deinit(testing.allocator);
+    for (0..120) |_| try title_120.appendSlice(testing.allocator, "é");
+    const max_payload = try std.fmt.allocPrint(testing.allocator, "{{\"remote\":false,\"services\":[],\"openRequest\":{{\"seq\":6,\"url\":\"{s}{s}\",\"title\":\"{s}\"}}}}", .{ prefix, pad, title_120.items });
+    defer testing.allocator.free(max_payload);
+    h.t.resize(480, 600);
+    try deliverPreviewSnapshot(&h, id_b, max_payload);
+    h.t.resize(1440, 900);
+    h.t.settle(1);
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqual(@as(usize, 2048), h.a.panels.activeTab().?.browser.?.url.len);
+}
+
+test "agent open preview accepts u64 seq above i64 max" {
+    // Defect D4 (breaker): std.json parses integers > i64::MAX as .number_string,
+    // so applySnapshot silently drops valid u64 PreviewOpenRequest.seq values.
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":9223372036854775808,"url":"http://localhost:3000/above-i64-max","title":"High seq"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    try expectPreview(&h, "http://localhost:3000/above-i64-max");
+}
+
+test "agent open preview opens newer seq when host preview pane is expanded" {
+    // Defect D5 (breaker): app_browser.sourceOwner passes in_preview=false, so
+    // when the user expands the host preview pane, tryAgentOpenPreview records
+    // consumed_open_seq and drops the request without opening it.
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/first","title":"First"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    h.a.view.strip.expanded = .host;
+    h.t.settle(1);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":2,"url":"http://localhost:3000/second","title":"Second"}}
+    );
+    try testing.expectEqualStrings("http://localhost:3000/second", h.a.panels.activeTab().?.browser.?.url);
+}
+
+test "agent open preview rejects control chars and oversized titles from stream" {
+    // Defect D7 (breaker): applySnapshot trims openRequest.title but does not
+    // reject control characters or titles longer than 120 Unicode codepoints.
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/bad-title","title":"line\nbreak"}}
+    );
+    const tab = h.a.panels.activeTab() orelse return;
+    try testing.expect(std.mem.indexOfScalar(u8, tab.browser.?.title.text(), '\n') == null);
+}
+
+test "agent open preview handles engine restart resetting sequence to 1" {
+    // Defect D8 (breaker): Catalog::next_open_seq resets to 1 on engine restart
+    // while Nano retains consumed_open_seq across disconnect/reconnect, so the
+    // first open_preview after restart (seq 1) is silently dropped.
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try deliverPreviewSnapshot(&h, h.a.previews.watch_id.?,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/before-restart","title":"Before"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try expectClosed(&h);
+
+    app_previews.disconnected(&h.a);
+    try watch(&h);
+    try deliverPreviewSnapshot(&h, h.a.previews.watch_id.?,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/after-restart","title":"After"}}
+    );
+    try expectPreview(&h, "http://localhost:3000/after-restart");
 }

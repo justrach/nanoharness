@@ -3576,6 +3576,43 @@ impl EngineRpc {
                     .await?;
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::OPEN_PREVIEW => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P {
+                    chat_id: String,
+                    url: String,
+                    #[serde(default)]
+                    title: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let url =
+                    harness_proto::validate_preview_url(&p.url).map_err(RpcError::BadParams)?;
+                let title = harness_proto::clean_preview_title(p.title.as_deref())
+                    .map_err(RpcError::BadParams)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::BadParams("chat not found".into()))?;
+                if chat.archived {
+                    return Err(RpcError::Failed("chat is archived".into()));
+                }
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::BadParams("chat belongs to another device".into()));
+                }
+                let previews = self
+                    .previews
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("Preview discovery unavailable".into()))?;
+                let req = previews.catalog().request_open(&p.chat_id, url, title);
+                RpcReply::value(&serde_json::json!({
+                    "opened": true,
+                    "url": req.url,
+                    "seq": req.seq,
+                    "title": req.title,
+                }))
+            }
             methods::SHOW_VISUAL => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -4219,6 +4256,11 @@ impl EngineRpc {
                             .map(|c| c.device_id.clone())
                             .unwrap_or_default();
                         snapshot.remote = device != catalog.device_id();
+                        snapshot.open_request = if snapshot.remote {
+                            None
+                        } else {
+                            catalog.open_request_for(&chat_id)
+                        };
                         let cwd = chat.and_then(|c| c.cwd);
                         let cwd = cwd.map(|cwd| {
                             if snapshot.remote {
@@ -5983,10 +6025,18 @@ pub struct AgentRunRpc {
 #[async_trait]
 impl RpcService for AgentRunRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if method != methods::PROPOSE_MCP_SERVER {
-            return Err(RpcError::Failed(format!(
-                "method {method} is not permitted on this run's token"
-            )));
+        match method {
+            methods::PROPOSE_MCP_SERVER
+            | methods::OPEN_PREVIEW
+            | methods::SHOW_IMAGE
+            | methods::SHOW_VISUAL
+            | methods::CREATE_ARTIFACT
+            | methods::UPDATE_ARTIFACT => {}
+            _ => {
+                return Err(RpcError::Failed(format!(
+                    "method {method} is not permitted on this run's token"
+                )));
+            }
         }
         if self.sessions.agent_token_chat(&self.token).as_deref() != Some(self.chat_id.as_str()) {
             return Err(RpcError::Failed(
@@ -5995,7 +6045,7 @@ impl RpcService for AgentRunRpc {
         }
         if params.get("chatId").and_then(|v| v.as_str()) != Some(self.chat_id.as_str()) {
             return Err(RpcError::Failed(
-                "a proposal for another chat is not permitted on this run's token".into(),
+                "a call for another chat is not permitted on this run's token".into(),
             ));
         }
         self.inner.handle(method, params).await
@@ -6080,6 +6130,7 @@ impl RpcService for McpScopedRpc {
             | methods::BOTS_STATE
             | methods::ROOM_REQUEST
             | methods::SHOW_IMAGE
+            | methods::OPEN_PREVIEW
             | methods::SHOW_VISUAL
             | methods::CREATE_ARTIFACT
             | methods::UPDATE_ARTIFACT
@@ -6684,6 +6735,7 @@ mod tests {
     #[test]
     fn local_device_is_not_forwardable() {
         assert!(!forwardable(methods::LOCAL_DEVICE));
+        assert!(!forwardable(methods::OPEN_PREVIEW));
         assert!(!forwardable(methods::SHOW_VISUAL));
         assert!(!forwardable(methods::CREATE_ARTIFACT));
         assert!(!forwardable(methods::UPDATE_ARTIFACT));

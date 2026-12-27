@@ -119,11 +119,13 @@ test "desktop mcp-agents vectors: the narrowed tool server's profile is the vect
     const p = v.object.get("profile").?;
     try testing.expectEqualStrings(str(p, "env").?, profile.env_name);
     try testing.expectEqual(profile.Profile.propose, profile.fromEnv(str(p, "value").?));
-    // It offers exactly the vector's tools.
+    // It offers exactly the vector's six chat-scoped tools.
     const tools = p.object.get("tools").?.array.items;
-    try testing.expectEqual(@as(usize, 1), tools.len);
-    try testing.expect(profile.allows(.propose, tools[0].string));
-    try testing.expect(!profile.allows(.propose, "send_message"));
+    try testing.expectEqual(@as(usize, 6), tools.len);
+    for (tools) |tool| try testing.expect(profile.allows(.propose, tool.string));
+    for ([_][]const u8{ "send_message", "whoami", "list_chats", "respond_to_input", "create_chat" }) |blocked| {
+        try testing.expect(!profile.allows(.propose, blocked));
+    }
 }
 
 // ZV-5 (implementer's): with the row's name, as the page draws it

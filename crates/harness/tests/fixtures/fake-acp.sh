@@ -40,7 +40,11 @@ has "$line" '"method":"initialize"' || exit 1
 has "$line" '"protocolVersion":1' || exit 1
 has "$line" '"name":"harness"' || exit 1
 has "$line" '"readTextFile":false' || exit 1
-emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true$MCP_CAPS,\"_meta\":{\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact the session\"},{\"name\":\"goal\",\"description\":\"Set a goal\",\"input\":{\"hint\":\"the goal\"}}]}},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"Grok\"}],\"_meta\":{\"steering\":{\"supported\":true}}}}"
+if [ -f .antigravity-init ]; then
+  emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"antigravity\",\"version\":\"1.5.26\"},\"agentCapabilities\":{\"loadSession\":true$MCP_CAPS,\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":true}}}},\"authMethods\":[]}}"
+else
+  emit "{\"id\":$(rid "$line"),\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true$MCP_CAPS,\"_meta\":{\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact the session\"},{\"name\":\"goal\",\"description\":\"Set a goal\",\"input\":{\"hint\":\"the goal\"}}]}},\"authMethods\":[{\"id\":\"grok.com\",\"name\":\"Grok\"}],\"_meta\":{\"steering\":{\"supported\":true}}}}"
+fi
 
 # Grok attaches CLI login on every stdio spawn before session/new.
 read -r line || exit 1

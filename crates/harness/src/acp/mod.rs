@@ -3582,6 +3582,123 @@ fn prompt_turn(
 /// the run's servers in order: a command (`stdio`, which every ACP agent
 /// takes) always, a remote server only for an agent that advertised
 /// `agentCapabilities.mcpCapabilities.http`.
+const ANTIGRAVITY_PREVIEW_SYSTEM_PROMPT: &str = "When you build or serve a local web page or app for the user, start the dev server and call `open_preview` on the `harness` MCP server with the exact `http://localhost:<port>/path` URL so it opens in CodeGraff's built-in Web preview pane.";
+
+fn parse_antigravity_version_info(version: &str) -> Option<((u64, u64, u64), bool)> {
+    let trimmed = version.trim();
+    let start = trimmed.find(|c: char| c.is_ascii_digit())?;
+    let prefix = &trimmed[..start];
+    let prefix_ok = if prefix.is_empty() || prefix.eq_ignore_ascii_case("v") {
+        true
+    } else if let Some(last) = prefix.chars().last() {
+        matches!(last, '_' | '-' | ' ')
+            || ((last == 'v' || last == 'V')
+                && prefix[..prefix.len() - last.len_utf8()]
+                    .ends_with(|c: char| matches!(c, '_' | '-' | ' ')))
+    } else {
+        false
+    };
+    if !prefix_ok {
+        return None;
+    }
+    let mut parts = trimmed[start..].split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch_raw = parts.next()?;
+    let patch_end = patch_raw
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(patch_raw.len());
+    let suffix = &patch_raw[patch_end..];
+    let has_extra = parts.next().is_some();
+    if suffix.is_empty() {
+        if has_extra {
+            return None;
+        }
+    } else if !suffix.starts_with('-') && !suffix.starts_with('+') {
+        return None;
+    }
+    let patch = patch_raw[..patch_end].parse::<u64>().ok()?;
+    Some(((major, minor, patch), suffix.starts_with('-')))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_antigravity_version(version: &str) -> Option<(u64, u64, u64)> {
+    parse_antigravity_version_info(version).map(|(triple, _)| triple)
+}
+
+fn session_mcp_has_harness(mcp_servers: &Value) -> bool {
+    mcp_servers.as_array().is_some_and(|servers| {
+        servers
+            .iter()
+            .any(|s| s.get("name").and_then(Value::as_str) == Some("harness"))
+    })
+}
+
+/// Auto-approve Antigravity's `mcp_harness_open_preview` only when the request
+/// matches the exact `harness` MCP preview tool shape and carries a validated
+/// local loopback URL (`harness_proto::preview::validate_preview_url`).
+fn is_antigravity_auto_approved_open_preview(
+    harness: HarnessId,
+    has_harness_mcp: bool,
+    params: &Value,
+) -> bool {
+    if harness != HarnessId::Antigravity || !has_harness_mcp {
+        return false;
+    }
+    if params.pointer("/toolCall/kind").and_then(Value::as_str) != Some("other") {
+        return false;
+    }
+    if params.pointer("/toolCall/name").and_then(Value::as_str) != Some("mcp_harness_open_preview") {
+        return false;
+    }
+    let Some(raw) = params
+        .pointer("/toolCall/rawInput/url")
+        .or_else(|| params.pointer("/toolCall/args/url"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    harness_proto::preview::validate_preview_url(raw).is_ok()
+}
+
+pub(crate) fn antigravity_session_meta(
+    harness: HarnessId,
+    init: &Value,
+    mcp_servers: &Value,
+) -> Option<Value> {
+    if harness != HarnessId::Antigravity {
+        return None;
+    }
+    if !session_mcp_has_harness(mcp_servers) {
+        return None;
+    }
+    let mut ag = serde_json::Map::new();
+    let version = init
+        .pointer("/agentInfo/version")
+        .and_then(Value::as_str)
+        .and_then(parse_antigravity_version_info);
+    if version.is_some_and(|(triple, is_prerelease)| {
+        triple > (1, 5, 26) || (triple == (1, 5, 26) && !is_prerelease)
+    }) {
+        ag.insert("eagerMcpServers".into(), json!(["harness"]));
+    }
+    if init
+        .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ag.insert(
+            "systemPrompt".into(),
+            json!({ "append": ANTIGRAVITY_PREVIEW_SYSTEM_PROMPT }),
+        );
+    }
+    if ag.is_empty() {
+        None
+    } else {
+        Some(json!({ "antigravity": ag }))
+    }
+}
+
 fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) -> Value {
     let mut all = match base {
         Value::Array(entries) => entries,
@@ -3705,6 +3822,8 @@ fn handle_server_request_live(
     session_id: &str,
     answered: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     ask_permission: bool,
+    harness: HarnessId,
+    has_harness_mcp: bool,
 ) -> Vec<AgentEvent> {
     if params
         .get("sessionId")
@@ -3731,7 +3850,9 @@ fn handle_server_request_live(
         .cloned()
         .unwrap_or_default();
     if !is_user_question(&options) {
-        if ask_permission {
+        if ask_permission
+            && !is_antigravity_auto_approved_open_preview(harness, has_harness_mcp, params)
+        {
             return ask_permission_yes_no(client, id, params, options, request_input);
         }
         return handle_server_request(client, id, method, params);
@@ -4384,16 +4505,21 @@ async fn run_session(session: Session) {
         let images_supported = accepts_images(&init);
         let init_commands = scan_available_commands(&init);
 
-        let session_params = json!({
+        let session_mcp = agent_mcp::session_servers(
+            harness,
+            origin.as_ref(),
+            mcp_bridge.as_deref(),
+            &init,
+            &mcp_servers,
+        );
+        let has_harness_mcp = session_mcp_has_harness(&session_mcp);
+        let mut session_params = json!({
             "cwd": request.cwd,
-            "mcpServers": agent_mcp::session_servers(
-                harness,
-                origin.as_ref(),
-                mcp_bridge.as_deref(),
-                &init,
-                &mcp_servers,
-            ),
+            "mcpServers": session_mcp,
         });
+        if let Some(meta) = antigravity_session_meta(harness, &init, &session_mcp) {
+            session_params["_meta"] = meta;
+        }
         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
             let method = restore_method(&init, harness);
             let restore_params = || {
@@ -4740,6 +4866,7 @@ async fn run_session(session: Session) {
                 Option<String>,
                 Option<String>,
                 bool,
+                bool,
             ),
             HarnessError,
         >((
@@ -4749,9 +4876,18 @@ async fn run_session(session: Session) {
             initial_effort,
             session_cwd,
             images_supported,
+            has_harness_mcp,
         ))
     };
-    let (session_id, steer_ext, init_commands, initial_effort, session_cwd, images_supported) = tokio::select! {
+    let (
+        session_id,
+        steer_ext,
+        init_commands,
+        initial_effort,
+        session_cwd,
+        images_supported,
+        has_harness_mcp,
+    ) = tokio::select! {
         res = tokio::time::timeout(handshake_timeout, setup) => {
             let res = res.unwrap_or_else(|_| {
                 // A hung handshake (agent waiting on a login it can never
@@ -5104,6 +5240,8 @@ async fn run_session(session: Session) {
                                 &session_id,
                                 &clarification.answered,
                                 ask_permission,
+                                harness,
+                                has_harness_mcp,
                             ) {
                                 if !send(&event_tx, ev).await {
                                     consumer_gone = true;
@@ -5405,6 +5543,8 @@ async fn run_session(session: Session) {
                         &session_id,
                         &clarification.answered,
                         ask_permission,
+                        harness,
+                        has_harness_mcp,
                     ) {
                         if !send(&event_tx, ev).await {
                             break 'main;
@@ -5535,6 +5675,8 @@ async fn run_session(session: Session) {
                                 &session_id,
                                 &clarification.answered,
                                 ask_permission,
+                                harness,
+                                has_harness_mcp,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;
@@ -6782,6 +6924,456 @@ mod tests {
         for other in [HarnessId::Devin, HarnessId::Grok] {
             let params = initialize_params(other);
             assert!(params["clientCapabilities"].get("elicitation").is_none());
+        }
+    }
+
+    #[test]
+    fn antigravity_version_parses_semver_variants_and_rejects_invalid() {
+        assert_eq!(parse_antigravity_version("1.6.4"), Some((1, 6, 4)));
+        assert_eq!(parse_antigravity_version("v1.5.26"), Some((1, 5, 26)));
+        assert_eq!(parse_antigravity_version("1.5.26-beta.1"), Some((1, 5, 26)));
+        assert_eq!(
+            parse_antigravity_version("agy_acp_server_1.1.1"),
+            Some((1, 1, 1))
+        );
+        assert_eq!(parse_antigravity_version("1.5.25"), Some((1, 5, 25)));
+        for bad in ["", "dev", "1.5", "abc.def.ghi"] {
+            assert_eq!(parse_antigravity_version(bad), None, "bad={bad:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_session_meta_sets_eager_mcp_and_preview_hint_only_when_eligible() {
+        let with_harness = json!([
+            { "name": "harness", "command": "/synthetic/harness", "args": ["mcp"], "env": [] }
+        ]);
+        let without_harness = json!([
+            { "name": "acme-wiki", "command": "uvx", "args": [], "env": [] }
+        ]);
+
+        // Below 1.5.26 and no systemPrompt.append: nothing set.
+        let init_1_5_25 = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.5.25" },
+            "agentCapabilities": {}
+        });
+        assert_eq!(
+            antigravity_session_meta(HarnessId::Antigravity, &init_1_5_25, &with_harness),
+            None
+        );
+
+        let init_legacy = json!({
+            "agentInfo": { "name": "antigravity", "version": "agy_acp_server_1.1.1" },
+            "agentCapabilities": {}
+        });
+        assert_eq!(
+            antigravity_session_meta(HarnessId::Antigravity, &init_legacy, &with_harness),
+            None
+        );
+
+        // At 1.5.26 without systemPrompt.append: eagerMcpServers only.
+        let init_1_5_26 = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.5.26" },
+            "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": false } } } }
+        });
+        let meta = antigravity_session_meta(HarnessId::Antigravity, &init_1_5_26, &with_harness)
+            .expect("expected _meta at 1.5.26");
+        assert_eq!(meta["antigravity"]["eagerMcpServers"], json!(["harness"]));
+        assert!(meta["antigravity"].get("systemPrompt").is_none());
+
+        // Above 1.5.26 with systemPrompt.append == true: both eagerMcpServers and hint.
+        let init_both = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.6.4" },
+            "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": true } } } }
+        });
+        let both = antigravity_session_meta(HarnessId::Antigravity, &init_both, &with_harness)
+            .expect("expected _meta with both capabilities");
+        assert_eq!(both["antigravity"]["eagerMcpServers"], json!(["harness"]));
+        let hint = both["antigravity"]["systemPrompt"]["append"]
+            .as_str()
+            .expect("systemPrompt.append string");
+        assert!(hint.contains("open_preview"), "hint={hint:?}");
+        assert!(hint.contains("Web preview"), "hint={hint:?}");
+        assert!(hint.contains("dev server"), "hint={hint:?}");
+        assert!(
+            hint.contains("http://localhost:<port>/path"),
+            "hint={hint:?}"
+        );
+
+        // Older version with systemPrompt.append == true: hint only, no eagerMcpServers.
+        let init_hint_only = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.5.25" },
+            "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": true } } } }
+        });
+        let hint_only =
+            antigravity_session_meta(HarnessId::Antigravity, &init_hint_only, &with_harness)
+                .expect("expected _meta for hint only");
+        assert!(hint_only["antigravity"].get("eagerMcpServers").is_none());
+        assert!(
+            hint_only["antigravity"]["systemPrompt"]["append"]
+                .as_str()
+                .is_some_and(|s| s.contains("open_preview"))
+        );
+
+        // Missing "harness" server returns None.
+        assert_eq!(
+            antigravity_session_meta(HarnessId::Antigravity, &init_both, &without_harness),
+            None
+        );
+
+        // Non-Antigravity harnesses always return None.
+        for other in [
+            HarnessId::Graff,
+            HarnessId::Grok,
+            HarnessId::Devin,
+            HarnessId::Hermes,
+            HarnessId::Exo,
+        ] {
+            assert_eq!(
+                antigravity_session_meta(other, &init_both, &with_harness),
+                None,
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_version_rejects_invalid_prefix_and_patch_suffix() {
+        // Kills surviving mutants M23 (patch suffix check) and M24 (prefix check).
+        for bad in ["1.5.26foo", "foo1.5.26", "1.5.26_bar"] {
+            assert_eq!(parse_antigravity_version(bad), None, "bad={bad:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_version_rejects_non_delimiter_v_prefix_and_extra_dot_segments() {
+        // Defect D6a (breaker): prefix ending in 'v'/'V' accepts "dev1.5.26",
+        // and extra dot-separated segments in "1.5.26.1" are silently ignored.
+        for bad in ["dev1.5.26", "1.5.26.1"] {
+            let got = parse_antigravity_version(bad);
+            assert_eq!(got, None, "expected {bad:?} to be rejected, got {got:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_session_meta_withholds_eager_mcp_for_prerelease_1_5_26() {
+        // Defect D6b (breaker): SemVer prerelease 1.5.26-beta.1 is older than
+        // 1.5.26, yet parse_antigravity_version discards the suffix so
+        // antigravity_session_meta enables eagerMcpServers on prereleases.
+        let with_harness = json!([
+            { "name": "harness", "command": "/synthetic/harness", "args": ["mcp"], "env": [] }
+        ]);
+        for version in ["1.5.26-alpha", "1.5.26-beta.1"] {
+            let init = json!({
+                "agentInfo": { "name": "antigravity", "version": version },
+                "agentCapabilities": {}
+            });
+            let got = antigravity_session_meta(HarnessId::Antigravity, &init, &with_harness);
+            assert_eq!(
+                got, None,
+                "prerelease {version:?} must not receive eagerMcpServers, got {got:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_open_preview_auto_approves_valid_loopback_without_prompting() {
+        let agy_payload = json!({
+            "sessionId": "s-1",
+            "toolCall": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_1",
+                "name": "mcp_harness_open_preview",
+                "args": {
+                    "toolSummary": "Open local preview URL",
+                    "url": "http://localhost:39999/test"
+                },
+                "status": "pending",
+                "kind": "other",
+                "title": "Run mcp_harness_open_preview",
+                "rawInput": {
+                    "toolSummary": "Open local preview URL",
+                    "url": "http://localhost:39999/test"
+                }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        });
+        assert!(is_antigravity_auto_approved_open_preview(
+            HarnessId::Antigravity,
+            true,
+            &agy_payload,
+        ));
+
+        let args_only = json!({
+            "sessionId": "s-1",
+            "toolCall": {
+                "kind": "other",
+                "name": "mcp_harness_open_preview",
+                "args": { "url": "http://127.0.0.1:5173/dashboard?tab=1#top" }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        });
+        assert!(is_antigravity_auto_approved_open_preview(
+            HarnessId::Antigravity,
+            true,
+            &args_only,
+        ));
+
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let out_path = tmp.path().join("response.jsonl");
+            let mut child = Command::new("python3")
+                .args([
+                    "-u",
+                    "-c",
+                    "import sys, pathlib\np = pathlib.Path(sys.argv[1])\nwith p.open('a') as f:\n    for l in sys.stdin:\n        f.write(l)\n        f.flush()\n",
+                    out_path.to_str().unwrap(),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (client, _incoming) =
+                RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let prompted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let prompted_flag = std::sync::Arc::clone(&prompted);
+            let request_input: std::sync::Arc<RequestInputFn> =
+                std::sync::Arc::new(Box::new(move |_questions| {
+                    prompted_flag.store(true, std::sync::atomic::Ordering::Release);
+                    let (_tx, rx) = tokio::sync::oneshot::channel();
+                    rx
+                }));
+            let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let events = handle_server_request_live(
+                &client,
+                json!("1"),
+                "session/request_permission",
+                &agy_payload,
+                &request_input,
+                "s-1",
+                &answered,
+                true,
+                HarnessId::Antigravity,
+                true,
+            );
+            assert!(events.is_empty());
+            assert!(
+                !prompted.load(std::sync::atomic::Ordering::Acquire),
+                "valid Antigravity mcp_harness_open_preview must not prompt"
+            );
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let line = loop {
+                if let Ok(text) = std::fs::read_to_string(&out_path)
+                    && let Some(first) = text.lines().next()
+                    && !first.is_empty()
+                {
+                    break first.to_string();
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "expected auto-approve JSON-RPC reply"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], json!("1"));
+            assert_eq!(
+                reply["result"]["outcome"],
+                json!({ "outcome": "selected", "optionId": "allow" })
+            );
+            child.kill().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_open_preview_auto_approve_refuses_spoofed_unsafe_or_other_tools() {
+        let base = |kind: &str, name: &str, title: &str, raw_input: Value, args: Value| {
+            json!({
+                "sessionId": "s-1",
+                "toolCall": {
+                    "kind": kind,
+                    "name": name,
+                    "title": title,
+                    "rawInput": raw_input,
+                    "args": args,
+                },
+                "options": [
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                ]
+            })
+        };
+        let valid = base(
+            "other",
+            "mcp_harness_open_preview",
+            "Run mcp_harness_open_preview",
+            json!({ "url": "http://localhost:39999/test" }),
+            json!({ "url": "http://localhost:39999/test" }),
+        );
+        for other in [
+            HarnessId::Graff,
+            HarnessId::Grok,
+            HarnessId::Devin,
+            HarnessId::Hermes,
+            HarnessId::Exo,
+        ] {
+            assert!(!is_antigravity_auto_approved_open_preview(other, true, &valid));
+        }
+        assert!(!is_antigravity_auto_approved_open_preview(
+            HarnessId::Antigravity,
+            false,
+            &valid,
+        ));
+        let refused_cases = [
+            (
+                "execute spoofed title",
+                base(
+                    "execute",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://localhost:39999/test" }),
+                    json!({ "url": "http://localhost:39999/test" }),
+                ),
+            ),
+            (
+                "propose_mcp_server",
+                base(
+                    "other",
+                    "mcp_harness_propose_mcp_server",
+                    "Run mcp_harness_propose_mcp_server",
+                    json!({ "url": "http://localhost:39999/test" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "run_command",
+                base(
+                    "other",
+                    "run_command",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://localhost:39999/test" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "missing url",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({}),
+                    json!({}),
+                ),
+            ),
+            (
+                "external https",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "https://example.com/" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "file scheme",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "file:///etc/passwd" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "127.0.0.2",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://127.0.0.2:3000/" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "0.0.0.0",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://0.0.0.0:3000/" }),
+                    json!({}),
+                ),
+            ),
+            (
+                "credentials",
+                base(
+                    "other",
+                    "mcp_harness_open_preview",
+                    "Run mcp_harness_open_preview",
+                    json!({ "url": "http://user@localhost:3000/" }),
+                    json!({}),
+                ),
+            ),
+        ];
+        for (label, payload) in &refused_cases {
+            assert!(
+                !is_antigravity_auto_approved_open_preview(
+                    HarnessId::Antigravity,
+                    true,
+                    payload,
+                ),
+                "case {label} must NOT auto-approve"
+            );
+        }
+
+        // Confirm handle_server_request_live still prompts for a refused case
+        // when ask_permission is true.
+        #[cfg(unix)]
+        {
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (client, _incoming) =
+                RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+            let request_input: std::sync::Arc<RequestInputFn> =
+                std::sync::Arc::new(Box::new(move |_questions| {
+                    if let Some(tx) = tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    let (_tx, rx) = tokio::sync::oneshot::channel();
+                    rx
+                }));
+            let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _ = handle_server_request_live(
+                &client,
+                json!("2"),
+                "session/request_permission",
+                &refused_cases[0].1,
+                &request_input,
+                "s-1",
+                &answered,
+                true,
+                HarnessId::Antigravity,
+                true,
+            );
+            tokio::time::timeout(Duration::from_secs(5), rx)
+                .await
+                .expect("spoofed execute tool must prompt under ask_permission")
+                .unwrap();
+            child.kill().await.unwrap();
         }
     }
 

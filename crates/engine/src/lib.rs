@@ -440,6 +440,7 @@ impl EngineCore {
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         // Rehomes await their new "Latest turn" base; regular sends detach it.
         sessions.set_turn_diff(diff_sync.clone());
+        sessions.set_previews(previews.catalog().clone());
         sessions.set_browse_link(browse_link::BrowseLink::shared(data_dir));
         sessions.set_mcp_agents(Arc::new(mcp_agents::HandedSets::new(
             agent_accounts.graff_home(),

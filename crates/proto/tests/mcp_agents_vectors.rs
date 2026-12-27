@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use harness_proto::HarnessId;
 use harness_proto::mcp_agents::{
     AgentContext, AgentSupport, Decision, McpAgentDecision, PROFILE_ENV, PROPOSE_PROFILE,
-    RESERVED_NAMES, Reason, ServerFacts, clause, decide, fingerprint, reach_words, support,
+    PROPOSE_PROFILE_TOOLS, RESERVED_NAMES, Reason, ServerFacts, clause, decide, fingerprint,
+    reach_words, support,
 };
 use harness_proto::mcp_paste::parse_mcp_paste;
 use serde_json::Value;
@@ -75,7 +76,7 @@ fn the_profile_reserved_names_and_wire_shapes_are_the_vectors() {
     assert_eq!(v["profile"]["value"], PROPOSE_PROFILE);
     assert_eq!(
         v["profile"]["tools"],
-        serde_json::json!(["propose_mcp_server"])
+        serde_json::json!(PROPOSE_PROFILE_TOOLS)
     );
     let reserved: Vec<&str> = v["reserved"]
         .as_array()

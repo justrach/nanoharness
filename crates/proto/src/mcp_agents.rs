@@ -20,9 +20,17 @@ use crate::HarnessId;
 use crate::mcp_paste::{McpDraftTransport, McpServerDraft};
 
 /// The environment variable that narrows `harness mcp`'s catalog, and its
-/// one value: only `propose_mcp_server` (A6).
+/// one value (chat-scoped tools only, A6).
 pub const PROFILE_ENV: &str = "HARNESS_MCP_PROFILE";
 pub const PROPOSE_PROFILE: &str = "propose";
+pub const PROPOSE_PROFILE_TOOLS: [&str; 6] = [
+    "propose_mcp_server",
+    "open_preview",
+    "show_image",
+    "show_visual",
+    "create_artifact",
+    "update_artifact",
+];
 
 /// Names Harness already gives agents itself (its tool server, the browse
 /// relay): a person's server by one of these names is never handed on.

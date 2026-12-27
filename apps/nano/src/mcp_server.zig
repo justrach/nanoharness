@@ -32,8 +32,12 @@ pub const latest_protocol = "2025-06-18";
 
 /// A narrowed server's (an agent other than graff, mcp-agents A6).
 pub const propose_instructions =
-    "This Harness tool server offers one tool, `propose_mcp_server`: it asks the person " ++
-    "in this chat to add an MCP server to their settings. Only the person can add it.";
+    "This Harness tool server offers six chat-scoped tools for the active chat: " ++
+    "`open_preview` opens a local loopback HTTP(S) dev-server URL directly in CodeGraff's built-in Web preview pane (pass the exact route URL, e.g. http://localhost:3000/research/demo, and an optional short title); " ++
+    "`show_image` displays a raster image from the workspace in the chat; " ++
+    "`show_visual` renders an interactive visual widget in the chat; " ++
+    "`create_artifact` and `update_artifact` create or update chat artifacts (HTML, SVG, or Markdown); and " ++
+    "`propose_mcp_server` asks the person in this chat to add an MCP server to their settings (only the person can add it).";
 /// A server whose profile this build doesn't know: it offers nothing.
 pub const none_instructions = "This Harness tool server offers no tools to this agent.";
 
