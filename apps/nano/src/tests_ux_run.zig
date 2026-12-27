@@ -179,6 +179,99 @@ const Harness = struct {
     }
 };
 
+fn liveSplitWork(h: *Harness, t: *@import("transcript.zig").Transcript, name: []const u8, commands: usize) !void {
+    const ar = h.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(ar, "{\"reset\":[");
+    for (0..12) |i| try out.print(ar, "{{\"id\":\"prev-{d}\",\"role\":\"assistant\",\"status\":\"complete\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"A synthetic reply.\"}}]}},", .{i});
+    try out.appendSlice(ar,
+        \\{"id":"u","role":"user","parts":[{"id":"p","kind":"text","text":"Check these notes"}]},
+        \\{"id":"a","role":"assistant","status":"streaming","parts":[{"id":"n","kind":"text","text":"I’ll compare the notes to the local index."}
+    );
+    for (0..commands) |i| try out.print(ar, ",{{\"id\":\"r{d}\",\"kind\":\"tool\",\"resolved\":true,\"call\":{{\"kind\":\"exec\",\"command\":\"inspect-{s}-{d} --with-files notes/spring/notes.md notes/summer/notes.md\"}}}}", .{ i, name, i });
+    try out.appendSlice(ar, "]}]}");
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, out.items, .{});
+    defer parsed.deinit();
+    try t.apply(parsed.value);
+}
+
+test "ux run: narrow split tool rows follow one line at a time under repeated downward gestures" {
+    var h: Harness = undefined;
+    try h.init(.{ .width = 904, .height = 680 });
+    defer h.deinit();
+    h.a.offscreen = false;
+    try connect(&h);
+    try h.list(&h.a.sessions,
+        \\[{"chatId":"chat","status":"working"},{"chatId":"copy","status":"working"}]
+    );
+    for (h.a.sessions.items) |*s| {
+        s.updated_ms = h.a.nowMs();
+        s.started_ms = h.a.nowMs();
+    }
+    try liveSplitWork(&h, &h.a.transcript, "left", 7);
+    h.t.settle(1);
+    h.a.splitOpening(.horizontal, "copy");
+    try liveSplitWork(&h, &h.a.transcript, "right", 7);
+    h.t.settle(1);
+    // The composer takes room back from a pane that was briefly taller.
+    // The blank padding that holds a turn in place isn't more work to read.
+    h.a.focusPane(0);
+    h.t.settle(1);
+    h.t.dt = 1.0 / 120.0;
+    h.t.scroll(680, 300, -9000);
+    h.t.scroll(220, 300, -9000);
+    h.t.advance(1);
+    const box = h.a.view.jump_box;
+    const c = &h.t.ctx;
+    var left = try h.y("inspect-left-5");
+    var right = try h.y("inspect-right-5");
+    const last_row = try h.y("inspect-left-6");
+    const peer_start = right;
+    var peak: f32 = 0;
+    var peer_peak: f32 = 0;
+    var reverse: f32 = 0;
+    var followed = c.scroll_follow.get(box).?;
+    var still: f32 = 0;
+    // Repeated short pulls, initially at rest, then while both agents
+    // append a command. Keep tracing after the last fling has stopped.
+    for (0..160) |i| {
+        if (i == 40 or i == 84 or i == 120) {
+            const count: usize = if (i == 40) 8 else if (i == 84) 9 else 10;
+            try liveSplitWork(&h, &h.a.transcript, "left", count);
+            try liveSplitWork(&h, &h.a.peer("copy").?.transcript, "right", count);
+        }
+        const frame = c.frame;
+        if (i % 3 == 0 and i < 144) {
+            c.input.precise = true;
+            c.input.scroll_phase = switch (i % 24) {
+                0 => .began,
+                15 => .ended,
+                18, 21 => .momentum,
+                else => .changed,
+            };
+            c.scroll_holding = i % 24 < 15;
+            h.t.scroll(220, 300, -8);
+        }
+        if (c.frame == frame) h.t.frame();
+        const y = try h.y("inspect-left-5");
+        const z = try h.y("inspect-right-5");
+        followed = followed and c.scroll_follow.get(box).?;
+        if (i < 40) still = @max(still, @abs((try h.y("inspect-left-6")) - last_row));
+        peak = @max(peak, @abs(y - left));
+        peer_peak = @max(peer_peak, @abs(z - right));
+        reverse += @max(0, y - left);
+        left = y;
+        right = z;
+    }
+    errdefer std.debug.print("split follow={any}, drift={d}, reverse={d}, peak={d}, peer peak={d}\n", .{ followed, still, reverse, peak, peer_peak });
+    try testing.expect(followed);
+    try testing.expect(still <= 1 and reverse <= 1);
+    // A 39-point row should glide over several frames in either pane.
+    try testing.expect(peak <= 10 and peer_peak <= 10);
+    try testing.expectApproxEqAbs(last_row, try h.y("inspect-left-9"), 1);
+    try testing.expect(peer_start - right > 30);
+}
+
 const grouped_plan =
     \\,{"id":"more","kind":"tool","resolved":true,"call":{"kind":"readFile","path":"index.md"}},
     \\{"id":"command","kind":"tool","resolved":true,"call":{"kind":"exec","command":"check --dry-run notes/spring/notes.md notes/summer/notes.md notes/autumn/notes.md notes/winter/notes.md notes/shared/index.md"}},

@@ -502,6 +502,44 @@ test "bottom pin does not rearm a fling with each arriving line" {
     try testing.expect(start - y > 100);
 }
 
+test "bottom pin returns from reading while a new paragraph arrives without reversing" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    try appendLines(&f, 32);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+
+    for ([_]f32{ 60, 120 }) |hz| {
+        t.dt = 1 / hz;
+        const y = try lastReplyLine(&t);
+        gesture(&t, .began, 24);
+        try testing.expect(!t.ctx.scroll_follow.get(f.box).?);
+        try testing.expectApproxEqAbs(y + 24, try lastReplyLine(&t), 0.1);
+        // The wheel reaches the last measured bottom in the same frame
+        // that layout discovers more text. Track the same line throughout.
+        try appendText(&f, "\n\nThe next paragraph arrives.");
+        gesture(&t, .changed, -40);
+        var prev = try lastReplyLine(&t);
+        var reversal: f32 = 0;
+        for (0..16) |i| {
+            if (i == 0) gesture(&t, .ended, 0) else t.frame();
+            const now = try lastReplyLine(&t);
+            reversal = @max(reversal, now - prev);
+            prev = now;
+            try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+        }
+        try testing.expectApproxEqAbs(@as(f32, 0), reversal, 0.1);
+        try testing.expect(y - prev > 10);
+        try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 0.1);
+    }
+}
+
 test "bottom pin distributes incoming lines across frames even under repeated scroll input" {
     var f: Fixture = undefined;
     try f.init();
