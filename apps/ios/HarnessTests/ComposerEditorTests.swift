@@ -4,6 +4,25 @@ import XCTest
 
 @MainActor
 final class ComposerEditorTests: XCTestCase {
+    func testExpandedComposerReservesOneTouchTargetAndGrowsWithText() {
+        func height(_ draft: String, size: DynamicTypeSize = .large) -> CGFloat {
+            let shell = ComposerShell(draft: .constant(draft), sendEnabled: true, showStop: false,
+                                      alwaysExpanded: true, onSend: {}) { EmptyView() }
+                .environment(\.verticalSizeClass, .regular)
+                .environment(\.dynamicTypeSize, size)
+                .fixedSize(horizontal: false, vertical: true)
+            let host = UIHostingController(rootView: shell)
+            return host.sizeThatFits(in: CGSize(width: 390, height: 844)).height
+        }
+        // Two 12 pt insets, 8 pt above the toolbar and the 44 pt Send button.
+        let chrome: CGFloat = 12 + 12 + 8 + 44
+        let oneLine = height("Draft")
+        XCTAssertEqual(oneLine - chrome, 44, accuracy: 1)
+        let multiline = height("One\nTwo\nThree")
+        XCTAssertGreaterThan(multiline, oneLine)
+        XCTAssertGreaterThan(height("One\nTwo\nThree", size: .accessibility3), multiline)
+    }
+
     /// The editor's original measurement, without any reuse between proposals.
     private func freshSize(_ view: UITextView, width: CGFloat, maxLines: Int) -> CGSize {
         let line = view.font?.lineHeight ?? 22
