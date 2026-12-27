@@ -807,3 +807,64 @@ test "in-place markdown syntax settlement never replays fades on already-shown t
     // Only the newly appended suffix (" now") fades; already-shown prefix stays opaque.
     try testing.expect(spans[0].start >= "Compute 23 and check INFO ready".len);
 }
+
+test "applyVeil scales with styled words when only the suffix fades" {
+    const word = "café ";
+    const base = ui.Color.hex(0xf0f0f0);
+    const ink = ui.Color.hex(0xffb400);
+    const bg = ui.Color.hex(0x282828).alpha(0.5);
+    const small = 384;
+    const large = 4 * small;
+    const text = try testing.allocator.alloc(u8, large * word.len);
+    defer testing.allocator.free(text);
+    const styles = try testing.allocator.alloc(ui.Span, large);
+    defer testing.allocator.free(styles);
+    for (styles, 0..) |*style, i| {
+        const start = i * word.len;
+        @memcpy(text[start..][0..word.len], word);
+        style.* = .{ .start = @intCast(start), .end = @intCast(start + word.len - 1), .mono = true, .color = ink, .background = bg };
+    }
+
+    // Interleave both sizes, discard the warm-up and keep allocation setup
+    // and correctness checks out of the measured frame.
+    var frame = std.heap.ArenaAllocator.init(testing.allocator);
+    defer frame.deinit();
+    var samples: [2][7]i96 = undefined;
+    for (0..samples[0].len + 1) |round| {
+        for ([_]usize{ small, large }, 0..) |n, size| {
+            _ = frame.reset(.retain_capacity);
+            const len = n * word.len;
+            const last = len - word.len;
+            const fades = [_]VeilSpan{
+                .{ .start = last - 1, .end = last + "caf".len, .alpha = 0.5 },
+                .{ .start = last + "caf".len, .end = len, .alpha = 0.75 },
+            };
+            const start = std.Io.Clock.awake.now(testing.io).toNanoseconds();
+            const out = applyVeil(frame.allocator(), len, styles[0..n], &fades, base);
+            std.mem.doNotOptimizeAway(out);
+            const elapsed = std.Io.Clock.awake.now(testing.io).toNanoseconds() - start;
+            if (round > 0) samples[size][round - 1] = elapsed;
+
+            // Untouched words retain their gaps. The two fades cover the
+            // preceding space, split the last styled word and end in a gap.
+            try testing.expectEqual(n + 3, out.len);
+            if (round != 0) continue;
+            try testing.expectEqualSlices(ui.Span, styles[0 .. n - 1], out[0 .. n - 1]);
+            const tail = out[n - 1 ..];
+            for (tail, [_][]const u8{ " ", "caf", "é", " " }, 0..) |piece, expected, i| {
+                try testing.expectEqualStrings(expected, text[piece.start..piece.end]);
+                const alpha: f32 = if (i < 2) 0.5 else 0.75;
+                const styled = i == 1 or i == 2;
+                try testing.expectEqual(styled, piece.mono);
+                try testing.expectEqual((if (styled) ink else base).alpha(alpha), piece.color.?);
+                try testing.expectEqual(if (styled) bg.alpha(alpha) else null, piece.background);
+            }
+        }
+    }
+    for (&samples) |*times| std.mem.sort(i96, times, {}, std.sort.asc(i96));
+    const short_ns = samples[0][samples[0].len / 2];
+    const long_ns = samples[1][samples[1].len / 2];
+    std.debug.print("\napplyVeil median: {d} words={d}ns, {d} words={d}ns\n", .{ small, short_ns, large, long_ns });
+    // Re-scanning every style for each word and gap costs about 16x here.
+    try testing.expect(long_ns < 8 * short_ns);
+}
