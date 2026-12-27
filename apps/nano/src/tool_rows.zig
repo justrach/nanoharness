@@ -13,7 +13,7 @@ pub const footer_gap: f32 = 6;
 /// Whether opening the row shows anything its header doesn't: what came of
 /// the call, or the whole command, path or query when the header had to cut
 /// it (`header_fits`, from the actual header width) or flatten it. The call's
-/// own JSON is never something to open: Tool access keeps the arguments.
+/// raw JSON alone never warrants an expandable row.
 pub fn hasVisibleBody(a: Allocator, p: *const tr.Part, header_fits: bool) bool {
     if (p.kind == .reasoning or hasResult(p)) return true;
     if (p.agent) return p.invocation.len > 0;
