@@ -1,0 +1,15 @@
+{
+  "word": "Ready",
+  "samples": [
+    { "elapsedMs": 0,   "minimumAlpha": 0.65 },
+    { "elapsedMs": 16,  "minimumAlpha": 0.65 },
+    { "elapsedMs": 32,  "minimumAlpha": 0.65 },
+    { "elapsedMs": 48,  "minimumAlpha": 0.90 },
+    { "elapsedMs": 64,  "minimumAlpha": 0.90 },
+    { "elapsedMs": 80,  "minimumAlpha": 0.90 },
+    { "elapsedMs": 96,  "minimumAlpha": 0.90 },
+    { "elapsedMs": 112, "minimumAlpha": 0.90 },
+    { "elapsedMs": 120, "minimumAlpha": 1.00 },
+    { "elapsedMs": 240, "minimumAlpha": 1.00 }
+  ]
+}

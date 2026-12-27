@@ -135,6 +135,12 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
 }
 
 final class ComposerTextView: UITextView {
+    func composerSize(width: CGFloat, maxLines: Int) -> CGSize {
+        let line = font?.lineHeight ?? 22
+        let height = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: ceil(min(max(line, height), line * CGFloat(maxLines))))
+    }
+
     var modifiedSubmit: () -> Void = {}
     /// Pasted images go here instead of being dropped (a UITextView only
     /// pastes text); nil while attachments aren't allowed.
@@ -202,7 +208,7 @@ struct ComposerEditor: UIViewRepresentable {
     var onManualEdit: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context: Context) -> ComposerTextView {
         Self.makeTextView(controller: controller)
     }
 
@@ -227,9 +233,9 @@ struct ComposerEditor: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
-        (view as? ComposerTextView)?.modifiedSubmit = onModifiedSubmit
-        (view as? ComposerTextView)?.pasteImages = onPasteImages
+    func updateUIView(_ view: ComposerTextView, context: Context) {
+        view.modifiedSubmit = onModifiedSubmit
+        view.pasteImages = onPasteImages
         controller.attachmentDraft = attachmentDraft
         controller.onManualEdit = onManualEdit
         controller.textChanged = { if text != $0 { text = $0 } }
@@ -252,11 +258,9 @@ struct ComposerEditor: UIViewRepresentable {
         else if !focused, view.isFirstResponder { view.resignFirstResponder() }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let line = uiView.font?.lineHeight ?? 22
-        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: ceil(min(max(line, height), line * CGFloat(maxLines))))
+        return uiView.composerSize(width: width, maxLines: maxLines)
     }
 }
 

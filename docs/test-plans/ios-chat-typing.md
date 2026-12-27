@@ -1,0 +1,11 @@
+# iOS composer measurement
+
+| Id | Interaction | Expected result | Layer | Test |
+|---|---|---|---|---|
+| CT-1 | Request the same size repeatedly while a long draft is open | The editor gives UIKit’s height every time. Repeated proposals take less than one fifth of the uncached time. | Native editor performance | `testRepeatedComposerMeasurementCost` |
+| CT-2 | Replace a draft with the same UTF-16 length through the controller, then edit text storage directly and clear | Newline changes alter the height immediately. Clearing returns to a single line. | Native editor | `testComposerMeasurementTracksEqualLengthEditsAndClearing` |
+| CT-3 | Change the available width, line cap or Dynamic Type font | The editor matches fresh UIKit measurement at every size, including a return to the original width. | Native editor | `testComposerMeasurementTracksWidthLineCapAndDynamicType` |
+| CT-4 | Compose marked text, replace it, then commit | The editor grows during composition, preserves focus and marked text during layout, and measures the committed result correctly. | Mounted native editor | `testComposerMeasurementFollowsMarkedTextBeforeCommit` |
+
+Run `HarnessTests/ComposerEditorTests` on a simulator. All inputs are synthetic.
+The benchmark measures synchronous layout on the main actor, excluding typing, network and rendering.

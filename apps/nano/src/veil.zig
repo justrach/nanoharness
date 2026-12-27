@@ -615,35 +615,39 @@ fn findClosingMark(src: []const u8, from: usize, mark: []const u8) ?usize {
 
 const testing = std.testing;
 
-test "short reply motion eases over 180ms and caps the whole word stagger at 50ms" {
+test "short reply motion eases from readable ink and finishes the word wave by 120ms" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const first = arrivalSpans(alloc, "Hello", 0);
-    try testing.expectEqual(@as(f32, 0.16), first[0].alpha);
-    const mid = arrivalSpans(alloc, "Hello", 90);
+    const floor = first[0].alpha;
+    try testing.expect(floor >= 0.65 and floor < 1);
+    try testing.expect(word_fade_ms > 0 and stagger_ms > 0 and word_fade_ms + stagger_ms <= 120);
+    const midpoint = @as(f32, word_fade_ms) / 2;
+    const mid = arrivalSpans(alloc, "Hello", midpoint);
     // Halfway through a cubic ease-out, 7/8 of the fade is complete.
-    try testing.expectApproxEqAbs(@as(f32, 0.895), mid[0].alpha, 0.0001);
-    const pair = arrivalSpans(alloc, "Hey there!", 108.79167);
+    try testing.expectApproxEqAbs(floor + (1 - floor) * 0.875, mid[0].alpha, 0.0001);
+    try testing.expect(arrivalStepMs(2) > 0 and arrivalStepMs(2) <= stagger_ms);
+    const pair = arrivalSpans(alloc, "Hey there!", midpoint + arrivalStepMs(2));
     try testing.expectApproxEqAbs(mid[0].alpha, pair[1].alpha, 0.0001);
     const line = "a b c d e f g h i j k l m n o p q r s t u v w x";
-    const many = arrivalSpans(alloc, line, 140);
+    const many = arrivalSpans(alloc, line, midpoint + stagger_ms);
     try testing.expectEqual(24, many.len);
     try testing.expectApproxEqAbs(mid[0].alpha, many[23].alpha, 0.0001);
-    try testing.expectEqual(0, arrivalSpans(alloc, line, 230).len);
+    try testing.expectEqual(0, arrivalSpans(alloc, line, 120).len);
 }
 
-test "short reply motion staggers intact words and finishes the last by 230ms" {
+test "short reply motion staggers intact words and finishes the last by 120ms" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const text = "Hi café 👋";
-    var row: RowVeil = .{ .elapsed_ms = 70 };
+    var row: RowVeil = .{ .elapsed_ms = 48 };
     const spans = row.advance(testing.allocator, arena.allocator(), 0, text, 1000);
     try testing.expectEqual(3, spans.len);
     try testing.expect(spans[0].alpha > spans[1].alpha and spans[1].alpha > spans[2].alpha);
     try testing.expectEqualStrings("café ", text[spans[1].start..spans[1].end]);
     try testing.expectEqualStrings("👋", text[spans[2].start..spans[2].end]);
-    row.elapsed_ms = 230;
+    row.elapsed_ms = 120;
     try testing.expectEqual(0, row.advance(testing.allocator, arena.allocator(), 0, text, 1200).len);
     try testing.expectEqual(0, row.elems.count());
 }
@@ -690,19 +694,20 @@ test "ElemVeil staggers multi-word bursts left-to-right and settles once" {
 
     const s0 = v.advance(testing.allocator, arena.allocator(), "one two three", 1000.0);
     try testing.expectEqual(@as(usize, 3), s0.len);
-    try testing.expectEqual(@as(f32, 0.0), s0[0].alpha);
-    try testing.expectEqual(@as(f32, 0.0), s0[1].alpha);
-    try testing.expectEqual(@as(f32, 0.0), s0[2].alpha);
+    const first = s0[0].alpha;
+    try testing.expect(first >= 0.65 and first < 1);
+    try testing.expectEqual(first, s0[1].alpha);
+    try testing.expectEqual(first, s0[2].alpha);
 
     // 55ms into the burst: word 1 is strictly ahead of word 2, which is ahead of word 3.
     const s1 = v.advance(testing.allocator, arena.allocator(), "one two three", 1055.0);
     try testing.expectEqual(@as(usize, 3), s1.len);
     try testing.expect(s1[0].alpha > s1[1].alpha);
     try testing.expect(s1[1].alpha > s1[2].alpha);
-    try testing.expect(s1[2].alpha > 0.0);
+    try testing.expect(s1[2].alpha > first);
 
     // Once settled, no spans are emitted and later appends only veil the new suffix.
-    const settled = v.advance(testing.allocator, arena.allocator(), "one two three", 1600.0);
+    const settled = v.advance(testing.allocator, arena.allocator(), "one two three", 1120.0);
     try testing.expectEqual(@as(usize, 0), settled.len);
     try testing.expect(!v.isFading());
 
