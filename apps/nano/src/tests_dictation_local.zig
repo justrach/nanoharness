@@ -1748,7 +1748,7 @@ test "parakeet transcription picker: duplicate composer download click clears no
     try testing.expect(first_dl != null);
 
     // 2. A rapid repeat call while downloading must clear any notice without setting a refusal error.
-    a.setNoticeAction(dictate.setup_text, .download_dictation);
+    a.setNoticeAction(dictate.setupText(&a), .download_dictation);
     dictate.startDownloadFromComposer(&a);
     try testing.expectEqual(first_dl, a.dictation.local.download);
     try testing.expect(a.noticeText() == null);

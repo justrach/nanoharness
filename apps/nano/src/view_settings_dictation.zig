@@ -1,6 +1,5 @@
-//! Settings › Agents › Transcription: choose between Parakeet (On-device)
-//! and Codex voice, download/verify the model, and view status pills and
-//! remedies. Apple Silicon Macs only; the card is compiled out elsewhere.
+//! Settings › Agents › Transcription. Choose a speech provider and manage
+//! local models on Apple Silicon Macs.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -23,7 +22,7 @@ const has_mac = local.supported;
 const system_mac = if (has_mac) @import("dictation_system_mac.zig") else struct {};
 
 pub const title = "Transcription";
-pub const body = "Recognize speech in the composer. Parakeet (English) and Cohere Transcribe 2.0 Nano / 2B (14 languages) run on this Mac with audio kept on device; Codex voice uses your Codex account.";
+pub const body = "Cohere Nano and 2B support 14 languages. Both run on this Mac and keep your audio on device.";
 pub const licence = "Speech model: NVIDIA Parakeet Unified English 0.6B, licensed by NVIDIA Corporation under the NVIDIA Open Model License.";
 pub const cohere_licence = "Speech model: CohereLabs Cohere Transcribe 2.0 Nano (14 languages, Q8_0), licensed under the Apache-2.0 License.";
 pub const cohere_2b_licence = "Speech model: CohereLabs Cohere Transcribe 2.0 (2B, 14 languages, Q8_0), licensed under the Apache-2.0 License.";
@@ -32,7 +31,8 @@ pub fn licenceText(p: local.Provider) []const u8 {
     return switch (p) {
         .cohere => cohere_licence,
         .cohere_2b => cohere_2b_licence,
-        else => licence,
+        .parakeet => licence,
+        .codex => "",
     };
 }
 
@@ -55,11 +55,7 @@ pub const Action = enum {
             .resume_download => "Resume",
             .remove => "Remove",
             .remove_model => "Remove model",
-            .download => switch (p) {
-                .cohere => "Download (472 MB)",
-                .cohere_2b => "Download (2.4 GB)",
-                else => "Download (731 MB)",
-            },
+            .download => p.downloadLabel(),
             .download_again => "Download again",
             .choose_folder => "Choose folder…",
         };
@@ -186,7 +182,7 @@ fn forState(buf: []u8, in: Input) Card {
             if (is_local) {
                 if (in.refusal.len == 0) {
                     card.pill = "Not downloaded";
-                    card.note = "The speech model isn't on this Mac yet.";
+                    card.note = "Download the model once or choose a copy on this Mac.";
                     card.offer(.download);
                 } else {
                     card.pill = "Not downloaded";
@@ -236,7 +232,11 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         page.title(c, k, title, @max(tw - pill_w, 80));
         if (d.pill) |p| pill(c, k, p);
     }
-    page.subtitleIn(c, k, body, w);
+    page.subtitleIn(c, k, switch (d.provider) {
+        .cohere, .cohere_2b => body,
+        .parakeet => "Parakeet transcribes English on this Mac and keeps your audio on device.",
+        .codex => "Use your Codex account to transcribe speech in the composer.",
+    }, w);
 
     {
         set.space(c, 10);
@@ -262,22 +262,12 @@ pub fn dictationCard(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn renderModelsTab(c: *ui.Context, a: *App, k: theme.Colors, d: Card, w: f32) void {
-    // Provider segmented picker (`Parakeet (On-device)` | `Cohere Transcribe` | `Cohere 2.0 (2B)` | `Codex voice`),
-    // using the shared `.settings` segmented control matching DESIGN.md.
     {
         set.space(c, 12);
-        const opts = [_]groups.Option{
-            .{ .label = local.Provider.parakeet.label() },
-            .{ .label = local.Provider.cohere.label() },
-            .{ .label = local.Provider.cohere_2b.label() },
-            .{ .label = local.Provider.codex.label() },
-        };
-        const selected_ix: usize = switch (d.provider) {
-            .parakeet => 0,
-            .cohere => 1,
-            .cohere_2b => 2,
-            .codex => 3,
-        };
+        const providers = [_]local.Provider{ .cohere, .cohere_2b, .parakeet, .codex };
+        var opts: [providers.len]groups.Option = undefined;
+        for (providers, &opts) |provider, *option| option.* = .{ .label = provider.label() };
+        const selected_ix = std.mem.indexOfScalar(local.Provider, &providers, d.provider).?;
         const picker_w = groups.width(c, &opts);
         const fits_inline = w >= picker_w + 88;
         var row = ui.div(c).wFull().gap(10);
@@ -286,12 +276,7 @@ fn renderModelsTab(c: *ui.Context, a: *App, k: theme.Colors, d: Card, w: f32) vo
         ui.text(c, "Provider", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
         if (fits_inline) ui.spacer(c);
         if (groups.pickFit(c, k, "Transcription provider", &opts, selected_ix, true, .radio_button, .settings, w)) |ix| {
-            dictate.setProvider(a, switch (ix) {
-                0 => .parakeet,
-                1 => .cohere,
-                2 => .cohere_2b,
-                else => .codex,
-            });
+            dictate.setProvider(a, providers[ix]);
         }
     }
 
@@ -316,10 +301,12 @@ fn renderModelsTab(c: *ui.Context, a: *App, k: theme.Colors, d: Card, w: f32) vo
             if (cards.cardAction(c, k, x.labelFor(d.provider), x.tipFor(d.provider))) act(a, x);
         }
     }
-    set.space(c, 10);
-    const foot = ui.div(c).column().w(w);
-    defer foot.end();
-    ui.text(c, licenceText(d.provider), set.st(c, 11, .{ .wrap = true, .color = k.muted }));
+    if (d.provider.isLocal()) {
+        set.space(c, 10);
+        const foot = ui.div(c).column().w(w);
+        defer foot.end();
+        ui.text(c, licenceText(d.provider), set.st(c, 11, .{ .wrap = true, .color = k.muted }));
+    }
 }
 
 fn renderSystemTab(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
@@ -362,7 +349,7 @@ fn renderSystemTab(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         }
     }
     set.space(c, 4);
-    ui.text(c, "Hold or double-tap Option anywhere on your Mac to dictate into CodeGraff or paste into any app. Runs offline using Parakeet or Cohere Transcribe.", set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+    ui.text(c, "Hold or double-tap Option to dictate in CodeGraff or paste into another app. Dictation runs offline on this Mac.", set.st(c, 12, .{ .wrap = true, .color = k.muted }));
 
     {
         set.space(c, 12);
