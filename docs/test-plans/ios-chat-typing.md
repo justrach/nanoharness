@@ -13,3 +13,8 @@ The benchmark measures synchronous layout on the main actor, excluding typing, n
 
 Mutation pass (1 tried, 1 killed, 0 surviving). CT-3 failed when the editor
 reused the previous height after the available width changed.
+
+On the Duo cover, run `DuoCoverUITests` with the English software keyboard.
+Injecting the entire draft with XCTest hid the keys during the layout check.
+The two typing cases tap each visible key and verify the draft before checking
+the toolbar and opening the model picker. See [the cover cases](duo-cover-typing.md).
