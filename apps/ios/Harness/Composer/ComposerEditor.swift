@@ -135,9 +135,23 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
 }
 
 final class ComposerTextView: UITextView {
+    private var measured: (width: CGFloat, font: UIFont?, height: CGFloat)?
+
+    /// Storage notifications also cover marked text, dictation and direct
+    /// replacements that don't go through textViewDidChange.
+    @objc fileprivate func invalidateMeasurement() {
+        measured = nil
+    }
+
     func composerSize(width: CGFloat, maxLines: Int) -> CGSize {
         let line = font?.lineHeight ?? 22
-        let height = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let height: CGFloat
+        if let measured, measured.width == width, measured.font == font {
+            height = measured.height
+        } else {
+            height = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            measured = (width, font, height)
+        }
         return CGSize(width: width, height: ceil(min(max(line, height), line * CGFloat(maxLines))))
     }
 
@@ -218,6 +232,8 @@ struct ComposerEditor: UIViewRepresentable {
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
+        NotificationCenter.default.addObserver(view, selector: #selector(ComposerTextView.invalidateMeasurement),
+                                               name: NSTextStorage.didProcessEditingNotification, object: view.textStorage)
         view.showsVerticalScrollIndicator = false
         // A swipe down that starts in the prompt drags the keyboard away, as
         // in the Write sheet. Bouncing lets a short draft, which has nothing
@@ -240,11 +256,13 @@ struct ComposerEditor: UIViewRepresentable {
         controller.onManualEdit = onManualEdit
         controller.textChanged = { if text != $0 { text = $0 } }
         controller.focusChanged = { if focused != $0 { focused = $0 } }
-        view.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(
             for: Theme.sansUI(17),
             compatibleWith: UITraitCollection(preferredContentSizeCategory: dynamicTypeSize.uiCategory))
+        if view.font != font { view.font = font }
         if dimmedRange == nil {
-            view.textColor = UIColor(Theme.text)
+            let color = UIColor(Theme.text)
+            if view.textColor != color { view.textColor = color }
         }
         // The caret takes the theme caret, as on the desktop.
         view.tintColor = UIColor(Theme.caret)
