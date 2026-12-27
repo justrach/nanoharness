@@ -303,7 +303,7 @@ test "theme: the Codegraff roles" {
             .{ "hover", k.hover },           .{ "border", k.border },            .{ "borderStrong", k.border_strong },
             .{ "danger", k.danger },         .{ "dangerMuted", k.danger_muted }, .{ "warning", k.warning },
             .{ "success", k.success },       .{ "solid", k.solid },              .{ "onSolid", k.on_solid },
-            .{ "diffAdd", k.diff_add },      .{ "diffDelete", k.diff_del },
+            .{ "diffAdd", k.diff_add },      .{ "diffDelete", k.diff_del },      .{ "card", k.card },
         };
         var buf: [16]u8 = undefined;
         inline for (roles) |r| {
