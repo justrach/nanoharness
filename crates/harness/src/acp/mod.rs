@@ -14,8 +14,8 @@
 //! wires don't have (turn-hold bookkeeping vs the CLI's own eager result).
 //!
 //! - `initialize` (protocolVersion 1, fs/terminal capabilities declined) →
-//!   `session/new`, or `session/load` with a fresh-session fallback when
-//!   resuming; replayed history during a load is dropped (the doc already
+//!   `session/new`, `session/load`, or `session/resume` for resume-only
+//!   agents. Replayed history during a load is dropped (the doc already
 //!   holds it).
 //! - `session/prompt` owns the turn: its response's `stopReason` ends the
 //!   turn (`cancelled` → Interrupted, `refusal` → Errored, else Completed).
@@ -2825,6 +2825,17 @@ fn steering_supported(init: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// Prefer load when both methods are available. Preserve the legacy load
+/// path unless the agent explicitly supports restoring without replay.
+fn restore_method(init: &Value) -> &'static str {
+    let caps = &init["agentCapabilities"];
+    if caps["loadSession"] != true && caps["sessionCapabilities"]["resume"].is_object() {
+        "session/resume"
+    } else {
+        "session/load"
+    }
+}
+
 /// Depth-limited scan for an `availableCommands` array anywhere in a response
 /// (agents differ on where the handshake advertises them: top level, inside
 /// `agentCapabilities`, or `_meta`).
@@ -4085,7 +4096,7 @@ async fn request_draining_for_session(
     params: Value,
     session_id: Option<&str>,
 ) -> Result<Value, HarnessError> {
-    let loading_session = matches!(method, "session/new" | "session/load");
+    let loading_session = matches!(method, "session/new" | "session/load" | "session/resume");
     let requested_session = params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -4356,15 +4367,19 @@ async fn run_session(session: Session) {
             ),
         });
         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
-            let mut load = session_params.clone();
-            load["sessionId"] = Value::String(resume.clone());
-            match request_draining(&client, &mut incoming, "session/load", load).await {
+            let method = restore_method(&init);
+            let mut params = session_params.clone();
+            params["sessionId"] = Value::String(resume.clone());
+            match request_draining(&client, &mut incoming, method, params).await {
                 Ok(resp) => (resume.clone(), resp),
                 Err(e) if auth_method.is_some() && is_auth_required(&e) => {
                     return Err(HarnessError::Protocol(format!(
                         "{agent_name} isn't signed in. Use Settings → Agents → Sign in."
                     )));
                 }
+                // A resume error can be temporary. Never send the pending
+                // message in an empty session or lose a typed reauth error.
+                Err(e) if method == "session/resume" => return Err(e),
                 Err(e) if matches!(harness, HarnessId::Graff | HarnessId::Antigravity) => {
                     // Never send a retry without its native conversation context
                     // or replace the stored reference with an empty session.

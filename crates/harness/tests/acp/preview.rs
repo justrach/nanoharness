@@ -54,6 +54,56 @@ async fn preview_default_and_fallback_each_submit_once() {
 }
 
 #[tokio::test]
+async fn v1_restore_uses_advertised_method_and_retains_setup_commands() {
+    for (mode, method) in [
+        ("v1-restore-resume", "session/resume"),
+        ("v1-restore-implicit", "session/resume"),
+        ("v1-restore-both", "session/load"),
+    ] {
+        let (root, harness, mut req) = fixture(mode, false);
+        req.resume = Some("synthetic-session".into());
+        let (ctl, _, _) = controls();
+        let events = run_to_end(&harness, req, ctl).await;
+        assert_eq!(
+            traffic(&root),
+            format!("initialize 1\n{method}\nsession/prompt v1\n"),
+            "{mode}"
+        );
+        assert_eq!(
+            dones(&events),
+            [(DoneStatus::Completed, None)],
+            "{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event, AgentEvent::AvailableCommands { commands }
+                if commands.len() == 1 && commands[0].name == "saved"
+        )));
+    }
+}
+
+#[tokio::test]
+async fn v1_restore_failure_keeps_context_and_does_not_send_the_prompt() {
+    for (mode, error) in [
+        ("v1-restore-error", "Session busy"),
+        ("v1-restore-auth", "isn't signed in"),
+    ] {
+        let (root, harness, mut req) = fixture(mode, false);
+        req.resume = Some("synthetic-session".into());
+        let (ctl, _, _) = controls();
+        let events = run_to_end(&harness, req, ctl).await;
+        assert_eq!(traffic(&root), "initialize 1\nsession/resume\n", "{mode}");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Done { status: DoneStatus::Errored, session_id: None,
+                    error: Some(message), .. }] if message.contains(error)
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn preview_ack_and_foreground_are_independent_with_typed_setup() {
     for (mode, expected) in [
         ("normal", DoneStatus::Completed),
