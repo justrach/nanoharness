@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use harness_proto::{PREVIEW_PROXY_PORT, PreviewService as ProtoPreviewService, PreviewSnapshot};
+use harness_proto::{
+    PREVIEW_PROXY_PORT, PreviewOpenRequest, PreviewService as ProtoPreviewService, PreviewSnapshot,
+};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -106,6 +108,25 @@ impl Catalog {
             self.tx.send_replace(snapshot);
         }
     }
+
+    pub fn request_open(
+        &self,
+        _chat_id: impl Into<String>,
+        _url: String,
+        _title: Option<String>,
+    ) -> PreviewOpenRequest {
+        PreviewOpenRequest {
+            seq: 0,
+            url: String::new(),
+            title: None,
+        }
+    }
+
+    pub fn open_request_for(&self, _chat_id: &str) -> Option<PreviewOpenRequest> {
+        None
+    }
+
+    pub fn clear_open_request(&self, _chat_id: &str) {}
 }
 
 fn build_snapshot(state: &CatalogState) -> PreviewSnapshot {
@@ -123,6 +144,7 @@ fn build_snapshot(state: &CatalogState) -> PreviewSnapshot {
         error: state.error.clone(),
         project_name: None,
         remote: false,
+        open_request: None,
     }
 }
 

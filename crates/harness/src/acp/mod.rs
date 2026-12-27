@@ -3582,6 +3582,18 @@ fn prompt_turn(
 /// the run's servers in order: a command (`stdio`, which every ACP agent
 /// takes) always, a remote server only for an agent that advertised
 /// `agentCapabilities.mcpCapabilities.http`.
+pub(crate) fn parse_antigravity_version(_version: &str) -> Option<(u64, u64, u64)> {
+    None
+}
+
+pub(crate) fn antigravity_session_meta(
+    _harness: HarnessId,
+    _init: &Value,
+    _mcp_servers: &Value,
+) -> Option<Value> {
+    None
+}
+
 fn session_mcp_servers(base: Value, init: &Value, servers: &[crate::McpServer]) -> Value {
     let mut all = match base {
         Value::Array(entries) => entries,
@@ -6782,6 +6794,115 @@ mod tests {
         for other in [HarnessId::Devin, HarnessId::Grok] {
             let params = initialize_params(other);
             assert!(params["clientCapabilities"].get("elicitation").is_none());
+        }
+    }
+
+    #[test]
+    fn antigravity_version_parses_semver_variants_and_rejects_invalid() {
+        assert_eq!(parse_antigravity_version("1.6.4"), Some((1, 6, 4)));
+        assert_eq!(parse_antigravity_version("v1.5.26"), Some((1, 5, 26)));
+        assert_eq!(parse_antigravity_version("1.5.26-beta.1"), Some((1, 5, 26)));
+        assert_eq!(
+            parse_antigravity_version("agy_acp_server_1.1.1"),
+            Some((1, 1, 1))
+        );
+        assert_eq!(parse_antigravity_version("1.5.25"), Some((1, 5, 25)));
+        for bad in ["", "dev", "1.5", "abc.def.ghi"] {
+            assert_eq!(parse_antigravity_version(bad), None, "bad={bad:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_session_meta_sets_eager_mcp_and_preview_hint_only_when_eligible() {
+        let with_harness = json!([
+            { "name": "harness", "command": "/synthetic/harness", "args": ["mcp"], "env": [] }
+        ]);
+        let without_harness = json!([
+            { "name": "acme-wiki", "command": "uvx", "args": [], "env": [] }
+        ]);
+
+        // Below 1.5.26 and no systemPrompt.append: nothing set.
+        let init_1_5_25 = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.5.25" },
+            "agentCapabilities": {}
+        });
+        assert_eq!(
+            antigravity_session_meta(HarnessId::Antigravity, &init_1_5_25, &with_harness),
+            None
+        );
+
+        let init_legacy = json!({
+            "agentInfo": { "name": "antigravity", "version": "agy_acp_server_1.1.1" },
+            "agentCapabilities": {}
+        });
+        assert_eq!(
+            antigravity_session_meta(HarnessId::Antigravity, &init_legacy, &with_harness),
+            None
+        );
+
+        // At 1.5.26 without systemPrompt.append: eagerMcpServers only.
+        let init_1_5_26 = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.5.26" },
+            "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": false } } } }
+        });
+        let meta = antigravity_session_meta(HarnessId::Antigravity, &init_1_5_26, &with_harness)
+            .expect("expected _meta at 1.5.26");
+        assert_eq!(meta["antigravity"]["eagerMcpServers"], json!(["harness"]));
+        assert!(meta["antigravity"].get("systemPrompt").is_none());
+
+        // Above 1.5.26 with systemPrompt.append == true: both eagerMcpServers and hint.
+        let init_both = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.6.4" },
+            "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": true } } } }
+        });
+        let both = antigravity_session_meta(HarnessId::Antigravity, &init_both, &with_harness)
+            .expect("expected _meta with both capabilities");
+        assert_eq!(both["antigravity"]["eagerMcpServers"], json!(["harness"]));
+        let hint = both["antigravity"]["systemPrompt"]["append"]
+            .as_str()
+            .expect("systemPrompt.append string");
+        assert!(hint.contains("open_preview"), "hint={hint:?}");
+        assert!(hint.contains("Web preview"), "hint={hint:?}");
+        assert!(hint.contains("dev server"), "hint={hint:?}");
+        assert!(
+            hint.contains("http://localhost:<port>/path"),
+            "hint={hint:?}"
+        );
+
+        // Older version with systemPrompt.append == true: hint only, no eagerMcpServers.
+        let init_hint_only = json!({
+            "agentInfo": { "name": "antigravity", "version": "1.5.25" },
+            "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": true } } } }
+        });
+        let hint_only =
+            antigravity_session_meta(HarnessId::Antigravity, &init_hint_only, &with_harness)
+                .expect("expected _meta for hint only");
+        assert!(hint_only["antigravity"].get("eagerMcpServers").is_none());
+        assert!(
+            hint_only["antigravity"]["systemPrompt"]["append"]
+                .as_str()
+                .is_some_and(|s| s.contains("open_preview"))
+        );
+
+        // Missing "harness" server returns None.
+        assert_eq!(
+            antigravity_session_meta(HarnessId::Antigravity, &init_both, &without_harness),
+            None
+        );
+
+        // Non-Antigravity harnesses always return None.
+        for other in [
+            HarnessId::Graff,
+            HarnessId::Grok,
+            HarnessId::Devin,
+            HarnessId::Hermes,
+            HarnessId::Exo,
+        ] {
+            assert_eq!(
+                antigravity_session_meta(other, &init_both, &with_harness),
+                None,
+                "{other:?}"
+            );
         }
     }
 

@@ -31,6 +31,25 @@ impl PreviewService {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct PreviewOpenRequest {
+    pub seq: u64,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Validate and normalize a loopback HTTP(S) URL for `open_preview`.
+pub fn validate_preview_url(_raw: &str) -> Result<String, String> {
+    Err("unimplemented".into())
+}
+
+/// Trim and validate an optional preview tab title.
+pub fn clean_preview_title(_raw: Option<&str>) -> Result<Option<String>, String> {
+    Err("unimplemented".into())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct PreviewSnapshot {
     pub services: Vec<PreviewService>,
     pub proxy_port: u16,
@@ -39,6 +58,8 @@ pub struct PreviewSnapshot {
     pub project_name: Option<String>,
     #[serde(default)]
     pub remote: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_request: Option<PreviewOpenRequest>,
 }
 
 impl Default for PreviewSnapshot {
@@ -49,6 +70,7 @@ impl Default for PreviewSnapshot {
             error: None,
             project_name: None,
             remote: false,
+            open_request: None,
         }
     }
 }

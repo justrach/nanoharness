@@ -1845,3 +1845,162 @@ test "inline preview ignores an accessible press from a canceled request for the
     h.t.settle(1);
     try expectPreview(&h, "http://localhost:3000/");
 }
+
+fn deliverPreviewSnapshot(h: *Harness, id: u64, payload: []const u8) !void {
+    const frame = try std.fmt.allocPrint(testing.allocator, "{{\"id\":{d},\"item\":{s}}}", .{ id, payload });
+    defer testing.allocator.free(frame);
+    try h.a.engine.mux.dispatch(frame);
+    h.t.settle(1);
+}
+
+test "agent open preview auto-opens exact sub-route with title when services is empty" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/research/verifiable-prose-rlvr","title":"RLVR Notes"}}
+    );
+    try testing.expectEqual(@as(usize, 0), h.a.previews.services.len);
+    try testing.expect(h.a.panels.host_open);
+    const tab = h.a.panels.activeTab() orelse return error.MissingPreviewTab;
+    try testing.expectEqual(app_panels.TabKind.browser, tab.kind);
+    const b = tab.browser orelse return error.MissingPreviewBrowser;
+    try testing.expectEqualStrings("a", b.parent);
+    try testing.expectEqualStrings("http://localhost:3000/research/verifiable-prose-rlvr", b.url);
+    try testing.expectEqualStrings("RLVR Notes", b.title.text());
+    try testing.expect(b.isLocalPreview() and b.usesEmbeddedWebView());
+    try testing.expect(h.t.hasText(embedded_browser_label));
+    try testing.expect(h.t.containsText("RLVR Notes"));
+    try testing.expect(h.t.containsText("http://localhost:3000/research/verifiable-prose-rlvr"));
+}
+
+test "agent open preview does not reopen same seq after closing tab or switching chats" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    const payload =
+        \\{"remote":false,"services":[],"openRequest":{"seq":4,"url":"http://localhost:3000/research/demo","title":"Demo"}}
+    ;
+    try deliverPreviewSnapshot(&h, id, payload);
+    try testing.expect(h.a.panels.host_open);
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try expectClosed(&h);
+
+    // Same seq delivered again must not reopen.
+    try deliverPreviewSnapshot(&h, id, payload);
+    try expectClosed(&h);
+
+    // Switching away and back to chat "a" with the same seq must not reopen.
+    h.a.openChat("b", null);
+    h.t.settle(1);
+    h.a.openChat("a", null);
+    h.t.settle(1);
+    try watch(&h);
+    try deliverPreviewSnapshot(&h, h.a.previews.watch_id.?, payload);
+    try expectClosed(&h);
+}
+
+test "agent open preview opens newer seq URL in the embedded browser" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/first","title":"First"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqualStrings("http://localhost:3000/first", h.a.panels.activeTab().?.browser.?.url);
+    app_panels.closeTab(&h.a, h.a.panels.active);
+    h.t.settle(1);
+    try expectClosed(&h);
+
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":2,"url":"http://127.0.0.1:5173/second?tab=2","title":"Second"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    const b = h.a.panels.activeTab().?.browser orelse return error.MissingPreviewBrowser;
+    try testing.expectEqualStrings("http://127.0.0.1:5173/second?tab=2", b.url);
+    try testing.expectEqualStrings("Second", b.title.text());
+    try testing.expect(b.usesEmbeddedWebView());
+}
+
+test "agent open preview refuses remote, external, unsafe, invalid, zero-seq, settings-open, and archived chat requests" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try watch(&h);
+    const id = h.a.previews.watch_id.?;
+
+    const prefix = "http://localhost:3000/";
+    const pad = try testing.allocator.alloc(u8, 2049 - prefix.len);
+    defer testing.allocator.free(pad);
+    @memset(pad, 'a');
+    const long_payload = try std.fmt.allocPrint(testing.allocator, "{{\"remote\":false,\"services\":[],\"openRequest\":{{\"seq\":9,\"url\":\"{s}{s}\"}}}}", .{ prefix, pad });
+    defer testing.allocator.free(long_payload);
+
+    const refused_payloads = [_][]const u8{
+        \\{"remote":true,"services":[],"openRequest":{"seq":1,"url":"http://localhost:3000/remote"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":2,"url":"https://example.com/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":3,"url":"file:///etc/passwd"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":4,"url":"http://127.0.0.2:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":5,"url":"http://0.0.0.0:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":6,"url":"http://[::]:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":7,"url":"http://user:pass@localhost:3000/"}}
+        ,
+        \\{"remote":false,"services":[],"openRequest":{"seq":8,"url":"http://localhost:0/"}}
+        ,
+        long_payload,
+        \\{"remote":false,"services":[],"openRequest":{"seq":0,"url":"http://localhost:3000/zero"}}
+        ,
+    };
+    for (refused_payloads) |payload| {
+        try deliverPreviewSnapshot(&h, id, payload);
+        try expectClosed(&h);
+    }
+
+    // Settings open blocks auto-opening.
+    @import("view_settings.zig").open(&h.a);
+    h.t.settle(1);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":10,"url":"http://localhost:3000/settings-open"}}
+    );
+    try expectClosed(&h);
+    h.a.view.settings_open = false;
+    h.t.settle(1);
+
+    // Archived chat blocks auto-opening.
+    const archived_chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"a","deviceId":"local","title":"Alpha","spaceId":"local-project","archived":true},
+        \\ {"id":"b","deviceId":"remote","title":"Beta","spaceId":"remote-project","archived":false}]
+    , .{});
+    defer archived_chats.deinit();
+    try h.a.chats.replace(archived_chats.value);
+    try deliverPreviewSnapshot(&h, id,
+        \\{"remote":false,"services":[],"openRequest":{"seq":11,"url":"http://localhost:3000/archived"}}
+    );
+    try expectClosed(&h);
+}
+
+test "agent open preview frees consumed sequence keys without leaking" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try watch(&h);
+    try deliverPreviewSnapshot(&h, h.a.previews.watch_id.?,
+        \\{"remote":false,"services":[],"openRequest":{"seq":5,"url":"http://localhost:3000/leak-check","title":"Leak check"}}
+    );
+    try testing.expect(h.a.panels.host_open);
+    try testing.expectEqual(@as(u64, 5), h.a.previews.consumed_open_seq.get("a") orelse 0);
+}

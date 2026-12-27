@@ -85,3 +85,252 @@ async fn preview_watch_follows_the_session_checkout_and_owning_device() {
     drop(stream);
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn open_preview_publishes_monotonic_open_request_for_local_chat_and_clears() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let core = EngineCore::assemble(
+        &temp.path().join("engine"),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "local-chat",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    core.workspace
+        .create_chat(
+            "remote-chat",
+            None,
+            Some("peer"),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+
+    let rpc = core.rpc_service();
+    let mut local_stream = rpc
+        .handle(
+            methods::WATCH_PREVIEWS,
+            serde_json::json!({"chatId": "local-chat"}),
+        )
+        .await
+        .unwrap()
+        .into_stream()
+        .expect("expected local preview watch");
+    let initial = local_stream.next().await.unwrap();
+    assert!(initial.get("openRequest").is_none());
+
+    let reply = rpc
+        .handle(
+            methods::OPEN_PREVIEW,
+            serde_json::json!({
+                "chatId": "local-chat",
+                "url": "http://localhost:3000/research/demo-page",
+                "title": "  Demo Page  "
+            }),
+        )
+        .await
+        .expect("OpenPreview should succeed for local loopback URL")
+        .into_value()
+        .unwrap();
+    assert_eq!(reply["opened"], true);
+    let seq1 = reply["seq"].as_u64().expect("numeric seq");
+    assert!(seq1 >= 1, "seq must start at >= 1");
+    assert_eq!(reply["url"], "http://localhost:3000/research/demo-page");
+    assert_eq!(reply["title"], "Demo Page");
+
+    let next = tokio::time::timeout(Duration::from_secs(2), local_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next["openRequest"]["seq"], seq1);
+    assert_eq!(
+        next["openRequest"]["url"],
+        "http://localhost:3000/research/demo-page"
+    );
+    assert_eq!(next["openRequest"]["title"], "Demo Page");
+    assert_eq!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .unwrap()
+            .seq,
+        seq1
+    );
+
+    // Remote chat watch omits openRequest even if a request exists for another chat.
+    let mut remote_stream = rpc
+        .handle(
+            methods::WATCH_PREVIEWS,
+            serde_json::json!({"chatId": "remote-chat", "targetDeviceId": "peer"}),
+        )
+        .await
+        .unwrap()
+        .into_stream()
+        .expect("expected remote preview watch");
+    let remote_first = remote_stream.next().await.unwrap();
+    assert_eq!(remote_first["remote"], true);
+    assert!(remote_first.get("openRequest").is_none());
+
+    // Monotonic sequence IDs via catalog helper and clearing removes openRequest.
+    let req2 = core.previews.catalog().request_open(
+        "local-chat",
+        "http://127.0.0.1:5173/next".into(),
+        None,
+    );
+    assert!(req2.seq > seq1);
+    let updated = tokio::time::timeout(Duration::from_secs(2), local_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated["openRequest"]["seq"], req2.seq);
+    assert_eq!(updated["openRequest"]["url"], "http://127.0.0.1:5173/next");
+
+    core.previews.catalog().clear_open_request("local-chat");
+    assert!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .is_none()
+    );
+    let cleared = tokio::time::timeout(Duration::from_secs(2), local_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cleared.get("openRequest").is_none());
+
+    drop(remote_stream);
+    drop(local_stream);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn open_preview_refuses_invalid_urls_missing_archived_remote_chats_and_unknown_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let core = EngineCore::assemble(
+        &temp.path().join("engine"),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "local-chat",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    core.workspace
+        .create_chat(
+            "archived-chat",
+            None,
+            Some(&core.device_id),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+    core.workspace
+        .set_chat_archived("archived-chat", true)
+        .unwrap();
+    core.workspace
+        .create_chat(
+            "remote-chat",
+            None,
+            Some("peer"),
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+
+    let rpc = core.rpc_service();
+    let refused_urls = [
+        "https://example.com/",
+        "http://127.0.0.2:3000/",
+        "http://0.0.0.0:3000/",
+        "http://[::]:3000/",
+        "file:///etc/passwd",
+        "http://user:pass@localhost:3000/",
+        "http://localhost:0/",
+        "localhost:3000",
+    ];
+    for url in refused_urls {
+        let err = rpc
+            .handle(
+                methods::OPEN_PREVIEW,
+                serde_json::json!({ "chatId": "local-chat", "url": url }),
+            )
+            .await
+            .map(|_| "ok")
+            .expect_err(&format!("url {url:?} must be refused"))
+            .to_string();
+        assert!(
+            !err.contains("unknown method"),
+            "OpenPreview must be handled (not unknown method) for {url:?}: {err}"
+        );
+    }
+
+    for (label, params) in [
+        (
+            "missing chat",
+            serde_json::json!({ "chatId": "no-such-chat", "url": "http://localhost:3000/" }),
+        ),
+        (
+            "archived chat",
+            serde_json::json!({ "chatId": "archived-chat", "url": "http://localhost:3000/" }),
+        ),
+        (
+            "remote-device chat",
+            serde_json::json!({ "chatId": "remote-chat", "url": "http://localhost:3000/" }),
+        ),
+        (
+            "unknown field",
+            serde_json::json!({ "chatId": "local-chat", "url": "http://localhost:3000/", "extra": true }),
+        ),
+    ] {
+        let err = rpc
+            .handle(methods::OPEN_PREVIEW, params)
+            .await
+            .map(|_| "ok")
+            .expect_err(&format!("{label} must be refused"))
+            .to_string();
+        assert!(
+            !err.contains("unknown method"),
+            "OpenPreview must be handled (not unknown method) for {label}: {err}"
+        );
+    }
+
+    assert!(
+        core.previews
+            .catalog()
+            .open_request_for("local-chat")
+            .is_none()
+    );
+    assert!(
+        core.previews
+            .catalog()
+            .open_request_for("archived-chat")
+            .is_none()
+    );
+    assert!(
+        core.previews
+            .catalog()
+            .open_request_for("remote-chat")
+            .is_none()
+    );
+    core.shutdown().await;
+}

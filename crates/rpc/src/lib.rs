@@ -59,6 +59,9 @@ pub use server::{
 /// Full surface: docs/research/feature-inventory.md §2.
 pub mod methods {
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";
+    /// Request the local desktop app to open a validated loopback HTTP(S) URL
+    /// in the active chat's embedded Web preview pane. Local-only.
+    pub const OPEN_PREVIEW: &str = "OpenPreview";
     pub const LIST_HARNESSES: &str = "ListHarnesses";
     pub const CANCEL_INSTALL: &str = "CancelInstall";
     pub const INSTALL_HARNESS: &str = "InstallHarness";

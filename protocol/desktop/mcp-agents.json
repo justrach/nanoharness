@@ -114,7 +114,12 @@
   "env": "HARNESS_MCP_PROFILE",
   "value": "propose",
   "tools": [
-   "propose_mcp_server"
+   "propose_mcp_server",
+   "open_preview",
+   "show_image",
+   "show_visual",
+   "create_artifact",
+   "update_artifact"
   ]
  },
  "clauses": {

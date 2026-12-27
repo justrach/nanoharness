@@ -843,10 +843,12 @@ async fn an_agent_other_than_graff_gets_a_token_of_its_own_run() {
     w.shutdown().await;
 }
 
-/// EA-6 (A6, A7, MR-1, MR-2, P15): a run's token proposes for its own chat
-/// and nothing else: another chat is refused and nothing is asked there;
-/// every other method, the three Settings ones and answering or dismissing
-/// a question included, is refused.
+/// EA-6 (A6, A7, MR-1, MR-2, P15): a run's token may call only the six
+/// chat-scoped methods (`ProposeMcpServer`, `OpenPreview`, `ShowImage`,
+/// `ShowVisual`, `CreateArtifact`, `UpdateArtifact`) for its own chat and
+/// nothing else: another chat is refused on all six, every method after the
+/// run ends is refused, and every other method (including Settings ones,
+/// `WatchPreviews`, and answering or dismissing a question) is refused.
 #[tokio::test]
 async fn a_run_token_proposes_only_for_its_own_chat_and_does_nothing_else() {
     let w = World::new().await;
@@ -857,38 +859,101 @@ async fn a_run_token_proposes_only_for_its_own_chat_and_does_nothing_else() {
         .agent_token_service(&token)
         .expect("the run's token reaches a service");
 
-    // Its own chat: the person is asked.
+    // Its own chat: ProposeMcpServer asks the person.
     let call = w.propose_on(
         service.clone(),
         json!({ "chatId": CHAT, "id": "call-own", "text": "npx -y @acme/notes-mcp" }),
     );
     let (request_id, _) = w.open_proposal(CHAT).await;
 
-    // Another chat: refused, nothing asked there. A refusal answers at
-    // once; a proposal let through would wait on the person there, so the
-    // wait is bounded (generously: the bound only matters on failure).
-    let other = tokio::time::timeout(
-        Duration::from_secs(10),
-        service.handle(
+    // All six chat-scoped methods are permitted for the run's own chat
+    // (domain/param errors are fine; only "not permitted" means refused by
+    // the token gate) and strictly refused for OTHER_CHAT.
+    let own_allowed = [
+        (
+            methods::OPEN_PREVIEW,
+            json!({ "chatId": CHAT, "url": "http://localhost:3000/demo" }),
+        ),
+        (
+            methods::SHOW_IMAGE,
+            json!({ "chatId": CHAT, "id": "img-1", "path": "missing.png" }),
+        ),
+        (
+            methods::SHOW_VISUAL,
+            json!({ "chatId": CHAT, "id": "vis-1", "title": "Chart", "script": "return function() end" }),
+        ),
+        (
+            methods::CREATE_ARTIFACT,
+            json!({ "chatId": CHAT, "id": "art-1", "title": "Doc", "format": "markdown", "content": "# Hi" }),
+        ),
+        (
+            methods::UPDATE_ARTIFACT,
+            json!({ "chatId": CHAT, "artifactId": "art-0123456789abcdef01234567", "title": "Doc 2" }),
+        ),
+    ];
+    let mut blocked_own = Vec::new();
+    for (method, params) in own_allowed {
+        if let Err(e) = service.handle(method, params).await
+            && e.to_string().contains("not permitted")
+        {
+            blocked_own.push(format!("{method}: {e}"));
+        }
+    }
+    assert!(
+        blocked_own.is_empty(),
+        "own-chat methods refused by token gate:\n{}",
+        blocked_own.join("\n")
+    );
+
+    // Another chat: refused on all six, nothing asked there.
+    let other_calls = [
+        (
             methods::PROPOSE_MCP_SERVER,
             json!({ "chatId": OTHER_CHAT, "id": "call-other", "text": "npx -y @acme/notes-mcp" }),
         ),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        panic!("another chat's proposal was let through: it waited 10 s on the person there")
-    });
-    assert!(other.is_err(), "another chat's proposal is refused");
+        (
+            methods::OPEN_PREVIEW,
+            json!({ "chatId": OTHER_CHAT, "url": "http://localhost:3000/demo" }),
+        ),
+        (
+            methods::SHOW_IMAGE,
+            json!({ "chatId": OTHER_CHAT, "id": "img-other", "path": "missing.png" }),
+        ),
+        (
+            methods::SHOW_VISUAL,
+            json!({ "chatId": OTHER_CHAT, "id": "vis-other", "title": "Chart", "script": "return function() end" }),
+        ),
+        (
+            methods::CREATE_ARTIFACT,
+            json!({ "chatId": OTHER_CHAT, "id": "art-other", "title": "Doc", "format": "markdown", "content": "# Hi" }),
+        ),
+        (
+            methods::UPDATE_ARTIFACT,
+            json!({ "chatId": OTHER_CHAT, "artifactId": "art-0123456789abcdef01234567", "title": "Doc 2" }),
+        ),
+    ];
+    for (method, params) in other_calls {
+        let other = tokio::time::timeout(Duration::from_secs(10), service.handle(method, params))
+            .await
+            .unwrap_or_else(|_| panic!("{method} on another chat was let through"));
+        match other {
+            Err(e) if e.to_string().contains("not permitted") => {}
+            res => panic!(
+                "{method} on another chat must be refused as not permitted: {:?}",
+                res.map(|_| "ok")
+            ),
+        }
+    }
     assert!(w.proposals_in(OTHER_CHAT).is_empty(), "nothing asked there");
 
     // Everything else.
     let refused = [
         (methods::WATCH_CHATS, json!({})),
+        (methods::WATCH_PREVIEWS, json!({ "chatId": CHAT })),
         (methods::LOCAL_DEVICE, json!({})),
         (methods::ENGINE_INFO, json!({})),
         (methods::LIST_HARNESSES, json!({})),
         (methods::ROOM_REQUEST, json!({ "chatId": CHAT })),
-        (methods::SHOW_IMAGE, json!({ "chatId": CHAT })),
         (
             methods::QUEUE_MESSAGE,
             json!({ "chatId": OTHER_CHAT, "text": "hello" }),
@@ -930,6 +995,36 @@ async fn a_run_token_proposes_only_for_its_own_chat_and_does_nothing_else() {
         call.result.lock().unwrap().is_none(),
         "the call still waits"
     );
+
+    // After the run ends, all six are refused on the retained handle too.
+    w.core.sessions.interrupt(CHAT).await.ok();
+    wait_for(
+        || w.core.agent_token_service(&token).is_none(),
+        "the stopped run's token to die",
+    )
+    .await;
+    for method in [
+        methods::PROPOSE_MCP_SERVER,
+        methods::OPEN_PREVIEW,
+        methods::SHOW_IMAGE,
+        methods::SHOW_VISUAL,
+        methods::CREATE_ARTIFACT,
+        methods::UPDATE_ARTIFACT,
+    ] {
+        match service
+            .handle(
+                method,
+                json!({ "chatId": CHAT, "url": "http://localhost:3000/" }),
+            )
+            .await
+        {
+            Err(e) if e.to_string().contains("not permitted") => {}
+            other => panic!(
+                "after run end, {method} must be refused: {:?}",
+                other.map(|_| "ok")
+            ),
+        }
+    }
     w.shutdown().await;
 }
 
@@ -1409,11 +1504,12 @@ fn every_method() -> Vec<String> {
         .collect();
     assert!(names.len() > 150, "read {} methods", names.len());
     assert!(names.iter().any(|m| m == methods::PROPOSE_MCP_SERVER));
+    assert!(names.iter().any(|m| m == methods::OPEN_PREVIEW));
     names
 }
 
-/// EA-18 (breaker): a run's token is refused every method but
-/// `ProposeMcpServer`, not only the fifteen EA-6 names: each one there is,
+/// EA-18 (breaker): a run's token is refused every method but the six
+/// chat-scoped methods, not only the names in EA-6: each one there is,
 /// with its own chat as the chat.
 #[tokio::test]
 async fn a_run_token_is_refused_every_method_but_propose() {
@@ -1423,9 +1519,17 @@ async fn a_run_token_is_refused_every_method_but_propose() {
         .core
         .agent_token_service(&token)
         .expect("the run's token reaches a service");
+    let six = [
+        methods::PROPOSE_MCP_SERVER,
+        methods::OPEN_PREVIEW,
+        methods::SHOW_IMAGE,
+        methods::SHOW_VISUAL,
+        methods::CREATE_ARTIFACT,
+        methods::UPDATE_ARTIFACT,
+    ];
     let mut allowed = Vec::new();
     for method in every_method() {
-        if method == methods::PROPOSE_MCP_SERVER {
+        if six.contains(&method.as_str()) {
             continue;
         }
         let params = json!({ "chatId": CHAT, "id": "call-any", "text": "synthetic" });

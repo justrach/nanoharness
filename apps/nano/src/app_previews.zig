@@ -24,6 +24,12 @@ const Request = struct {
     choosing: bool = false,
 };
 
+pub const OpenRequest = struct {
+    seq: u64,
+    url: []const u8,
+    title: ?[]const u8 = null,
+};
+
 pub const State = struct {
     arena: ?std.heap.ArenaAllocator = null,
     services: []const Service = &.{},
@@ -39,6 +45,8 @@ pub const State = struct {
     accepted_sequence: u64 = 0,
     design: ?@import("design_preview.zig").Request = null,
     generation: u64 = 0,
+    open_request: ?OpenRequest = null,
+    consumed_open_seq: std.StringHashMapUnmanaged(u64) = .empty,
 
     pub fn cancelRequest(s: *State) void {
         s.request = null;

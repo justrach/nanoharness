@@ -6684,6 +6684,7 @@ mod tests {
     #[test]
     fn local_device_is_not_forwardable() {
         assert!(!forwardable(methods::LOCAL_DEVICE));
+        assert!(!forwardable(methods::OPEN_PREVIEW));
         assert!(!forwardable(methods::SHOW_VISUAL));
         assert!(!forwardable(methods::CREATE_ARTIFACT));
         assert!(!forwardable(methods::UPDATE_ARTIFACT));
