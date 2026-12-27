@@ -864,7 +864,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
         switch (e.role) {
             .user => {
                 // Its row starts where the turn's gap does (`top_gap_for`).
-                const r = user(c, a, k, e, col, chat_id);
+                const r = user(c, a, k, e, col, chat_id, subagent == null and !probing);
                 if (e.isHumanPrompt() and !probing) ticks.append(c.alloc(), .{ .entry = i, .top = if (r) |x| x.y - (if (i > 0) @as(f32, 16) else 0) else null }) catch {};
             },
             .assistant => if (head_end == parts_len) assistant(c, a, k, e, at) else {
@@ -947,7 +947,7 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             if (entries_.len > 0 or pending_count > 0) _ = c.leaf(.{ .height = .{ .px = 16 } }, .none, null);
             ui.key(c, c.print("pending-{s}-{s}", .{ pending.chat, pending.message }));
             const entry = pending.entry();
-            _ = user(c, a, k, &entry, col, chat_id);
+            _ = user(c, a, k, &entry, col, chat_id, !pending.remote);
             pending_count += 1;
         };
         if (here) @import("view_working.zig").trailer(c, a, k, chat_id, t, col);
@@ -1495,7 +1495,7 @@ fn steerTail(c: *ui.Context, a: *App, k: theme.Colors, t: steer_order.Tail, entr
 }
 
 /// A prompt's bubble; where it was last laid out.
-fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, chat_id: ?[]const u8) ?ui.Rect {
+fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, chat_id: ?[]const u8, allow_motion: bool) ?ui.Rect {
     if (e.peer()) |message| return peerMessage(c, a, k, e, message);
     const wrap = ui.div(c).column().wFull().itemsEnd();
     defer wrap.end();
@@ -1504,6 +1504,15 @@ fn user(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, col: f32, 
     {
         const bubble = ui.div(c).column().maxW(col * 0.8).bg(k.user_bubble).rounded(16).px(16).py(10).gap(6);
         defer bubble.end();
+        if (allow_motion) if (a.send_motion) |*m| {
+            if (c.reduced_motion or c.reduce_motion) {
+                a.send_motion = null;
+            } else if (chat_id != null and std.mem.eql(u8, e.id, &m.message) and std.hash.Wyhash.hash(0, chat_id.?) == m.chat) {
+                const left = m.remaining(c.time);
+                c.node(bubble.index).style.transform = .{ .e = -12 * left, .f = 14 * left };
+                c.animationFrame();
+            }
+        };
         const st = kit.style(c, 14, 22, .{ .wrap = true, .color = k.text });
         var sent_quotes_drawn = false;
         for (e.parts.items) |*p| switch (p.kind) {

@@ -455,6 +455,15 @@ final class TranscriptBuilderCache {
 final class VeilStore {
     @ObservationIgnored private var veils: [String: RowVeil] = [:]
 
+    func veil(for rowId: String, seededLength: Int, reduceMotion: Bool) -> RowVeil? {
+        if reduceMotion {
+            // On re-enable, seed from everything already displayed at full opacity.
+            veils.removeValue(forKey: rowId)
+            return nil
+        }
+        return veil(for: rowId, seededLength: seededLength)
+    }
+
     func veil(for rowId: String, seededLength: Int) -> RowVeil {
         if let existing = veils[rowId] {
             // Register the delta before Text is constructed. Doing this in
@@ -599,26 +608,24 @@ struct MarkdownRowView: View {
     var body: some View {
         // Keep the same native text view through the streaming → settled
         // handoff so finishing a response doesn't throw away its selection.
-        let veil = streaming && isVeilable && !reduceMotion
-            ? veils.veil(for: row.id, seededLength: textLength) : nil
+        let length = textLength
+        let veil = streaming && isVeilable
+            ? veils.veil(for: row.id, seededLength: length, reduceMotion: reduceMotion) : nil
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: veil == nil || !fading)) { _ in
             MarkdownBlockView(block: block, cacheKey: row.id, veil: veil)
         }
-        .onChange(of: textLength) { _, _ in
-            fading = veil?.isFading ?? false
-        }
-        .task(id: textLength) {
-            guard let veil else { return }
-            // Stop frame work when the last appended span has settled.
-            // A new chunk cancels this task and starts a new deadline.
-            try? await Task.sleep(for: .milliseconds(600))
-            while !Task.isCancelled, veil.isFading {
-                try? await Task.sleep(for: .milliseconds(100))
+        .task(id: veil == nil ? nil : length) {
+            guard veil?.isFading == true else {
+                fading = false
+                return
             }
+            fading = true
+            // Another append cancels this deadline. Do not keep requesting
+            // frames through a pause in the reply.
+            try? await Task.sleep(for: .milliseconds(RowVeil.fadeMs))
             guard !Task.isCancelled else { return }
             fading = false
         }
-        .onAppear { fading = veil?.isFading ?? false }
         .transaction { $0.animation = nil }
     }
 

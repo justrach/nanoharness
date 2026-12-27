@@ -138,6 +138,130 @@ test "an authoritative echo replaces local feedback without duplicating or chang
     try testing.expectEqual(@as(usize, 1), prompts);
 }
 
+const sent_text = "Synthetic local prompt";
+
+const Bubble = struct {
+    rect: ui.Rect,
+    paint: ui.Affine,
+
+    fn atRest(b: Bubble) !void {
+        try testing.expectEqual(ui.Affine{}, b.paint);
+    }
+};
+
+/// Read the prompt's painted parent, not the footer or the scroll container.
+/// Its rect is the untransformed layout used to measure the transcript.
+fn promptBubble(h: *Harness, label: []const u8) !Bubble {
+    const nodes = h.t.ctx.nodes.items;
+    var found: ?Bubble = null;
+    for (nodes, 0..) |node, i| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, label)) continue;
+        try testing.expect(found == null);
+        var ink = (node.content.text.style.color orelse h.t.ctx.theme.text).a;
+        var at = i;
+        while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) ink *= nodes[at].style.opacity;
+        try testing.expect(ink >= 0.75);
+        const box = nodes[node.parent];
+        const m = box.style.transform orelse ui.Affine{};
+        try testing.expectEqual(ui.Affine{ .e = m.e, .f = m.f }, m);
+        found = .{ .rect = box.rect, .paint = m };
+    }
+    return found orelse error.MissingPromptBubble;
+}
+
+fn sendAndEcho(h: *Harness, early: bool) !void {
+    h.t.typeText(sent_text);
+    h.a.send();
+    const start = h.t.time;
+    h.t.frame();
+    try testing.expectEqual(@as(usize, 1), h.a.pending_sends.items.len);
+    const echo = try std.fmt.allocPrint(testing.allocator, "{{\"reset\":[{{\"id\":\"{s}\",\"role\":\"user\",\"parts\":[{{\"id\":\"p\",\"kind\":\"text\",\"text\":\"" ++ sent_text ++ "\"}}]}}]}}", .{h.a.pending_sends.items[0].message});
+    defer testing.allocator.free(echo);
+    if (early) try h.snap("prompt-start");
+    const first = try promptBubble(h, sent_text);
+    try testing.expect(first.paint.e <= -4 and first.paint.e >= -20);
+    try testing.expect(first.paint.f >= 4 and first.paint.f <= 22);
+    try testing.expect(h.t.ctx.animating or (h.t.ctx.frame_in orelse 1) <= h.t.dt);
+    var last = first.paint;
+    for ([_]f64{ 32, 64, 96, 128, 160 }) |ms| {
+        h.t.time = start + ms / 1000;
+        if (early and ms == 64) {
+            try h.apply(echo);
+            try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+            try h.snap("prompt-echo");
+        } else h.t.frame();
+        const b = try promptBubble(h, sent_text);
+        try testing.expectEqual(first.rect, b.rect);
+        try testing.expect(b.paint.e >= last.e and b.paint.e <= 0);
+        try testing.expect(b.paint.f <= last.f and b.paint.f >= 0);
+        if (ms <= 64) {
+            try testing.expect(b.paint.e > last.e and b.paint.e < 0);
+            try testing.expect(b.paint.f < last.f and b.paint.f > 0);
+        }
+        if (ms == 160) try b.atRest();
+        last = b.paint;
+    }
+    if (early) try h.snap("prompt-settled");
+    h.t.advance(0.3);
+    try h.apply(echo);
+    try (try promptBubble(h, sent_text)).atRest();
+    try h.apply(echo);
+    try (try promptBubble(h, sent_text)).atRest();
+}
+
+test "chat send motion continues through an early echo without reflow" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try sendAndEcho(&h, true);
+}
+
+test "chat send motion finishes before a delayed echo and never replays on history" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try sendAndEcho(&h, false);
+}
+
+test "chat send motion skips remote prompts and respects Reduce motion" {
+    const queue = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"pendingPrompts":[{"messageId":"remote","text":"From another device","issuedAt":123}]}
+    , .{});
+    defer queue.deinit();
+    for ([_]bool{ true, false }) |reduced| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.settings.setText("reduceMotion", if (reduced) "on" else "off");
+        h.t.typeText(sent_text);
+        h.a.send();
+        @import("app_send_feedback.zig").syncRemote(&h.a, "synthetic-feedback", queue.value);
+        h.t.frame();
+        try (try promptBubble(&h, "From another device")).atRest();
+        const local = try promptBubble(&h, sent_text);
+        if (reduced) try local.atRest() else try testing.expect(local.paint.e < 0 and local.paint.f > 0);
+    }
+}
+
+test "chat send motion matches both the local message and its conversation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.apply(
+        \\{"reset":[{"id":"previous","role":"user","parts":[{"id":"p","kind":"text","text":"Earlier prompt"}]}]}
+    );
+    h.t.typeText(sent_text);
+    h.a.send();
+    h.t.frame();
+    try (try promptBubble(&h, "Earlier prompt")).atRest();
+    try testing.expect((try promptBubble(&h, sent_text)).paint.e < 0);
+
+    // Keep the message ID identical but associate its motion with a different chat.
+    h.a.send_motion.?.chat = std.hash.Wyhash.hash(0, "another-chat");
+    h.t.frame();
+    try (try promptBubble(&h, sent_text)).atRest();
+}
+
 /// The open chat's transcript: its scroll box's offset and how far it goes.
 fn transcriptScroll(h: *Harness) struct { offset: f32, max: f32 } {
     for (h.t.ctx.nodes.items) |n| if (n.style.follow_end and n.style.scroll) {

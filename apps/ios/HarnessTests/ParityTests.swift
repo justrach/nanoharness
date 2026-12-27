@@ -57,6 +57,32 @@ final class ParityTests: XCTestCase {
         XCTAssertEqual(link.host(in: [other, host])?.id, host.id)
     }
 
+    func testStreamedWordReadability() throws {
+        struct Sample: Decodable { let elapsedMs, minimumAlpha: Double }
+        struct Arrival: Decodable {
+            let word: String
+            let samples: [Sample]
+        }
+        let data = try Data(contentsOf: Self.parity.appendingPathComponent("vectors/chat-arrival.json"))
+        let arrival = try JSONDecoder().decode(Arrival.self, from: data)
+        var now: Double = 0
+        let veil = RowVeil(clock: { now })
+        var previous: Double = 0
+        for sample in arrival.samples {
+            now = sample.elapsedMs
+            // Reconfigure with the same text each frame, including after it settles.
+            veil.noteLength(arrival.word.count)
+            let segments = veil.segments(totalLength: arrival.word.count)
+            XCTAssertEqual(segments.map(\.range), [0..<arrival.word.count])
+            let alpha = try XCTUnwrap(segments.first).alpha
+            XCTAssertGreaterThanOrEqual(alpha, max(previous, sample.minimumAlpha), "\(now) ms")
+            XCTAssertLessThanOrEqual(alpha, 1)
+            if now == 0 { XCTAssertLessThan(alpha, 1) }
+            if sample.minimumAlpha == 1 { XCTAssertFalse(veil.isFading) }
+            previous = alpha
+        }
+    }
+
     // MARK: Illustration motion
 
     func testArtMotionPlaysOnceUnlessReduced() throws {
