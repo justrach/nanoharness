@@ -125,7 +125,7 @@ pub fn group(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts
     groupFooter(c, a, k, e, parts, parent);
 }
 
-/// Outside the card, keep the access map available even when compact
+/// Outside the card, keep the tool summary available even when compact
 /// mode skips the group summary. Only live turns need a diff summary.
 pub fn groupFooter(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, parts: []const tr.Part, parent: ?[]const u8) void {
     const footer = ui.div(c).row().wFull().h(rules.footer_height + rules.footer_gap).pt(rules.footer_gap).gap(12).itemsCenter();
@@ -157,12 +157,12 @@ pub fn groupAnchor(parts: []const tr.Part) []const u8 {
 /// The activity and checklist cards' container: 12 px corners, a 1 px edge
 /// in `border`, no fill and no shadow. It clips to its corners, so a row's
 /// hover tint never pokes past them.
-fn cardBox(c: *ui.Context, k: theme.Colors) ui.Div {
+pub fn cardBox(c: *ui.Context, k: theme.Colors) ui.Div {
     return ui.div(c).column().wFull().p(card.hairline).rounded(card.radius).border(k.border).borderW(card.hairline).clip();
 }
 
 /// The hairline between two rows, across the card's whole inside.
-fn hairline(c: *ui.Context, k: theme.Colors) void {
+pub fn hairline(c: *ui.Context, k: theme.Colors) void {
     _ = c.leaf(.{ .width = .fill, .height = .{ .px = card.hairline }, .background = k.border }, .none, null);
 }
 

@@ -73,7 +73,7 @@
             },
             "resolved": true,
             "isError": true,
-            "output": "1 failed"
+            "output": "src/parser.zig:32:5: expected a closing brace"
           },
           {
             "id": "search",
@@ -123,6 +123,17 @@
             ]
           },
           {
+            "id": "declined",
+            "kind": "tool",
+            "call": {
+              "kind": "exec",
+              "command": "git push origin main"
+            },
+            "resolved": true,
+            "isError": true,
+            "output": "user declined this tool call. Do not retry it."
+          },
+          {
             "id": "answer",
             "kind": "text",
             "text": "The synthetic parser is ready."
@@ -136,7 +147,7 @@
       "click": "Worked for 2s"
     },
     {
-      "click": "Ran 2 commands \u00b7 edited 1 file \u00b7 read 1 file \u00b7 searched 2 times \u00b7 1 failed"
+      "click": "Ran 3 commands · edited 1 file · read 1 file · searched 2 times · 1 failed · 1 blocked"
     },
     {
       "snap": "expanded-tool-tree"
@@ -160,34 +171,44 @@
       "click": "Tool access"
     },
     {
-      "snap": "tool-access-map"
+      "expect": "Files changed"
     },
     {
-      "expect": "3/5 tools \u00b7 6 calls"
+      "expect": "Failed calls"
     },
     {
-      "click": "Terminal"
+      "expect": "Blocked actions"
     },
     {
-      "snap": "tool-access-latest-call"
+      "snap": "tools-window"
     },
     {
-      "expect": "1 failed"
+      "clickAt": [
+        950,
+        174
+      ]
     },
     {
-      "click": "Run zig build test"
+      "expect": "src/parser.zig:32:5: expected a closing brace"
     },
     {
-      "snap": "tool-access-history"
+      "snap": "failure-detail"
     },
     {
-      "expect": "INPUT"
+      "clickAt": [
+        950,
+        174
+      ]
     },
     {
-      "expect": "OUTPUT"
+      "fullScreen": true
     },
     {
-      "expect": "48 passed; 0 failed"
+      "snap": "tools-fullscreen"
     }
-  ]
+  ],
+  "scale": 1,
+  "surface": "opaque",
+  "lightTheme": "codegraff-light",
+  "darkTheme": "codegraff-dark"
 }

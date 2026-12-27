@@ -1,4 +1,4 @@
-//! Focused current-desktop task-tree/access-map regressions. Synthetic
+//! Focused current-desktop task-tree/tool-access regressions. Synthetic
 //! wire data only. Orchestrator imports this module from tests.zig.
 const std = @import("std");
 const ui = @import("nanoui").ui;
@@ -31,6 +31,25 @@ const Harness = struct {
     t: ui.Tester,
 
     fn init(h: *Harness) !void {
+        try h.initWith(fixture, 1440, 1000, @import("view.zig").view);
+    }
+
+    // Draw the real panel alone so the transcript can't satisfy an assertion.
+    fn panel(h: *Harness, doc: []const u8, width: f32, height: f32) !void {
+        try h.initWith(doc, width, height, drawPanel);
+        @import("view_tool_access.zig").open(&h.a, "synthetic");
+        h.t.settle(1);
+    }
+
+    fn drawPanel(a: *App, c: *ui.Context) void {
+        const theme = @import("theme.zig");
+        c.theme = theme.ui(true);
+        const root = ui.div(c).column().sizeFull();
+        defer root.end();
+        @import("view_tool_access.zig").draw(c, a, theme.colors(true));
+    }
+
+    fn initWith(h: *Harness, doc: []const u8, width: f32, height: f32, comptime draw: fn (*App, *ui.Context) void) !void {
         @import("theme.zig").registerFonts();
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.offscreen = true;
@@ -41,10 +60,10 @@ const Harness = struct {
         defer chats.deinit();
         try h.a.chats.replace(chats.value);
         h.a.openChat("synthetic", null);
-        var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, fixture, .{});
+        var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, doc, .{});
         defer parsed.deinit();
         try h.a.transcript.apply(parsed.value);
-        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1440, .height = 1000, .dark = true });
+        try h.t.init(testing.allocator, .init(&h.a, draw), .{ .width = width, .height = height, .dark = true });
         h.t.settle(1);
     }
 
@@ -82,14 +101,14 @@ test "retention 309 header-only invocation has no duplicate expandable body" {
     snap(&h, "retention-309-header-only");
     try testing.expect(!h.t.containsText("\"command\""));
     try testing.expect(!h.a.view.groupOpen("detail/synthetic/reply/brief", false));
-    // INPUT in AccessMap still has the original structured arguments.
+    // A successful command remains available inline with its original invocation.
     try h.click("Tool access");
-    try h.click("Terminal");
+    try testing.expect(h.t.hasText("No changes, failures or blocked actions."));
     try testing.expect(h.t.containsText("echo synthetic"));
     const preserved = h.a.transcript.entries.items[0].parts.items[0].invocation;
     try testing.expect(std.mem.indexOf(u8, preserved, "\"command\"") != null);
     try testing.expect(std.mem.indexOf(u8, preserved, "echo synthetic") != null);
-    snap(&h, "retention-309-access-map-input");
+    snap(&h, "retention-309-tool-access-empty");
 }
 
 test "retention 309 a clipped header retains its invocation until the pane has room" {
@@ -316,7 +335,7 @@ test "the passed result is a soft success tint behind same-hue words, not a soli
     }
 }
 
-test "access map opens from the footer and shows real call input and output" {
+test "tool access summary opens from the footer and leaves the call history inline" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -324,70 +343,184 @@ test "access map opens from the footer and shows real call input and output" {
     try h.click("Tool access");
     try testing.expect(h.a.panels.host_open);
     try testing.expectEqual(@import("app_panels.zig").TabKind.tool_access, h.a.panels.activeTab().?.kind);
-    try testing.expect(h.t.hasText("3/5 tools · 6 calls"));
-    snap(&h, "access-map-copy-port");
-    // The access map counts a tool's failures ("2× · 1 failed") rather than
-    // badging the tool "Failed". Amended for the activity card: the
-    // transcript's failed row now says "Failed" (left of the panel), so the
-    // check is scoped to the access panel itself.
-    const header = try textRect(&h.t, "3/5 tools · 6 calls");
-    const panel_left = @min(header.x, (try textRect(&h.t, "Terminal")).x - 30);
-    for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |text| if (std.mem.eql(u8, text.str, "Failed")) try testing.expect(node.rect.x + node.rect.w <= panel_left),
-        else => {},
-    };
-    try testing.expect(h.t.hasText("2× · 1 failed"));
-    var red = false;
-    for (h.t.ctx.nodes.items) |node| switch (node.content) {
-        .text => |text| if (std.mem.eql(u8, text.str, "Terminal")) {
-            red = std.meta.eql(text.style.color, h.t.ctx.theme.danger);
+    try testing.expectEqualStrings("synthetic", h.a.panels.activeTab().?.path);
+    try testing.expect(h.t.hasText("Files changed"));
+    try testing.expect(h.t.hasText("Failed calls"));
+    try testing.expect(!h.t.hasText("Blocked actions"));
+    try testing.expect(!h.t.containsText("/5 tools"));
+    try testing.expect(!h.t.hasText("Not used yet"));
+    try testing.expect(h.t.hasText("zig build test"));
+    try testing.expect(h.t.hasText("48 passed"));
+    snap(&h, "tool-access-summary");
+}
+
+const outcomes =
+    \\{"reset":[{"id":"earlier","role":"assistant","status":"complete","parts":[
+    \\ {"id":"read","kind":"tool","call":{"kind":"readFile","path":"src/unchanged.zig"},"resolved":true},
+    \\ {"id":"edit","kind":"tool","call":{"kind":"editFile","path":"src/parser.zig"},"resolved":true,"diffStats":[{"path":"src/parser.zig","additions":8,"deletions":3}]},
+    \\ {"id":"fail","kind":"tool","call":{"kind":"exec","command":"zig build check"},"resolved":true,"isError":true,"output":"Missing fixture token"}]},
+    \\{"id":"later","role":"assistant","status":"streaming","parts":[
+    \\ {"id":"ok","kind":"tool","call":{"kind":"exec","command":"zig build test"},"resolved":true,"output":"48 passed"},
+    \\ {"id":"patch","kind":"tool","call":{"kind":"applyPatch","path":"src/parser.zig"},"resolved":true,"diffStats":[{"path":"src/parser.zig","additions":4,"deletions":0},{"path":"src/lexer.zig","additions":2,"deletions":1}]},
+    \\ {"id":"test","kind":"tool","call":{"kind":"editFile","path":"tests/parser.zig"},"resolved":true,"diffStats":[{"path":"tests/parser.zig","additions":1,"deletions":1}]},
+    \\ {"id":"missing","kind":"tool","call":{"kind":"exec","command":"cat missing.txt"},"resolved":true,"isError":true,"output":"Missing input file"},
+    \\ {"id":"empty","kind":"tool","call":{"kind":"exec","command":"grep needle sample.txt"},"resolved":true,"isError":true,"output":"[exit code 1]"},
+    \\ {"id":"deny","kind":"tool","call":{"kind":"exec","command":"touch draft"},"resolved":true,"isError":true,"output":"user declined this tool call. Do not retry it."},
+    \\ {"id":"pending","kind":"tool","call":{"kind":"editFile","path":"src/pending.zig"},"resolved":false}]}]}
+;
+
+fn oneRow(t: *ui.Tester, needle: []const u8) !ui.Rect {
+    var found: ?ui.Rect = null;
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.indexOf(u8, tx.str, needle) != null) {
+            if (found != null) return error.DuplicateRow;
+            found = n.rect;
         },
         else => {},
     };
-    try testing.expect(red);
-    const terminal = try textRect(&h.t, "Terminal");
-    var red_icon = false;
-    for (h.t.ctx.nodes.items) |node| if (node.content == .image and
-        node.rect.x < terminal.x and node.rect.x > terminal.x - 30 and
-        @abs(node.rect.y - terminal.y) < 10)
-    {
-        red_icon = std.meta.eql(node.content.image.tint, h.t.ctx.theme.danger);
-    };
-    try testing.expect(red_icon);
-    try testing.expect(h.a.transcript.entries.items[1].parts.items[1].is_error);
-    try h.click("Terminal");
-    try testing.expect(h.t.hasText("INPUT"));
-    try testing.expect(h.t.hasText("OUTPUT"));
-    // Release opens on the latest call, with real history selection.
-    try testing.expect(h.t.containsText("zig build check"));
-    try testing.expect(h.t.containsText("1 failed"));
-    try h.click("Run zig build test");
-    try testing.expect(h.t.containsText("48 passed; 0 failed"));
-    try testing.expect(!h.t.hasText("Replay"));
-    try testing.expect(!h.t.hasText("Edit input"));
-    const title = try textRect(&h.t, "Terminal");
-    h.t.click(title.x - 46, title.y + 12);
-    h.t.settle(1);
-    try testing.expect(h.t.hasText("Not used yet"));
+    return found orelse error.MissingRow;
 }
 
-test "a narrow access graph pans sideways to its output-family card" {
+fn clickRow(t: *ui.Tester, needle: []const u8) !void {
+    const row = try oneRow(t, needle);
+    t.click(row.x + row.w / 2, row.y + row.h / 2);
+    t.settle(1);
+}
+
+test "tool access summary groups unique paths, failed calls and denials across turns" {
     var h: Harness = undefined;
-    try h.init();
+    try h.panel(outcomes, 500, 760);
     defer h.deinit();
-    try h.click(summary);
-    try h.click("Tool access");
-    const terminal = try textRect(&h.t, "Terminal");
-    h.t.moveTo(terminal.x + 4, terminal.y + 4);
-    h.t.ctx.input.scroll.x = -400;
-    h.t.frame();
-    h.t.settle(1);
-    try testing.expect(h.a.view.tool_ui.map_scroll > 0);
-    try h.click("Web search");
-    try testing.expect(h.t.hasText("graff hasn't called it yet"));
+    const t = &h.t;
+    const files = try textRect(t, "Files changed");
+    const failures = try textRect(t, "Failed calls");
+    const blocked = try textRect(t, "Blocked actions");
+    // Two edits to src/parser.zig and a different tests/parser.zig.
+    var parsers: usize = 0;
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.indexOf(u8, tx.str, "parser.zig") != null) {
+            try testing.expect(n.rect.y > files.y and n.rect.y < failures.y);
+            parsers += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), parsers);
+    const lexer = try oneRow(t, "lexer.zig");
+    try testing.expect(lexer.y > files.y and lexer.y < failures.y);
+    for ([_][]const u8{ "zig build check", "cat missing.txt" }) |command| {
+        const row = try oneRow(t, command);
+        try testing.expect(row.y > failures.y and row.y < blocked.y);
+    }
+    try testing.expect((try oneRow(t, "touch draft")).y > blocked.y);
+    for ([_][]const u8{ "unchanged.zig", "pending.zig", "zig build test", "grep needle", "Not used yet" }) |noise|
+        try testing.expect(!t.containsText(noise));
+    try clickRow(t, "lexer.zig");
+    try testing.expect(t.containsText("src/lexer.zig"));
 }
 
-test "a subagent tab shows its own boundary instead of borrowing the chat graph" {
+test "tool access summary expands the selected diagnostic in place and collapses again" {
+    var h: Harness = undefined;
+    try h.panel(outcomes, 500, 760);
+    defer h.deinit();
+    const t = &h.t;
+    try testing.expect(!t.containsText("Missing fixture token"));
+    try clickRow(t, "zig build check");
+    try testing.expect(t.containsText("Missing fixture token"));
+    try testing.expect(!t.containsText("Missing input file"));
+    try testing.expect(t.hasText("Files changed") and t.hasText("Blocked actions"));
+    try testing.expect(!t.hasText("Replay") and !t.hasText("Edit input"));
+    try clickRow(t, "zig build check");
+    try testing.expect(!t.containsText("Missing fixture token"));
+    try clickRow(t, "touch draft");
+    try testing.expect(t.containsText("user declined this tool call"));
+}
+
+test "tool access summary tabs through changed files, failures and denials with Enter and Space" {
+    var h: Harness = undefined;
+    try h.panel(
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\ {"id":"write","kind":"tool","call":{"kind":"writeFile","path":"src/記録.zig"},"resolved":true},
+        \\ {"id":"fail","kind":"tool","call":{"kind":"exec","command":"make check"},"resolved":true,"isError":true,"output":"Fixture missing"},
+        \\ {"id":"deny","kind":"tool","call":{"kind":"editFile","path":"src/ملف.zig"},"resolved":true,"isError":true,"output":"user declined this tool call"}]}]}
+    , 300, 600);
+    defer h.deinit();
+    for ([_][]const u8{ "src/記録.zig", "Fixture missing", "user declined this tool call" }) |detail| {
+        try testing.expect(!h.t.hasText(detail));
+        h.t.key(.tab);
+        try testing.expect(h.t.ctx.focus != 0);
+        h.t.key(.enter);
+        h.t.settle(1);
+        try testing.expect(h.t.hasText(detail));
+        h.t.typeText(" ");
+        h.t.settle(1);
+        try testing.expect(!h.t.hasText(detail));
+    }
+}
+
+test "tool access summary separates repeated calls and bounds long Unicode diagnostics" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tr = @import("transcript.zig");
+    var first: tr.Entry = .{ .id = @constCast("before"), .role = .assistant, .status = .complete };
+    var next: tr.Entry = .{ .id = @constCast("after"), .role = .assistant, .status = .streaming };
+    // A four-byte character straddles the diagnostic excerpt boundary.
+    const prefix: [4095]u8 = @splat('x');
+    const message = prefix ++ "🧪" ++ @as([16000]u8, @splat('y'));
+    var part: tr.Part = .{ .id = @constCast("repeat"), .kind = .tool, .tool = .exec, .is_error = true, .resolved = true, .output = @constCast(message) };
+    try part.text.appendSlice(a, "cat ملف.txt");
+    try first.parts.append(a, part);
+    part.output = @constCast(" \t\n");
+    try next.parts.append(a, part);
+    try next.parts.append(a, .{ .id = @constCast("pending"), .kind = .tool, .tool = .writeFile, .path = @constCast("later.zig") });
+    const result = try @import("tool_access.zig").snapshot(a, "synthetic", "graff", &.{ first, next });
+    try testing.expectEqual(0, result.files.len);
+    const rows = result.failures.rows.items;
+    try testing.expectEqual(2, rows.len);
+    try testing.expect(rows[0].id != rows[1].id);
+    try testing.expectEqualStrings("cat ملف.txt", rows[0].label);
+    try testing.expectEqualStrings("No diagnostic was recorded.", rows[0].output);
+    try testing.expectEqualStrings(prefix ++ "…", rows[1].output);
+}
+
+test "tool access summary scrolls vertically in a narrow panel" {
+    var h: Harness = undefined;
+    try h.panel(outcomes, 300, 190);
+    defer h.deinit();
+    const t = &h.t;
+    const first = try textRect(t, "Files changed");
+    try testing.expect(first.y >= 0 and first.y + first.h <= 190);
+    if (t.findText("touch draft")) |last| try testing.expect(last.y + last.h > 190);
+    t.scroll(150, 144, -1000);
+    t.settle(1);
+    const last = try oneRow(t, "touch draft");
+    try testing.expect(last.y >= 0 and last.y + last.h <= 190);
+    try testing.expect(last.x >= 0 and last.x + last.w <= 300);
+    try clickRow(t, "touch draft");
+    try testing.expect(t.containsText("user declined this tool call"));
+    t.settle(4);
+    const diagnostic = try oneRow(t, "user declined this tool call");
+    try testing.expect(diagnostic.y >= 0 and diagnostic.y + diagnostic.h <= 190);
+    // After revealing the result once, wheel input belongs to the reader.
+    t.scroll(150, 144, 1000);
+    t.settle(4);
+    try testing.expect((try textRect(t, "Files changed")).y >= 0);
+}
+
+test "tool access summary has a quiet empty state when there is nothing to review" {
+    var h: Harness = undefined;
+    try h.panel(
+        \\{"reset":[{"id":"reply","role":"assistant","status":"complete","parts":[
+        \\ {"id":"ok","kind":"tool","call":{"kind":"exec","command":"echo ready"},"resolved":true,"output":"ready"},
+        \\ {"id":"grep","kind":"tool","call":{"kind":"exec","command":"rg missing"},"resolved":true,"isError":true,"output":"[exit code 1]"}]}]}
+    , 500, 760);
+    defer h.deinit();
+    try testing.expect(h.t.hasText("No changes, failures or blocked actions."));
+    for ([_][]const u8{ "Files changed", "Failed calls", "Blocked actions", "echo ready", "rg missing", "Not used yet", "/5 tools" }) |noise|
+        try testing.expect(!h.t.containsText(noise));
+}
+
+test "a subagent tab shows its own boundary instead of borrowing the chat summary" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -416,7 +549,7 @@ test "a subagent tab shows its own boundary instead of borrowing the chat graph"
     try testing.expectEqual(@as(usize, 1), h.a.view.tool_ui.selected_agent);
     try testing.expect(h.t.containsText("Its tool calls are in its own transcript. Open it from the chat."));
     try testing.expect(h.t.hasText("synthetic-child-model"));
-    try testing.expect(!h.t.hasText("Terminal"));
+    try testing.expect(!h.t.hasText("Files changed") and !h.t.hasText("Failed calls"));
 }
 
 test "opening an edit preserves its structured result and actual arguments" {
@@ -426,7 +559,7 @@ test "opening an edit preserves its structured result and actual arguments" {
     try h.click(summary);
     try h.click("Edited");
     try testing.expect(h.t.hasText("src/parser.zig"));
-    // Its path and its counts, not the call's own JSON (Tool access has that).
+    // The inline row shows its path and counts without raw JSON.
     try testing.expect(!h.t.containsText("editFile"));
     try testing.expect(h.t.hasText("+8"));
 }

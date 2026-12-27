@@ -99,7 +99,7 @@ pub const Part = struct {
     chip: []const u8 = "Tool",
     /// The file a tool read or changed, for counting distinct files.
     path: []u8 = &.{},
-    /// The full call, retained for the tool access map's input inspector.
+    /// The full call, retained for tool details and subagent metadata.
     invocation: []u8 = &.{},
     /// The engine's tool-result summary, owned independently of the RPC frame.
     output: []u8 = &.{},
@@ -259,6 +259,9 @@ pub const Transcript = struct {
     /// Stays set across appends until the Artifacts pane reads this
     /// transcript. A split pane can collect changes before it gains focus.
     artifacts_dirty: bool = true,
+    /// Independent of the Artifacts pane. Validated text-only appends
+    /// cannot affect the chat's Tool access summary.
+    tools_dirty: bool = true,
     /// A reset has come that holds the whole history (not only the tail an
     /// `openingTail` watch sends first).
     complete: bool = false,
@@ -285,6 +288,7 @@ pub const Transcript = struct {
         for (t.entries.items) |*e| e.deinit(t.gpa);
         t.entries.clearRetainingCapacity();
         t.artifacts_dirty = true;
+        t.tools_dirty = true;
         t.complete = false;
         t.tokens = null;
         t.window = null;
@@ -454,6 +458,7 @@ pub const Transcript = struct {
         if (o.get("count")) |n| if (t.entries.items.len != uint(n) orelse return error.Desync) return error.Desync;
         // Only validated text and reasoning appends leave the pane alone.
         if (removals.len != 0 or upserts.len != 0 or appends.len == 0) t.artifacts_dirty = true;
+        if (removals.len != 0 or upserts.len != 0) t.tools_dirty = true;
         // Only an accepted frame releases the entries it replaced/removed.
         for (undo.items) |*u| if (u.* == .removed) u.removed.entry.deinit(t.gpa);
     }

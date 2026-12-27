@@ -33,18 +33,26 @@ pub fn switchPreviewWidth(a: *const App) f32 {
 }
 
 pub fn launcher(c: *ui.Context, a: *App, k: theme.Colors) void {
+    drawLauncher(c, a, k, false, kit.hit_target);
+}
+
+pub fn drawLauncher(c: *ui.Context, a: *App, k: theme.Colors, icon_only: bool, height: f32) void {
     const target = browser.webPreviewTarget(a) orelse return;
-    const hint = if (target == .retained) "Resume this chat’s web preview" else "Open a website beside this chat";
+    const hint = if (icon_only and target == .site)
+        c.print("Web preview · port {d}", .{target.site.port})
+    else if (target == .retained) "Resume this chat’s web preview" else "Open a website beside this chat";
     ui.key(c, "web-preview-launcher");
     const button = @import("view_tooltip.zig").on(
-        ui.div(c).row().size(targetWidth(target), kit.hit_target).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
+        ui.div(c).row().size(if (icon_only) kit.hit_target else targetWidth(target), height).center().gap(6).rounded(7).bg(k.ink(0.05)).hover(k.ink(0.10)).control(),
         k,
         .{ .text = hint },
     );
     defer button.end();
     icons.icon(c, .globe, 14, k.muted, 0);
-    ui.text(c, "Web preview", .{ .size = 12, .weight = .medium, .color = k.text });
-    if (target == .site) ui.text(c, c.print(":{d}", .{target.site.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    if (!icon_only) {
+        ui.text(c, "Web preview", .{ .size = 12, .weight = .medium, .color = k.text });
+        if (target == .site) ui.text(c, c.print(":{d}", .{target.site.port}), .{ .size = 11, .tabular = true, .color = k.muted });
+    }
     const ix = c.a11y_items.items.len;
     if (activate(c, button, k, "Web preview", true, false)) browser.openWebPreview(a);
     if (c.a11y_items.items.len > ix) c.a11y_items.items[ix].hint = hint;

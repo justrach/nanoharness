@@ -1,4 +1,4 @@
-//! Bounded, per-window tool motion and access-map selection. No global
+//! Bounded, per-window tool motion and tool summary selection. No global
 //! state, wall-clock timers, transcript copies or personal data.
 const std = @import("std");
 const rows = @import("tool_rows.zig");
@@ -251,9 +251,6 @@ pub const State = struct {
     veils: @import("veil.zig").Store = .{},
     access_chat: ?[]u8 = null,
     selected_agent: usize = 0,
-    selected_tool: ?@import("tool_access.zig").Family = null,
-    selected_call: ?u64 = null,
-    map_scroll: f32 = 0,
     agent_scroll: f32 = 0,
     maps: std.AutoHashMapUnmanaged(u64, @import("tool_access_cache.zig").Cache) = .empty,
 
@@ -268,7 +265,7 @@ pub const State = struct {
         if (s.access_chat) |id| a.free(id);
     }
 
-    pub fn accessMap(s: *State, a: Allocator, chat: []const u8, now: f64) ?*@import("tool_access_cache.zig").Cache {
+    pub fn accessCache(s: *State, a: Allocator, chat: []const u8, now: f64) ?*@import("tool_access_cache.zig").Cache {
         const id = key(chat, "tool-access", "snapshot");
         if (s.maps.getPtr(id)) |map| {
             map.touched = now;
@@ -326,9 +323,6 @@ pub const State = struct {
         if (s.access_chat) |old| a.free(old);
         s.access_chat = owned;
         s.selected_agent = 0;
-        s.selected_tool = null;
-        s.selected_call = null;
-        s.map_scroll = 0;
         s.agent_scroll = 0;
     }
 };

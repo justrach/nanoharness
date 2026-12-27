@@ -443,6 +443,17 @@ fn focusDot(c: *ui.Context, shown: bool) void {
     ui.div(c).size(5, 5).rounded(2.5).bg(if (shown) ui.Color.white.alpha(0.78) else .transparent).end();
 }
 
+// A folder alone cannot identify two chats in the same checkout, or two
+// different checkouts that happen to have the same last path component.
+fn repeatedFolder(a: *const App, pane_ix: usize, name: []const u8) bool {
+    for (0..strip.chatCount(a)) |ix| {
+        if (ix == pane_ix or strip.chatId(a, ix) == null) continue;
+        const peer = strip.folder(a, .{ .chat = ix }) orelse continue;
+        if (std.mem.eql(u8, peer.name, name)) return true;
+    }
+    return false;
+}
+
 pub fn chatHeader(
     c: *ui.Context,
     a: *App,
@@ -458,8 +469,13 @@ pub fn chatHeader(
     const inline_nav = a.view.chrome.y == chrome.fs_top_inset;
     const left = if (inline_nav and (!is_split or pane_ix == 0)) tabsRoom(a) else 0;
     const right = if (inline_nav and (!is_split or (if (across) pane_ix + 1 == strip.chatCount(a) else pane_ix == 0))) exit_room else 0;
-    const preview_w = if (chat_id != null and (!is_split or focused)) @import("view_browser.zig").launcherWidth(a) else 0;
-    const pane_w = @max(0, width - left - right - (if (preview_w > 0) preview_w + 6 else 0));
+    const browser = @import("view_browser.zig");
+    const available = @max(0, width - left - right);
+    const launcher = if (chat_id != null and (!is_split or focused)) browser.launcherWidth(a) else 0;
+    // Keep room for the caption before reserving a website label or port.
+    const icon_only = launcher > 0 and available - launcher - 6 < 300;
+    const preview_w = if (icon_only) kit.hit_target else launcher;
+    const pane_w = @max(0, available - (if (preview_w > 0) preview_w + 6 else 0));
     ui.key(c, c.print("fs-caption-{d}", .{pane_ix}));
     const caption = ui.div(c).row().wFull().h(chrome.fs_pane_header_h).pl(left).pr(right).itemsCenter();
     defer caption.end();
@@ -499,46 +515,70 @@ pub fn chatHeader(
         const trailing_w: f32 = if (is_split) 74 else 128;
         const proj_style: ui.TextStyle = .{ .size = 11, .line_height = 14, .weight = .medium };
         const meta_style: ui.TextStyle = .{ .size = 10.5, .line_height = 14 };
-        // As the window's pane headers: in a split only the focused pane
-        // names its project and branch, and another pane its computer only
-        // where it differs from the focused pane's.
+        // Keep the project visible in every split. Only secondary context
+        // (branch and computer) depends on which pane has focus.
         const focus_chips = focused or !is_split;
         const focused_dev: ?[]const u8 = if (a.selected) |sel| (if (a.findChat(sel)) |fc| fc.device_id else null) else null;
         const dev_differs = if (dev_id) |d| (if (focused_dev) |f| !std.mem.eql(u8, d, f) else true) else false;
-        const show_proj = proj_name != null and pane_w >= 240 and focus_chips;
+        // One baseline in the 28-point strip. In tight splits the folder
+        // takes the title slot and the complete context stays on hover.
+        const compact = is_split and available < 400 and proj_name != null;
+        const caption_label = if (compact) proj_name.? else title;
+        const shared = compact and repeatedFolder(a, pane_ix, caption_label);
+        const show_proj = !compact and proj_name != null and pane_w >= 240;
         const proj_max: f32 = if (show_proj) @min(@min(130, pane_w * 0.24), @ceil(c.text.width(proj_name.?, proj_style))) else 0;
         const proj_w: f32 = if (proj_max > 0) proj_max + 20 else 0;
-        const show_branch = branch != null and pane_w >= 390 and focus_chips;
+        const show_branch = !compact and branch != null and pane_w >= 390 and focus_chips;
         const branch_max: f32 = if (show_branch) @min(@min(135, pane_w * 0.22), @ceil(c.text.width(branch.?, meta_style))) else 0;
         const branch_w: f32 = if (branch_max > 0) branch_max + 26 else 0;
-        const show_device = device_name != null and (is_remote or pane_w >= 620) and (focus_chips or dev_differs);
+        const show_device = (!compact or (pane_w >= 300 and !shared)) and device_name != null and (is_remote or pane_w >= 620) and (focus_chips or dev_differs);
         const device_max: f32 = if (show_device) @min(@min(120, pane_w * 0.18), @ceil(c.text.width(device_name.?, meta_style))) else 0;
         const device_w: f32 = if (device_max > 0) device_max + 24 else 0;
-        const lead_icon_w: f32 = focus_space + 18;
         // The session's state after its title, as a tab and its row show it;
         // apart from the focus dot, so the two never read as one.
         const state = status_view.ofId(a, cid);
         const state_w: f32 = if (state == .idle) 0 else 13 + 6;
-        const title_max = @max(72, pane_w - 12 - trailing_w - lead_icon_w - state_w - proj_w - branch_w - device_w - 12);
+        const title_style: ui.TextStyle = .{
+            .size = if (compact) 12 else 11.5,
+            .line_height = 15,
+            .weight = if (focused) .semibold else if (compact) .medium else .regular,
+            .color = ui.Color.white.alpha(if (focused) 0.95 else if (compact) 0.74 else 0.55),
+        };
+        const fixed = 12 + trailing_w + focus_space + state_w + proj_w + branch_w + device_w;
+        const room = @max(0, pane_w - fixed - (if (is_split) @as(f32, 2) else 12));
+        const label_w = @ceil(c.text.width(caption_label, title_style));
+        // Give the words and the session state priority over the folder
+        // icon. If the folder repeats, share one line with the chat title.
+        const show_icon = !compact or (!shared and label_w + 19 <= room);
+        const words = if (show_icon) @max(0, room - 19) else room;
+        const title_max = if (shared) @min(label_w, @floor(words * 0.5)) else words;
 
         {
             const lead = ui.div(c).row().grow().w(0).gap(6).itemsCenter().clip().control();
             defer lead.end();
             if (focused) projectAnchor(c, a, pane_ix, c.node(lead.index).id);
             focusDot(c, focused and is_split);
-            icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
-            const title_style: ui.TextStyle = .{
-                .size = 11.5,
-                .line_height = 15,
-                .weight = if (focused) .semibold else .regular,
-                .color = ui.Color.white.alpha(if (focused) 0.92 else 0.55),
-            };
-            const truncated = c.text.width(title, title_style) > title_max;
+            if (show_icon) icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
             var title_wrap = ui.div(c).row().grow().w(0).itemsCenter().clip();
-            if (truncated) title_wrap = tip.on(title_wrap, dk, .{ .text = title, .look = .tab });
+            if (compact) {
+                const path = proj_tip orelse caption_label;
+                const hint = if (device_name) |dn|
+                    c.print("{s} · {s} · {s}", .{ title, dn, path })
+                else
+                    c.print("{s} · {s}", .{ title, path });
+                title_wrap = tip.on(title_wrap, dk, .{ .text = hint, .look = .tab });
+            } else if (label_w > title_max) title_wrap = tip.on(title_wrap, dk, .{ .text = title, .look = .tab });
             {
                 defer title_wrap.end();
-                kit.ellipsisText(c, title, title_style, title_max);
+                kit.ellipsisText(c, caption_label, title_style, title_max);
+                if (shared) {
+                    ui.div(c).w(6).end();
+                    kit.ellipsisText(c, title, .{
+                        .size = 11.5,
+                        .line_height = 15,
+                        .color = ui.Color.white.alpha(if (focused) 0.8 else 0.62),
+                    }, words - title_max - 6);
+                }
                 if (state != .idle) ui.div(c).w(6).end();
                 _ = status_view.glyph(c, k, state, .{ .box = 13, .dot = 6, .surface = .caption, .chat = cid });
             }
@@ -665,7 +705,7 @@ pub fn chatHeader(
     }
 
     if (preview_w > 0) {
-        @import("view_browser.zig").launcher(c, a, dk);
+        browser.drawLauncher(c, a, dk, icon_only, chrome.fs_pane_header_h);
     }
     trailingControls(c, a, dk, pane_ix, focused, is_split, row_hot);
 }

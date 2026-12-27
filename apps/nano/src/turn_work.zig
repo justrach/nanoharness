@@ -25,7 +25,7 @@ fn turnBounds(entries: []const transcript.Entry, i: usize) struct { start: usize
 
 /// A call that edited files: an edit tool's, or any that reports per-file
 /// counts. Failed calls and subagents' links are none.
-fn edits(p: transcript.Part) bool {
+pub fn edits(p: transcript.Part) bool {
     if (p.kind != .tool or p.is_error or p.agent) return false;
     return switch (p.tool) {
         .writeFile, .editFile, .applyPatch => true,
