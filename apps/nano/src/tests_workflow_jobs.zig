@@ -140,9 +140,6 @@ test "workflow jobs failed stop preserves the watch and successful retry keeps t
     try h.init(false);
     defer h.deinit();
     const a = &h.a;
-    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa,
-        \\{"CloseTerminal":{"$seq":[{"$err":"Terminal unavailable"},{}]}}
-    , .{});
     a.engine.state = .connected;
     try a.actions.runs.append(a.gpa, .{
         .name = try a.gpa.dupe(u8, "Shell"),
@@ -157,6 +154,10 @@ test "workflow jobs failed stop preserves the watch and successful retry keeps t
     h.t.settle(0.2);
     try testing.expect(h.t.hasText("Server started"));
     try testing.expect(h.t.hasText("Open terminal"));
+    // Record only this action. The initial UI draw also asks for project data.
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa,
+        \\{"CloseTerminal":{"$seq":[{"$err":"Terminal unavailable"},{}]}}
+    , .{});
     actions.stopProcess(a, 0);
     try testing.expect(run.stopping != null);
     actions.stopProcess(a, 0);
@@ -172,6 +173,15 @@ test "workflow jobs failed stop preserves the watch and successful retry keeps t
     try testing.expectEqualStrings("Server started", jobs.outputTail(&run.log, 80));
     actions.closeRun(a, 0);
     try testing.expectEqual(@as(usize, 2), a.engine.sent.items.len);
+    for (a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        try testing.expectEqualStrings("CloseTerminal", obj.get("method").?.string);
+        const params = obj.get("params").?.object;
+        try testing.expectEqualStrings("local-shell", params.get("terminalId").?.string);
+        try testing.expect(params.get("targetDeviceId") == null);
+    }
 }
 
 test "workflow jobs clock wakes for the earliest reminder and never retries a request" {
