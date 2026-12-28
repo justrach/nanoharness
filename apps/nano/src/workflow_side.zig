@@ -62,12 +62,22 @@ pub const State = struct {
         s.draft_parent = null;
     }
 
-    /// Transfer the draft's link to a newly created chat, before select().
-    pub fn sent(s: *State, gpa: Allocator, chat: []const u8) !void {
-        const id = s.draft_parent orelse return;
+    pub fn restore(s: *State, gpa: Allocator, chat: []const u8, source: []const u8) !void {
+        const id = try gpa.dupe(u8, source);
+        errdefer gpa.free(id);
+        try s.link(gpa, chat, id);
+    }
+
+    fn link(s: *State, gpa: Allocator, chat: []const u8, id: []u8) !void {
         const key = try gpa.dupe(u8, chat);
         errdefer gpa.free(key);
         try s.parents.putNoClobber(gpa, key, id);
+    }
+
+    /// Transfer the draft's link to a newly created chat, before select().
+    pub fn sent(s: *State, gpa: Allocator, chat: []const u8) !void {
+        const id = s.draft_parent orelse return;
+        try s.link(gpa, chat, id);
         s.draft_parent = null;
     }
 };
