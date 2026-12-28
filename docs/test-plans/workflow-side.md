@@ -1,0 +1,19 @@
+# Side chats from selected assistant text
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| SC-1 | Selects multilingual text containing a slash command | Each line is quoted as context, with room for an editable question below it | Rule | `workflow side seeds only quoted context with room to type` |
+| SC-2 | Brings back an answer to a blank draft or one with whitespace | Original bytes survive and the returned text stays quoted | Rule | `workflow side appends a quoted answer without changing existing bytes` |
+| SC-3 | Supplies no text or only whitespace | Reject the action without creating a draft | Failure | `workflow side rejects an empty passage or answer` |
+| SC-4 | Selects one paragraph in a working chat, opens a side chat, types, then switches panes twice | The new composer has the same project and device, only the selection and question, and no send or chat creation. The parent keeps working with its draft intact | UI tree, state | `workflow side opens beside a running parent and keeps both drafts` |
+| SC-5 | Sends a side question, edits the parent, selects part of the side reply and clicks Add to parent draft | The parent draft changes only on request and includes the latest edits. The side follow-up remains intact and neither chat sends again | UI tree, state | `workflow side brings an answer back only by request and keeps later edits` |
+| SC-6 | Opens a side chat, types a question, switches panes and enters fullscreen | The original draft and side question remain visible | Scene | `scenes/workflow-side.json` |
+
+From `apps/nano` run the following with the synthetic engine and offscreen renderer.
+
+```sh
+../../scripts/heavy-build.sh zig build test -Dtest-filter="workflow side"
+../../scripts/heavy-build.sh zig build snap -- scenes/workflow-side.json /tmp/workflow-side
+```
+
+For dark captures, run the scene with `dark` set to `true`. The selection frame precedes the new action assertion so the original popover can be captured on the baseline as well.
