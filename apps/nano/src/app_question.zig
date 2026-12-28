@@ -304,13 +304,6 @@ pub fn syncWizard(a: *App) void {
         a.setNotice(why);
         entry.setNote(null);
     };
-    if (saved) |entry| if (entry.attachment_paths.items.len > 0) {
-        @import("app_attachments.zig").restore(a, a.composer.text(), entry.attachment_paths.items) catch {
-            a.setNotice("Couldn't restore the answer attachments; your answer is still available");
-            return;
-        };
-        entry.clearAttachments();
-    };
 }
 
 /// Close after resolution; question strings can still be borrowed by the
@@ -441,24 +434,24 @@ fn submit(a: *App) void {
     defer arena.deinit();
     const answers = w.answers(arena.allocator()) catch return;
     const attachments = @import("app_attachments.zig");
-    const trailer = attachments.prompt(a, "") catch {
-        a.setNotice("Wait for the answer attachments to finish uploading before submitting");
-        return;
-    };
-    defer if (trailer) |text| a.gpa.free(text);
-    if (trailer) |text| if (answers.len > 0) {
-        const last = &answers[answers.len - 1];
-        const labels = arena.allocator().alloc([]const u8, last.labels.len + 1) catch return;
-        @memcpy(labels[0..last.labels.len], last.labels);
-        labels[last.labels.len] = text;
-        last.labels = labels;
-    };
+    for (answers, w.questions, 0..) |*answer, *q, page| {
+        const text = attachments.promptFor(a, arena.allocator(), "", q) catch |err| {
+            if (w.page != page) turnPage(a, w, page);
+            a.setNotice(if (err == error.AttachmentsNotReady)
+                "Wait for this answer’s files to upload, or retry or remove a failed upload."
+            else
+                "Couldn’t prepare this answer’s files. Your answers are still here.");
+            return;
+        } orelse continue;
+        const labels = arena.allocator().alloc([]const u8, answer.labels.len + 1) catch return;
+        @memcpy(labels[0..answer.labels.len], answer.labels);
+        labels[answer.labels.len] = text;
+        answer.labels = labels;
+    }
     const saved = a.question_drafts.ensure(a, chat, w.request_id) catch return;
-    captureAttachments(a, saved) catch return;
+    // Parking the wizard hides its files too. Keep their original items
+    // for a retry until the question resolves or is superseded.
     suspendQuestion(a);
-    // Only committed references ride the command. Failed or unacknowledged
-    // delivery keeps those refs in the request-owned recovery entry.
-    attachments.clear(a);
     send(a, saved, .answer);
     const req = requests.respondInput(saved.chat, saved.request, answers);
     saved.call = a.engine.call(req.method, req.params, .of(Entry, saved, onAnswered));
@@ -472,23 +465,6 @@ fn send(a: *App, saved: *Entry, kind: outcome.Kind) void {
     saved.kind = kind;
     saved.phase = .in_flight;
     saved.since = a.now;
-}
-
-fn captureAttachments(a: *App, saved: *Entry) !void {
-    var paths: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (paths.items) |path| a.gpa.free(path);
-        paths.deinit(a.gpa);
-    }
-    for (a.attachments.items.items) |item| if (item.active(a)) {
-        const path = try a.gpa.dupe(u8, item.path orelse continue);
-        paths.append(a.gpa, path) catch |err| {
-            a.gpa.free(path);
-            return err;
-        };
-    };
-    saved.clearAttachments();
-    saved.attachment_paths = paths;
 }
 
 /// Dismiss follows the same outcome rules as answering. A transport failure

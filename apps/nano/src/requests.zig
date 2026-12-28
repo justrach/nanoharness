@@ -57,6 +57,8 @@ pub fn runBot(bot: []const u8, message: ?[]const u8, routine: ?[]const u8) Reque
 // ── chats ────────────────────────────────────────────────────────────
 
 pub const ModelOptions = struct {
+    /// Saved in chat config only. Never sent as a run option.
+    acpMode: ?[]const u8 = null,
     orchestrator: ?[]const u8 = null,
     serviceTier: ?[]const u8 = null,
     harnessAcpV2Preview: ?bool = null,

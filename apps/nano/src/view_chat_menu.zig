@@ -10,15 +10,17 @@ const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const menu_surface = @import("menu_surface.zig");
 const workspace = @import("workspace.zig");
+const handoff = @import("continue_agent.zig");
 const App = @import("app.zig").App;
 
-pub const Page = enum { root, copy };
+pub const Page = enum { root, copy, agents };
 
 /// The open menu: whose, where it opened, which page.
 pub const Menu = struct {
     id: std.ArrayList(u8) = .empty,
     at: ui.Point = .{},
     page: Page = .root,
+    workspace_id: ?[16]u8 = null,
     open: bool = false,
     /// The "…" button it opened from, which toggles it: a press there isn't
     /// a press outside.
@@ -51,6 +53,7 @@ pub fn open(a: *App, chat_id: []const u8, at: ui.Point) void {
     m.id.appendSlice(a.gpa, chat_id) catch return;
     m.at = at;
     m.page = .root;
+    m.workspace_id = a.external_navigation.locator(a);
     m.open = true;
     a.view.chat_menu_cursor = 0;
     a.view.chat_menu_rows = 0;
@@ -99,15 +102,20 @@ pub fn keys(c: *ui.Context, a: *App) bool {
             a.redraw();
             return true;
         }
-        if (m.page == .root and a.view.chat_menu_cursor == copyRowIndex(a) and c.shortcut(.{ .key = S.right })) {
-            m.page = .copy;
+        if (m.page == .root and c.shortcut(.{ .key = S.right })) {
+            const idx = copyRowIndex(a);
+            if (a.view.chat_menu_cursor == idx) {
+                m.page = .copy;
+            } else if (a.view.chat_menu_cursor == idx + 1 and count > idx + 2) {
+                m.page = .agents;
+            } else return false;
             a.view.chat_menu_cursor = 0;
             a.redraw();
             return true;
         }
-        if (m.page == .copy and c.shortcut(.{ .key = S.left })) {
+        if (m.page != .root and c.shortcut(.{ .key = S.left })) {
+            a.view.chat_menu_cursor = copyRowIndex(a) + @as(usize, @intFromBool(m.page == .agents));
             m.page = .root;
-            a.view.chat_menu_cursor = copyRowIndex(a);
             a.redraw();
             return true;
         }
@@ -205,11 +213,12 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
         // A press anywhere else closes it (`on_mouse_down_out`).
         if (kit.pressedOutside(c, m.trigger)) return close(a);
     }
-    const w: f32 = 216;
+    if (m.page == .agents and !handoff.available(c.alloc(), a, ch)) return close(a);
+    const w: f32 = if (m.page == .agents) 256 else 216;
     const h = a.view.chat_menu_h orelse 200;
     const x = rules.snapToWindow(m.at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(m.at.y, h, c.size.h, 8);
-    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w });
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .max_h = c.size.h - 16, .scroll_y = m.page == .agents });
     defer card.end();
     kit.rememberHeight(c, card, &a.view.chat_menu_h);
     switch (m.page) {
@@ -241,10 +250,39 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                 a.view.chat_menu_activate = false;
                 return;
             }
+            if (open_chat and handoff.available(c.alloc(), a, ch) and
+                row(c, a, k, &cursor_node, .@"git-branch", "Continue with…", k.muted, k.text.alpha(0.9), true))
+            {
+                m.page = .agents;
+                a.view.chat_menu_cursor = 0;
+                return;
+            }
             separator(c, k, w);
             if (row(c, a, k, &cursor_node, .@"trash-bin-minimalistic", "Delete…", k.danger, k.danger, false)) {
                 close(a);
                 deleteChat(a, ch.id);
+            }
+        },
+        .agents => {
+            if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text.alpha(0.9), false)) {
+                m.page = .root;
+                a.view.chat_menu_cursor = copyRowIndex(a) + 1;
+                return;
+            }
+            {
+                const note = ui.div(c).column().wFull().px(8).py(4);
+                defer note.end();
+                ui.text(c, "Review the draft in a new tab. Sending may charge the selected agent’s account.", .{ .size = 12, .line_height = 17, .wrap = true, .color = k.muted });
+            }
+            separator(c, k, w);
+            for (a.harnesses.items) |harness| {
+                if (!handoff.destination(ch, harness)) continue;
+                ui.key(c, c.print("continue-agent-{s}", .{harness.id}));
+                const mark = icons.harnessMark(harness.id);
+                if (row(c, a, k, &cursor_node, mark.name, harness.name, mark.brand orelse k.muted, k.text.alpha(0.9), false)) {
+                    close(a);
+                    return handoff.prepare(c.alloc(), a, ch, harness);
+                }
             }
         },
         .copy => {

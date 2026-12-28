@@ -26,7 +26,6 @@ pub const Entry = struct {
     /// The host's reason, for a rejection.
     resolution: ?[]u8 = null,
     said: ?outcome.Notice = null,
-    attachment_paths: std.ArrayList([]u8) = .empty,
     /// Answered from an approval's card, which also shows `note`: why the
     /// last answer didn't get through. Another question's is said when its
     /// chat is in front again.
@@ -36,12 +35,6 @@ pub const Entry = struct {
     pub fn setNote(e: *Entry, words: ?[]const u8) void {
         if (e.note) |old| e.app.gpa.free(old);
         e.note = if (words) |text| e.app.gpa.dupe(u8, text) catch null else null;
-    }
-
-    pub fn clearAttachments(e: *Entry) void {
-        for (e.attachment_paths.items) |path| e.app.gpa.free(path);
-        e.attachment_paths.deinit(e.app.gpa);
-        e.attachment_paths = .empty;
     }
 
     /// Forget the previous command before sending another, or once the
@@ -157,7 +150,6 @@ pub const State = struct {
             }
             if (e.call) |id| a.engine.cancel(id);
             e.retireWizard();
-            e.clearAttachments();
             e.clearCommand();
             e.setNote(null);
             a.gpa.free(e.chat);
@@ -170,7 +162,6 @@ pub const State = struct {
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         for (s.entries.items) |e| {
             if (e.wizard) |*w| w.deinit();
-            e.clearAttachments();
             e.clearCommand();
             e.setNote(null);
             gpa.free(e.chat);

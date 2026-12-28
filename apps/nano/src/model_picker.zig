@@ -47,6 +47,8 @@ pub const Catalog = struct {
             .ok => |v| {
                 cat.models.replace(v) catch return;
                 cat.loaded = true;
+                // Antigravity advertises live steering through its negotiated version.
+                if (std.mem.eql(u8, cat.harness, "antigravity")) cat.app.refreshHarnesses();
                 if (std.mem.eql(u8, cat.app.models_for, cat.harness)) copyModels(&cat.app.models, cat.models.items) catch {};
             },
             else => {},
@@ -98,6 +100,7 @@ pub const ScalarTransition = struct {
 };
 
 pub const State = struct {
+    comparison: @import("compare_models.zig").Selection = .{},
     query: ui.TextBuffer = .{},
     starred: bool = false,
     focus: bool = false,
@@ -188,6 +191,7 @@ pub const State = struct {
     }
 
     pub fn deinit(s: *State, gpa: Allocator) void {
+        s.comparison.clear(gpa);
         @import("text_buffer.zig").deinit(&s.query);
         for (s.favorites.items) |f| {
             gpa.free(f.harness);

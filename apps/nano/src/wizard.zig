@@ -74,6 +74,7 @@ pub const Wizard = struct {
     }
 
     pub fn retire(w: *Wizard, a: *@import("app.zig").App) void {
+        @import("app_attachments.zig").retireAnswers(a, w.questions);
         for (w.picks) |*p| p.deinit(w.gpa);
         for (w.typed) |*t| t.deinit(w.gpa);
         w.gpa.free(w.picks);

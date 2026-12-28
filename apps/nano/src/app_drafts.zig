@@ -20,6 +20,8 @@ fn live(a: *const App) []const u8 {
 /// Before the selection changes: the prompt kept under the chat it was
 /// written in. A question or a queued edit in progress stays with it.
 pub fn leave(a: *App) void {
+    // A parked or restored prompt must never authorize additional paid runs.
+    a.view.model_picker.comparison.clear(a.gpa);
     @import("composer_completion.zig").park(a, live(a));
     put(a, a.selected orelse canvas_key, live(a));
     a.prompt_nav.retire(a);
@@ -88,6 +90,7 @@ pub fn canvas(a: *App) !Draft {
 
 /// A parked draft back as the new chat's (`adopt_canvas_draft`); takes it.
 pub fn adopt(a: *App, d: Draft) void {
+    a.view.model_picker.comparison.clear(a.gpa);
     if (a.selected == null) a.composer.set(d.text) else put(a, canvas_key, d.text);
     a.gpa.free(d.text);
     a.retireSlice(a.new_harness);
