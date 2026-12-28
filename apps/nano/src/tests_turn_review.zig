@@ -120,3 +120,51 @@ test "turn review while a later turn streams stays scoped to its origin chat" {
     try testing.expect(h.inPanel("Diff unavailable") != null);
     try testing.expect(h.inPanel("lagoon") == null);
 }
+
+const sidecar =
+    \\{"id":"e","kind":"tool","resolved":true,"call":{"kind":"editFile","path":"palette.txt"},"diffRef":"a/e.diff","diffStats":[{"path":"palette.txt","additions":1,"deletions":1}]}
+;
+
+fn openSidecar(h: *Harness, path: []const u8) !void {
+    const blob = try std.json.Stringify.valueAlloc(testing.allocator, .{
+        .path = path,
+        .oldText = "tape",
+        .newText = "deck",
+    }, .{});
+    defer testing.allocator.free(blob);
+    const scene = try std.json.Stringify.valueAlloc(testing.allocator, .{ .FetchToolBlob = .{ .text = blob } }, .{});
+    defer testing.allocator.free(scene);
+    const next = try std.json.parseFromSlice(std.json.Value, testing.allocator, scene, .{ .allocate = .alloc_always });
+    if (h.a.engine.scene) |*old| old.deinit();
+    h.a.engine.scene = next;
+
+    try load(h, sidecar, "complete");
+    try testing.expectEqual(@as(usize, 0), h.requestsWith("FetchToolBlob"));
+    const requests = h.requestsWith("GetCheckoutDiff");
+    try press(h, earlier);
+    try testing.expectEqual(@as(usize, 1), h.requestsWith("FetchToolBlob"));
+    try testing.expectEqual(@as(usize, 1), h.requestsWith("\"blobRef\":\"a/e.diff\""));
+    try testing.expectEqual(requests, h.requestsWith("GetCheckoutDiff"));
+    try expectHistory(h);
+}
+
+test "turn review fetches a saved diff once on demand" {
+    var h: Harness = undefined;
+    try h.init(1440, checkout);
+    defer h.deinit();
+    try openSidecar(&h, "palette.txt");
+    try testing.expect(h.inPanel("tape") != null);
+    try testing.expect(h.inPanel("deck") != null);
+    try testing.expect(h.inPanel("Diff unavailable") == null);
+}
+
+test "turn review rejects a saved diff for a different path" {
+    var h: Harness = undefined;
+    try h.init(1440, checkout);
+    defer h.deinit();
+    try openSidecar(&h, "different.txt");
+    try testing.expect(h.inPanel("Diff unavailable") != null);
+    try testing.expect(h.inPanel("different.txt") == null);
+    try testing.expect(h.inPanel("tape") == null);
+    try testing.expect(h.inPanel("deck") == null);
+}
