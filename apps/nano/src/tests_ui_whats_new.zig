@@ -172,3 +172,21 @@ test "whats new scrolls in a short window" {
     try clickControl(&h.t, "Close What's New");
     try testing.expect(fragment(&h.t, "Watch PR") == null);
 }
+
+test "whats new keeps keyboard focus on Close" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h.t);
+    h.press(.{ .key = ui.Shortcut.tab });
+    h.press(.{ .key = ui.Shortcut.tab, .shift = true });
+    const c = &h.t.ctx;
+    for (c.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, "Close What's New")) continue;
+        try testing.expectEqual(c.node(item.node_index).id, c.focus);
+        h.press(.{ .key = ui.Shortcut.enter });
+        try testing.expect(fragment(&h.t, "Shift-click") == null);
+        return;
+    }
+    return error.MissingControl;
+}

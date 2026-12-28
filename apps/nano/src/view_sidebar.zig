@@ -2536,6 +2536,7 @@ fn computerUseSettings(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn zenFooter(c: *ui.Context, a: *App, k: theme.Colors, archived_count: usize, app_dark: bool) void {
+    @import("whats_new.zig").invite(c, a, k);
     notice(c, a, k);
     if (a.offscreen or a.window != null)
         @import("view_sandbox_strip.zig").computers(c, a, k)
@@ -2793,6 +2794,7 @@ fn renderFallbackAvatar(c: *ui.Context, k: theme.Colors, label: []const u8, has_
 }
 
 fn footer(c: *ui.Context, a: *App, k: theme.Colors, app_dark: bool) void {
+    @import("whats_new.zig").invite(c, a, k);
     notice(c, a, k);
     if (a.offscreen or a.window != null)
         @import("view_sandbox_strip.zig").computers(c, a, k)

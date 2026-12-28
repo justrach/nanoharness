@@ -14,6 +14,7 @@ project. Reading the guide must work offline, without starting an agent.
 | WN-6 | Starts with an unsent draft, opens the guide, types, presses Escape, then switches tabs and back | Text stays out of the draft while reading. The chat, tab and prompt survive. Reading retires the invitation | UI and state | `whats new owns input and leaves the current draft intact` |
 | WN-7 | Scrolls the guide in a short window | The instructions move, later steps become reachable and Close remains usable | UI tree | `whats new scrolls in a short window` |
 | WN-8 | Opens the guide over a synthetic draft in a window and fullscreen, then closes it | Both layouts show the comparison instructions. Escape returns to the same draft | Scene | `apps/nano/scenes/whats-new.json` |
+| WN-9 | Uses Tab and Shift-Tab while reading, then Return | Focus stays on Close and Return closes only the guide | UI tree | `whats new keeps keyboard focus on Close` |
 
 From `apps/nano`, run `../../scripts/heavy-build.sh zig build test -j3 -Dtest-filter="whats new"`
 and `../../scripts/heavy-build.sh zig build snap -j3 -- scenes/whats-new.json /tmp/whats-new`.
