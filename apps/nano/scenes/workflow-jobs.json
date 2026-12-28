@@ -8,6 +8,7 @@
   "replies": {
     "ListHarnesses": [{"id":"graff","name":"graff","installed":true,"enabled":true}],
     "ListAgentAccounts": {"accounts":[],"warnings":[]},
+    "BrowseLinkStatus": {"paired":false,"browseRunning":true},
     "CodegraffUsage": null,
     "CodegraffJobs": {"jobs":[]},
     "ListGraffLogins": [
