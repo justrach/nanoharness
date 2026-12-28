@@ -129,6 +129,92 @@ mod launch {
         fs::write(".checked", "").unwrap();
     }
 
+    fn turn(id: HarnessId, dir: &Path) -> (RunRequest, RunControls) {
+        let request = RunRequest {
+            turn_origin: Default::default(),
+            prompt: "scenario:happy".into(),
+            harness: Some(id),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: dir.to_str().unwrap().into(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            attachments: vec![],
+            worktree: None,
+            resume: None,
+            prompt_quotes: vec![],
+        };
+        let controls = RunControls {
+            origin: None,
+            request_input: Box::new(|_| {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(vec![]);
+                rx
+            }),
+            steering: mpsc::channel(1).1,
+            interrupt: CancellationToken::new(),
+            mcp_servers: vec![],
+        };
+        (request, controls)
+    }
+
+    #[tokio::test]
+    async fn registry_agent_requires_current_opt_in() {
+        let Ok(case) = env::var("NANOHARNESS_TEST_REGISTRY_AGENT_CASE") else {
+            isolated("registry_agent_requires_current_opt_in", "initial", None);
+            isolated("registry_agent_requires_current_opt_in", "revoked", None);
+            return;
+        };
+        let dir = env::current_dir().unwrap();
+        let registry = default_registry();
+        registry.load_prefs(&dir);
+        for row in agents() {
+            let id = agent(row.id);
+            if case == "revoked" {
+                // Keep a second agent active so Settings allows this one to be turned off.
+                let other = agents()
+                    .into_iter()
+                    .find(|other| other.id != row.id)
+                    .unwrap();
+                registry.set_enabled(agent(other.id), true).unwrap();
+                registry.set_enabled(id, true).unwrap();
+            }
+            let cached = registry.resolve(id).unwrap();
+            if case == "revoked" {
+                assert!(registry.enabled_set().contains(&id));
+                registry.set_enabled(id, false).unwrap();
+            }
+            assert!(!registry.enabled_set().contains(&id));
+            let (request, controls) = turn(id, &dir);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                assert!(
+                    cached.models().await.is_err(),
+                    "{case} {} listed models",
+                    row.name
+                );
+                assert!(
+                    !dir.join(".argv").exists(),
+                    "{case} {} launched for discovery",
+                    row.name
+                );
+                assert!(
+                    cached.run(request, controls).await.is_err(),
+                    "{case} {} accepted a run",
+                    row.name
+                );
+                assert!(
+                    !dir.join(".argv").exists(),
+                    "{case} {} launched on send",
+                    row.name
+                );
+            })
+            .await
+            .expect("a disabled adapter must refuse without waiting for a subprocess");
+        }
+        fs::write(".checked", "").unwrap();
+    }
+
     #[tokio::test]
     async fn registry_agent_session() {
         let Ok(case) = env::var("NANOHARNESS_TEST_REGISTRY_AGENT_CASE") else {
@@ -170,32 +256,7 @@ mod launch {
             let harness = reloaded.resolve(id).unwrap();
             assert_eq!(harness.id(), id);
             assert_eq!(harness.display_name(), name);
-            let request = RunRequest {
-                turn_origin: Default::default(),
-                prompt: "scenario:happy".into(),
-                harness: Some(id),
-                model: None,
-                reasoning: None,
-                model_options: Default::default(),
-                cwd: dir.to_str().unwrap().into(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                auto_approve: false,
-                attachments: vec![],
-                worktree: None,
-                resume: None,
-                prompt_quotes: vec![],
-            };
-            let controls = RunControls {
-                origin: None,
-                request_input: Box::new(|_| {
-                    let (tx, rx) = oneshot::channel();
-                    let _ = tx.send(vec![]);
-                    rx
-                }),
-                steering: mpsc::channel(1).1,
-                interrupt: CancellationToken::new(),
-                mcp_servers: vec![],
-            };
+            let (request, controls) = turn(id, &dir);
             let events = tokio::time::timeout(Duration::from_secs(10), async {
                 harness
                     .run(request, controls)
