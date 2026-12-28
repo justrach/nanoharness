@@ -13,13 +13,16 @@ const workspace = @import("workspace.zig");
 const handoff = @import("continue_agent.zig");
 const App = @import("app.zig").App;
 
-pub const Page = enum { root, copy, agents };
+const wf = @import("workflow_sidebar.zig");
+pub const Page = enum { root, copy, agents, snooze, task };
 
 /// The open menu: whose, where it opened, which page.
 pub const Menu = struct {
     id: std.ArrayList(u8) = .empty,
     at: ui.Point = .{},
     page: Page = .root,
+    submenus: [12]Page = @splat(.root),
+    parent_row: usize = 0,
     workspace_id: ?[16]u8 = null,
     open: bool = false,
     /// The "…" button it opened from, which toggles it: a press there isn't
@@ -32,6 +35,8 @@ pub const Dialogs = struct {
     rename: ?std.ArrayList(u8) = null,
     name: ui.TextBuffer = .{},
     focus_name: bool = false,
+    task: bool = false,
+    task_error: ?[]const u8 = null,
     delete: ?std.ArrayList(u8) = null,
     /// They're a project's (the project menu's Rename… and Remove…), not
     /// a session's.
@@ -75,9 +80,20 @@ fn close(a: *App) void {
     a.view.chat_menu_activate = false;
 }
 
-fn copyRowIndex(a: *const App) usize {
-    const ch = a.findChat(a.view.chat_menu.id.items) orelse return 3;
-    return if (std.mem.eql(u8, ch.harness orelse "", "graff")) 4 else 3;
+fn enterPage(a: *App, page: Page) void {
+    const m = &a.view.chat_menu;
+    if (page != .root) m.parent_row = a.view.chat_menu_cursor;
+    a.view.chat_menu_cursor = if (page == .root) m.parent_row else 0;
+    m.page = page;
+    a.view.chat_menu_activate = false;
+    a.redraw();
+}
+
+fn submenu(c: *ui.Context, a: *App, k: theme.Colors, cursor: *?u32, icon: icons.Name, label: []const u8, page: Page) bool {
+    a.view.chat_menu.submenus[a.view.chat_menu_rows] = page;
+    if (!row(c, a, k, cursor, icon, label, k.muted, k.text.alpha(0.9), true)) return false;
+    enterPage(a, page);
+    return true;
 }
 
 pub fn keys(c: *ui.Context, a: *App) bool {
@@ -103,20 +119,13 @@ pub fn keys(c: *ui.Context, a: *App) bool {
             return true;
         }
         if (m.page == .root and c.shortcut(.{ .key = S.right })) {
-            const idx = copyRowIndex(a);
-            if (a.view.chat_menu_cursor == idx) {
-                m.page = .copy;
-            } else if (a.view.chat_menu_cursor == idx + 1 and count > idx + 2) {
-                m.page = .agents;
-            } else return false;
-            a.view.chat_menu_cursor = 0;
-            a.redraw();
+            const page = m.submenus[a.view.chat_menu_cursor];
+            if (page == .root) return false;
+            enterPage(a, page);
             return true;
         }
         if (m.page != .root and c.shortcut(.{ .key = S.left })) {
-            a.view.chat_menu_cursor = copyRowIndex(a) + @as(usize, @intFromBool(m.page == .agents));
-            m.page = .root;
-            a.redraw();
+            enterPage(a, .root);
             return true;
         }
         if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = ' ' })) {
@@ -218,11 +227,12 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
     const h = a.view.chat_menu_h orelse 200;
     const x = rules.snapToWindow(m.at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(m.at.y, h, c.size.h, 8);
-    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .max_h = c.size.h - 16, .scroll_y = m.page == .agents });
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .max_h = c.size.h - 16, .scroll_y = m.page == .agents or m.page == .task or c.size.h < 360 });
     defer card.end();
     kit.rememberHeight(c, card, &a.view.chat_menu_h);
     switch (m.page) {
         .root => {
+            m.submenus = @splat(.root);
             const pinned = isPinned(a, ch.id);
             if (row(c, a, k, &cursor_node, .pen, "Rename…", k.muted, k.text.alpha(0.9), false)) return startRename(a, ch);
             if (row(c, a, k, &cursor_node, .pin, if (pinned) "Unpin" else "Pin", k.muted, k.text.alpha(0.9), false)) {
@@ -244,18 +254,21 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                     return @import("app_agent.zig").toggleChatAcpPreview(a, ch);
                 }
             }
-            if (row(c, a, k, &cursor_node, .copy, "Copy", k.muted, k.text.alpha(0.9), true)) {
-                m.page = .copy;
-                a.view.chat_menu_cursor = 0;
-                a.view.chat_menu_activate = false;
-                return;
-            }
+            if (submenu(c, a, k, &cursor_node, .copy, "Copy", .copy)) return;
             if (open_chat and handoff.available(c.alloc(), a, ch) and
-                row(c, a, k, &cursor_node, .@"git-branch", "Continue with…", k.muted, k.text.alpha(0.9), true))
-            {
-                m.page = .agents;
-                a.view.chat_menu_cursor = 0;
-                return;
+                submenu(c, a, k, &cursor_node, .@"git-branch", "Continue with…", .agents)) return;
+            if (!ch.archived) {
+                if (a.settings.sidebar_workflow.snoozed.map.contains(ch.id)) {
+                    if (row(c, a, k, &cursor_node, .bell, "Wake now", k.muted, k.text, false)) {
+                        close(a);
+                        wf.setSnooze(&a.settings, ch.id, null) catch a.setNotice("Couldn't wake the session. Check that settings are writable.");
+                        c.changed = true;
+                        return;
+                    }
+                } else if (!@import("session_state.zig").wantsYou(@import("view_status.zig").of(a, ch))) {
+                    if (submenu(c, a, k, &cursor_node, .@"clock-circle", "Snooze", .snooze)) return;
+                }
+                if (submenu(c, a, k, &cursor_node, .tag, "Task group", .task)) return;
             }
             separator(c, k, w);
             if (row(c, a, k, &cursor_node, .@"trash-bin-minimalistic", "Delete…", k.danger, k.danger, false)) {
@@ -263,11 +276,51 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
                 deleteChat(a, ch.id);
             }
         },
+        .snooze => {
+            if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text, false)) return enterPage(a, .root);
+            for ([_][]const u8{ "15 minutes", "1 hour", "4 hours", "24 hours" }, [_]i64{ 15, 60, 240, 1440 }) |label, minutes| {
+                if (!row(c, a, k, &cursor_node, .@"clock-circle", label, k.muted, k.text, false)) continue;
+                close(a);
+                wf.setSnooze(&a.settings, ch.id, a.nowMs() + minutes * std.time.ms_per_min) catch a.setNotice("Couldn't snooze the session. Check that settings are writable.");
+                c.changed = true;
+                return;
+            }
+            const note = ui.div(c).column().wFull().px(8).py(4);
+            defer note.end();
+            ui.text(c, "Wakes early for approvals, questions or failures.", .{ .size = 12, .line_height = 17, .wrap = true, .color = k.muted });
+        },
+        .task => {
+            if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text, false)) return enterPage(a, .root);
+            if (row(c, a, k, &cursor_node, .plus, "New task group…", k.muted, k.text, false)) {
+                startRename(a, ch);
+                a.view.dialogs.task = true;
+                a.view.dialogs.name.set("");
+                return;
+            }
+            const groups = &a.settings.sidebar_workflow.groups.map;
+            const current = groups.get(ch.id);
+            if (current != null and row(c, a, k, &cursor_node, .minus, "Remove from group", k.muted, k.text, false)) {
+                close(a);
+                wf.setGroup(&a.settings, ch.id, null) catch a.setNotice("Couldn't remove the session. Check that settings are writable.");
+                c.changed = true;
+                return;
+            }
+            var names: std.StringHashMapUnmanaged(void) = .empty;
+            for (groups.values()) |name| {
+                const entry = names.getOrPut(c.alloc(), name) catch return;
+                if (entry.found_existing) continue;
+                const selected = std.mem.eql(u8, current orelse "", name);
+                if (row(c, a, k, &cursor_node, if (selected) .check else .tag, name, if (selected) k.accent else k.muted, k.text, false)) {
+                    close(a);
+                    wf.setGroup(&a.settings, ch.id, name) catch a.setNotice("Couldn't change task group. Check that settings are writable.");
+                    c.changed = true;
+                    return;
+                }
+            }
+        },
         .agents => {
             if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text.alpha(0.9), false)) {
-                m.page = .root;
-                a.view.chat_menu_cursor = copyRowIndex(a) + 1;
-                return;
+                return enterPage(a, .root);
             }
             {
                 const note = ui.div(c).column().wFull().px(8).py(4);
@@ -287,10 +340,7 @@ fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
         },
         .copy => {
             if (row(c, a, k, &cursor_node, .@"alt-arrow-left", "Back", k.muted, k.text.alpha(0.9), false)) {
-                m.page = .root;
-                a.view.chat_menu_cursor = copyRowIndex(a);
-                a.view.chat_menu_activate = false;
-                return;
+                return enterPage(a, .root);
             }
             separator(c, k, w);
             if (copyPath(ch)) |path| if (row(c, a, k, &cursor_node, .copy, "Path", k.muted, k.text.alpha(0.9), false)) return copied(c, a, path, "Path copied");
@@ -344,7 +394,11 @@ fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32, icon: i
     const t = ui.div(c).row().grow().w(0);
     {
         defer t.end();
-        ui.text(c, label, .{ .size = 13, .line_height = 13 * phi, .color = if ((lit or r.hovered()) and color.r == k.text.r) k.text else color });
+        const style: ui.TextStyle = .{ .size = 13, .line_height = 13 * phi, .color = if ((lit or r.hovered()) and color.r == k.text.r) k.text else color };
+        if (a.view.chat_menu.page == .task) {
+            kit.ellipsisText(c, label, style, 150);
+            if (c.text.width(label, style) > 150) _ = @import("view_tooltip.zig").on(r, k, .{ .text = label });
+        } else ui.text(c, label, style);
     }
     @import("view_menu_kit.zig").hintText(c, k, badge);
     if (onward) icons.icon(c, .@"alt-arrow-right", 14, k.muted, 0);
@@ -477,7 +531,8 @@ fn renameDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     const card = dialog(c, k);
     defer card.end();
     const space = a.view.dialogs.space;
-    ui.text(c, if (space) "Rename project" else "Rename session", .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
+    const task = a.view.dialogs.task;
+    ui.text(c, if (task) "New task group" else if (space) "Rename project" else "Rename session", .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
     _ = c.leaf(.{ .height = .{ .px = 12 } }, .none, null);
     var submit = false;
     {
@@ -492,9 +547,19 @@ fn renameDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         submit = r.submitted;
     }
-    const pressed = buttons(c, k, "Rename", false);
+    if (a.view.dialogs.task_error) |note| ui.text(c, note, .{ .size = 12, .line_height = 17, .wrap = true, .color = k.danger });
+    const pressed = buttons(c, k, if (task) "Add to group" else "Rename", false);
     if (pressed == .cancel) return endRename(a);
     if (pressed == .confirm or submit) {
+        if (task) {
+            wf.setGroup(&a.settings, id, a.view.dialogs.name.text()) catch |err| {
+                a.view.dialogs.task_error = if (err == error.InvalidGroupName) "Enter a name on one line." else "Couldn't save the group. Check that settings are writable.";
+                a.view.dialogs.focus_name = true;
+                c.changed = true;
+                return;
+            };
+            return endRename(a);
+        }
         const title = std.mem.trim(u8, a.view.dialogs.name.text(), " \t\n");
         if (title.len > 0) {
             if (space)
@@ -509,6 +574,8 @@ fn renameDialog(c: *ui.Context, a: *App, k: theme.Colors) void {
 fn endRename(a: *App) void {
     if (a.view.dialogs.rename) |*r| r.deinit(a.gpa);
     a.view.dialogs.rename = null;
+    a.view.dialogs.task = false;
+    a.view.dialogs.task_error = null;
 }
 
 fn deleteDialog(c: *ui.Context, a: *App, k: theme.Colors) void {

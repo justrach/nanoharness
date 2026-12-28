@@ -1,4 +1,4 @@
-//! Test-author contracts for desktop sidebar workflows.
+//! Local sidebar preferences keyed by chat and space ID.
 const std = @import("std");
 const Store = @import("settings.zig").Store;
 const State = @import("session_state.zig").State;
@@ -14,26 +14,80 @@ pub const Snapshot = struct {
 };
 pub const Decision = enum { active, snoozed, wake };
 
-pub fn decision(_: ?i64, _: i64, _: State) Decision {
-    return .active;
+pub fn decision(until: ?i64, now: i64, state: State) Decision {
+    const at = until orelse return .active;
+    return if (now >= at or @import("session_state.zig").wantsYou(state)) .wake else .snoozed;
 }
 
-pub fn read(_: std.mem.Allocator, _: *const Store) Snapshot {
-    return .{};
+fn parse(arena: std.mem.Allocator, s: *const Store) !Snapshot {
+    const raw = s.text(key) orelse return .{};
+    return std.json.parseFromSliceLeaky(Snapshot, arena, raw, .{});
 }
 
-pub fn setSnooze(_: *Store, _: []const u8, _: ?i64) !void {
-    return error.Unimplemented;
+pub fn read(arena: std.mem.Allocator, s: *const Store) Snapshot {
+    return parse(arena, s) catch .{};
 }
 
-pub fn setGroup(_: *Store, _: []const u8, _: ?[]const u8) !void {
-    return error.Unimplemented;
+fn save(arena: std.mem.Allocator, s: *Store, next: Snapshot) !void {
+    const raw = try std.json.Stringify.valueAlloc(arena, next, .{});
+    try s.setTextChecked(key, raw);
 }
 
-pub fn setCollapsed(_: *Store, _: []const u8, _: bool) !void {
-    return error.Unimplemented;
+/// Edits happen on a private copy. A malformed preference or failed disk
+/// write leaves the previous snapshot and borrowed names intact.
+fn set(s: *Store, comptime field: []const u8, id: []const u8, value: anytype) !void {
+    var arena = std.heap.ArenaAllocator.init(s.gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var next = try parse(alloc, s);
+    const map = &@field(next, field).map;
+    const old = map.get(id);
+    if (value) |v| {
+        if (old) |prev| {
+            if (comptime @TypeOf(v) == []const u8) {
+                if (std.mem.eql(u8, prev, v)) return;
+            } else if (std.meta.eql(prev, v)) return;
+        }
+        try map.put(alloc, id, v);
+    } else if (!map.orderedRemove(id)) return;
+    if (comptime std.mem.eql(u8, field, "groups")) {
+        if (old) |name| {
+            for (map.values()) |other| {
+                if (std.mem.eql(u8, name, other)) break;
+            } else _ = next.collapsed.map.orderedRemove(name);
+        }
+    }
+    try save(alloc, s, next);
 }
 
-pub fn setProject(_: *Store, _: []const u8, _: ?Project) !void {
-    return error.Unimplemented;
+pub fn setSnooze(s: *Store, id: []const u8, until: ?i64) !void {
+    try set(s, "snoozed", id, until);
+}
+
+/// A resume from sleep may wake several sessions in one pass.
+pub fn wakeAll(s: *Store, ids: []const []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(s.gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var next = try parse(alloc, s);
+    for (ids) |id| _ = next.snoozed.map.swapRemove(id);
+    try save(alloc, s, next);
+}
+
+pub fn setGroup(s: *Store, id: []const u8, group: ?[]const u8) !void {
+    const name: ?[]const u8 = if (group) |raw| blk: {
+        const trimmed = std.mem.trim(u8, raw, " \t");
+        if (trimmed.len == 0 or !std.unicode.utf8ValidateSlice(trimmed)) return error.InvalidGroupName;
+        for (trimmed) |b| if (std.ascii.isControl(b)) return error.InvalidGroupName;
+        break :blk trimmed;
+    } else null;
+    try set(s, "groups", id, name);
+}
+
+pub fn setCollapsed(s: *Store, name: []const u8, collapsed: bool) !void {
+    try set(s, "collapsed", name, if (collapsed) @as(?bool, true) else null);
+}
+
+pub fn setProject(s: *Store, id: []const u8, project: ?Project) !void {
+    try set(s, "projects", id, project);
 }
