@@ -19,6 +19,7 @@ Repeat for `workflow-project.json` with its own output directory. Check the pict
 | S10 | Expands a saved task spanning two devices and projects | Urgency shows even while collapsed. Both members return and the open state persists | UI tree | `collapsed cross device task retains urgency and expands both members` |
 | S11 | Collapses Launch while Trail index sleeps | The urgent group stays visible, its members and the snoozed chat stay hidden | Scene | `workflow-sidebar.json` |
 | S12 | Splits two chats in a narrow window and toggles fullscreen | Check the purple star for Atlas and blue terminal for Maps in sidebar and split headers | Scene, visual | `workflow-project.json` |
+| S13 | Opens Atlas with Shift+F10, selects a star and green, then resets | Only Atlas changes. Maps keeps its style and the filter stays put | UI tree | `edit and reset appearance from the project picker` |
 
 The scene settings represent this desktop's view of chats from multiple connected devices.
 Both approval cards and questions use the existing `needs_you` session state.

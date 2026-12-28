@@ -208,3 +208,34 @@ test "workflow sidebar collapsed cross device task retains urgency and expands b
     try testing.expect(h.t.hasText("Route map") and h.t.hasText("Field guide"));
     try testing.expect(!(wf.read(arena.allocator(), &h.a.settings).collapsed.map.get("Launch") orelse false));
 }
+
+test "workflow sidebar edit and reset appearance from the project picker" {
+    const S = ui.Shortcut;
+    var h: Harness = undefined;
+    try h.init(
+        \\{"projects":{"p2":{"icon":"terminal","color":"blue"}}}
+    );
+    defer h.deinit();
+    @import("view_sidebar_menus.zig").openProjects(&h.a);
+    h.t.settle(0.3);
+    try testing.expect(h.t.shortcut(.{ .key = S.down }));
+    try testing.expect(h.t.shortcut(.{ .key = S.f(10), .shift = true }));
+    h.t.settle(0.3);
+    try h.t.clickText("Project appearance");
+    h.t.settle(0.3);
+    // Move from Folder to Star, then to the second color, Green.
+    for ([_]u21{ S.right, S.enter, S.down, S.enter }) |key| {
+        try testing.expect(h.t.shortcut(.{ .key = key }));
+        h.t.settle(0.1);
+    }
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const saved = wf.read(arena.allocator(), &h.a.settings);
+    try testing.expectEqual(wf.Project{ .icon = .star, .color = .green }, saved.projects.map.get("p1") orelse return error.MissingProject);
+    try h.t.clickText("Reset appearance");
+    h.t.settle(0.3);
+    const reset = wf.read(arena.allocator(), &h.a.settings);
+    try testing.expect(!reset.projects.map.contains("p1"));
+    try testing.expectEqual(wf.Project{ .icon = .terminal, .color = .blue }, reset.projects.map.get("p2") orelse return error.MissingProject);
+    try testing.expectEqual(null, h.a.view.filter);
+}
