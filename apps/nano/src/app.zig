@@ -639,6 +639,8 @@ pub const App = struct {
     new_chat_mode: bool = false,
     /// The coding picks it had before that, put back with Code.
     code_picks: ?@import("app_agent.zig").Picks = null,
+    /// The regular new-chat choices while a one-off agent draft is active.
+    before_handoff: ?tabs_mod.Picks = null,
     /// An explicit projectless draft, unlike an uninitialized folder pick.
     new_no_project: bool = false,
     /// A draft's execution target; never changes this machine's identity.
@@ -887,6 +889,7 @@ pub const App = struct {
         if (a.new_orchestrator) |o| a.gpa.free(o);
         if (a.new_service_tier) |t| a.gpa.free(t);
         if (a.code_picks) |*p| p.deinit(a.gpa);
+        if (a.before_handoff) |*p| p.deinit(a.gpa);
         if (a.new_device) |id| a.gpa.free(id);
         if (a.new_ref) |r| a.gpa.free(r);
         a.gpa.free(a.models_for);

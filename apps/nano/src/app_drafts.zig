@@ -80,6 +80,7 @@ pub fn canvas(a: *App) !Draft {
     d.reasoning = try dupe(a, a.new_reasoning);
     d.orchestrator = try dupe(a, a.new_orchestrator);
     d.service_tier = try dupe(a, a.new_service_tier);
+    if (a.before_handoff) |p| d.before_handoff = try p.clone(a.gpa);
     d.space = try dupe(a, a.space);
     d.device = try dupe(a, a.new_device);
     d.no_project = a.new_no_project;
@@ -95,6 +96,8 @@ pub fn adopt(a: *App, d: Draft) void {
     a.gpa.free(d.text);
     a.retireSlice(a.new_harness);
     a.new_harness = d.harness;
+    if (a.before_handoff) |*p| p.deinit(a.gpa);
+    a.before_handoff = d.before_handoff;
     a.new_no_project = d.no_project;
     a.new_checkout_local = d.checkout_local;
     inline for (.{ .{ "new_model", "model" }, .{ "new_reasoning", "reasoning" }, .{ "new_orchestrator", "orchestrator" }, .{ "new_service_tier", "service_tier" }, .{ "space", "space" }, .{ "new_device", "device" }, .{ "new_ref", "ref" } }) |f| {

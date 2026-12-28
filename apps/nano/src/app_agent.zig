@@ -176,6 +176,13 @@ pub fn setDraftHarness(a: *App, id: []const u8, preference: enum { remember, onc
     if (a.view.model_picker.comparison.confirmed()) a.view.model_picker.comparison.clear(a.gpa);
     a.view.roll_model_label = true;
     const copy = a.gpa.dupe(u8, id) catch return;
+    if (preference == .once) {
+        if (a.before_handoff == null) a.before_handoff = currentPicks(a) catch return a.gpa.free(copy);
+    } else if (!a.new_chat_mode and !std.mem.eql(u8, id, a.new_harness)) {
+        // An explicit switch to another agent ends the one-off choice.
+        if (a.before_handoff) |*p| p.deinit(a.gpa);
+        a.before_handoff = null;
+    }
     a.retireSlice(a.new_harness);
     a.new_harness = copy;
     setNew(a, &a.new_model, null);
@@ -457,32 +464,18 @@ pub fn chatNote(a: *const App) ?[]const u8 {
     return chat_mode.noteFor(target(a).model);
 }
 
-/// What a coding session was set to when its draft became a plain chat.
-pub const Picks = struct {
-    harness: []u8,
-    model: ?[]u8 = null,
-    reasoning: ?[]u8 = null,
-    orchestrator: ?[]u8 = null,
-    service_tier: ?[]u8 = null,
+pub const Picks = @import("tabs.zig").Picks;
 
-    fn of(a: *const App) !Picks {
-        var p: Picks = .{ .harness = try a.gpa.dupe(u8, a.new_harness) };
-        errdefer p.deinit(a.gpa);
-        if (a.new_model) |v| p.model = try a.gpa.dupe(u8, v);
-        if (a.new_reasoning) |v| p.reasoning = try a.gpa.dupe(u8, v);
-        if (a.new_orchestrator) |v| p.orchestrator = try a.gpa.dupe(u8, v);
-        if (a.new_service_tier) |v| p.service_tier = try a.gpa.dupe(u8, v);
-        return p;
-    }
-
-    pub fn deinit(p: *Picks, gpa: std.mem.Allocator) void {
-        gpa.free(p.harness);
-        if (p.model) |v| gpa.free(v);
-        if (p.reasoning) |v| gpa.free(v);
-        if (p.orchestrator) |v| gpa.free(v);
-        if (p.service_tier) |v| gpa.free(v);
-    }
-};
+fn currentPicks(a: *const App) !Picks {
+    const picks: Picks = .{
+        .harness = a.new_harness,
+        .model = a.new_model,
+        .reasoning = a.new_reasoning,
+        .orchestrator = a.new_orchestrator,
+        .service_tier = a.new_service_tier,
+    };
+    return picks.clone(a.gpa);
+}
 
 /// Whether the draft still holds what a plain chat starts with, or a tier
 /// picked in it.
@@ -524,7 +517,7 @@ pub fn setChatMode(a: *App, on: bool) void {
         // Another tab's coding draft came back meanwhile: it keeps its own.
         if (!on) return a.redraw();
     }
-    if (on) a.code_picks = Picks.of(a) catch null;
+    if (on) a.code_picks = currentPicks(a) catch null;
     setHarness(a, chat_mode.harness);
 }
 

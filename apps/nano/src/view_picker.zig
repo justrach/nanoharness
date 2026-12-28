@@ -357,13 +357,13 @@ fn confirmComparison(c: *ui.Context, a: *App) void {
     a.redraw();
 }
 
-fn activateModel(c: *ui.Context, a: *App) void {
+fn activateModel(c: *ui.Context, a: *App, toggle: bool) void {
     if (a.picker == .none) return;
-    if (a.view.model_picker.comparison.count >= 2) return confirmComparison(c, a);
+    if (!toggle and a.view.model_picker.comparison.count >= 2) return confirmComparison(c, a);
     const list = models.rows(a, c.alloc()) catch return;
     if (list.len == 0) return;
     const active = @min(a.view.model_picker.active, list.len - 1);
-    if (a.view.model_picker.comparison.count > 0) return toggleComparison(c, a, list[active]);
+    if (toggle or a.view.model_picker.comparison.count > 0) return toggleComparison(c, a, list[active]);
     stage(c, a, list[active]);
 }
 
@@ -464,12 +464,12 @@ pub fn keys(c: *ui.Context, a: *App) void {
     const down = c.shortcut(.{ .key = S.down });
     const up = c.shortcut(.{ .key = S.up });
     const toggle = compare.project(a) != null and c.shortcut(.{ .key = S.enter, .shift = true });
-    const enter = c.shortcut(.{ .key = S.enter });
+    if (toggle or c.shortcut(.{ .key = S.enter })) return activateModel(c, a, toggle);
     var picked_slot: ?usize = null;
     for (0..9) |slot| {
         if (c.shortcut(.{ .key = @as(u21, @intCast('1' + slot)), .cmd = true })) picked_slot = slot;
     }
-    if (!down and !up and !enter and !toggle and picked_slot == null) return;
+    if (!down and !up and picked_slot == null) return;
     const list = models.rows(a, c.alloc()) catch return;
     if (picked_slot) |slot| {
         var n: usize = 0;
@@ -484,8 +484,6 @@ pub fn keys(c: *ui.Context, a: *App) void {
     }
     if (list.len == 0) return;
     p.active = @min(p.active, list.len - 1);
-    if (toggle) return toggleComparison(c, a, list[p.active]);
-    if (enter) return activateModel(c, a);
     for (0..list.len) |_| {
         p.active = if (down) (p.active + 1) % list.len else (p.active + list.len - 1) % list.len;
         if (list[p.active].header == null) break;
@@ -618,7 +616,7 @@ fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
             defer left.end();
             if (@import("control_behavior.zig").activate(c, left, k, label, open, false)) {
                 if (count == 0) {
-                    activateModel(c, a);
+                    activateModel(c, a, false);
                 } else {
                     a.view.model_picker.comparison.clear(a.gpa);
                     a.picker = .none;
@@ -656,7 +654,7 @@ fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
         ui.key(c, "model-picker-configure");
         const sel = ui.div(c).row().gap(4).itemsCenter().rounded(4).hover(k.hover);
         defer sel.end();
-        if (sel.clicked() and open) activateModel(c, a);
+        if (sel.clicked() and open) activateModel(c, a, false);
         keycap(c, k, "↵");
         ui.text(c, "Configure", .{ .size = 10.5, .line_height = 14, .color = k.muted });
     }
@@ -1576,9 +1574,13 @@ fn search(c: *ui.Context, a: *App, k: theme.Colors) void {
                 p.focus = false;
             }
             if (r.changed) reset(c, a);
-            // AppKit submits the focused search field on plain Return,
-            // rather than delivering the shortcut handled by keys().
-            if (r.submitted) activateModel(c, a);
+            // In a focused single-line field AppKit delivers both Return
+            // and Shift-Return as text commands. They share the shortcut
+            // path above, including toggling a third pick after two.
+            if (r.submitted) {
+                const shift_only = c.input.shift and !c.input.cmd and !c.input.ctrl and !c.input.alt;
+                activateModel(c, a, shift_only and compare.project(a) != null);
+            }
         }
     }
     ui.key(c, "model-picker-refresh");
