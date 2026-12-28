@@ -41,6 +41,9 @@ for line in sys.stdin:
                       availableModels=[dict(modelId='fixture', name='Fixture')]))
     elif method == 'session/prompt':
         record(method)
+        update = dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Hello'))
+        print(json.dumps(dict(jsonrpc='2.0', method='session/update',
+                              params=dict(sessionId='synthetic', update=update))), flush=True)
         result = dict(stopReason='end_turn')
     else:
         result = {}
@@ -199,7 +202,10 @@ async fn run_turn(harness: &AcpHarness, project: &Path) {
         prompt_quotes: vec![],
         turn_origin: Default::default(),
     };
-    let (_tx, steering) = mpsc::channel(1);
+    let (tx, steering) = mpsc::channel(1);
+    // A live steering sender parks the ACP session after Done. This fixture
+    // sends just one prompt and drains the stream through shutdown.
+    drop(tx);
     let controls = RunControls {
         steering,
         request_input: Box::new(|_| oneshot::channel().1),
