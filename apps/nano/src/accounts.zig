@@ -110,6 +110,7 @@ pub const GraffLogin = struct {
 pub const Usage = struct {
     email: []const u8,
     tier: []const u8,
+    organization_name: ?[]const u8 = null,
     credits_micro_usd: i64 = 0,
     spend_30d_micro_usd: i64 = 0,
     requests_30d: i64 = 0,
@@ -314,6 +315,7 @@ pub fn parseUsage(ar: Allocator, v: json.Value) !?Usage {
     return .{
         .email = (try str(ar, o, "email")) orelse "",
         .tier = (try str(ar, o, "tier")) orelse "",
+        .organization_name = nonBlank(try shownStr(ar, o, "organization_name", shown_max)),
         .credits_micro_usd = int(o, "credits_micro_usd") orelse 0,
         .spend_30d_micro_usd = int(o, "spend_30d_micro_usd") orelse 0,
         .requests_30d = int(o, "requests_30d") orelse 0,

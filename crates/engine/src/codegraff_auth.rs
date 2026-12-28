@@ -104,6 +104,9 @@ pub struct CodegraffStatus {
 pub struct CodegraffUsage {
     pub email: String,
     pub tier: String,
+    /// Present only when the key charges an organization's API credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
     pub credits_micro_usd: i64,
     pub spend_30d_micro_usd: i64,
     pub requests_30d: i64,
