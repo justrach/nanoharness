@@ -238,20 +238,32 @@ pub fn formatForComposer(a: Allocator, info: ElementInfo, page_url: []const u8) 
     if (info.viewport) |vp| try w.print("\n- Viewport: {d}×{d} CSS px", .{ vp.width, vp.height });
     if (info.text.len > 0) try w.print("\n- Text: \"{s}\"", .{info.text});
 
-    // Layout line
-    try w.writeAll("\n- Layout:");
-    if (info.display.len > 0) try w.print(" `display: {s}`", .{info.display});
-    if (info.position.len > 0 and !std.mem.eql(u8, info.position, "static")) try w.print(", `position: {s}`", .{info.position});
-    if (info.padding.len > 0 and !std.mem.eql(u8, info.padding, "0px")) try w.print(", `padding: {s}`", .{info.padding});
-    if (info.margin.len > 0 and !std.mem.eql(u8, info.margin, "0px")) try w.print(", `margin: {s}`", .{info.margin});
-    if (info.gap.len > 0 and !std.mem.eql(u8, info.gap, "normal") and !std.mem.eql(u8, info.gap, "0px")) try w.print(", `gap: {s}`", .{info.gap});
-    if (info.border_radius.len > 0 and !std.mem.eql(u8, info.border_radius, "0px")) try w.print(", `border-radius: {s}`", .{info.border_radius});
-
-    // Typography & color line
-    try w.writeAll("\n- Style:");
-    if (info.font_size.len > 0) try w.print(" `{s}/{s} w{s} {s}`", .{ info.font_size, info.line_height, info.font_weight, info.font_family });
-    if (info.color.len > 0) try w.print(", `color: {s}`", .{info.color});
-    if (info.background_color.len > 0 and !std.mem.eql(u8, info.background_color, "rgba(0, 0, 0, 0)")) try w.print(", `bg: {s}`", .{info.background_color});
+    // Missing computed styles (for example on a newly mounted node)
+    // should not leave an empty heading or a leading comma in the prompt.
+    const Property = struct { name: []const u8, value: []const u8, skip: []const u8 = "0px" };
+    var layout = false;
+    for ([_]Property{
+        .{ .name = "display", .value = info.display },
+        .{ .name = "position", .value = info.position, .skip = "static" },
+        .{ .name = "padding", .value = info.padding },
+        .{ .name = "margin", .value = info.margin },
+        .{ .name = "gap", .value = if (std.mem.eql(u8, info.gap, "normal")) "" else info.gap },
+        .{ .name = "border-radius", .value = info.border_radius },
+    }) |prop| {
+        if (prop.value.len == 0 or std.mem.eql(u8, prop.value, prop.skip)) continue;
+        try w.print("{s} `{s}: {s}`", .{ if (layout) "," else "\n- Layout:", prop.name, prop.value });
+        layout = true;
+    }
+    var styled = info.font_size.len > 0;
+    if (styled) try w.print("\n- Style: `{s}/{s} w{s} {s}`", .{ info.font_size, info.line_height, info.font_weight, info.font_family });
+    for ([_]Property{
+        .{ .name = "color", .value = info.color },
+        .{ .name = "bg", .value = info.background_color, .skip = "rgba(0, 0, 0, 0)" },
+    }) |prop| {
+        if (prop.value.len == 0 or std.mem.eql(u8, prop.value, prop.skip)) continue;
+        try w.print("{s} `{s}: {s}`", .{ if (styled) "," else "\n- Style:", prop.name, prop.value });
+        styled = true;
+    }
     return aw.toOwnedSlice();
 }
 
@@ -371,7 +383,7 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
         const label = loc.label(alloc) catch return;
         note = std.fmt.allocPrint(alloc, "{s}\n- Source: `{s}`", .{ note, label }) catch return;
     }
-    note = std.fmt.allocPrint(alloc, "{s}\n- Element {d}", .{ note, b.links.next }) catch return;
+    note = std.fmt.allocPrint(alloc, "{s}\n- Element {d}", .{ note, if (b.links.submitted == null) b.links.next else 1 }) catch return;
     const joined = appendDraft(alloc, a.composer.text(), note) catch return;
     if (!@import("text_buffer.zig").reserveInline(&a.composer, joined.len -| a.composer.text().len))
         return a.setNotice("The draft is too long. Shorten it and inspect again.");
@@ -385,7 +397,7 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
         return a.setNotice("Couldn't link the element to your draft. Inspect it again.");
     };
     a.composer.set(joined);
-    a.composer.want_caret = joined.len;
+    a.composer.want_caret = b.links.promptEnd();
     a.view.focus_composer = true;
     a.setCalmNotice(if (location != null) "Element and source added to draft." else "Element added to draft. No project source was available.");
 }

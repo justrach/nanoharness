@@ -3,6 +3,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
+const feedback = @import("app_send_feedback.zig");
 const Browser = @import("app_browser.zig").Browser;
 const Service = @import("app_previews.zig").Service;
 const kit = @import("view_kit.zig");
@@ -12,7 +13,7 @@ const Allocator = std.mem.Allocator;
 pub fn matchesService(svc: Service, raw: []const u8) bool {
     const q = std.mem.trim(u8, raw, " \t\r\n");
     if (q.len == 0) return false;
-    if (q[0] != ':') return std.ascii.startsWithIgnoreCase(svc.name, q);
+    if (q[0] != ':') return std.ascii.findIgnoreCase(svc.name, q) != null;
     var buf: [5]u8 = undefined;
     const port = std.fmt.bufPrint(&buf, "{d}", .{svc.port}) catch return false;
     return std.mem.startsWith(u8, port, q[1..]);
@@ -54,6 +55,7 @@ pub const Links = struct {
     hovered: ?usize = null,
     editing: ?usize = null,
     input: ui.TextBuffer = .{},
+    submitted: ?[36]u8 = null,
     painted: bool = false,
     dirty: bool = false,
 
@@ -65,6 +67,7 @@ pub const Links = struct {
     }
 
     pub fn add(s: *Links, gpa: Allocator, selector: []const u8, block: []const u8, offset: usize) !void {
+        if (s.submitted != null) s.reset(gpa);
         try s.entries.ensureUnusedCapacity(gpa, 1);
         const sel = try gpa.dupe(u8, selector);
         errdefer gpa.free(sel);
@@ -77,6 +80,19 @@ pub const Links = struct {
         });
         s.next += 1;
         s.dirty = true;
+    }
+
+    /// Keep the person's own prompt above the metadata in view, even when
+    /// collecting several selections would otherwise scroll it out of sight.
+    pub fn promptEnd(s: *const Links) usize {
+        return s.entries.items[0].offset -| 2;
+    }
+
+    fn reset(s: *Links, gpa: Allocator) void {
+        while (s.entries.items.len > 0) s.drop(gpa, s.entries.items.len - 1);
+        s.next = 1;
+        s.input.clear();
+        s.submitted = null;
     }
 
     fn drop(s: *Links, gpa: Allocator, i: usize) void {
@@ -94,7 +110,7 @@ fn ownsDraft(b: *const Browser) bool {
 }
 
 fn visible(b: *const Browser) bool {
-    return ownsDraft(b) and !b.annotating and @import("dom_inspector.zig").current(b);
+    return b.links.submitted == null and ownsDraft(b) and !b.annotating and @import("dom_inspector.zig").current(b);
 }
 
 pub fn marker(b: *const Browser, number: usize) ?Marker {
@@ -107,11 +123,40 @@ pub fn marker(b: *const Browser, number: usize) ?Marker {
     return null;
 }
 
-/// At frame start the old draft is no longer being drawn. Successful sends,
-/// including queued sends, clear its text. Offline sends keep it unchanged.
+/// Hide submitted links immediately. Keep their metadata until the run
+/// reply, because a rejection restores the prompt at the frame boundary.
+pub fn sent(a: *App, pending: ?*const feedback.Pending) void {
+    for (a.panels.tabs.items) |tab| {
+        const b = tab.browser orelse continue;
+        const s = &b.links;
+        if (s.entries.items.len == 0 or s.submitted != null or !ownsDraft(b)) continue;
+        if (pending) |p| {
+            s.submitted = p.message[0..36].*;
+            s.hovered = null;
+        } else {
+            s.reset(a.gpa);
+            b.clearSource();
+        }
+        sync(b);
+    }
+}
+
+/// Manual edits in the composer can also remove a generated passage.
 pub fn settle(b: *Browser) void {
     const s = &b.links;
     if (s.entries.items.len == 0 and !s.painted) return;
+    if (s.submitted) |id| {
+        for (b.app.pending_sends.items) |p| {
+            if (!p.finished and std.mem.eql(u8, p.message, &id)) return;
+        }
+        if (!ownsDraft(b)) return;
+        s.submitted = null;
+        if (b.app.composer.text().len == 0) {
+            s.reset(b.app.gpa);
+            b.clearSource();
+            return;
+        }
+    }
     if (ownsDraft(b)) {
         var i: usize = 0;
         while (i < s.entries.items.len) {
@@ -159,13 +204,13 @@ fn remove(b: *Browser, index: usize) void {
     a.redraw();
 }
 
-fn save(a: *App, l: *Link, input: []const u8) !void {
+fn save(a: *App, s: *Links, l: *Link) !void {
     const at = l.locate(a.composer.text()) orelse return;
-    const note = std.mem.trim(u8, input, " \t\r\n");
+    const note = std.mem.trim(u8, s.input.text(), " \t\r\n");
     const replacement = try std.fmt.allocPrint(a.gpa, "{s}{s}{s}", .{ l.block[0..l.base_len], if (note.len > 0) ": " else "", note });
     errdefer a.gpa.free(replacement);
     if (a.composer.replace(at, at + l.block.len, replacement) != replacement.len) return error.OutOfMemory;
-    a.composer.want_caret = at + replacement.len;
+    a.composer.want_caret = s.promptEnd();
     a.gpa.free(l.block);
     l.block = replacement;
 }
@@ -215,7 +260,7 @@ pub fn strip(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         };
         const apply = kit.actionButton(c, k, "Save", .{ .kind = .quiet });
         if (apply or result.submitted) {
-            save(a, link, s.input.text()) catch return a.setNotice("Couldn't save the element note. Shorten the draft and try again.");
+            save(a, s, link) catch return a.setNotice("Couldn't save the element note. Shorten the draft and try again.");
             s.editing = null;
             c.changed = true;
         } else if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
