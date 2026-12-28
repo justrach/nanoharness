@@ -136,3 +136,30 @@ test "workflow side brings an answer back only by request and keeps later edits"
     try testing.expectEqualStrings("Keep this side follow-up.", h.a.composer.text());
     try expectNoSend(h.a.engine.sent.items[sent..]);
 }
+
+test "workflow side keeps a sent side chat while its creation syncs" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try start(&h);
+    // Initial sync is complete, but the create has not reached WatchChats.
+    h.a.chats_synced = true;
+    h.t.typeText("When does it expire?");
+    h.a.send();
+    const id = try testing.allocator.dupe(u8, h.a.selected orelse return error.MissingSide);
+    defer testing.allocator.free(id);
+    try testing.expect(h.a.findChat(id) == null);
+    const sent = h.a.engine.sent.items.len;
+    h.a.composer.set("Keep this side follow-up.");
+    h.a.focusPane(0);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    h.a.focusPane(1);
+    try testing.expectEqualStrings(id, h.a.selected orelse return error.LostPendingSideChat);
+    try testing.expectEqualStrings("Keep this side follow-up.", h.a.composer.text());
+    try apply(&h,
+        \\{"reset":[{"id":"r2","role":"assistant","status":"complete","parts":[{"id":"t","kind":"text","text":"Rebuild it after edits."}]}]}
+    );
+    try selectText(&h, answer);
+    try testing.expect(h.t.hasText(bring_back));
+    try expectNoSend(h.a.engine.sent.items[sent..]);
+}

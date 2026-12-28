@@ -8,6 +8,7 @@
 | SC-4 | Selects one paragraph in a working chat, opens a side chat, types, then switches panes twice | The new composer has the same project and device, only the selection and question, and no send or chat creation. The parent keeps working with its draft intact | UI tree, state | `workflow side opens beside a running parent and keeps both drafts` |
 | SC-5 | Sends a side question, edits the parent, selects part of the side reply and clicks Add to parent draft | The parent draft changes only on request and includes the latest edits. The side follow-up remains intact and neither chat sends again | UI tree, state | `workflow side brings an answer back only by request and keeps later edits` |
 | SC-6 | Opens a side chat, types a question, switches panes and enters fullscreen | The original draft and side question remain visible | Scene | `scenes/workflow-side.json` |
+| SC-7 | Sends from the side pane, switches to the parent and back before the new chat appears in the synced list | The pending side chat keeps its identity, follow-up text and parent action, without another send | UI tree, state | `workflow side keeps a sent side chat while its creation syncs` |
 
 From `apps/nano` run the following with the synthetic engine and offscreen renderer.
 
