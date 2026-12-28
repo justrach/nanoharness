@@ -76,6 +76,44 @@ fn edit(h: *Harness, label: []const u8, note: []const u8) !void {
     h.t.settle(1);
 }
 
+fn removeFirst(h: *Harness) !void {
+    const remove = for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and !item.hidden and item.enabled and std.mem.eql(u8, item.label, "Remove element 1"))
+            break h.t.ctx.node(item.node_index).rect;
+    } else return error.MissingRemoveElement;
+    h.t.click(remove.x + remove.w / 2, remove.y + remove.h / 2);
+    h.t.settle(1);
+}
+
+test "workflow preview removing an element restores indented draft bytes" {
+    var h: Harness = undefined;
+    const b = try open(&h, page);
+    defer h.deinit();
+    const draft = "    print('שלום')  \n\n";
+    h.a.composer.set(draft);
+    try pick(&h, b, save);
+    try removeFirst(&h);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expect(preview.marker(b, 1) == null);
+}
+
+test "workflow preview reload retires picks before the next page callback" {
+    var h: Harness = undefined;
+    const b = try open(&h, page);
+    defer h.deinit();
+    try pick(&h, b, save);
+    const before = try testing.allocator.dupe(u8, h.a.composer.text());
+    defer testing.allocator.free(before);
+    try h.t.clickText("Inspect");
+    try testing.expect(b.inspecting);
+    b.reload();
+    inspector.onPicked(&h.a, b, title);
+    h.t.settle(1);
+    try testing.expectEqualStrings(before, h.a.composer.text());
+    try testing.expect(!h.t.hasText(first) and !h.t.hasText(second));
+    try testing.expect(preview.marker(b, 1) == null and preview.marker(b, 2) == null);
+}
+
 test "workflow preview edits notes independently and sends only remaining selections" {
     var h: Harness = undefined;
     const b = try open(&h, page);
@@ -92,12 +130,7 @@ test "workflow preview edits notes independently and sends only remaining select
     try testing.expect(std.mem.indexOf(u8, text, "Wider button") == null);
     try testing.expect(std.mem.indexOf(u8, text, "Softer corners") != null);
     try testing.expect(std.mem.indexOf(u8, text, "Smaller heading") != null);
-    const remove = for (h.t.ctx.a11y_items.items) |item| {
-        if (item.role == .button and !item.hidden and item.enabled and std.mem.eql(u8, item.label, "Remove element 1"))
-            break h.t.ctx.node(item.node_index).rect;
-    } else return error.MissingRemoveElement;
-    h.t.click(remove.x + remove.w / 2, remove.y + remove.h / 2);
-    h.t.settle(1);
+    try removeFirst(&h);
     try testing.expect(!h.t.hasText(first) and h.t.hasText(second));
     try testing.expect(preview.marker(b, 1) == null);
     try expectMarker(b, 2, "#title", false);

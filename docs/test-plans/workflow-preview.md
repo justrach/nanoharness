@@ -10,6 +10,8 @@
 | WP-6 | Uses Inspect twice on the phone layout and edits a note | The numbered chips and draft remain visible through a fullscreen change. | Scene | `workflow-preview.json`, `workflow-preview-dark.json` |
 | WP-7 | Picks a synthetic loopback button in WebKit, paints it alongside a selector containing quotes, then clears | The numbered highlight matches the button's live geometry, a missing target stays hidden, and clearing removes the layer. | Native | `preview source: the native DOM inspector rejects saved views and captures a clicked element on loopback` |
 | WP-8 | Sends a draft with an element note and receives a rejected run reply | The pending run hides its outline. Rejection restores all draft bytes, the matching chip and editable note. | Failure, send | `workflow preview rejected send restores both draft and editable link` |
+| WP-9 | Picks an element and removes it from a draft with indented Hebrew text and trailing blank lines | The original draft returns byte for byte. | UI tree, state | `workflow preview removing an element restores indented draft bytes` |
+| WP-10 | Reloads while picking a second element and receives the old page's callback | The draft keeps the first selection as text. No new passage, chips or markers appear. | UI tree, refusal | `workflow preview reload retires picks before the next page callback` |
 
 Run from `apps/nano` on macOS with synthetic callbacks and no network.
 
