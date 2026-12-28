@@ -227,6 +227,35 @@ test "compare models: a late success cannot clear or send an edited draft" {
     for (h.a.engine.sent.items) |frame| try testing.expect(std.mem.indexOf(u8, frame, "\"QueueCommand\"") == null);
 }
 
+test "compare models: native shifted Return in search toggles picks and plain Return confirms" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try testing.expect(h.t.containsText("Search models"));
+    // AppKit can deliver Return as a text operation to the focused search field.
+    h.t.setMods(.{ .shift = true });
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.setMods(.{});
+    h.draw();
+    try testing.expect(h.a.view.model_picker.stage == null);
+    try testing.expect(h.t.containsText("Search models"));
+    _ = h.t.shortcut(.{ .key = ui.Shortcut.down });
+    h.t.setMods(.{ .shift = true });
+    h.t.textOps(&.{.{ .command = .insert_line_break }});
+    h.t.setMods(.{});
+    h.draw();
+    try testing.expect(h.t.hasText("Compare 2 models"));
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.draw();
+    try testing.expect(h.a.picker == .none);
+    try testing.expect(h.t.containsText("billed separately"));
+    try testing.expectEqualStrings(prompt, h.a.composer.text());
+    try h.expectNoSend();
+    h.a.send();
+    h.draw();
+    try h.expectPair("graff", "openai/maple");
+}
+
 test "compare models: toggling a row off and back on preserves a single pair after reconnect" {
     var h: Harness = undefined;
     try h.init();

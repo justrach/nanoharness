@@ -156,6 +156,41 @@ test "continue agent cancel and imported chats preserve their original destinati
     try h.expectUnsent();
 }
 
+test "continue agent leaves the next fresh tab on its original agent and model" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try replace(&h.a.harnesses,
+        \\[{"id":"graff","name":"Graff","enabled":true,"installed":true},
+        \\ {"id":"antigravity","name":"Antigravity","enabled":true,"installed":true}]
+    );
+    // The preferred new-tab model can differ from the open session's draft-v1.
+    const original = "graff-picked-before";
+    if (h.a.new_model) |old| h.a.gpa.free(old);
+    h.a.new_model = try h.a.gpa.dupe(u8, original);
+    h.openMenu();
+    try h.t.clickText("Continue with…");
+    h.t.settle(0.3);
+    try h.t.clickText("Antigravity");
+    h.t.settle(0.5);
+    const handoff = h.a.tabs.active;
+    try testing.expectEqualStrings("antigravity", h.a.target().harness);
+    const draft = try testing.allocator.dupe(u8, h.a.composer.text());
+    defer testing.allocator.free(draft);
+    try testing.expect(std.mem.indexOf(u8, draft, "Design the orchard poster") != null);
+    h.a.newTab();
+    h.t.settle(0.3);
+    try testing.expect(h.a.tabs.active != handoff);
+    try testing.expectEqualStrings("graff", h.a.target().harness);
+    try testing.expectEqualStrings(original, h.a.target().model orelse return error.MissingOriginalModel);
+    try testing.expectEqualStrings("", h.a.composer.text());
+    h.a.showTab(handoff);
+    h.t.settle(0.3);
+    try testing.expectEqualStrings("antigravity", h.a.target().harness);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try h.expectUnsent();
+}
+
 test "continue agent bounds older context and retains the latest request as UTF-8" {
     var h: Harness = undefined;
     try h.init(false);
