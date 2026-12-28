@@ -54,9 +54,32 @@ new OB-10 in Nano.
 | OB-11 | Fails to save a key, then signs in, signs out and signs back in with an organization under the same email | A failed save leaves the login generation unchanged. Each successful change advances it, so the new login differs from the original one. | Engine state | `organization_billing_tracks_saved_logins_and_sign_out` |
 | OB-12 | Sends another prompt to a parked graff run after signing out or switching accounts | The next prompt replaces the stale runtime. Active steering, unchanged logins and other agents keep their runtime. | Routing rule | `organization_billing_replaces_only_parked_graff_after_a_login_change` |
 | OB-13 | Views another computer's personal or organization usage | The account stays visible without a control to sign out this computer. OB-4 and OB-6 cover the local control. | UI tree | `organization billing: remote usage never offers local sign-out` |
+| OB-14 | Signs out during a turn and sends a steer while busy, then another just after the turn ends | The active turn receives the first steer. The second returns `NotSteerable` for fresh dispatch and leaves the old mailbox empty. | Engine mailbox | `organization_billing_declines_a_late_steer_after_sign_out` |
 
 ```sh
-scripts/heavy-build.sh cargo test --locked -p harness-engine --lib organization_billing
+scripts/heavy-build.sh cargo test --locked -p harness-engine --lib -- organization_billing codegraff_auth:: sessions::tests::live_routing
 cd apps/nano
 ../../scripts/heavy-build.sh zig build test -Dtest-filter='organization billing'
 ```
+
+### Account switch mutation results
+
+Four tried, four killed, zero surviving. Each pair ran in one build, with
+a distinct failed assertion for each change.
+
+| Mutation | Failure |
+|---|---|
+| Skip the generation increment after saving the login | OB-11 saw generation 0 after a successful save. |
+| Accept a later login generation as a match | OB-12 chose `Steer` when it expected `Replace`. |
+| Offer local sign-out while viewing another computer | OB-13 found the sign-out text. |
+| Restore the fixed 48-pixel meter label width | OB-4 could no longer find “Key budget”. |
+
+After restoring the code, the focused Rust run passed all 59 tests and
+Nano passed all 26 filtered tests plus 38 native math tests. The three
+Rust organization billing tests and the filtered Nano binary each passed
+20 consecutive runs.
+
+A separate check found that a steer arriving after the turn ended could
+still reach the old graff mailbox. OB-14 reproduces this with a synthetic
+run. Both typed and queued steers can fall back to normal dispatch using
+the original message ID when the mailbox returns `NotSteerable`.

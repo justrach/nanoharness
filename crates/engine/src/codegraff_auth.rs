@@ -635,7 +635,7 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -818,7 +818,7 @@ mod tests {
         (base, seen)
     }
 
-    pub(super) fn auth_in(dir: &Path, gateway: String) -> Arc<CodegraffAuth> {
+    pub(crate) fn auth_in(dir: &Path, gateway: String) -> Arc<CodegraffAuth> {
         Arc::new(CodegraffAuth::new(
             dir,
             Some(dir.join("home").join(KEY_FILE)),

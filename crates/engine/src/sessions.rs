@@ -6384,6 +6384,63 @@ mod tests {
         assert_eq!(route(HarnessId::Graff, 9, Some(9)), Route::Steer);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn organization_billing_declines_a_late_steer_after_sign_out() {
+        use super::*;
+        use crate::doc_host::DocHostConfig;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = crate::codegraff_auth::tests::auth_in(dir.path(), String::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        let (_feed, rx) = mpsc::unbounded_channel();
+        registry.register(Arc::new(FeedHarness {
+            steerable: true,
+            feed: Mutex::new(Some(rx)),
+        }));
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            registry,
+        );
+        sessions.set_codegraff_auth(auth.clone());
+        sessions.set_doc_host(DocHost::new(
+            Arc::new(harness_sync::DocsStore::open(dir.path()).unwrap()),
+            DocHostConfig {
+                device_id: "host".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        ));
+        let chat = "synthetic-late-steer";
+        sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        // Give the synthetic run a graff configuration and an observable mailbox.
+        let (tx, mut mailbox) = mpsc::channel(2);
+        {
+            let mut runs = lock(&sessions.inner.runs);
+            let run = runs.get_mut(chat).unwrap();
+            run.runtime_config.harness_id = HarnessId::Graff;
+            run.steer_tx = tx;
+        }
+        auth.sign_out().await;
+        assert_eq!(
+            sessions.steer(chat, "while busy", None).await.unwrap(),
+            SteerOutcome::Accepted
+        );
+        assert_eq!(mailbox.try_recv().unwrap().prompt, "while busy");
+
+        // A queued steer arriving just after the turn ends must fall back
+        // to normal dispatch before writing into the old login's mailbox.
+        sessions.set_status(chat, SessionStatus::Idle, false);
+        assert_eq!(
+            sessions.steer(chat, "next turn", None).await.unwrap(),
+            SteerOutcome::NotSteerable
+        );
+        assert!(mailbox.is_empty());
+    }
+
     #[test]
     fn clean_tool_ids_ride_verbatim_and_fit_id_re() {
         let id = subagent_doc_id("chat-abc123", "toolu_01EjFLnNhCiMR2PBNKcVvkT");
