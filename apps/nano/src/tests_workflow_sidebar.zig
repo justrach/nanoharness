@@ -1,0 +1,210 @@
+//! Synthetic fixtures only. No engine, user settings or timed waits.
+const std = @import("std");
+const testing = std.testing;
+const ui = @import("nanoui").ui;
+const App = @import("app.zig").App;
+const Store = @import("settings.zig").Store;
+const wf = @import("workflow_sidebar.zig");
+const menu = @import("view_chat_menu.zig");
+const theme = @import("theme.zig");
+const future = 4_102_444_800_000;
+
+test "workflow sidebar snooze wakes exactly on time" {
+    const wake = 10 * std.time.ms_per_hour;
+    try testing.expectEqual(wf.Decision.active, wf.decision(null, wake - 1, .idle));
+    try testing.expectEqual(wf.Decision.snoozed, wf.decision(wake, wake - 1, .idle));
+    try testing.expectEqual(wf.Decision.wake, wf.decision(wake, wake, .idle));
+    try testing.expectEqual(wf.Decision.wake, wf.decision(wake, wake + 1, .working));
+}
+
+test "workflow sidebar approval question and failure interrupt snooze but progress does not" {
+    // Both approval cards and questions are needs_you in session_state.
+    for (std.enums.values(@import("session_state.zig").State)) |mark| {
+        const expected: wf.Decision = switch (mark) {
+            .needs_you, .failed => .wake,
+            else => .snoozed,
+        };
+        try testing.expectEqual(expected, wf.decision(200, 100, mark));
+        try testing.expectEqual(wf.Decision.active, wf.decision(null, 100, mark));
+    }
+}
+
+test "workflow sidebar restart retains group members collapse snooze and project styles" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/settings.json", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    {
+        var s: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+        defer s.deinit();
+        s.setText("otherSetting", "unchanged");
+        try wf.setGroup(&s, "guide", "  航海  ");
+        try wf.setGroup(&s, "map", "航海");
+        try wf.setCollapsed(&s, "航海", true);
+        try wf.setSnooze(&s, "guide", future);
+        try wf.setProject(&s, "p1", .{ .icon = .star, .color = .purple });
+        try wf.setProject(&s, "p2", .{ .icon = .terminal, .color = .blue });
+    }
+    var s: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+    defer s.deinit();
+    s.load();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const state = wf.read(arena.allocator(), &s);
+    try testing.expectEqualStrings("unchanged", s.text("otherSetting") orelse return error.LostSetting);
+    for ([_][]const u8{ "guide", "map" }) |id| {
+        try testing.expectEqualStrings("航海", state.groups.map.get(id) orelse return error.MissingGroup);
+    }
+    try testing.expect(state.collapsed.map.get("航海") orelse false);
+    try testing.expectEqual(@as(?i64, future), state.snoozed.map.get("guide"));
+    try testing.expectEqual(wf.Project{ .icon = .star, .color = .purple }, state.projects.map.get("p1") orelse return error.MissingProject);
+    try testing.expectEqual(wf.Project{ .icon = .terminal, .color = .blue }, state.projects.map.get("p2") orelse return error.MissingProject);
+}
+
+test "workflow sidebar invalid group names leave the original group intact" {
+    var s: Store = .{ .gpa = testing.allocator, .io = testing.io };
+    defer s.deinit();
+    s.setText(wf.key, "{\"groups\":{\"map\":\"Launch\"}}");
+    for ([_][]const u8{ "", " \t  ", "New\nline" }) |name| {
+        try testing.expectError(error.InvalidGroupName, wf.setGroup(&s, "map", name));
+    }
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const state = wf.read(arena.allocator(), &s);
+    try testing.expectEqualStrings("Launch", state.groups.map.get("map") orelse return error.LostGroup);
+}
+
+test "workflow sidebar move ungroup reset and wake now are independent" {
+    var s: Store = .{ .gpa = testing.allocator, .io = testing.io };
+    defer s.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "one", "two" }) |id| {
+        try wf.setGroup(&s, id, "Rollout");
+        try wf.setSnooze(&s, id, future);
+        try wf.setProject(&s, id, .{ .icon = .star, .color = .green });
+    }
+    try wf.setGroup(&s, "one", "Design");
+    const moved = wf.read(arena.allocator(), &s);
+    try testing.expectEqualStrings("Design", moved.groups.map.get("one") orelse return error.LostGroup);
+    try testing.expectEqual(@as(usize, 2), moved.groups.map.count());
+    try wf.setSnooze(&s, "one", null);
+    try wf.setProject(&s, "one", null);
+    try wf.setGroup(&s, "one", null);
+    const state = wf.read(arena.allocator(), &s);
+    try testing.expect(!state.groups.map.contains("one") and !state.snoozed.map.contains("one") and !state.projects.map.contains("one"));
+    try testing.expectEqualStrings("Rollout", state.groups.map.get("two") orelse return error.LostGroup);
+    try testing.expectEqual(@as(?i64, future), state.snoozed.map.get("two"));
+    try testing.expectEqual(wf.Project{ .icon = .star, .color = .green }, state.projects.map.get("two") orelse return error.MissingProject);
+}
+
+const Harness = struct {
+    a: App,
+    t: ui.Tester,
+
+    fn init(h: *Harness, saved: []const u8) !void {
+        theme.registerFonts();
+        h.a = .init(testing.allocator, testing.io, 1);
+        errdefer h.a.deinit();
+        h.a.offscreen = true;
+        h.a.account.scope = .local;
+        h.a.settings.applyUiMode(.developer);
+        h.a.settings.setText(wf.key, saved);
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try h.a.spaces.replace(try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
+            \\[{"id":"p1","deviceId":"studio","path":"/synthetic/Atlas"},{"id":"p2","deviceId":"mobile","path":"/synthetic/Maps"}]
+        , .{}));
+        try h.a.chats.replace(try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
+            \\[{"id":"guide","title":"Field guide","spaceId":"p1","deviceId":"studio","archived":false},
+            \\ {"id":"map","title":"Route map","spaceId":"p2","deviceId":"mobile","archived":false},
+            \\ {"id":"draft","title":"Notes","spaceId":"p1","deviceId":"studio","archived":false}]
+        , .{}));
+        try h.t.init(testing.allocator, .init(&h.a, @import("view.zig").view), .{ .width = 1180, .height = 800, .theme = theme.ui(false) });
+        h.t.settle(0.3);
+    }
+
+    fn deinit(h: *Harness) void {
+        h.t.deinit();
+        h.a.deinit();
+    }
+};
+
+test "workflow sidebar chat menu exposes snooze and task group" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    menu.open(&h.a, "map", .{ .x = 160, .y = 100 });
+    h.t.settle(0.3);
+    try testing.expect(h.t.containsText("Snooze"));
+    try testing.expect(h.t.containsText("Task group"));
+}
+
+test "workflow sidebar project menu exposes appearance" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    @import("view_sidebar_menus.zig").openProjects(&h.a);
+    try h.a.view.menus.ctx_id.appendSlice(h.a.gpa, "p1");
+    h.a.view.menus.ctx_at = .{ .x = 160, .y = 100 };
+    h.t.settle(0.3);
+    try testing.expect(h.t.containsText("Project appearance"));
+}
+
+test "workflow sidebar wake now restores a hidden chat without stealing focus" {
+    var h: Harness = undefined;
+    try h.init("{\"snoozed\":{\"map\":4102444800000}}");
+    defer h.deinit();
+    h.a.openChat("draft", null);
+    h.t.settle(0.3);
+    try testing.expect(h.t.containsText("Snoozed"));
+    try testing.expect(!h.t.hasText("Route map"));
+    menu.open(&h.a, "map", .{ .x = 160, .y = 100 });
+    h.t.settle(0.3);
+    try h.t.clickText("Wake now");
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Route map"));
+    try testing.expectEqualStrings("draft", h.a.selected orelse return error.LostFocus);
+}
+
+test "workflow sidebar question wakes permanently without selecting its chat" {
+    var h: Harness = undefined;
+    try h.init("{\"snoozed\":{\"map\":4102444800000}}");
+    defer h.deinit();
+    h.a.openChat("draft", null);
+    h.t.settle(0.3);
+    try testing.expect(!h.t.hasText("Route map"));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try h.a.sessions.replace(try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "[{\"chatId\":\"map\",\"status\":\"awaitingInput\"}]", .{}));
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Route map"));
+    try testing.expectEqualStrings("draft", h.a.selected orelse return error.LostFocus);
+    try h.a.sessions.replace(try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "[]", .{}));
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Route map"));
+    try testing.expect(!wf.read(arena.allocator(), &h.a.settings).snoozed.map.contains("map"));
+}
+
+test "workflow sidebar collapsed cross device task retains urgency and expands both members" {
+    var h: Harness = undefined;
+    try h.init("{\"groups\":{\"map\":\"Launch\",\"guide\":\"Launch\"},\"collapsed\":{\"Launch\":true}}");
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try h.a.sessions.replace(try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "[{\"chatId\":\"map\",\"status\":\"awaitingInput\"}]", .{}));
+    h.t.settle(0.3);
+    try testing.expect(h.t.containsText("Launch"));
+    try testing.expect(h.t.containsText("Needs you"));
+    try testing.expect(!h.t.hasText("Route map") and !h.t.hasText("Field guide"));
+    try testing.expect(h.t.hasText("Notes"));
+    for (h.t.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "Launch")) {
+            h.t.click(node.rect.x + 5, node.rect.y + node.rect.h / 2);
+            break;
+        }
+    } else return error.MissingGroup;
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Route map") and h.t.hasText("Field guide"));
+    try testing.expect(!(wf.read(arena.allocator(), &h.a.settings).collapsed.map.get("Launch") orelse false));
+}

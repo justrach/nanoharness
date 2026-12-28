@@ -1,0 +1,23 @@
+{
+  "width": 1060, "height": 780, "surface": "opaque", "dark": true,
+  "uiMode": "developer", "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "settings": {
+    "nanoSidebarWorkflow": "{\"projects\":{\"p1\":{\"icon\":\"star\",\"color\":\"purple\"},\"p2\":{\"icon\":\"terminal\",\"color\":\"blue\"}}}"
+  },
+  "devices": [{"id":"studio","name":"Studio"}],
+  "spaces": [
+    {"id":"p1","deviceId":"studio","path":"/synthetic/Atlas"},
+    {"id":"p2","deviceId":"studio","path":"/synthetic/Maps"}
+  ],
+  "chats": [
+    {"id":"guide","title":"Field guide","spaceId":"p1","deviceId":"studio","archived":false},
+    {"id":"map","title":"Route map","spaceId":"p2","deviceId":"studio","archived":false}
+  ],
+  "replies": {"FocusChat":{},"WatchDocMessages":[],"ListProjectActions":{"actions":[]}},
+  "open":"guide",
+  "steps": [
+    {"expect":"Field guide"},{"expect":"Route map"},{"snap":"projects"},
+    {"splitWith":"map"},{"expect":"Field guide"},{"expect":"Route map"},{"snap":"narrow"},
+    {"press":"ctrl+cmd+f"},{"snap":"fullscreen"}
+  ]
+}
