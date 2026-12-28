@@ -108,6 +108,7 @@ test "workflow preview edits notes independently and sends only remaining select
     try testing.expect(h.t.hasText(second));
     try expectMarker(b, 2, "#title", false);
     h.a.engine.state = .connected;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
     h.a.engine.hold = true;
     h.a.send();
     try testing.expectEqual(@as(usize, 1), h.a.pending_sends.items.len);
