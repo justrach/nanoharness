@@ -33,6 +33,26 @@ pub const State = struct {
         }
     }
 
+    /// Read-only sheets own shortcuts even when the composer is still mounted.
+    /// Returns true when the sheet should close.
+    pub fn readOnlyKeys(s: *State, c: *ui.Context) bool {
+        s.keys(c);
+        if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
+            c.input.key = null;
+            return true;
+        } else if (c.input.shortcut) |shortcut| {
+            // The composer has some shortcuts (including Send) even when its
+            // field lacks focus. Only Copy and unmodified button activation
+            // may pass through to the overlay's controls or selection code.
+            const native = shortcut.native();
+            const copy = (ui.Shortcut{ .key = 'c', .cmd = true }).native();
+            const activate = !native.cmd and !native.ctrl and !native.alt and !native.shift and
+                (native.key == ui.Shortcut.enter or native.key == ' ');
+            if (!activate and !std.meta.eql(native, copy)) _ = c.shortcut(shortcut);
+        }
+        return false;
+    }
+
     pub fn restore(s: *State, c: *ui.Context) void {
         // Don't take focus back from a different pane or a newer dialog.
         const owns = c.focus == 0 or std.mem.indexOfScalar(u64, s.controls[0..s.count], c.focus) != null;

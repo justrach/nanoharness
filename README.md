@@ -80,7 +80,7 @@ version=$(curl -fsSL "$release/latest/download/latest.txt") &&
 
 ## The workspace
 
-Open **What's New** in the sidebar for a short guide to comparing models, continuing a chat with a different agent and watching a pull request. Once you read or dismiss it, you can reopen it from the account menu at the bottom of the sidebar.
+Open **What's New** in the sidebar for a short guide to comparing models, continuing a chat with a different agent and watching a pull request. Once you read or dismiss it, you can reopen it from the account menu at the bottom of the sidebar. In Zen, right-click your name or **Sign in** to open that menu.
 
 On the CodeGraff dashboard, expand a row under **Usage → Requests**. For Graff requests that send app tags, `harness/0.2.308 graff` means the desktop engine launched Graff directly. A suffix such as `claude` means Graff inherited that launcher's environment. The tag identifies the launcher. Check the model column for the model billed. The tag contains no chat identifier. An explicit `GRAFF_HOST_APP` takes precedence. Set `GRAFF_CLIENT_TAGS=off` in the engine environment to opt out.
 

@@ -37,8 +37,7 @@ fn close(a: *App) void {
 pub fn keys(c: *ui.Context, a: *App) bool {
     if (!a.view.whats_new_open) return false;
     a.view.focus_composer = false;
-    a.view.whats_new_focus.keys(c);
-    if (c.shortcut(.{ .key = ui.Shortcut.escape })) close(a);
+    if (a.view.whats_new_focus.readOnlyKeys(c)) close(a);
     return true;
 }
 

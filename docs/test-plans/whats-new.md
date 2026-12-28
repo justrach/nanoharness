@@ -17,6 +17,7 @@ project. Reading the guide must work offline, without starting an agent.
 | WN-9 | Uses Tab and Shift-Tab while reading, then Return | Focus stays on Close and Return closes only the guide | UI tree | `whats new keeps keyboard focus on Close` |
 | WN-10 | Presses Command-Return while reading over a draft with a connected synthetic engine | The engine receives no request and the draft stays intact | UI and engine | `whats new blocks modified Return from sending a draft` |
 | WN-11 | Presses Escape as a raw key event instead of a shortcut | The guide closes and the composer regains focus | UI tree | `whats new closes on a raw Escape key event` |
+| WN-12 | Restarts in Zen after opening the guide | The invitation stays dismissed. Right-clicking the account row opens a menu that can reopen the guide | UI and disk | `whats new reopens from the Zen account row after a restart` |
 
 From `apps/nano`, run `../../scripts/heavy-build.sh zig build test -j3 -Dtest-filter="whats new"`
 and `../../scripts/heavy-build.sh zig build snap -j3 -- scenes/whats-new.json /tmp/whats-new`.

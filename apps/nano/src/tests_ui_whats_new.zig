@@ -219,3 +219,26 @@ test "whats new closes on a raw Escape key event" {
     try testing.expect(fragment(&h.t, "Shift-click") == null);
     try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
 }
+
+test "whats new reopens from the Zen account row after a restart" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]bool{ false, true }) |restarted| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.a.settings.path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/settings.json", .{tmp.sub_path});
+        h.a.settings.load();
+        if (!restarted) h.a.settings.setText("uiMode", "zen");
+        h.t.settle(1);
+        if (restarted) {
+            try testing.expect(!h.t.hasText(entry));
+            const r = h.a.view.account_anchor orelse return error.NoAccount;
+            h.t.secondaryClick(r.x + r.w / 2, r.y + r.h / 2);
+            h.t.settle(1);
+            try testing.expect(h.a.view.account_menu);
+        }
+        try open(&h.t);
+        try testing.expectEqualStrings(release, h.a.settings.text(seen) orelse return error.MissingMarker);
+    }
+}
