@@ -43,6 +43,16 @@ test "workflow scroll detects a narrow tool row arriving one frame early" {
     try testing.expectEqual(@as(f32, 39), motion.travel);
 }
 
+test "workflow scroll measures a downward step from an offset initial frame" {
+    // Two frames suffice. A correction can shrink the initial error while
+    // moving down the screen, so the peak is positive and travel negative.
+    const motion = try measure(&.{ 512, 518.5 }, &.{ 520, 520 });
+    try testing.expectEqual(@as(f32, 6.5), motion.peak);
+    try testing.expectEqual(@as(f32, 6.5), motion.reverse);
+    try testing.expectEqual(@as(f32, 8), motion.deviation);
+    try testing.expectEqual(@as(f32, -6.5), motion.travel);
+}
+
 test "workflow scroll rejects missing frames instead of reporting no jitter" {
     const pair = [_]f32{ 540, 540 };
     try testing.expectError(error.IncompleteReplay, measure(&.{}, &.{}));
