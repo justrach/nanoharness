@@ -127,6 +127,16 @@ pub fn suggestions(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     });
     const box = ui.div(c).column().w(w).itemsCenter().gap(suggestion_gap).motion(enter);
     defer box.end();
+    // Starter prompts replace composer content. A side question already has
+    // context and a destination, so show its source instead.
+    if (a.side_chat.draft_parent) |id| {
+        icons.icon(c, .@"split-columns", 24, k.muted, 0);
+        ui.text(c, "Side chat", kit.style(c, 20, 26, .{ .weight = .semibold, .color = k.text }));
+        if (a.findChat(id)) |chat| if (chat.title) |title| {
+            kit.ellipsisText(c, c.print("From {s}", .{title}), kit.style(c, 13, 18, .{ .color = k.muted }), w - 16);
+        };
+        return;
+    }
     // Short and expanded panes keep the small mark and the same dock.
     const pane_h = transcript_view.paneHeight(c, a) orelse c.size.h;
     const roomy = !a.view.composer_expanded and pane_h >= 610 and w >= 380;
