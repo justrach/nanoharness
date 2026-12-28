@@ -109,6 +109,7 @@ mod launch {
                 ("relative", None),
                 ("string", Some(r#""--profile demo""#)),
                 ("mixed", Some(r#"["--profile", 3]"#)),
+                ("embedded-nul", Some(r#"["one\u0000two"]"#)),
                 ("invalid", Some("[")),
             ] {
                 isolated("registry_agent_unavailable", case, args);
@@ -191,6 +192,16 @@ mod launch {
                 assert!(
                     cached.models().await.is_err(),
                     "{case} {} listed models",
+                    row.name
+                );
+                assert!(
+                    cached.commands().await.is_err(),
+                    "{case} {} listed commands",
+                    row.name
+                );
+                assert!(
+                    cached.commands_for(&dir).await.is_err(),
+                    "{case} {} listed workspace commands",
                     row.name
                 );
                 assert!(

@@ -86,6 +86,11 @@ fn commands_then_models_share_a_probe() {
 }
 
 #[test]
+fn concurrent_discovery_shares_one_probe() {
+    isolated("concurrent");
+}
+
+#[test]
 fn account_change_replaces_both_catalogs() {
     isolated("switch");
 }
@@ -109,6 +114,17 @@ async fn synthetic_discovery() {
             .count()
     };
     match case.as_str() {
+        "concurrent" => {
+            let (models, commands, repeated) = tokio::join!(
+                harness.model_catalog(false),
+                harness.commands(),
+                harness.commands(),
+            );
+            assert_eq!(models.unwrap().models[0].id, "model-first");
+            assert_eq!(commands.unwrap()[0].name, "first");
+            assert_eq!(repeated.unwrap()[0].name, "first");
+            assert_eq!(starts(), 1, "concurrent requests must share their probe");
+        }
         "models-first" | "commands-first" => {
             if case == "commands-first" {
                 assert_eq!(harness.commands().await.unwrap()[0].name, "first");
@@ -212,4 +228,10 @@ async fn foreground(root: &Path, harness: &AcpHarness) {
         }
     }
     assert!(completed);
+    // A finished turn no longer owns the workspace command list, even while
+    // the UI still retains the exhausted stream and its adapter.
+    assert_eq!(
+        harness.commands_for(&project).await.unwrap()[0].name,
+        "alpha"
+    );
 }
