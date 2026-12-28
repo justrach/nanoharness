@@ -171,13 +171,17 @@ const finished_turn =
     \\  {"id":"t","kind":"text","text":"The made-up module is tidy."}]}]}
 ;
 
-const Harness = struct {
+test {
+    _ = @import("tests_turn_review.zig");
+}
+
+pub const Harness = struct {
     a: App,
     t: ui.Tester,
 
     /// Chat "a" is open, chat "b" is beside it in the list, and every diff
     /// asked for is `patch` until `serve` says otherwise.
-    fn init(h: *Harness, width: f32, patch: []const u8) !void {
+    pub fn init(h: *Harness, width: f32, patch: []const u8) !void {
         @import("theme.zig").registerFonts();
         h.a = .init(testing.allocator, testing.io, 1);
         h.a.offscreen = true;
@@ -195,7 +199,7 @@ const Harness = struct {
         h.rest();
     }
 
-    fn deinit(h: *Harness) void {
+    pub fn deinit(h: *Harness) void {
         h.t.deinit();
         h.a.deinit();
     }
@@ -226,7 +230,7 @@ const Harness = struct {
     }
 
     /// Lets replies arrive (a frame after they are asked for) and motion end.
-    fn rest(h: *Harness) void {
+    pub fn rest(h: *Harness) void {
         h.t.settle(0.4);
         h.t.frame();
         h.t.frame();
@@ -250,14 +254,14 @@ const Harness = struct {
         try testing.expect(h.a.panels.diff != null);
     }
 
-    fn goTo(h: *Harness, chat: []const u8) !void {
+    pub fn goTo(h: *Harness, chat: []const u8) !void {
         h.a.openChat(chat, null);
         h.rest();
         try testing.expectEqualStrings(chat, h.a.selected.?);
     }
 
     /// Where the side panel draws a text containing `words`.
-    fn inPanel(h: *Harness, words: []const u8) ?ui.Rect {
+    pub fn inPanel(h: *Harness, words: []const u8) ?ui.Rect {
         const chrome = h.a.view.chrome;
         const left = chrome.x + chrome.width - chrome.host_width - 1;
         for (h.t.ctx.nodes.items) |n| switch (n.content) {
@@ -397,7 +401,7 @@ const Harness = struct {
         try testing.expect(h.t.hasText("0/2 reviewed"));
     }
 
-    fn requestsWith(h: *Harness, words: []const u8) usize {
+    pub fn requestsWith(h: *Harness, words: []const u8) usize {
         var n: usize = 0;
         for (h.a.engine.sent.items) |frame| {
             if (std.mem.indexOf(u8, frame, words) != null) n += 1;

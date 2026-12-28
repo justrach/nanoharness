@@ -1,0 +1,58 @@
+{
+  "width": 1390,
+  "height": 870,
+  "dark": false,
+  "surface": "opaque",
+  "spaces": [
+    {"id": "studio", "deviceId": "synthetic", "path": "/synthetic/studio", "gitDetected": true, "createdAt": "2026-11-01T00:00:00Z"}
+  ],
+  "chats": [
+    {
+      "id": "colors",
+      "deviceId": "synthetic",
+      "title": "Refine the morning palette",
+      "cwd": "/synthetic/studio",
+      "spaceId": "studio",
+      "archived": false,
+      "config": {"harness": "graff", "model": "synthetic-model", "reasoning": null, "modelOptions": {}, "sandbox": "workspace-write"},
+      "createdAt": "2026-11-01T00:00:00Z"
+    }
+  ],
+  "open": "colors",
+  "transcripts": {
+    "colors": [
+      {"id": "q1", "role": "user", "parts": [{"id": "t", "kind": "text", "text": "Use a cool blue for the morning palette."}]},
+      {
+        "id": "r1",
+        "role": "assistant",
+        "status": "complete",
+        "durationMs": 12000,
+        "parts": [
+          {"id": "e", "kind": "tool", "resolved": true, "call": {"kind": "editFile", "path": "palette.txt"}, "diff": {"path": "palette.txt", "oldText": "dawn\n", "newText": "lagoon\n"}},
+          {"id": "t", "kind": "text", "text": "I changed the base color to a cooler blue."}
+        ]
+      },
+      {"id": "q2", "role": "user", "parts": [{"id": "t", "kind": "text", "text": "What about the evening palette?"}]},
+      {"id": "r2", "role": "assistant", "status": "complete", "parts": [{"id": "t", "kind": "text", "text": "I left the evening palette as it was."}]}
+    ]
+  },
+  "replies": {
+    "GetCheckoutDiff": {"checkoutId": "checkout", "checksum": "different", "patch": "diff --git a/checkout.txt b/checkout.txt\n--- a/checkout.txt\n+++ b/checkout.txt\n@@ -1 +1 @@\n-baseline\n+checkout_only\n", "additions": 1, "deletions": 1}
+  },
+  "steps": [
+    {"expectExact": "Review"},
+    {"snap": "conversation"},
+    {"click": "Review"},
+    {"wait": 0.6},
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 1},
+    {"snap": "fullscreen"},
+    {"expect": "Earlier turn"},
+    {"expect": "palette.txt"},
+    {"expect": "dawn"},
+    {"expect": "lagoon"},
+    {"expectNot": "checkout_only"},
+    {"expectNot": "Working tree"}
+  ]
+}
