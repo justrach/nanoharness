@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -152,6 +153,9 @@ pub struct CodegraffJobs {
 }
 
 pub struct CodegraffAuth {
+    /// A parked graff has a copy of the old login. Signal key changes without
+    /// storing a credential in the session or reading the key on every prompt.
+    generation: AtomicU64,
     identity: PathBuf,
     key_file: Option<PathBuf>,
     gateway: String,
@@ -202,6 +206,7 @@ impl CodegraffAuth {
 
     fn new(data_dir: &Path, key_file: Option<PathBuf>, gateway: String) -> Self {
         Self {
+            generation: AtomicU64::new(0),
             identity: data_dir.join(IDENTITY_FILE),
             key_file,
             gateway,
@@ -212,7 +217,7 @@ impl CodegraffAuth {
     }
 
     pub(crate) fn generation(&self) -> u64 {
-        0
+        self.generation.load(Ordering::Acquire)
     }
 
     /// The key graff would use: its credential file, else `CODEGRAFF_API_KEY`.
@@ -406,6 +411,7 @@ impl CodegraffAuth {
             let _ = std::fs::remove_file(path);
         }
         let _ = std::fs::remove_file(&self.identity);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Start a device sign-in: returns the approval URL for the caller to open
@@ -509,6 +515,7 @@ impl CodegraffAuth {
         let bytes = serde_json::to_vec_pretty(&serde_json::json!({ "api_key": key }))
             .map_err(|e| e.to_string())?;
         write_private(path, &bytes).map_err(|e| format!("couldn't save the Codegraff key: {e}"))?;
+        self.generation.fetch_add(1, Ordering::Release);
         // Older gateways omit the email from the poll; ask /v1/me instead.
         let (email, user_id) = match email {
             Some(email) => (Some(email), user_id),

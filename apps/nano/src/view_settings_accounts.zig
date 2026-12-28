@@ -740,7 +740,7 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         rows.sectionHead(c, k, .@"graff-mark", null, "CodeGraff");
         ui.spacer(c);
         // Signing out of Codegraff lives here, beside what it pays for.
-        if (usage != null) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out of CodeGraff", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
+        if (usage != null and deviceName(a) == null) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out of CodeGraff", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
         if (usage != null and usage.?.organization_name != null) {
             const label = "Organization dashboard";
             if (rows.word(c, k, label, label, false, false)) {

@@ -115,6 +115,7 @@ struct RuntimeConfig {
     /// was worked out (`HandedSets::generation`): a run from before the
     /// latest isn't kept when the set can't be told (third visit, A2).
     mcp_generation: u64,
+    codegraff_generation: u64,
 }
 
 impl RuntimeConfig {
@@ -130,6 +131,7 @@ impl RuntimeConfig {
             worktree: request.worktree.clone(),
             mcp: String::new(),
             mcp_generation: 0,
+            codegraff_generation: 0,
         }
     }
 
@@ -141,7 +143,8 @@ impl RuntimeConfig {
         self
     }
 
-    fn with_codegraff_generation(self, _generation: u64) -> Self {
+    fn with_codegraff_generation(mut self, generation: u64) -> Self {
+        self.codegraff_generation = generation;
         self
     }
 
@@ -161,11 +164,13 @@ impl RuntimeConfig {
         steers_attachments: bool,
         steerable: bool,
         current_mcp: Option<&str>,
-        _current_codegraff_generation: Option<u64>,
+        current_codegraff_generation: Option<u64>,
     ) -> Route {
         // Compare borrowed fields under the run lock, without cloning either
         // configuration. MCP is observed separately at the turn boundary.
         let same = self.harness_id == harness_id
+            && (harness_id != HarnessId::Graff
+                || current_codegraff_generation.is_none_or(|g| g == self.codegraff_generation))
             && self.model == request.model
             && self.reasoning == request.reasoning
             && self.model_options == request.model_options
@@ -397,6 +402,7 @@ pub(crate) fn has_open_question(entry: &SessionMessageEntry) -> bool {
 
 struct Inner {
     device_id: String,
+    codegraff_auth: OnceLock<Arc<crate::codegraff_auth::CodegraffAuth>>,
     journal: Arc<RunJournal>,
     registry: Arc<HarnessRegistry>,
     /// Set-once (first wins), cleared on runtime retirement: sessions and
@@ -506,6 +512,7 @@ impl SessionsEngine {
         Self {
             inner: Arc::new(Inner {
                 device_id,
+                codegraff_auth: OnceLock::new(),
                 journal,
                 registry,
                 doc_host: Mutex::new(None),
@@ -532,6 +539,10 @@ impl SessionsEngine {
                 boot_update: OnceLock::new(),
             }),
         }
+    }
+
+    pub(crate) fn set_codegraff_auth(&self, auth: Arc<crate::codegraff_auth::CodegraffAuth>) {
+        let _ = self.inner.codegraff_auth.set(auth);
     }
 
     /// Bind the scoped MCP IPC bearer token passed to Harness's own MCP server
@@ -896,11 +907,19 @@ impl SessionsEngine {
         // them; a different set at this message replaces it. A message
         // while its turn is still running steers that turn (DE-1): the
         // changed set waits for the next start.
-        let current_mcp = if self.turn_in_flight(chat_id) {
+        let active = self.turn_in_flight(chat_id);
+        let current_mcp = if active {
             None
         } else {
             self.current_mcp(chat_id, harness_id, &request.cwd).await
         };
+        // Sign-in changes take effect at the next turn boundary. Never
+        // interrupt an active turn merely to refresh a parked login.
+        let generation = self
+            .inner
+            .codegraff_auth
+            .get()
+            .map(|auth| auth.generation());
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -910,7 +929,7 @@ impl SessionsEngine {
                     h.steers_attachments,
                     h.steerable,
                     current_mcp.as_deref(),
-                    None,
+                    if active { None } else { generation },
                 ),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
@@ -1195,6 +1214,7 @@ impl SessionsEngine {
                 steerable: harness.supports_steering_for(&request),
                 steers_attachments: harness.steers_attachments(),
                 runtime_config: RuntimeConfig::from_request(harness_id, &request)
+                    .with_codegraff_generation(generation.unwrap_or_default())
                     .with_mcp(handed_mcp, handed_generation),
                 turn_cwd,
                 steer_tx,

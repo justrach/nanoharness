@@ -155,6 +155,7 @@ test "organization billing: show the organization and usage, then clear both on 
         "In use",
         "$12.34 credits available",
         "$2.50 spent · 31 requests in 30 days",
+        "Key budget",
         "25% used",
         "Organization dashboard",
         "Sign out of CodeGraff",

@@ -332,13 +332,14 @@ pub fn meter(c: *ui.Context, k: theme.Colors, w: accounts.Window, width: f32, no
     const reset = if (w.resets_ms) |at| accounts.formatReset(&rb, at, now_ms, accounts.localOffset(at)) else null;
     const style = st(c, 11.5, .{ .color = k.muted.alpha(0.7) });
     const reset_w: f32 = if (reset) |r| 8 + c.text.width(r, style) else 0;
-    const bar_w = std.math.clamp(width - 48 - 64 - 16 - reset_w, 56, 230);
+    const label_w = std.math.clamp(@ceil(c.text.width(w.label, style)), 48, 82);
+    const bar_w = std.math.clamp(width - label_w - 64 - 16 - reset_w, 56, 230);
     const r = ui.div(c).row().gap(8).itemsCenter();
     defer r.end();
     {
-        const l = ui.div(c).row().w(48);
+        const l = ui.div(c).row().w(label_w);
         defer l.end();
-        kit.ellipsisText(c, w.label, style, 48);
+        kit.ellipsisText(c, w.label, style, label_w);
     }
     {
         const bar = ui.div(c).row().w(bar_w).h(5).roundedFull().bg(k.ink(0.07)).clip();
