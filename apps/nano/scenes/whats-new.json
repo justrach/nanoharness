@@ -1,0 +1,44 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": false,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "workspaceScope": "local",
+  "devices": [{ "id": "studio", "name": "Studio" }],
+  "spaces": [{ "id": "orchard", "deviceId": "studio", "path": "/synthetic/orchard", "gitDetected": true }],
+  "chats": [
+    { "id": "poster", "deviceId": "studio", "spaceId": "orchard", "title": "Market poster", "config": { "harness": "graff" } }
+  ],
+  "open": "poster",
+  "replies": { "WatchDocMessages": [], "FocusChat": {}, "ListProjectActions": { "actions": [] } },
+  "transcripts": {
+    "poster": [
+      { "id": "u", "role": "user", "parts": [{ "kind": "text", "text": "Sketch two layouts for the orchard market poster." }] },
+      { "id": "a", "role": "assistant", "parts": [{ "kind": "text", "text": "Try a tall date beside the market name, or set the date above a row of fruit." }] }
+    ]
+  },
+  "steps": [
+    { "composer": "Keep the date above the fruit." },
+    { "snap": "workspace" },
+    { "fullScreen": true },
+    { "snap": "workspace-fullscreen" },
+    { "fullScreen": false },
+    { "expectExact": "What's New" },
+    { "expectNot": "Shift-click" },
+    { "click": "What's New" },
+    { "expect": "0.2.308" },
+    { "expect": "Shift-click" },
+    { "expect": "New worktree" },
+    { "snap": "guide" },
+    { "fullScreen": true },
+    { "expect": "Shift-click" },
+    { "snap": "guide-fullscreen" },
+    { "press": "escape" },
+    { "fullScreen": false },
+    { "expectNot": "Shift-click" },
+    { "expectNotExact": "What's New" },
+    { "expect": "Keep the date above the fruit." },
+    { "snap": "draft" }
+  ]
+}
