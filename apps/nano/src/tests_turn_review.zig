@@ -106,6 +106,10 @@ test "turn review while a later turn streams stays scoped to its origin chat" {
     try h.init(1440, checkout);
     defer h.deinit();
     try load(&h, saved, "streaming");
+    // The live reply follows the bottom, leaving the earlier link above the clip.
+    h.t.moveTo(720, 350);
+    h.t.scroll(720, 350, 120);
+    h.rest();
     try testing.expect(button(&h, latest) == null);
     try press(&h, earlier);
     try expectHistory(&h);
