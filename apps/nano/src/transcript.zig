@@ -134,6 +134,8 @@ pub const Part = struct {
     /// after, which an opened step draws as hunks (`ToolDetail::Diff`).
     diff_old: ?[]u8 = null,
     diff_new: ?[]u8 = null,
+    /// A saved ToolDiff JSON object fetched only when Review asks for it.
+    diff_ref: []u8 = &.{},
     /// A compaction chip (`ToolCall::is_compaction`) and its record.
     compaction: ?Compaction = null,
     /// A tool has finished, or an input request was answered.
@@ -174,6 +176,7 @@ pub const Part = struct {
         gpa.free(p.stats);
         if (p.diff_old) |s| gpa.free(s);
         if (p.diff_new) |s| gpa.free(s);
+        gpa.free(p.diff_ref);
         gpa.free(p.script);
         gpa.free(p.artifact_id);
         gpa.free(p.artifact_format);
@@ -583,6 +586,7 @@ fn parsePart(gpa: Allocator, o: json.ObjectMap) !Part {
                 m.deinit(gpa);
                 p.mcp_app = null;
             };
+            if (string(o.get("diffRef"))) |s| p.diff_ref = try gpa.dupe(u8, s);
             try diffStats(gpa, &p, o);
         },
         .input => {

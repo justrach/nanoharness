@@ -610,6 +610,11 @@ fn applyPostOpenExtras(a: *App, scene: json.ObjectMap) void {
     // "openGitHubRepository" goes straight to the repository list.
     if (flag(scene, "openGitHub")) {
         @import("app_git.zig").open(a, .github);
+        // Scene rows arrive directly instead of through the normal WatchChats handler.
+        if (scene.get("replies")) |replies| {
+            if (replies == .object and replies.object.contains("WatchCheckoutChangeRequest"))
+                @import("app_change_requests.zig").reconcile(a);
+        }
         if (flag(scene, "openGitHubRepository")) @import("app_github_repository.zig").show(a);
     }
     if (str(scene, "openBrowserUrl")) |url| {

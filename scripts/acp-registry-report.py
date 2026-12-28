@@ -30,6 +30,8 @@ COVERED = {
     "grok-build": "Grok (ACP spec)",
     "pi-acp": "Pi (ACP spec via pi-acp)",
     "antigravity-acp": "Antigravity (ACP spec, pinned archive)",
+    "gemini": "Gemini CLI (native ACP, gemini --acp)",
+    "github-copilot-cli": "GitHub Copilot (native ACP, copilot --acp)",
 }
 
 
@@ -58,6 +60,11 @@ def harness_pins():
     cursor = re.search(r'CURSOR_SDK_PIN: &str = "@cursor/sdk@([^"]+)"', CURSOR.read_text())
     if cursor:
         pins.append(("cursor-sdk", cursor.group(1), "CURSOR_SDK_PIN (not in the ACP registry)"))
+    installs = (ROOT / "crates/harness/src/install.rs").read_text()
+    for package, agent in (("@google/gemini-cli", "gemini"), ("@github/copilot", "github-copilot-cli")):
+        pin = re.search(r'npm install -g ' + re.escape(package) + r'@([^"]+)"', installs)
+        if pin:
+            pins.append((agent, pin.group(1), f"Manual install {package}"))
     return pins
 
 

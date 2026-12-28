@@ -1,0 +1,49 @@
+{
+  "baseline": {
+    "github": {
+      "statusCheckRollup": [{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""},{"__typename":"StatusContext","state":"SUCCESS"}],
+      "mergeable": "MERGEABLE",
+      "latestReviews": []
+    },
+    "wakeSignals": {"ciFailed":false, "conflicted":false, "latestReviewId":""}
+  },
+  "review": {
+    "github": {
+      "statusCheckRollup": [],
+      "mergeable": "MERGEABLE",
+      "latestReviews": [
+        {"id":"review-2","state":"COMMENTED","submittedAt":"2026-12-17T11:19:00Z","body":"Untrusted review text"},
+        {"id":"review-1","state":"APPROVED","submittedAt":"2026-12-17T10:00:00Z","body":"Untrusted review text"}
+      ]
+    },
+    "wakeSignals": {"ciFailed":false, "conflicted":false, "latestReviewId":"review-2"}
+  },
+  "checkRun": {
+    "github": {
+      "statusCheckRollup": [{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"Untrusted check title"}],
+      "mergeable": "MERGEABLE",
+      "latestReviews": []
+    },
+    "wakeSignals": {"ciFailed":true, "conflicted":false, "latestReviewId":""}
+  },
+  "statusContext": {
+    "github": {
+      "statusCheckRollup": [{"__typename":"StatusContext","state":"ERROR"}],
+      "mergeable": "UNKNOWN",
+      "latestReviews": []
+    },
+    "wakeSignals": {"ciFailed":true, "conflicted":false, "latestReviewId":""}
+  },
+  "conflict": {
+    "github": {"statusCheckRollup":[], "mergeable":"CONFLICTING", "latestReviews":[]},
+    "wakeSignals": {"ciFailed":false, "conflicted":true, "latestReviewId":""}
+  },
+  "combined": {
+    "github": {
+      "statusCheckRollup": [{"__typename":"StatusContext","state":"FAILURE"}],
+      "mergeable": "CONFLICTING",
+      "latestReviews": [{"id":"review-3","state":"CHANGES_REQUESTED","submittedAt":"2026-12-17T11:30:00Z","body":"Untrusted review text"}]
+    },
+    "wakeSignals": {"ciFailed":true, "conflicted":true, "latestReviewId":"review-3"}
+  }
+}

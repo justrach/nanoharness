@@ -65,10 +65,11 @@ const eql = std.mem.eql;
 /// An agent's name as a person reads it (`HarnessId`'s wire name in).
 pub fn agentName(id: []const u8) []const u8 {
     const names = [_][2][]const u8{
-        .{ "graff", "graff" },             .{ "grok", "Grok" },               .{ "devin", "Devin" },
-        .{ "hermes", "Hermes" },           .{ "antigravity", "Antigravity" }, .{ "exo", "Exo" },
-        .{ "claude-code", "Claude Code" }, .{ "codex", "Codex" },             .{ "cursor", "Cursor" },
-        .{ "opencode", "OpenCode" },       .{ "pi", "Pi" },                   .{ "mock", "Mock" },
+        .{ "graff", "graff" },             .{ "grok", "Grok" },                         .{ "devin", "Devin" },
+        .{ "hermes", "Hermes" },           .{ "antigravity", "Antigravity" },           .{ "exo", "Exo" },
+        .{ "claude-code", "Claude Code" }, .{ "codex", "Codex" },                       .{ "cursor", "Cursor" },
+        .{ "opencode", "OpenCode" },       .{ "pi", "Pi" },                             .{ "mock", "Mock" },
+        .{ "gemini", "Gemini CLI" },       .{ "github-copilot-cli", "GitHub Copilot" }, .{ "local-acp", "Local ACP" },
     };
     for (names) |n| if (eql(u8, n[0], id)) return n[1];
     return id;

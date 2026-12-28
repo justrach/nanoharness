@@ -169,6 +169,9 @@ pub fn agent_name(agent: HarnessId) -> &'static str {
         HarnessId::Opencode => "OpenCode",
         HarnessId::Antigravity => "Antigravity",
         HarnessId::Exo => "Exo",
+        HarnessId::Gemini => "Gemini CLI",
+        HarnessId::GithubCopilotCli => "GitHub Copilot",
+        HarnessId::LocalAcp => "Local ACP",
         HarnessId::Mock => "Mock",
     }
 }
@@ -188,7 +191,12 @@ pub fn support(agent: HarnessId) -> AgentSupport {
             Some("devin mcp login {name}"),
         ),
         HarnessId::Hermes | HarnessId::Antigravity => (Mechanism::AcpFrame, HttpSupport::No, None),
-        HarnessId::Exo | HarnessId::Mock => (Mechanism::None, HttpSupport::No, None),
+        // An ACP connection by itself does not opt an agent into our MCP servers.
+        HarnessId::Exo
+        | HarnessId::Gemini
+        | HarnessId::GithubCopilotCli
+        | HarnessId::LocalAcp
+        | HarnessId::Mock => (Mechanism::None, HttpSupport::No, None),
         HarnessId::ClaudeCode
         | HarnessId::Codex
         | HarnessId::Cursor

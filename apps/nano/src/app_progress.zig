@@ -26,8 +26,9 @@ const Feed = struct {
         if (f.watch != id) return;
         switch (reply) {
             .item => |value| {
+                const changed = f.tails.replaceChanged(f.app, value) catch return;
+                if (!changed) return;
                 f.since = buildWaitSince(value);
-                f.tails.replace(f.app, value) catch {};
             },
             .done, .err => {
                 f.watch = null;

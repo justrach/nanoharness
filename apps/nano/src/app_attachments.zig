@@ -5,6 +5,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const rpc = @import("rpc.zig");
 const App = @import("app.zig").App;
+const Question = @import("transcript.zig").Question;
 const Allocator = std.mem.Allocator;
 const pasted_text_view = @import("view_pasted_text.zig");
 
@@ -53,6 +54,9 @@ pub const Item = struct {
     /// A blank composer has no chat ID. Retain its pane identity rather
     /// than treating all unsent new-chat drafts as the same owner.
     draft_pane: ?u64 = null,
+    /// The wizard owns a stable copy of each question, even when parked
+    /// in a draft or awaiting the host. A normal prompt has no question.
+    answer: ?*const Question = null,
     name: []u8,
     bytes: []u8,
     pasted_text: bool = false,
@@ -76,15 +80,24 @@ pub const Item = struct {
     }
 
     pub fn active(item: *const Item, a: *const App) bool {
-        return !item.removed and std.mem.eql(u8, item.owner, owner(a)) and item.draft_pane == draftPane(a);
+        return item.belongsTo(a, currentAnswer(a));
+    }
+
+    fn belongsTo(item: *const Item, a: *const App, answer: ?*const Question) bool {
+        return !item.removed and item.answer == answer and std.mem.eql(u8, item.owner, owner(a)) and item.draft_pane == draftPane(a);
     }
 
     pub fn remove(item: *Item) void {
-        item.removed = true;
-        if (item.request) |id| item.app.engine.cancel(id);
-        item.request = null;
+        item.discard();
         item.app.view.focus_composer = true;
         item.app.redraw();
+    }
+
+    fn discard(item: *Item) void {
+        item.removed = true;
+        item.answer = null;
+        if (item.request) |id| item.app.engine.cancel(id);
+        item.request = null;
     }
 
     /// Committed edit refs borrow the same host read-back cache the sent
@@ -166,6 +179,24 @@ fn owner(a: *const App) []const u8 {
     return if (a.queue_edit) |e| e.row else a.selected orelse "";
 }
 
+fn currentAnswer(a: *const App) ?*const Question {
+    if (a.queue_edit != null) return null;
+    const w = if (a.wizard) |*w| w else return null;
+    return &w.questions[w.page];
+}
+
+/// Cancel outstanding uploads before the wizard releases its questions.
+/// Keep thumbnail bytes alive until reap(), without focusing another chat.
+pub fn retireAnswers(a: *App, questions: []const Question) void {
+    for (a.attachments.items.items) |item| {
+        const answer = item.answer orelse continue;
+        for (questions) |*q| if (answer == q) {
+            item.discard();
+            break;
+        };
+    }
+}
+
 fn draftPane(a: *const App) ?u64 {
     if (a.selected != null or a.queue_edit != null) return null;
     if (a.tabs.layout()) |s| return s.identities[s.focus];
@@ -222,7 +253,7 @@ fn stageItem(a: *App, name: []const u8, bytes: []const u8, pasted_text: bool) !v
     errdefer a.gpa.free(data);
     const target = if (host(a)) |h| try a.gpa.dupe(u8, h) else null;
     errdefer if (target) |h| a.gpa.free(h);
-    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .name = label, .bytes = data, .pasted_text = pasted_text, .target = target, .id = undefined };
+    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .answer = currentAnswer(a), .name = label, .bytes = data, .pasted_text = pasted_text, .target = target, .id = undefined };
     _ = @import("ids.zig").uuid(a.io, &item.id);
     try a.attachments.items.append(a.gpa, item);
     item.start();
@@ -323,18 +354,23 @@ pub fn paste(c: *ui.Context, a: *App) void {
 /// file as a picture (#436). Nothing sends until every active file has a
 /// committed host-side path.
 pub fn prompt(a: *App, text: []const u8) !?[]u8 {
-    if (count(a) == 0) return null;
-    if (!ready(a)) return error.AttachmentsNotReady;
+    return promptFor(a, a.gpa, text, currentAnswer(a));
+}
+
+/// Submission reads each page without changing the visible composer.
+pub fn promptFor(a: *const App, gpa: Allocator, text: []const u8, answer: ?*const Question) !?[]u8 {
     const refs = @import("attachment_refs.zig");
     var images: std.ArrayList([]const u8) = .empty;
-    defer images.deinit(a.gpa);
+    defer images.deinit(gpa);
     var files: std.ArrayList([]const u8) = .empty;
-    defer files.deinit(a.gpa);
-    for (a.attachments.items.items) |item| if (item.active(a)) {
-        const path = item.path.?;
-        try (if (refs.isImagePath(path)) &images else &files).append(a.gpa, path);
+    defer files.deinit(gpa);
+    for (a.attachments.items.items) |item| if (item.belongsTo(a, answer)) {
+        if (item.status != .ready) return error.AttachmentsNotReady;
+        const path = item.path orelse return error.AttachmentsNotReady;
+        try (if (refs.isImagePath(path)) &images else &files).append(gpa, path);
     };
-    var out: std.Io.Writer.Allocating = .init(a.gpa);
+    if (images.items.len == 0 and files.items.len == 0) return null;
+    var out: std.Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     try refs.write(&out.writer, if (text.len > 0) text else "See the attached file(s).", images.items, files.items);
     return try out.toOwnedSlice();
@@ -391,7 +427,7 @@ fn restoredItem(a: *App, path: []const u8) !*Item {
     const target = if (host(a)) |h| try a.gpa.dupe(u8, h) else null;
     errdefer if (target) |h| a.gpa.free(h);
     const ref = try a.gpa.dupe(u8, path);
-    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .name = label, .bytes = data, .target = target, .id = undefined, .path = ref, .status = .ready };
+    item.* = .{ .app = a, .owner = key, .draft_pane = draftPane(a), .answer = currentAnswer(a), .name = label, .bytes = data, .target = target, .id = undefined, .path = ref, .status = .ready };
     _ = @import("ids.zig").uuid(a.io, &item.id);
     return item;
 }

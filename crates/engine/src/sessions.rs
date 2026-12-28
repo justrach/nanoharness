@@ -482,23 +482,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn acp_effort_level(value: &str) -> Option<harness_proto::ReasoningLevel> {
-    use harness_proto::ReasoningLevel;
-    match value {
-        "none" | "off" => Some(ReasoningLevel::None),
-        "minimal" => Some(ReasoningLevel::Minimal),
-        "low" => Some(ReasoningLevel::Low),
-        "medium" => Some(ReasoningLevel::Medium),
-        "high" => Some(ReasoningLevel::High),
-        "xhigh" => Some(ReasoningLevel::XHigh),
-        "max" => Some(ReasoningLevel::Max),
-        "ultra" => Some(ReasoningLevel::Ultra),
-        "ultracode" => Some(ReasoningLevel::Ultracode),
-        "ultrathink" => Some(ReasoningLevel::Ultrathink),
-        _ => None,
-    }
-}
-
 #[derive(Clone)]
 pub struct SessionsEngine {
     inner: Arc<Inner>,
@@ -738,6 +721,7 @@ impl SessionsEngine {
         // baked from a request carrying the device's autonomy, not the
         // sandbox the sender stamped.
         let mut request = request.clone();
+        request.model_options.remove("acpMode");
         self.inner.registry.autonomy().apply(&mut request);
         lock(&self.inner.runs).get(chat_id).is_some_and(|h| {
             h.runtime_config.route(
@@ -867,6 +851,9 @@ impl SessionsEngine {
         mut message_id: Option<String>,
         startup_retry: bool,
     ) -> Result<String, EngineError> {
+        // Queued messages can inherit all workspace options. Reported mode
+        // is informational, never an agent setting or a routing difference.
+        request.model_options.remove("acpMode");
         // The device's default autonomy decides what every run may do,
         // whatever sandbox the sender stamped (clients have always sent
         // workspace-write while agents ran unattended). Stamped before the
@@ -2729,67 +2716,65 @@ impl Inner {
         self.doc_host().and_then(|host| host.workspace().cloned())
     }
 
-    /// Jev changes the ACP session's effort after the tool call. Mirror that
-    /// confirmed value into the chat row and warm-run routing so the next
-    /// prompt cannot silently restore the effort chosen before this turn.
-    fn apply_jev_effort(
+    /// A slash command or Jev may change a running agent's model or effort.
+    /// Follow that change in both the picker and routing. Otherwise the next
+    /// message to the same child would look like a request for a restart.
+    fn apply_acp_picker(
         &self,
         chat_id: &str,
         run_id: &str,
         harness_id: HarnessId,
-        previous: Option<&str>,
-        current: &str,
-    ) {
-        let Some(level) = acp_effort_level(current) else {
-            tracing::warn!(chat = %chat_id, value = %current, "ignoring unknown ACP effort");
-            return;
-        };
-        let Some(workspace) = self.workspace() else {
-            return;
-        };
-        let Some(mut config) = workspace.chat_config(chat_id) else {
-            return;
-        };
-        if config.harness != harness_id {
-            return;
-        }
-        let expected = previous.and_then(acp_effort_level);
-        if config
-            .reasoning
-            .is_some_and(|selected| Some(selected) != expected)
-        {
-            // A manual change to the chat row while Jev was running wins.
-            return;
-        }
-        let run_model = lock(&self.runs)
+        event: &AgentEvent,
+    ) -> Result<(), EngineError> {
+        let Some(previous) = lock(&self.runs)
             .get(chat_id)
             .filter(|run| run.run_id == run_id)
-            .map(|run| run.runtime_config.model.clone());
-        let Some(run_model) = run_model else {
-            return;
+            .map(|run| run.runtime_config.model.clone())
+        else {
+            return Ok(());
         };
-        if config.model != run_model {
-            // The picker moved to another model during this turn.
-            return;
+        let Some(workspace) = self.workspace() else {
+            return Ok(());
+        };
+        let accepted = match event {
+            AgentEvent::SessionPickerChanged { model, mode } => apply_picker_update(
+                &workspace,
+                chat_id,
+                harness_id,
+                previous.as_deref(),
+                model.as_deref(),
+                mode.as_deref(),
+            )?,
+            AgentEvent::ReasoningChanged { reasoning } => {
+                apply_reasoning_update(&workspace, chat_id, harness_id, *reasoning)?
+            }
+            _ => return Ok(()),
+        };
+        if !accepted {
+            return Ok(());
         }
-        config.reasoning = Some(level);
-        match workspace.set_chat_config(chat_id, &config) {
-            Ok(true) => {
+        let mut runs = lock(&self.runs);
+        let Some(run) = runs.get_mut(chat_id).filter(|run| run.run_id == run_id) else {
+            return Ok(());
+        };
+        match event {
+            AgentEvent::SessionPickerChanged { model, .. }
+                if model.is_some() && *model != previous =>
+            {
+                run.runtime_config.model.clone_from(model);
                 if let Some(request) = lock(&self.last_requests).get_mut(chat_id) {
-                    request.reasoning = Some(level);
-                }
-                if let Some(run) = lock(&self.runs)
-                    .get_mut(chat_id)
-                    .filter(|run| run.run_id == run_id)
-                {
-                    run.runtime_config.reasoning = Some(level);
+                    request.model.clone_from(model);
                 }
             }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(chat = %chat_id, %error, "could not persist Jev effort");
+            AgentEvent::ReasoningChanged { reasoning } => {
+                run.runtime_config.reasoning = *reasoning;
+                if let Some(request) = lock(&self.last_requests).get_mut(chat_id) {
+                    request.reasoning = *reasoning;
+                }
             }
+            _ => {}
         }
+        Ok(())
     }
 
     /// A person's prompt: freshness plus the `lastPromptAt` stamp lists order by.
@@ -3506,6 +3491,46 @@ fn cursor_unstarted_history(
         "The preceding user messages may not have reached a Cursor checkpoint before startup stopped. Retain this JSON as conversation history; do not rerun prior tools or side effects. Respond to the current message.\n{}",
         serde_json::json!({"previousUserMessages": previous, "currentUserMessage": prompt})
     ))
+}
+
+fn apply_picker_update(
+    workspace: &crate::workspace_host::WorkspaceHost,
+    chat_id: &str,
+    harness_id: HarnessId,
+    previous_model: Option<&str>,
+    model: Option<&str>,
+    mode: Option<&str>,
+) -> Result<bool, EngineError> {
+    let Some(mut config) = workspace.chat_config(chat_id) else {
+        return Ok(false);
+    };
+    // A model the user chose for the next turn wins over a late report.
+    if config.harness != harness_id
+        || (previous_model.is_some() && config.model.as_deref() != previous_model)
+    {
+        return Ok(false);
+    }
+    let mut changed = false;
+    if let Some(model) = model
+        && config.model.as_deref() != Some(model)
+    {
+        config.model = Some(model.to_owned());
+        changed = true;
+    }
+    if let Some(mode) = mode
+        && config
+            .model_options
+            .get("acpMode")
+            .and_then(serde_json::Value::as_str)
+            != Some(mode)
+    {
+        config.model_options.insert("acpMode".into(), mode.into());
+        changed = true;
+    }
+    if changed {
+        return workspace.set_chat_config(chat_id, &config);
+    }
+    Ok(true)
 }
 
 fn apply_reasoning_update(
@@ -5026,16 +5051,12 @@ async fn drive_run(
         if matches!(&event, AgentEvent::PlanUsage { .. }) {
             continue;
         }
-        if let AgentEvent::ReasoningChanged { reasoning } = &event {
-            let current_run = lock(&inner.runs)
-                .get(&chat_id)
-                .is_some_and(|run| run.run_id == run_id);
-            if current_run && let Some(workspace) = inner.workspace() {
-                if let Err(err) =
-                    apply_reasoning_update(&workspace, &chat_id, harness_id, *reasoning)
-                {
-                    tracing::warn!(%chat_id, error = %err, "ACP effort update failed");
-                }
+        if matches!(
+            &event,
+            AgentEvent::SessionPickerChanged { .. } | AgentEvent::ReasoningChanged { .. }
+        ) {
+            if let Err(err) = inner.apply_acp_picker(&chat_id, &run_id, harness_id, &event) {
+                tracing::warn!(%chat_id, error = %err, "ACP picker update failed");
             }
             continue;
         }

@@ -582,18 +582,95 @@ test "bottom pin distributes incoming lines across frames even under repeated sc
 }
 
 fn liveWork(f: *Fixture, tail: []const u8) !void {
+    return liveWorkWithParagraphs(f, 10, tail);
+}
+
+fn liveWorkWithParagraphs(f: *Fixture, paragraphs: usize, tail: []const u8) !void {
     var json: std.ArrayList(u8) = .empty;
     defer json.deinit(testing.allocator);
     try json.appendSlice(testing.allocator,
         \\{"upsert":[{"after":"reply-23","entry":{"id":"work","role":"assistant","status":"streaming","parts":[{"id":"why","kind":"reasoning","text":"
     );
-    for (0..10) |_| try json.appendSlice(testing.allocator, "Compare each seasonal total with the notes in the index.\\n\\n");
+    for (0..paragraphs) |_| try json.appendSlice(testing.allocator, "Compare each seasonal total with the notes in the index.\\n\\n");
     try json.appendSlice(testing.allocator, "Ready to compare.\"}");
     try json.appendSlice(testing.allocator, tail);
     try json.appendSlice(testing.allocator, "]}}]}");
     const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json.items, .{});
     defer parsed.deinit();
     try f.a.transcript.apply(parsed.value);
+}
+
+test "bottom pin keeps live reasoning in place when the first answer byte arrives" {
+    for ([_]f32{ 60, 120 }) |hz| {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.a.deinit();
+        f.a.offscreen = false;
+        f.a.settings.set(.transcript_compact_mode, true);
+        const entries = f.a.transcript.entries.items;
+        entries[entries.len - 1].role = .user;
+        try liveWorkWithParagraphs(&f, 55,
+            \\,{"id":"answer","kind":"text","text":""}
+        );
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&f, Fixture.draw), .{ .width = 548, .height = 717, .dark = true });
+        defer t.deinit();
+        t.dt = 1 / hz;
+        t.settle(1);
+        t.scroll(270, 350, -9000);
+        t.advance(1);
+        try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+        try testing.expect(t.containsText("Ready to compare."));
+        var y = f.bodyY(&t);
+        // A live ACP answer may reveal one byte for several frames before
+        // showing the rest of the first burst. Repeat trackpad input at the edge.
+        for ([_][]const u8{ "1", "1. Orchard gate opens for the winter market." }) |text| {
+            var buf: [160]u8 = undefined;
+            try liveWorkWithParagraphs(&f, 55, try std.fmt.bufPrint(&buf, ",{{\"id\":\"answer\",\"kind\":\"text\",\"text\":\"{s}\"}}", .{text}));
+            for (0..18) |i| {
+                if (i % 4 == 3) gesture(&t, .momentum, -9) else t.frame();
+                const next = f.bodyY(&t);
+                errdefer std.debug.print("reversed by {d} points at {d} Hz on frame {d}\n", .{ next - y, hz, i });
+                try testing.expect(next <= y + 0.1);
+                try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+                y = next;
+            }
+        }
+        try testing.expect(t.containsText("Orchard gate opens"));
+
+        var answer: std.ArrayList(u8) = .empty;
+        defer answer.deinit(testing.allocator);
+        try answer.appendSlice(testing.allocator,
+            \\,{"id":"answer","kind":"text","text":"1. Orchard gate opens for the winter market.
+        );
+        for (2..46) |n| {
+            try answer.print(testing.allocator, "\\n{d}. Another line of winter market copy wraps around the narrow poster beside the produce stand.", .{n});
+            if (n % 5 != 0) continue;
+            try answer.appendSlice(testing.allocator, "\"}");
+            try liveWorkWithParagraphs(&f, 55, answer.items);
+            answer.items.len -= 2;
+            for (0..18) |frame| {
+                if (frame % 3 == 1) gesture(&t, .changed, -26) else t.frame();
+                try testing.expect(f.bodyY(&t) <= y + 0.1);
+                y = f.bodyY(&t);
+                try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+            }
+        }
+        gesture(&t, .ended, 0);
+        t.advance(0.5);
+        const replies = f.a.transcript.entries.items;
+        replies[replies.len - 1].status = .complete;
+        t.advance(2);
+        const settled = try lastReplyLine(&t);
+        try testing.expect(settled > 0 and settled < 717);
+        for (0..8) |_| {
+            for ([_]ui.ScrollPhase{ .began, .changed, .ended, .momentum }) |phase| {
+                gesture(&t, phase, -30);
+                try testing.expectApproxEqAbs(settled, try lastReplyLine(&t), 0.1);
+                try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+            }
+        }
+    }
 }
 
 test "bottom pin starts from the visible command when long reasoning gives way to tools" {

@@ -639,6 +639,8 @@ pub const App = struct {
     new_chat_mode: bool = false,
     /// The coding picks it had before that, put back with Code.
     code_picks: ?@import("app_agent.zig").Picks = null,
+    /// The regular new-chat choices while a one-off agent draft is active.
+    before_handoff: ?tabs_mod.Picks = null,
     /// An explicit projectless draft, unlike an uninitialized folder pick.
     new_no_project: bool = false,
     /// A draft's execution target; never changes this machine's identity.
@@ -887,6 +889,7 @@ pub const App = struct {
         if (a.new_orchestrator) |o| a.gpa.free(o);
         if (a.new_service_tier) |t| a.gpa.free(t);
         if (a.code_picks) |*p| p.deinit(a.gpa);
+        if (a.before_handoff) |*p| p.deinit(a.gpa);
         if (a.new_device) |id| a.gpa.free(id);
         if (a.new_ref) |r| a.gpa.free(r);
         a.gpa.free(a.models_for);
@@ -973,8 +976,12 @@ pub const App = struct {
 
     /// The agents and the new chat's agent's models, for the composer.
     pub fn loadAgents(a: *App) void {
-        a.request(requests.none("ListHarnesses"), .of(App, a, onHarnesses));
+        a.refreshHarnesses();
         a.ensureModels(a.target().harness);
+    }
+
+    pub fn refreshHarnesses(a: *App) void {
+        a.request(requests.none("ListHarnesses"), .of(App, a, onHarnesses));
     }
 
     /// Settings pages that failed to load, offline for instance, load again
@@ -2146,10 +2153,22 @@ pub const App = struct {
         a.redraw();
     }
 
+    fn antigravitySession(a: *const App) ?u64 {
+        if (!std.mem.eql(u8, a.models_for, "antigravity")) return null;
+        const chat = a.findChat(a.selected orelse return null) orelse return null;
+        const session = chat.harness_session_id orelse return null;
+        return std.hash.Wyhash.hash(0, session);
+    }
+
     fn onChats(a: *App, _: u64, r: rpc.Reply) void {
         switch (r) {
             .item => |v| {
+                const previous_session = a.antigravitySession();
                 a.chats.replace(v) catch return;
+                // Cached models can skip discovery. The live handshake also
+                // learns whether this version of agy supports Steer.
+                const session = a.antigravitySession();
+                if (session != null and previous_session != session) a.refreshHarnesses();
                 @import("app_optimistic.zig").reconcileChats(a);
                 // Seed the parked reviews before restoring tabs selects a chat.
                 if (!a.chats_synced) @import("app_review_store.zig").restore(a);
@@ -2648,6 +2667,8 @@ pub const App = struct {
         }
         // A plain chat with no Auto tier would fall to graff's own default.
         if (@import("app_agent.zig").chatSendBlocked(a)) return;
+        if (a.view.model_picker.comparison.confirmed())
+            return @import("compare_models.zig").send(a, prompt, prompt_quotes);
         if (a.queues()) {
             const blocker = queue_mod.steerBlocker(a, message.len > 0, attachments.count(a) > 0);
             // A deferred shortcut may have chosen Steer before the file arrived.

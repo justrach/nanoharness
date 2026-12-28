@@ -78,6 +78,9 @@ pub const Pending = struct {
     withdrawn: bool = false,
     delivery_pending: bool = false,
     waiting_for_attachments: bool = false,
+    /// The first pending prompt owns the group's create callbacks until the
+    /// last reply arrives (or this window closes).
+    comparison: ?*@import("compare_models.zig").Batch = null,
 
     pub fn entry(p: *Pending) tr.Entry {
         return .{
@@ -108,6 +111,7 @@ pub const Pending = struct {
 
     fn destroy(p: *Pending) void {
         const gpa = p.app.gpa;
+        if (p.comparison) |batch| batch.destroy();
         gpa.free(p.chat);
         gpa.free(p.message);
         p.part.text.deinit(gpa);

@@ -514,3 +514,26 @@ test "the first ⌘W asks; the answer is the default; only an idle chat is archi
     try testing.expect(!archived(&a, "busy"));
     try testing.expectEqualStrings(@import("archive_close.zig").running_notice, a.view.sidebar_notice[0..a.view.sidebar_notice_len]);
 }
+
+test "live mode shows Plan for the reporting chat and clears it on switch" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const path = try std.fs.path.join(ar, &.{ @import("parity_options").protocol_dir, "acp-live-mode.json" });
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, ar, .limited(1 << 20));
+    const chats = try std.json.parseFromSliceLeaky(std.json.Value, ar, bytes, .{});
+    try h.a.chats.replace(chats);
+    h.t.settle(0.4);
+
+    const agent = @import("app_agent.zig");
+    try testing.expectEqualStrings("test-fast", agent.target(&h.a).model.?);
+    try testing.expect(h.t.hasText("Plan"));
+    try h.snap("acp-live-mode");
+    h.a.openChat("other", null);
+    h.t.settle(0.4);
+    try testing.expectEqualStrings("test-old", agent.target(&h.a).model.?);
+    try testing.expect(!h.t.hasText("Plan"));
+}

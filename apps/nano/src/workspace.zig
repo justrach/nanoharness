@@ -52,6 +52,8 @@ pub const Chat = struct {
     orchestrator: ?[]const u8 = null,
     service_tier: ?[]const u8 = null,
     acp_v2_preview: bool = false,
+    /// Last mode reported by this chat's agent. Never an access setting.
+    acp_mode: ?[]const u8 = null,
     sandbox: ?[]const u8 = null,
     /// A plain chat, not a coding session (`ChatConfig::chat_mode`).
     chat_mode: bool = false,
@@ -248,6 +250,7 @@ pub const Sessions = List(Session, parseSession);
 pub fn setChatConfig(l: *Chats, id: []const u8, model: ?[]const u8, reasoning: ?[]const u8, orchestrator: ?[]const u8, service_tier: ?[]const u8) bool {
     const alloc = l.arena.allocator();
     for (l.items) |*chat| if (std.mem.eql(u8, chat.id, id)) {
+        if (!std.mem.eql(u8, chat.model orelse "", model orelse "")) chat.acp_mode = null;
         chat.model = if (model) |v| alloc.dupe(u8, v) catch chat.model else null;
         chat.reasoning = if (reasoning) |v| alloc.dupe(u8, v) catch chat.reasoning else null;
         chat.orchestrator = if (orchestrator) |v| alloc.dupe(u8, v) catch chat.orchestrator else null;
@@ -324,6 +327,7 @@ fn parseChat(a: Allocator, o: json.ObjectMap) ?Chat {
         .orchestrator = if (config) |c| (if (c.get("modelOptions")) |mo| (if (mo == .object) str(a, mo.object, "orchestrator") else null) else null) else null,
         .service_tier = if (config) |c| (if (c.get("modelOptions")) |mo| (if (mo == .object) str(a, mo.object, "serviceTier") else null) else null) else null,
         .acp_v2_preview = if (preview) |v| v == .bool and v.bool else false,
+        .acp_mode = if (options) |mo| (if (mo == .object) str(a, mo.object, "acpMode") else null) else null,
         .sandbox = if (config) |c| str(a, c, "sandbox") else null,
         .chat_mode = if (config) |c| (if (c.get("chatMode")) |v| v == .bool and v.bool else false) else false,
         .cwd = str(a, o, "cwd"),

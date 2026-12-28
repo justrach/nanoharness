@@ -16,6 +16,17 @@ pub(crate) fn context(
     binary: &Path,
     extra: &[PathBuf],
 ) -> Result<ModelContext, HarnessError> {
+    context_with_version(id, binary, extra, true)
+}
+
+/// A live turn must never launch or wait for an auxiliary --version process.
+/// Its short-lived command scope still fingerprints the executable metadata.
+pub(crate) fn context_with_version(
+    id: HarnessId,
+    binary: &Path,
+    extra: &[PathBuf],
+    probe_version: bool,
+) -> Result<ModelContext, HarnessError> {
     let home = crate::executable::home_or_current_dir();
     let files = match id {
         HarnessId::Codex => vec![root("CODEX_HOME", home.join(".codex")).join("auth.json")],
@@ -81,7 +92,11 @@ pub(crate) fn context(
     let binary = binary
         .canonicalize()
         .unwrap_or_else(|_| binary.to_path_buf());
-    let version = crate::executable::binary_version(&binary).map(|v| v.to_string());
+    let version = if probe_version {
+        crate::executable::binary_version(&binary).map(|v| v.to_string())
+    } else {
+        None
+    };
     let mut hash = Sha256::new();
     field(&mut hash, binary.as_os_str().as_encoded_bytes());
     field(
@@ -105,7 +120,9 @@ pub(crate) fn context(
         HarnessId::Graff => &["GRAFF_", "CODEGRAFF_"],
         HarnessId::Pi => &["PI_", "OPENAI_", "ANTHROPIC_"],
         HarnessId::Devin => &["DEVIN_"],
-        HarnessId::Antigravity => &["GEMINI_", "GOOGLE_"],
+        HarnessId::Antigravity | HarnessId::Gemini => &["GEMINI_", "GOOGLE_"],
+        HarnessId::GithubCopilotCli => &["COPILOT_", "GITHUB_", "GH_"],
+        HarnessId::LocalAcp => &["CODEGRAFF_ACP_"],
         HarnessId::Cursor => &["CURSOR_"],
         _ => &[],
     };

@@ -12,6 +12,7 @@ const kit = @import("view_kit.zig");
 const rules = @import("rules.zig");
 const mk = @import("view_menu_kit.zig");
 const models = @import("model_picker.zig");
+const compare = @import("compare_models.zig");
 const workspace = @import("workspace.zig");
 const accounts_view = @import("view_settings_accounts.zig");
 const App = @import("app.zig").App;
@@ -53,6 +54,13 @@ pub fn placementTop(anchor: ui.Rect, size: ui.Size, new_chat: bool, wanted: f32,
 
 pub fn opened(a: *App) void {
     const p = &a.view.model_picker;
+    // Editing a comparison always requires a fresh confirmation. Closing
+    // the list (including Escape) leaves only the ordinary single target.
+    if (p.comparison.space_id) |id| {
+        a.gpa.free(id);
+        p.comparison.space_id = null;
+        p.comparison.preparing = null;
+    } else p.comparison.clear(a.gpa);
     loadFavorites(a);
     p.query.clear();
     p.focus = true;
@@ -66,6 +74,7 @@ pub fn opened(a: *App) void {
     p.aim = .{};
     p.starred = showsTabs(a) and a.selected == null and p.favorites.items.len > 0;
     p.reveal = true;
+    p.list_height = list_height;
     p.height = list_height;
     a.ensureModels(a.target().harness);
     _ = models.ensureCatalog(a, a.target().harness, true);
@@ -77,6 +86,13 @@ pub fn opened(a: *App) void {
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const list = models.rows(a, arena.allocator()) catch return;
+    if (compare.project(a) != null and !p.starred and list.len > 0) {
+        // Borders, tabs, search, divider, footer and scroll insets. Count the
+        // provider headings as rows too. Empty lists keep their room.
+        const chrome_h = 2 + 40 + 36 + 1 + 40 + 7;
+        p.list_height = @min(list_height, chrome_h + 34 * @as(f32, @floatFromInt(list.len)));
+        p.height = p.list_height;
+    }
     p.active = firstModel(list);
     const current = a.target().model orelse if (a.models.items.len > 0) a.models.items[0].id else "";
     for (list, 0..) |r, i| if (r.header == null and std.mem.eql(u8, r.harness, a.target().harness) and std.mem.eql(u8, r.model.id, current)) {
@@ -90,6 +106,7 @@ pub fn opened(a: *App) void {
 /// header expands upwards into the full searchable model list.
 pub fn openedCompact(a: *App) void {
     opened(a);
+    if (a.view.model_picker.comparison.count != 0) return;
     if (!a.view.accounts.started and a.engine.up()) accounts_view.load(a, .mount);
     stageCurrentCompact(a);
     a.view.model_picker.card_height = null;
@@ -172,7 +189,12 @@ pub fn prepare(a: *App) void {
     }
     if (pick.harness) |h| {
         if (a.selected != null and !std.mem.eql(u8, h, a.target().harness)) return;
-        if (!std.mem.eql(u8, h, a.target().harness)) a.setHarness(h);
+        if (!std.mem.eql(u8, h, a.target().harness)) {
+            if (p.comparison.count > 0 and pick.model == null)
+                @import("app_agent.zig").setDraftHarness(a, h, .once)
+            else
+                a.setHarness(h);
+        }
         if (pick.model == null) p.focus = true;
     }
     if (pick.model) |id| if (pick.reasoning) |level| {
@@ -287,7 +309,7 @@ fn staged(a: *App) ?workspace.Model {
 fn back(c: *ui.Context, a: *App) void {
     const p = &a.view.model_picker;
     p.clearStage(a.gpa);
-    p.height = list_height;
+    p.height = p.list_height;
     p.focus = true;
     c.changed = true;
 }
@@ -312,11 +334,36 @@ fn firstModel(rows: []const models.Row) usize {
     return 0;
 }
 
-fn activateModel(c: *ui.Context, a: *App) void {
+fn toggleComparison(c: *ui.Context, a: *App, r: models.Row) void {
+    const p = &a.view.model_picker;
+    if (r.header != null or p.stage != null or compare.project(a) == null) return;
+    p.comparison.toggle(a.gpa, r) catch |err| {
+        a.setNotice(if (err == error.TooManyModels) "Compare up to four models at once. Deselect one to add another." else "Couldn't select this model. Please try again.");
+    };
+    p.detail = null;
+    p.hover_target = null;
+    p.aim.keyed();
+    c.changed = true;
+}
+
+fn confirmComparison(c: *ui.Context, a: *App) void {
+    const picks = &a.view.model_picker.comparison;
+    if (a.picker == .none or picks.count < 2 or picks.confirmed()) return;
+    const project = compare.project(a) orelse return;
+    picks.space_id = a.gpa.dupe(u8, project.id) catch return;
+    a.picker = .none;
+    a.view.focus_composer = true;
+    c.changed = true;
+    a.redraw();
+}
+
+fn activateModel(c: *ui.Context, a: *App, toggle: bool) void {
     if (a.picker == .none) return;
+    if (!toggle and a.view.model_picker.comparison.count >= 2) return confirmComparison(c, a);
     const list = models.rows(a, c.alloc()) catch return;
     if (list.len == 0) return;
     const active = @min(a.view.model_picker.active, list.len - 1);
+    if (toggle or a.view.model_picker.comparison.count > 0) return toggleComparison(c, a, list[active]);
     stage(c, a, list[active]);
 }
 
@@ -376,7 +423,12 @@ pub fn keys(c: *ui.Context, a: *App) void {
     }
     if (c.shortcut(.{ .key = S.escape })) {
         // A detail card first, then back to compact panel if expanded from it, else close.
-        if (p.detail != null) {
+        if (p.comparison.count > 0) {
+            p.comparison.clear(a.gpa);
+            a.picker = .none;
+            a.view.focus_composer = true;
+            c.changed = true;
+        } else if (p.detail != null) {
             p.detail = null;
             p.hover_target = null;
             p.aim.keyed();
@@ -411,24 +463,27 @@ pub fn keys(c: *ui.Context, a: *App) void {
     }
     const down = c.shortcut(.{ .key = S.down });
     const up = c.shortcut(.{ .key = S.up });
-    const enter = c.shortcut(.{ .key = S.enter });
+    const toggle = compare.project(a) != null and c.shortcut(.{ .key = S.enter, .shift = true });
+    if (toggle or c.shortcut(.{ .key = S.enter })) return activateModel(c, a, toggle);
     var picked_slot: ?usize = null;
     for (0..9) |slot| {
         if (c.shortcut(.{ .key = @as(u21, @intCast('1' + slot)), .cmd = true })) picked_slot = slot;
     }
-    if (!down and !up and !enter and picked_slot == null) return;
+    if (!down and !up and picked_slot == null) return;
     const list = models.rows(a, c.alloc()) catch return;
     if (picked_slot) |slot| {
         var n: usize = 0;
         for (list) |r| if (r.header == null) {
-            if (n == slot) return stage(c, a, r);
+            if (n == slot) {
+                if (p.comparison.count > 0) return toggleComparison(c, a, r);
+                return stage(c, a, r);
+            }
             n += 1;
         };
         return;
     }
     if (list.len == 0) return;
     p.active = @min(p.active, list.len - 1);
-    if (enter) return activateModel(c, a);
     for (0..list.len) |_| {
         p.active = if (down) (p.active + 1) % list.len else (p.active + list.len - 1) % list.len;
         if (list[p.active].header == null) break;
@@ -530,7 +585,8 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
             search(c, a, k);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.06) }, .none, null);
             const tabs_h: f32 = if (with_tabs) 39 + 1 else 0;
-            modelList(c, a, k, w - 2, h - 2 - tabs_h - 35 - 1 - 1 - 28, open, motion);
+            const footer_h: f32 = if (compare.project(a) != null) 40 else 28;
+            modelList(c, a, k, w - 2, h - 2 - tabs_h - 35 - 1 - 1 - footer_h, open, motion);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.08) }, .none, null);
             pickerFooter(c, a, k, open);
         }
@@ -548,6 +604,44 @@ fn keycap(c: *ui.Context, k: theme.Colors, text: []const u8) void {
 }
 
 fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
+    if (compare.project(a) != null) {
+        const row = ui.div(c).row().wFull().h(40).px(8).gap(6).itemsCenter();
+        defer row.end();
+        const count = a.view.model_picker.comparison.count;
+        const caption: ui.TextStyle = .{ .size = 11, .line_height = 16, .color = k.muted };
+        {
+            const label = if (count == 0) "Configure" else "Cancel";
+            ui.key(c, "model-picker-configure");
+            const left = ui.div(c).row().h(32).px(4).gap(6).itemsCenter().rounded(6).hover(k.hover);
+            defer left.end();
+            if (@import("control_behavior.zig").activate(c, left, k, label, open, false)) {
+                if (count == 0) {
+                    activateModel(c, a, false);
+                } else {
+                    a.view.model_picker.comparison.clear(a.gpa);
+                    a.picker = .none;
+                    a.view.focus_composer = true;
+                }
+            }
+            keycap(c, k, if (count == 0) "↵" else "esc");
+            ui.text(c, label, caption);
+        }
+        if (count == 0) {
+            ui.spacer(c);
+            keycap(c, k, "⇧↵");
+            ui.text(c, "or Shift-click to compare", caption);
+        } else {
+            ui.spacer(c);
+            if (count == 1) {
+                ui.text(c, "Select another model", caption);
+            } else {
+                keycap(c, k, "↵");
+                if (kit.actionButton(c, k, c.print("Compare {d} models", .{count}), .{ .key = "confirm-comparison", .kind = .primary, .enabled = open }))
+                    confirmComparison(c, a);
+            }
+        }
+        return;
+    }
     const bar = ui.div(c).row().wFull().h(28).px(10).gap(10).itemsCenter().bg(k.ink(if (k.dark) 0.02 else 0.015));
     defer bar.end();
     {
@@ -560,7 +654,7 @@ fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
         ui.key(c, "model-picker-configure");
         const sel = ui.div(c).row().gap(4).itemsCenter().rounded(4).hover(k.hover);
         defer sel.end();
-        if (sel.clicked() and open) activateModel(c, a);
+        if (sel.clicked() and open) activateModel(c, a, false);
         keycap(c, k, "↵");
         ui.text(c, "Configure", .{ .size = 10.5, .line_height = 14, .color = k.muted });
     }
@@ -691,7 +785,8 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
         return .{};
     }
     const current = a.target().model orelse if (a.models.items.len > 0) a.models.items[0].id else "";
-    const selected = std.mem.eql(u8, r.harness, a.target().harness) and std.mem.eql(u8, current, r.model.id);
+    const order = p.comparison.index(r);
+    const selected = if (p.comparison.count > 0) order != null else std.mem.eql(u8, r.harness, a.target().harness) and std.mem.eql(u8, current, r.model.id);
     // `menu_row_nav`: one lit row, the keyboard's, which a moved pointer
     // takes; the current model shows its check, and the detail card's row
     // isn't lit on its own.
@@ -717,7 +812,11 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
         defer badge.end();
         ui.text(c, tag, .{ .size = 10, .line_height = 13, .mono = true, .color = k.muted.alpha(0.85) });
     }
-    if (selected) icons.icon(c, .check, 12, k.accent, 12);
+    if (order) |i| {
+        const mark = ui.div(c).row().size(16, 16).rounded(8).bg(k.accent_wash).center();
+        defer mark.end();
+        ui.text(c, c.print("{d}", .{i + 1}), .{ .size = 11, .line_height = 14, .weight = .semibold, .color = k.accent });
+    } else if (selected) icons.icon(c, .check, 12, k.accent, 12);
     const starred = p.favorite(r.harness, r.model.id);
     ui.key(c, "model-star");
     const star = ui.div(c).row().size(24, 24).center().rounded(5).hover(k.raised);
@@ -731,7 +830,12 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
         p.toggleFavorite(a.gpa, r.harness, r.model.id);
         saveFavorites(a);
         c.changed = true;
-    } else if (pick and open) stage(c, a, r);
+    } else if (pick and open) {
+        if ((c.input.shift or p.comparison.count > 0) and compare.project(a) != null)
+            toggleComparison(c, a, r)
+        else
+            stage(c, a, r);
+    }
     return .{ .hovered = hovered, .rect = c.rects.get(c.node(row.index).id) };
 }
 
@@ -1470,9 +1574,13 @@ fn search(c: *ui.Context, a: *App, k: theme.Colors) void {
                 p.focus = false;
             }
             if (r.changed) reset(c, a);
-            // AppKit submits the focused search field on plain Return,
-            // rather than delivering the shortcut handled by keys().
-            if (r.submitted) activateModel(c, a);
+            // In a focused single-line field AppKit delivers both Return
+            // and Shift-Return as text commands. They share the shortcut
+            // path above, including toggling a third pick after two.
+            if (r.submitted) {
+                const shift_only = c.input.shift and !c.input.cmd and !c.input.ctrl and !c.input.alt;
+                activateModel(c, a, shift_only and compare.project(a) != null);
+            }
         }
     }
     ui.key(c, "model-picker-refresh");

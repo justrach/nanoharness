@@ -70,6 +70,28 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     stoppingBanner(c, a, k, w);
     ui.key(c, "composer-notice");
     noticeBanner(c, a, k, w, queued);
+    if (a.selected == null and a.view.model_picker.comparison.confirmed()) {
+        ui.key(c, "composer-comparison");
+        const picks = &a.view.model_picker.comparison;
+        const row = ui.div(c).row().w(w).pl(6).gap(6).itemsCenter();
+        defer row.end();
+        {
+            const copy = ui.div(c).column().grow().w(0);
+            defer copy.end();
+            const status = if (picks.preparing != null)
+                c.print("Preparing {d} chats…", .{picks.count})
+            else if (w >= 310)
+                c.print("{d} models · {d} worktrees", .{ picks.count, picks.count })
+            else
+                c.print("{d} models", .{picks.count});
+            ui.text(c, c.print("{s} · billed separately", .{status}), .{ .size = 12, .line_height = 17, .weight = .medium, .color = k.muted, .wrap = true });
+        }
+        if (kit.iconButton(c, k, .close, .{ .size = 32, .icon = 14, .label = "Cancel comparison" })) {
+            picks.clear(a.gpa);
+            a.view.focus_composer = true;
+            c.changed = true;
+        }
+    }
     if (a.wizard == null and a.queue_edit == null)
         @import("view_inline_preview.zig").draw(c, a, k, w, queued);
     // The session footer clips to its own budget. Reserve the full Stop
@@ -399,7 +421,7 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
 
 const dictate = @import("app_dictation.zig");
 
-fn attachButtons(c: *ui.Context, a: *App, k: theme.Colors, show_mic: bool) void {
+pub fn attachButtons(c: *ui.Context, a: *App, k: theme.Colors, show_mic: bool) void {
     if (kit.iconButton(c, k, .paperclip, .{ .size = 28, .radius = 14, .icon = 18, .tip = .{ .text = "Attach files" } }))
         attachments.pick(a);
     if (!show_mic) return;
@@ -754,6 +776,7 @@ const ChipMeasure = struct {
     failed: bool,
     label_text: []const u8,
     suffix_text: ?[]const u8,
+    mode_text: ?[]const u8,
     icon_only: bool,
     wanted_w: f32,
     target_w: f32,
@@ -761,16 +784,43 @@ const ChipMeasure = struct {
     idle_drawn_w: f32,
 };
 
+fn comparisonLabel(c: *ui.Context, a: *const App) []const u8 {
+    const picks = a.view.model_picker.comparison.items();
+    const agent = @import("app_agent.zig");
+    const mixed = for (picks) |pick| {
+        if (!std.mem.eql(u8, pick.harness, picks[0].harness)) break true;
+    } else false;
+    var text: []const u8 = "";
+    for (picks, 0..) |pick, i| {
+        const model = if (agent.modelOfFor(a, pick.harness, pick.model)) |m| m.label else pick.model;
+        const name = if (mixed) c.print("{s} · {s}", .{ agent.harnessName(a, pick.harness), model }) else model;
+        text = c.print("{s}{s}{s}", .{ text, if (i > 0) " + " else "", name });
+    }
+    return text;
+}
+
+fn modeLabel(value: ?[]const u8) ?[]const u8 {
+    const id = value orelse return null;
+    if (id.len == 0 or id.len > 256 or std.mem.indexOfAny(u8, id, "\r\n\t") != null) return null;
+    for ([_][]const u8{ "Plan", "Build", "Ask", "Code", "Edit", "Agent", "Default", "Auto" }) |label| {
+        if (std.ascii.eqlIgnoreCase(id, label)) return label;
+    }
+    return id;
+}
+
 fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure {
     const t = a.target();
     const room = @max(28, transcript_view.paneWidth(c, a) - 32 - 100);
     const max_chip_w = if (max_w_override) |m| @max(28, @min(248, m)) else @min(248, room);
-    const chat_harness = if (a.selected) |id| (if (a.findChat(id)) |ch| ch.harness != null else false) else false;
+    const selected_chat = if (a.selected) |id| a.findChat(id) else null;
+    const chat_harness = if (selected_chat) |ch| ch.harness != null else false;
+    const mode_text = if (selected_chat) |ch| modeLabel(ch.acp_mode) else null;
     const unresolved = a.harnesses.items.len == 0 and !chat_harness and a.harnesses_failed;
     const label_loading = !unresolved and a.models.items.len == 0 and t.model == null;
     const failed = if (label_loading) (if (a.view.model_picker.catalogs.get(t.harness)) |cat| cat.failed else false) else false;
-    const label_text = if (!unresolved and !label_loading) a.modelLabel(t.model) else "";
-    const suffix_text: ?[]const u8 = if (!unresolved and !label_loading) (if (t.reasoning) |level| rules.reasoningLabel(level) else null) else null;
+    const comparing = a.selected == null and a.view.model_picker.comparison.confirmed();
+    const label_text = if (comparing) comparisonLabel(c, a) else if (!unresolved and !label_loading) a.modelLabel(t.model) else "";
+    const suffix_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading) (if (t.reasoning) |level| rules.reasoningLabel(level) else null) else null;
     const icon_only = max_chip_w < 52;
     var wanted_w: f32 = 12 + 16;
     if (!unresolved and !icon_only) {
@@ -779,6 +829,7 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
         } else {
             wanted_w += 6 + @ceil(c.text.width(label_text, chip_measure_style));
             if (suffix_text) |sfx| wanted_w += 6 + @ceil(c.text.width(sfx, chip_measure_style));
+            if (mode_text) |mode| wanted_w += 6 + @ceil(c.text.width(mode, chip_measure_style));
         }
     }
     const glyph_w: f32 = if (!unresolved and a.harnesses.items.len == 0 and !chat_harness) 5 else 16;
@@ -791,6 +842,7 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
         .failed = failed,
         .label_text = label_text,
         .suffix_text = suffix_text,
+        .mode_text = mode_text,
         .icon_only = icon_only,
         .wanted_w = wanted_w,
         .target_w = @min(wanted_w, max_chip_w),
@@ -816,11 +868,11 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
 
     var base = ui.div(c).row().h(24).maxW(m.max_chip_w).px(6).gap(if (m.icon_only) 0 else 6).itemsCenter().rounded(8).clip();
     if (width_sample.moving) base = base.w(width_sample.value);
-    const full_hint: ?[]const u8 = if (!m.unresolved and !m.label_loading and (m.icon_only or m.wanted_w > m.max_chip_w))
-        (if (m.suffix_text) |sfx| c.print("{s} · {s}", .{ m.label_text, sfx }) else m.label_text)
-    else
-        null;
-    if (full_hint) |hint| base = @import("view_tooltip.zig").on(base, k, .{ .text = hint });
+    if (!m.unresolved and !m.label_loading and (m.icon_only or m.wanted_w > m.max_chip_w or m.mode_text != null)) {
+        var hint = if (m.suffix_text) |sfx| c.print("{s} · {s}", .{ m.label_text, sfx }) else m.label_text;
+        if (m.mode_text) |mode| hint = c.print("{s} · {s} mode", .{ hint, mode });
+        base = @import("view_tooltip.zig").on(base, k, .{ .text = hint });
+    }
     // At rest it is its content: the glyph (the 5-point loader until an
     // agent is known) in its insets, the label's gap (kept even for no
     // label), and the words.
@@ -835,6 +887,11 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     // `/model` run the same action: the same picker, anchored to this chip.
     if (@import("control_behavior.zig").activate(c, b, k, "Choose model", true, a.picker != .none)) a.togglePickerCompact();
     if (c.rects.get(c.node(b.index).id)) |r| a.view.chip_anchor = r;
+    if (a.selected == null and a.view.model_picker.comparison.confirmed()) {
+        icons.icon(c, .@"split-columns", 16, k.muted, 0);
+        if (!m.icon_only) kit.ellipsisText(c, m.label_text, .{ .size = 12, .weight = theme.ui_medium_weight, .line_height = 12 * 1.618, .color = k.text }, m.max_chip_w - 34);
+        return drawn_w;
+    }
     // Before the engine lists them: the glyph spinner for an agent not yet
     // known (an open chat's is: its own), a pulsing bar for its model
     // (`trigger_chip` loading, `chip_icon_loading`).
@@ -873,15 +930,19 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const text_room = @max(0, m.max_chip_w - (12 + m.glyph_w + 6));
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
-    if (live_label_w + live_suffix_w <= text_room) {
+    const mode_w: f32 = if (m.mode_text) |mode| 6 + @ceil(c.text.width(mode, chip_measure_style)) else 0;
+    const show_mode = m.mode_text != null and mode_w + 36 <= text_room;
+    const label_room = if (show_mode) text_room - mode_w else text_room;
+    if (live_label_w + live_suffix_w <= label_room) {
         // Only a pick rolls the label; a chat or tab switch changes it at once.
         const roll = a.view.roll_model_label;
         var changed = kit.rollTextWhen(c, "composer-model-label", live_label, label_st, roll);
         if (live_suffix) |sfx| changed = kit.rollTextWhen(c, "composer-effort-suffix", sfx, suffix_st, roll) or changed;
         if (changed) a.view.roll_model_label = false;
     } else {
-        kit.ellipsisText(c, live_label, label_st, text_room);
+        kit.ellipsisText(c, live_label, label_st, label_room);
     }
+    if (show_mode) _ = kit.rollTextWhen(c, "composer-agent-mode", m.mode_text.?, suffix_st, false);
     return drawn_w;
 }
 
@@ -1021,8 +1082,9 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     };
     var state = sendButton(facts);
     const stop = state.stop;
+    const preparing = a.view.model_picker.comparison.preparing != null;
     const saving = !stop and a.queue_edit != null and a.queue_edit.?.saving;
-    if (saving) {
+    if (saving or preparing) {
         state.dimmed = true;
         state.acts = false;
     }
@@ -1032,6 +1094,8 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
         "Stop turn"
     else if (a.queue_edit != null)
         "Save changes"
+    else if (a.view.model_picker.comparison.confirmed())
+        c.print("Send to {d} models, billed separately", .{a.view.model_picker.comparison.count})
     else if (!a.queues())
         "Send message"
     else if (@import("app_queue.zig").followUpHere(a) == .steer)
@@ -1040,6 +1104,8 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
         "Queue message";
     const hint = if (stop)
         label
+    else if (preparing)
+        "Preparing comparison chats…"
     else if (saving)
         "Saving changes…"
     else if (!facts.connected)

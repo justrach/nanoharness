@@ -1,0 +1,28 @@
+{
+  "width": 1100, "height": 780, "dark": false, "scale": 2, "surface": "opaque",
+  "devices": [{"id": "d", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "d", "path": "/work/fieldnotes"}],
+  "chats": [{
+    "id": "synthetic-feedback", "deviceId": "d", "title": "Layout audit", "archived": false,
+    "spaceId": "s", "cwd": "/work/fieldnotes",
+    "config": {
+      "harness": "devin", "model": "test-fast", "reasoning": "high", "sandbox": "read-only",
+      "modelOptions": {"keep": "unrelated", "acpMode": "plan"}
+    }
+  }],
+  "harnesses": [{"id": "devin", "name": "Devin", "enabled": true}],
+  "models": [{"id": "test-fast", "label": "Synthetic Fast", "reasoningLevels": ["low", "high"]}],
+  "replies": {
+    "ListProjectActions": {"actions": []},"ListCommands": [], "ListSkills": [], "FocusChat": {}, "Mutate": {}},
+  "open": "synthetic-feedback",
+  "transcripts": {
+    "synthetic-feedback": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Check how the grid changes on smaller screens."}]},
+      {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "I’ll compare the desktop and mobile layouts first."}]}
+    ]
+  },
+  "steps": [
+    {"wait": 0.4}, {"expect": "Plan"}, {"snap": "acp-mode-window"},
+    {"press": "ctrl+cmd+f"}, {"wait": 0.4}, {"expect": "Plan"}, {"snap": "acp-mode-fullscreen"}
+  ]
+}

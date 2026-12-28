@@ -166,8 +166,23 @@ pub fn togglePickerCompact(a: *App) void {
 
 /// The agent a new chat starts with.
 pub fn setHarness(a: *App, id: []const u8) void {
+    setDraftHarness(a, id, .remember);
+}
+
+/// A one-off handoff can use this agent's saved model without replacing
+/// the user's preferred agent for new chats.
+pub fn setDraftHarness(a: *App, id: []const u8, preference: enum { remember, once }) void {
+    // Browsing agent tabs in the picker keeps staged comparison choices.
+    if (a.view.model_picker.comparison.confirmed()) a.view.model_picker.comparison.clear(a.gpa);
     a.view.roll_model_label = true;
     const copy = a.gpa.dupe(u8, id) catch return;
+    if (preference == .once) {
+        if (a.before_handoff == null) a.before_handoff = currentPicks(a) catch return a.gpa.free(copy);
+    } else if (!a.new_chat_mode and !std.mem.eql(u8, id, a.new_harness)) {
+        // An explicit switch to another agent ends the one-off choice.
+        if (a.before_handoff) |*p| p.deinit(a.gpa);
+        a.before_handoff = null;
+    }
     a.retireSlice(a.new_harness);
     a.new_harness = copy;
     setNew(a, &a.new_model, null);
@@ -177,13 +192,14 @@ pub fn setHarness(a: *App, id: []const u8) void {
     // GPUI's effective picks fall back to the sticky per-agent model and
     // the last reasoning level after an agent switch.
     if (!a.new_chat_mode) composer_defaults.adopt(a, id);
-    if (a.selected == null and !a.new_chat_mode) composer_defaults.rememberHarness(a);
+    if (preference == .remember and a.selected == null and !a.new_chat_mode) composer_defaults.rememberHarness(a);
     ensureModels(a, id);
     a.redraw();
 }
 
 /// The model a new chat starts with; null is the agent's default.
 pub fn setModel(a: *App, id: ?[]const u8) void {
+    a.view.model_picker.comparison.clear(a.gpa);
     a.view.roll_model_label = true;
     const changed = if (id) |want| !sameModel(a.new_model, want) else a.new_model != null;
     setNew(a, &a.new_model, id);
@@ -275,6 +291,7 @@ pub fn pickReasoning(a: *App, level: []const u8) void {
 /// SetChatConfig calls raced: the level call still named the old model and
 /// could turn a just-picked Max back into that model's default.
 pub fn pickModelAndReasoning(a: *App, id: []const u8, level: []const u8) void {
+    a.view.model_picker.comparison.clear(a.gpa);
     a.view.roll_model_label = true;
     a.picker = .none;
     if (a.selected == null) {
@@ -372,7 +389,12 @@ fn sendChatConfig(a: *App, ch: workspace.Chat, model: ?[]const u8, reasoning: ?[
         .harness = ch.harness orelse "graff",
         .model = model,
         .reasoning = reasoning,
-        .modelOptions = .{ .orchestrator = orchestrator, .serviceTier = service_tier, .harnessAcpV2Preview = if (preview) true else null },
+        .modelOptions = .{
+            .orchestrator = orchestrator,
+            .serviceTier = service_tier,
+            .harnessAcpV2Preview = if (preview) true else null,
+            .acpMode = if (std.mem.eql(u8, ch.model orelse "", model orelse "")) ch.acp_mode else null,
+        },
         .sandbox = ch.sandbox orelse "workspace-write",
         // The config is replaced whole: a plain chat stays one.
         .chatMode = if (ch.chat_mode) true else null,
@@ -442,32 +464,18 @@ pub fn chatNote(a: *const App) ?[]const u8 {
     return chat_mode.noteFor(target(a).model);
 }
 
-/// What a coding session was set to when its draft became a plain chat.
-pub const Picks = struct {
-    harness: []u8,
-    model: ?[]u8 = null,
-    reasoning: ?[]u8 = null,
-    orchestrator: ?[]u8 = null,
-    service_tier: ?[]u8 = null,
+pub const Picks = @import("tabs.zig").Picks;
 
-    fn of(a: *const App) !Picks {
-        var p: Picks = .{ .harness = try a.gpa.dupe(u8, a.new_harness) };
-        errdefer p.deinit(a.gpa);
-        if (a.new_model) |v| p.model = try a.gpa.dupe(u8, v);
-        if (a.new_reasoning) |v| p.reasoning = try a.gpa.dupe(u8, v);
-        if (a.new_orchestrator) |v| p.orchestrator = try a.gpa.dupe(u8, v);
-        if (a.new_service_tier) |v| p.service_tier = try a.gpa.dupe(u8, v);
-        return p;
-    }
-
-    pub fn deinit(p: *Picks, gpa: std.mem.Allocator) void {
-        gpa.free(p.harness);
-        if (p.model) |v| gpa.free(v);
-        if (p.reasoning) |v| gpa.free(v);
-        if (p.orchestrator) |v| gpa.free(v);
-        if (p.service_tier) |v| gpa.free(v);
-    }
-};
+fn currentPicks(a: *const App) !Picks {
+    const picks: Picks = .{
+        .harness = a.new_harness,
+        .model = a.new_model,
+        .reasoning = a.new_reasoning,
+        .orchestrator = a.new_orchestrator,
+        .service_tier = a.new_service_tier,
+    };
+    return picks.clone(a.gpa);
+}
 
 /// Whether the draft still holds what a plain chat starts with, or a tier
 /// picked in it.
@@ -500,6 +508,7 @@ pub fn setChatMode(a: *App, on: bool) void {
         return a.redraw();
     }
     a.new_chat_mode = on;
+    a.view.model_picker.comparison.clear(a.gpa);
     if (a.code_picks) |kept| {
         var picks = kept;
         a.code_picks = null;
@@ -508,7 +517,7 @@ pub fn setChatMode(a: *App, on: bool) void {
         // Another tab's coding draft came back meanwhile: it keeps its own.
         if (!on) return a.redraw();
     }
-    if (on) a.code_picks = Picks.of(a) catch null;
+    if (on) a.code_picks = currentPicks(a) catch null;
     setHarness(a, chat_mode.harness);
 }
 

@@ -325,7 +325,7 @@ mod tests {
         }
     }
 
-    const HARNESSES: [crate::HarnessId; 10] = [
+    const HARNESSES: [crate::HarnessId; 13] = [
         crate::HarnessId::ClaudeCode,
         crate::HarnessId::Codex,
         crate::HarnessId::Cursor,
@@ -336,6 +336,9 @@ mod tests {
         crate::HarnessId::Antigravity,
         crate::HarnessId::Opencode,
         crate::HarnessId::Exo,
+        crate::HarnessId::Gemini,
+        crate::HarnessId::GithubCopilotCli,
+        crate::HarnessId::LocalAcp,
     ];
 
     #[test]

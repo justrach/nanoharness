@@ -20,6 +20,8 @@ fn live(a: *const App) []const u8 {
 /// Before the selection changes: the prompt kept under the chat it was
 /// written in. A question or a queued edit in progress stays with it.
 pub fn leave(a: *App) void {
+    // A parked or restored prompt must never authorize additional paid runs.
+    a.view.model_picker.comparison.clear(a.gpa);
     @import("composer_completion.zig").park(a, live(a));
     put(a, a.selected orelse canvas_key, live(a));
     a.prompt_nav.retire(a);
@@ -78,6 +80,7 @@ pub fn canvas(a: *App) !Draft {
     d.reasoning = try dupe(a, a.new_reasoning);
     d.orchestrator = try dupe(a, a.new_orchestrator);
     d.service_tier = try dupe(a, a.new_service_tier);
+    if (a.before_handoff) |p| d.before_handoff = try p.clone(a.gpa);
     d.space = try dupe(a, a.space);
     d.device = try dupe(a, a.new_device);
     d.no_project = a.new_no_project;
@@ -88,10 +91,13 @@ pub fn canvas(a: *App) !Draft {
 
 /// A parked draft back as the new chat's (`adopt_canvas_draft`); takes it.
 pub fn adopt(a: *App, d: Draft) void {
+    a.view.model_picker.comparison.clear(a.gpa);
     if (a.selected == null) a.composer.set(d.text) else put(a, canvas_key, d.text);
     a.gpa.free(d.text);
     a.retireSlice(a.new_harness);
     a.new_harness = d.harness;
+    if (a.before_handoff) |*p| p.deinit(a.gpa);
+    a.before_handoff = d.before_handoff;
     a.new_no_project = d.no_project;
     a.new_checkout_local = d.checkout_local;
     inline for (.{ .{ "new_model", "model" }, .{ "new_reasoning", "reasoning" }, .{ "new_orchestrator", "orchestrator" }, .{ "new_service_tier", "service_tier" }, .{ "space", "space" }, .{ "new_device", "device" }, .{ "new_ref", "ref" } }) |f| {

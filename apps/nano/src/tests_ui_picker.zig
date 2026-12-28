@@ -1350,3 +1350,7 @@ test "graff model with empty reasoningLevels never inherits harness ladder or se
     try testing.expectEqual(@as(usize, 2), h.a.levelsOf("claude-synthetic").len);
     try testing.expectEqualStrings("high", h.a.target().reasoning.?);
 }
+
+test {
+    _ = @import("tests_compare_models.zig");
+}

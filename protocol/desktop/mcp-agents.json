@@ -1,5 +1,5 @@
 {
- "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo gets nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. unreadable is the engine's alone (decide never gives it): a user-level server graff lists whose entry CodeGraff can't read is withheld so, never said to be used. Synthetic values only.",
+ "comment": "Which of the person's MCP servers each agent Harness runs is given, and what Settings › MCP servers and the propose_mcp_server tool say about it (docs/test-plans/mcp-agents.md). graff reads the person's files itself; the other ACP agents (Grok, Devin, Hermes, Antigravity) are handed user-level servers in session/new and session/load, and Harness's own tool server narrowed to propose_mcp_server; Exo, Gemini CLI, GitHub Copilot and Local ACP get nothing; Claude Code, Codex, Cursor, OpenCode and Pi are later slices. The rule: the first that applies of no mechanism, a later slice, off, graff reads it itself, not user-level (project, imported, session, unknown), a reserved name, an OAuth sign-in, HTTP the agent doesn't take, the agent's own server of that name; else give. Rust runner: crates/proto/tests/mcp_agents_vectors.rs; Zig runner: apps/nano/src/mcp_agents_tests.zig. Settings' words (rows, foreignRows, page, words, settingsClauses, rowReasons) are the desktop's alone: the engine decides and the desktop words its decisions. caseDecisions: a name that differs from a reserved one or the agent's own only by letter case clashes as an exact one. unreadable is the engine's alone (decide never gives it): a user-level server graff lists whose entry CodeGraff can't read is withheld so, never said to be used. Synthetic values only.",
  "version": 1,
  "agents": [
   {
@@ -93,6 +93,30 @@
   {
    "id": "mock",
    "name": "Mock",
+   "mechanism": "none",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "gemini",
+   "name": "Gemini CLI",
+   "mechanism": "none",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "github-copilot-cli",
+   "name": "GitHub Copilot",
+   "mechanism": "none",
+   "http": "no",
+   "proposes": false,
+   "login": null
+  },
+  {
+   "id": "local-acp",
+   "name": "Local ACP",
    "mechanism": "none",
    "http": "no",
    "proposes": false,
@@ -2163,6 +2187,30 @@
    "httpAdvertised": true,
    "decision": "withhold",
    "reason": "not_yet"
+  },
+  {
+   "agent": "gemini",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "github-copilot-cli",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
+  },
+  {
+   "agent": "local-acp",
+   "server": "acme-wiki",
+   "ownNames": [],
+   "httpAdvertised": null,
+   "decision": "withhold",
+   "reason": "no_mechanism"
   }
  ],
  "withheldWords": [
@@ -2909,6 +2957,24 @@
    "server": "acme-lan",
    "reason": "unreadable",
    "clause": "CodeGraff can't read how it's set up, so it can't hand it on"
+  },
+  {
+   "agent": "gemini",
+   "server": "acme-wiki",
+   "reason": "no_mechanism",
+   "clause": "CodeGraff can't hand MCP servers to Gemini CLI"
+  },
+  {
+   "agent": "github-copilot-cli",
+   "server": "acme-wiki",
+   "reason": "no_mechanism",
+   "clause": "CodeGraff can't hand MCP servers to GitHub Copilot"
+  },
+  {
+   "agent": "local-acp",
+   "server": "acme-wiki",
+   "reason": "no_mechanism",
+   "clause": "CodeGraff can't hand MCP servers to Local ACP"
   }
  ],
  "rows": [

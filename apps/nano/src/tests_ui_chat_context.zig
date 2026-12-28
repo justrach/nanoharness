@@ -370,3 +370,7 @@ test "fullscreen project captions keep all six folders visible beside Web previe
         }
     }
 }
+
+test {
+    _ = @import("tests_ui_continue_agent.zig");
+}

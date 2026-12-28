@@ -30,9 +30,11 @@
 //!   always ends with `Done { status: Interrupted }`.
 
 mod antigravity_paths;
+pub use antigravity_paths::home as antigravity_home;
 mod clarification_resume;
 mod compaction;
 mod devin_models;
+mod discovery;
 mod elicitation;
 pub mod exo_bridge;
 pub mod graff_accounts;
@@ -51,6 +53,7 @@ mod normalize;
 mod preview;
 pub use preview::cancel::PreviewCancelTarget;
 mod prompt_images;
+mod registry;
 mod subagent;
 mod subagent_devin;
 mod subagent_graff;
@@ -1190,6 +1193,10 @@ pub struct NativeFlintEnv {
 /// fake agent with [`AcpHarness::with_executable`].
 pub struct AcpHarness {
     spec: AcpAgentSpec,
+    registry_opt_in: Option<Box<dyn Fn(HarnessId) -> bool + Send + Sync>>,
+    /// Catalog hint for this adapter instance. Each live session still
+    /// chooses its own delivery from its own initialize response.
+    agy_live_steering: Arc<AtomicBool>,
     preview_stdio: bool,
     preview_targets: preview::cancel::Controls,
     graff_draft_subagents: Option<Arc<AtomicBool>>,
@@ -1215,8 +1222,7 @@ pub struct AcpHarness {
     /// picker. OpenCode shares this with its real startup budget because both
     /// paths wait for the same plugin-heavy boot.
     model_discovery_timeout: Duration,
-    /// Discovery result cache: the advertised commands survive across calls.
-    commands: tokio::sync::OnceCell<Vec<SlashCommand>>,
+    discovery: discovery::Discovery,
     /// Retain successful catalogs per credential/binary context through outages.
     models_cache: crate::catalog::Catalog,
     workspace_commands: crate::skills::CommandDiscovery,
@@ -1235,9 +1241,20 @@ impl AcpHarness {
         self.preview_targets.cancel(chat, target).await
     }
 
+    fn observe_steering(&self, init: &Value) {
+        if self.spec.id == HarnessId::Antigravity {
+            self.agy_live_steering.store(
+                steer_delivery(self.spec.id, init) != SteerDelivery::TurnBoundary,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     fn with_spec(spec: AcpAgentSpec) -> Self {
         Self {
             spec,
+            registry_opt_in: None,
+            agy_live_steering: Arc::default(),
             preview_stdio: false,
             preview_targets: Default::default(),
             graff_draft_subagents: None,
@@ -1253,7 +1270,7 @@ impl AcpHarness {
             // wedged agent, not a slow one.
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             model_discovery_timeout: DEFAULT_MODEL_DISCOVERY_TIMEOUT,
-            commands: tokio::sync::OnceCell::new(),
+            discovery: discovery::Discovery::default(),
             models_cache: crate::catalog::Catalog::default(),
             workspace_commands: crate::skills::CommandDiscovery::default(),
             devin_models: devin_models::Catalog::default(),
@@ -1643,6 +1660,19 @@ impl AcpHarness {
     }
 
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
+        if self.spec.id.is_registry_agent() {
+            if !self
+                .registry_opt_in
+                .as_ref()
+                .is_some_and(|enabled| enabled(self.spec.id))
+            {
+                return Err(HarnessError::Protocol(format!(
+                    "{} is off. Enable it in Settings → Agents on this device.",
+                    self.spec.display_name
+                )));
+            }
+            return self.registry_launch();
+        }
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
         if let Some(p) = &self.executable {
             return crate::executable::validate_native_override(p).map(|program| {
@@ -1885,7 +1915,7 @@ impl AcpHarness {
     async fn discover_commands(
         &self,
         cwd: Option<&std::path::Path>,
-    ) -> Result<Vec<SlashCommand>, HarnessError> {
+    ) -> Result<(Vec<SlashCommand>, Vec<Model>), HarnessError> {
         let (_scratch, mut child, _stderr) = self
             .spawn_agent(cwd.and_then(|p| p.to_str()), false, &[], None)
             .await?;
@@ -1903,45 +1933,32 @@ impl AcpHarness {
                     initialize_params_with_subagents(self.spec.id, self.draft_subagents_enabled()),
                 )
                 .await?;
+            self.observe_steering(&init);
+            let global = cwd.is_none();
+            let cwd = cwd
+                .map(Path::to_path_buf)
+                .unwrap_or_else(crate::executable::home_or_current_dir);
             let mut commands = scan_available_commands(&init);
+            let mut models = Vec::new();
+            if let Ok(mut session) = client
+                .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+                .await
             {
-                let cwd = cwd
-                    .map(std::path::Path::to_path_buf)
-                    .unwrap_or_else(crate::executable::home_or_current_dir);
-                let session = client
-                    .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
-                    .await;
-                if session.is_ok() {
-                    // The update usually arrives within milliseconds of the
-                    // session response; 2s bounds a quiet agent.
-                    let deadline = tokio::time::sleep(Duration::from_secs(2));
-                    tokio::pin!(deadline);
-                    loop {
-                        tokio::select! {
-                            inc = incoming.recv() => match inc {
-                                Some(Incoming::Notification { method, params })
-                                    if method == "session/update" =>
-                                {
-                                    let update = params.get("update").cloned().unwrap_or(Value::Null);
-                                    if update.get("sessionUpdate").and_then(Value::as_str)
-                                        == Some("available_commands_update")
-                                    {
-                                        commands = parse_commands(update.get("availableCommands"));
-                                        break;
-                                    }
-                                }
-                                Some(Incoming::Request { id, .. }) => {
-                                    client.respond_error(&id, -32601, "unsupported during discovery");
-                                }
-                                Some(_) => {}
-                                None => break,
-                            },
-                            _ = &mut deadline => break,
-                        }
-                    }
+                if let Some(advertised) = discovery::session_commands(
+                    &client,
+                    &mut incoming,
+                    &mut session,
+                    Duration::from_secs(2),
+                )
+                .await
+                {
+                    commands = advertised;
+                }
+                if global {
+                    models = self.session_models(&session);
                 }
             }
-            Ok::<Vec<SlashCommand>, HarnessError>(commands)
+            Ok::<_, HarnessError>((commands, models))
         };
         let result = tokio::time::timeout(self.model_discovery_timeout, discovery).await;
         child.shutdown(self.kill_grace).await;
@@ -1951,12 +1968,32 @@ impl AcpHarness {
         }
     }
 
+    fn session_models(&self, session: &Value) -> Vec<Model> {
+        let mut models = models_from_session(session, &(self.spec.models)());
+        // Prompt-convention modes (Claude Ultrathink) extend any real
+        // ladder — never an effort-less model's empty one.
+        for model in &mut models {
+            if !model.reasoning_levels.is_empty() {
+                for extra in self.spec.ladder_extras {
+                    if !model.reasoning_levels.contains(extra) {
+                        model.reasoning_levels.push(*extra);
+                    }
+                }
+            }
+        }
+        if self.spec.effort_in_model_id {
+            models = group_effort_variants(models);
+        }
+        models
+    }
+
     /// One short-lived probe for the agent's real model list: initialize →
     /// `session/new`, then read the response's first-class `models`
     /// (SessionModelState) with the `model` config option as fallback. The
     /// wire is the source of truth — the spec's static catalog only enriches
     /// matching entries and names the pick when the agent advertises nothing.
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
+        let key = self.model_context()?.unwrap().key();
         let (_scratch, mut child, stderr_tail) = self.spawn_agent(None, false, &[], None).await?;
         let (client, mut incoming) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => RpcClient::new(stdin, stdout),
@@ -1966,12 +2003,13 @@ impl AcpHarness {
             }
         };
         let discovery = async {
-            client
+            let init = client
                 .request(
                     "initialize",
                     initialize_params_with_subagents(self.spec.id, self.draft_subagents_enabled()),
                 )
                 .await?;
+            self.observe_steering(&init);
             // Grok advertises authMethods and rejects session/new until this
             // process calls authenticate — even when `grok login` already succeeded.
             // Failures propagate like every other agent's: the catalog layer
@@ -1990,34 +2028,36 @@ impl AcpHarness {
                 .await?;
             }
             let cwd = crate::executable::home_or_current_dir();
-            let session = request_draining(
+            let mut session = request_draining(
                 &client,
                 &mut incoming,
                 "session/new",
                 json!({ "cwd": cwd, "mcpServers": [] }),
             )
             .await?;
-            let mut models = models_from_session(&session, &(self.spec.models)());
-            // Prompt-convention modes (Claude Ultrathink) extend any real
-            // ladder — never an effort-less model's empty one.
-            for model in &mut models {
-                if !model.reasoning_levels.is_empty() {
-                    for extra in self.spec.ladder_extras {
-                        if !model.reasoning_levels.contains(extra) {
-                            model.reasoning_levels.push(*extra);
-                        }
-                    }
-                }
-            }
-            if self.spec.effort_in_model_id {
-                models = group_effort_variants(models);
-            }
-            Ok::<Vec<Model>, HarnessError>(models)
+            // agy advertises commands just after session/new. Give it one
+            // frame, not the command picker's full quiet-agent timeout.
+            let grace = if self.id() == HarnessId::Antigravity {
+                Duration::from_millis(16)
+            } else {
+                Duration::ZERO
+            };
+            let commands = discovery::session_commands(&client, &mut incoming, &mut session, grace)
+                .await
+                .or_else(|| {
+                    let commands = scan_available_commands(&init);
+                    (!commands.is_empty()).then_some(commands)
+                });
+            Ok::<_, HarnessError>((self.session_models(&session), commands))
         };
         let result = tokio::time::timeout(self.model_discovery_timeout, discovery).await;
         child.shutdown(self.kill_grace).await;
         match result {
-            Ok(inner) => inner,
+            Ok(inner) => {
+                let (models, commands) = inner?;
+                self.remember_commands(key, commands)?;
+                Ok(models)
+            }
             Err(_) => {
                 let mut error = format!(
                     "{} model discovery did not complete within {}s",
@@ -2344,7 +2384,12 @@ impl Harness for AcpHarness {
                 && request.model_options.get(preview::PROTOCOL_OPTION) == Some(&Value::Bool(true)))
     }
     fn steering_mode(&self) -> SteeringMode {
-        self.spec.steering_mode
+        if self.spec.id == HarnessId::Antigravity && self.agy_live_steering.load(Ordering::Relaxed)
+        {
+            SteeringMode::StepBoundary
+        } else {
+            self.spec.steering_mode
+        }
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         self.spec.reasoning_levels
@@ -2355,6 +2400,9 @@ impl Harness for AcpHarness {
     /// adapter does NOT count when the CLI itself is missing. Explicit
     /// executables (tests, `*_EXECUTABLE` overrides) always count.
     fn installed(&self) -> bool {
+        if self.spec.id.is_registry_agent() {
+            return self.registry_launch().is_ok();
+        }
         // Overrides go through the same validation as `resolve_launch`, so an
         // override that points at nothing reports not-installed instead of an
         // agent that shows up in the composer and then fails to launch.
@@ -2390,26 +2438,7 @@ impl Harness for AcpHarness {
     /// Other ACP agents use a fresh session probe, with the spec's static
     /// catalog as fallback when they advertise nothing or probing fails.
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
-        if self.id() == HarnessId::Graff {
-            // An OS keychain account cannot be represented by the file/env
-            // fingerprint. The engine treats None as a live-only catalog.
-            return Ok(None);
-        }
-        let binary = match self.resolve_launch()? {
-            Launch::Program(path, _) => path,
-            Launch::Managed { pin, bin_name, .. } => {
-                crate::adapter_install::installed_entry(&pin, bin_name)
-                    .unwrap_or_else(|| PathBuf::from(format!("{}@{}", pin.name, pin.version)))
-            }
-            Launch::Archive { pin, .. } => crate::archive_install::installed_entry(&pin)
-                .unwrap_or_else(|| PathBuf::from(format!("{}@{}", pin.name, pin.version))),
-        };
-        let extra = if self.id() == HarnessId::Antigravity {
-            antigravity_auth_files(&antigravity_paths::home()?)
-        } else {
-            vec![]
-        };
-        crate::model_context::context(self.id(), &binary, &extra).map(Some)
+        self.discovery_context(true)
     }
     fn fallback_models(&self) -> Vec<Model> {
         (self.spec.models)()
@@ -2467,19 +2496,14 @@ impl Harness for AcpHarness {
     ) -> Result<Option<Vec<harness_proto::invocation::Skill>>, HarnessError> {
         let (mut skills, commands) = tokio::try_join!(
             crate::skills::discover(self.id(), cwd),
-            self.workspace_commands
-                .get(cwd, self.discover_commands(Some(cwd))),
+            self.project_commands(cwd),
         )?;
         crate::skills::attach_advertised_commands(self.id(), &mut skills, &commands);
         Ok(Some(skills))
     }
 
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        let discovered = self
-            .commands
-            .get_or_try_init(|| self.discover_commands(None))
-            .await
-            .cloned();
+        let discovered = self.global_commands().await;
         let skills = skill_commands(&(self.spec.skill_dirs)());
         let mut commands = match discovered {
             Ok(commands) => commands,
@@ -2496,10 +2520,7 @@ impl Harness for AcpHarness {
     }
 
     async fn commands_for(&self, cwd: &std::path::Path) -> Result<Vec<SlashCommand>, HarnessError> {
-        let discovered = self
-            .workspace_commands
-            .get(cwd, self.discover_commands(Some(cwd)))
-            .await;
+        let discovered = self.project_commands(cwd).await;
         let skills = skill_commands(&(self.spec.skill_dirs)());
         let mut commands = match discovered {
             Ok(commands) => commands,
@@ -2620,6 +2641,7 @@ impl Harness for AcpHarness {
             launch_args.extend(["-w".to_owned(), name.clone()]);
         }
         let launch_cwd = request.cwd.clone();
+        let observe_commands = self.observe_commands(PathBuf::from(&launch_cwd));
         let preview_enabled = !self.supports_steering_for(&request);
         let (scratch, mut child, stderr_tail) = self
             .spawn_agent_for_protocol(
@@ -2690,6 +2712,7 @@ impl Harness for AcpHarness {
             controls,
             request,
             harness: self.spec.id,
+            agy_live_steering: self.agy_live_steering.clone(),
             graff_draft_subagents: self.draft_subagents_enabled(),
             agent_name: self.spec.display_name,
             prompt_transform: self.spec.prompt_transform,
@@ -2724,6 +2747,7 @@ impl Harness for AcpHarness {
                 .map(move |ev| ev.map(|ev| handed_secrets.mask_event(ev)))
                 .boxed()
         };
+        let events = events.inspect(observe_commands).boxed();
         Ok(if self.spec.id == HarnessId::Antigravity {
             system_message::strip_system_message_echoes(events)
         } else {
@@ -2745,6 +2769,7 @@ struct Session {
     controls: RunControls,
     request: RunRequest,
     harness: HarnessId,
+    agy_live_steering: Arc<AtomicBool>,
     graff_draft_subagents: bool,
     agent_name: &'static str,
     prompt_complete_extension: bool,
@@ -2822,6 +2847,33 @@ fn steering_supported(init: &Value) -> bool {
         .and_then(|s| s.get("supported"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SteerDelivery {
+    Extension,
+    ConcurrentPrompt,
+    TurnBoundary,
+}
+
+fn steer_delivery(harness: HarnessId, init: &Value) -> SteerDelivery {
+    if steering_supported(init) {
+        return SteerDelivery::Extension;
+    }
+    // agy 1.5.0 introduced steering via another prompt on the same
+    // session. Never infer that behavior for other ACP servers.
+    if harness == HarnessId::Antigravity
+        && init
+            .pointer("/agentInfo/version")
+            .and_then(Value::as_str)
+            .and_then(parse_antigravity_version_info)
+            .is_some_and(|(version, prerelease)| {
+                version > (1, 5, 0) || (version == (1, 5, 0) && !prerelease)
+            })
+    {
+        return SteerDelivery::ConcurrentPrompt;
+    }
+    SteerDelivery::TurnBoundary
 }
 
 /// Antigravity can continue a warm session without replaying its history.
@@ -3532,7 +3584,77 @@ fn stop_outcome(
     }
 }
 
-/// One turn: `session/prompt` whose response (the `stopReason`) ends it.
+type PromptCall = BoxFuture<'static, Result<RpcReply, HarnessError>>;
+
+/// Usually a single RPC. In agy each live correction adds another RPC to
+/// the same turn. Drain in either order, without blocking session/update or
+/// server requests. Keep partial results here across select! cancellation.
+struct PromptTurn {
+    pending: futures::stream::FuturesUnordered<PromptCall>,
+    prior: Option<RpcReply>,
+}
+
+impl PromptTurn {
+    fn new(call: PromptCall) -> Self {
+        let pending = futures::stream::FuturesUnordered::new();
+        pending.push(call);
+        Self {
+            pending,
+            prior: None,
+        }
+    }
+
+    fn steered(&self) -> bool {
+        self.pending.len() > 1 || self.prior.is_some()
+    }
+
+    // A single prompt disarms the initial watchdog on first activity.
+    // With live steering an outstanding sibling could still stall.
+    fn after_activity(&self, stall: Option<Duration>) -> Option<tokio::time::Instant> {
+        if self.steered() {
+            stall.map(|d| tokio::time::Instant::now() + d)
+        } else {
+            None
+        }
+    }
+
+    async fn next_reply(&mut self) -> Result<Option<RpcReply>, HarnessError> {
+        let reply = self.pending.next().await.expect("outstanding prompt")?;
+        // A successful acknowledgement must never hide cancellation,
+        // refusal, or a failed RPC from the same turn.
+        let reply = match self.prior.take() {
+            Some(prior) if Self::priority(&prior) > Self::priority(&reply) => prior,
+            _ => reply,
+        };
+        if self.pending.is_empty() {
+            return Ok(Some(reply));
+        }
+        self.prior = Some(reply);
+        Ok(None)
+    }
+
+    async fn wait(&mut self) -> Result<RpcReply, HarnessError> {
+        loop {
+            if let Some(reply) = self.next_reply().await? {
+                return Ok(reply);
+            }
+        }
+    }
+
+    fn priority(reply: &RpcReply) -> u8 {
+        if reply.is_err() {
+            return 4;
+        }
+        match stop_outcome(reply, false).0 {
+            DoneStatus::Errored => 3,
+            DoneStatus::Completed if usage_from_response(reply).is_some() => 1,
+            DoneStatus::Completed => 0,
+            _ => 2,
+        }
+    }
+}
+
+/// One `session/prompt` RPC.
 /// `prompt_id` (agents with the prompt-complete extension) rides `_meta` so
 /// the `_x.ai/session/prompt_complete` notification can be matched exactly —
 /// grok echoes it back (verified live, 1.0.4). `images` is the agent's
@@ -3548,7 +3670,7 @@ fn prompt_turn(
     images: bool,
     prompt_id: Option<String>,
     harness: HarnessId,
-) -> BoxFuture<'static, Result<RpcReply, HarnessError>> {
+) -> PromptCall {
     Box::pin(async move {
         // A room delivery's tag line becomes `_meta["harness/room"]`, so the
         // agent can tell another agent's post from the user's words.
@@ -4448,6 +4570,7 @@ async fn run_session(session: Session) {
         controls,
         request,
         harness,
+        agy_live_steering,
         graff_draft_subagents,
         agent_name,
         prompt_complete_extension,
@@ -4501,7 +4624,10 @@ async fn run_session(session: Session) {
                 ))
             })?;
         }
-        let steer_ext = steering_supported(&init);
+        let delivery = steer_delivery(harness, &init);
+        if harness == HarnessId::Antigravity {
+            agy_live_steering.store(delivery != SteerDelivery::TurnBoundary, Ordering::Relaxed);
+        }
         let images_supported = accepts_images(&init);
         let init_commands = scan_available_commands(&init);
 
@@ -4861,7 +4987,7 @@ async fn run_session(session: Session) {
         Ok::<
             (
                 String,
-                bool,
+                SteerDelivery,
                 Vec<SlashCommand>,
                 Option<String>,
                 Option<String>,
@@ -4871,7 +4997,7 @@ async fn run_session(session: Session) {
             HarnessError,
         >((
             session_id,
-            steer_ext,
+            delivery,
             init_commands,
             initial_effort,
             session_cwd,
@@ -4881,7 +5007,7 @@ async fn run_session(session: Session) {
     };
     let (
         session_id,
-        steer_ext,
+        delivery,
         init_commands,
         initial_effort,
         session_cwd,
@@ -5048,18 +5174,16 @@ async fn run_session(session: Session) {
     // Engine-resolved uploads this run may inline: the request's, plus each
     // steer's as it arrives. Paths only written in prompt text are never read.
     let mut allowed_images: Vec<String> = request.attachments.clone();
-    let mut turn: Option<BoxFuture<'static, Result<RpcReply, HarnessError>>> = Some({
-        prompt_turn(
-            client.clone(),
-            session_id.clone(),
-            prompt_transform(request.reasoning, &request.prompt),
-            request.attachments.clone(),
-            allowed_images.clone(),
-            images_supported,
-            current_prompt_id.clone(),
-            harness,
-        )
-    });
+    let mut turn = Some(PromptTurn::new(prompt_turn(
+        client.clone(),
+        session_id.clone(),
+        prompt_transform(request.reasoning, &request.prompt),
+        request.attachments.clone(),
+        allowed_images.clone(),
+        images_supported,
+        current_prompt_id.clone(),
+        harness,
+    )));
     // Steers waiting for the turn boundary (agents without the extension, or
     // extension steers that lost the turn-end race).
     let mut queued_steers: VecDeque<String> = VecDeque::new();
@@ -5139,15 +5263,19 @@ async fn run_session(session: Session) {
             _ = tokio::time::sleep_until(exit_drain_deadline.unwrap_or_else(tokio::time::Instant::now)),
                 if exit_drain_deadline.is_some() => break 'main,
 
-            res = async { turn.as_mut().expect("guarded by if").await }, if turn.is_some() => {
-                turn = None;
-                // A decoded response, including an ordinary RPC error, ends
-                // the turn even if the agent has already closed stdout.
+            res = async { turn.as_mut().expect("guarded by if").next_reply().await }, if turn.is_some() => {
+                // Keep draining the same turn until every prompt has a reply.
+                // A decoded final response wins even if stdout closed.
                 let res = match res {
-                    Ok(reply) => reply,
+                    Ok(None) => {
+                        prompt_stall_deadline = prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                        continue 'main;
+                    }
+                    Ok(Some(reply)) => reply,
                     Err(_) if client.is_closed() => break 'main,
                     Err(error) => Err(error),
                 };
+                turn = None;
                 starve_deadline = None;
                 prompt_stall_deadline = None;
                 if let Some(id) = current_prompt_id.take() {
@@ -5275,10 +5403,10 @@ async fn run_session(session: Session) {
                     prompt_seq += 1;
                     current_prompt_id = prompt_complete_extension.then(|| format!("harness-p{prompt_seq}"));
                     prompt_stall_deadline = prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    turn = Some(prompt_turn(
+                    turn = Some(PromptTurn::new(prompt_turn(
                         client.clone(), session_id.clone(), clarification_resume::PROMPT.into(),
                         Vec::new(), allowed_images.clone(), images_supported, current_prompt_id.clone(), harness,
-                    ));
+                    )));
                     continue 'main;
                 }
                 let (prev, _next) = rotate(&mut assistant_message_id);
@@ -5368,7 +5496,7 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("harness-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    turn = Some(prompt_turn(
+                    turn = Some(PromptTurn::new(prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         text,
@@ -5377,7 +5505,7 @@ async fn run_session(session: Session) {
                         images_supported,
                         current_prompt_id.clone(),
                         harness,
-                    ));
+                    )));
                 } else if !steering_open {
                     break 'main;
                 }
@@ -5409,7 +5537,7 @@ async fn run_session(session: Session) {
                                     | Some("current_mode_update")
                             ));
                     if !boilerplate {
-                        prompt_stall_deadline = None;
+                        prompt_stall_deadline = turn.as_ref().and_then(|t| t.after_activity(prompt_stall));
                     }
                     // `_x.ai/session/prompt_complete` — the AUTHORITATIVE
                     // turn end for agents advertising it (grok): the
@@ -5442,14 +5570,14 @@ async fn run_session(session: Session) {
                                 .and_then(Value::as_str)
                                 .unwrap_or("end_turn")
                                 .to_owned();
-                            if let Some(old) = turn.take() {
+                            if let Some(mut old) = turn.take() {
                                 tokio::spawn(async move {
-                                    let _ = old.await;
+                                    let _ = old.wait().await;
                                 });
                             }
-                            turn = Some(Box::pin(async move {
+                            turn = Some(PromptTurn::new(Box::pin(async move {
                                 Ok(Ok(json!({ "stopReason": stop })))
-                            }));
+                            })));
                         }
                     }
                     // graff ends a turn it started itself with `gui_turn_end`
@@ -5533,7 +5661,7 @@ async fn run_session(session: Session) {
                     }
                 }
                 Some(Incoming::Request { id, method, params }) => {
-                    prompt_stall_deadline = None;
+                    prompt_stall_deadline = turn.as_ref().and_then(|t| t.after_activity(prompt_stall));
                     for ev in handle_server_request_live(
                         &client,
                         id,
@@ -5562,7 +5690,7 @@ async fn run_session(session: Session) {
                     // crash-message bookkeeping below (stderr tail intact).
                     if let Some(mut fut) = turn.take()
                         && let Ok(Ok(res)) =
-                            tokio::time::timeout(Duration::from_millis(50), &mut fut).await
+                            tokio::time::timeout(Duration::from_millis(50), fut.wait()).await
                     {
                         let (prev, _next) = rotate(&mut assistant_message_id);
                         let _ = send(
@@ -5754,7 +5882,7 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("harness-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    turn = Some(prompt_turn(
+                    turn = Some(PromptTurn::new(prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         text,
@@ -5763,7 +5891,7 @@ async fn run_session(session: Session) {
                         images_supported,
                         current_prompt_id.clone(),
                         harness,
-                    ));
+                    )));
                 }
                 while let Some(next_text) = steer_backlog.pop_front() {
                     if turn.is_some() && !interrupted {
@@ -5813,7 +5941,7 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("harness-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    turn = Some(prompt_turn(
+                    turn = Some(PromptTurn::new(prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         text,
@@ -5822,7 +5950,7 @@ async fn run_session(session: Session) {
                         images_supported,
                         current_prompt_id.clone(),
                         harness,
-                    ));
+                    )));
                 } else if turn.is_none() && !steering_open {
                     // Mailbox closed while the flush waited: nothing left.
                     break 'main;
@@ -5891,7 +6019,7 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("harness-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    turn = Some(prompt_turn(
+                    turn = Some(PromptTurn::new(prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         text,
@@ -5900,7 +6028,7 @@ async fn run_session(session: Session) {
                         images_supported,
                         current_prompt_id.clone(),
                         harness,
-                    ));
+                    )));
                 } else if !steering_open {
                     // Mirror the normal turn-settled exit: mailbox closed
                     // and nothing left to run — the session is over.
@@ -5957,7 +6085,7 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("harness-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    turn = Some(prompt_turn(
+                    turn = Some(PromptTurn::new(prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         text,
@@ -5966,8 +6094,8 @@ async fn run_session(session: Session) {
                         images_supported,
                         current_prompt_id.clone(),
                         harness,
-                    ));
-                    } else if steer_ext {
+                    )));
+                    } else if delivery == SteerDelivery::Extension {
                         // Mid-turn injection via the `_session/steering`
                         // extension: start the call, resolved by its own
                         // select branch. One call in flight at a time;
@@ -5978,8 +6106,38 @@ async fn run_session(session: Session) {
                             let fut = steering_call_future(&client, &session_id, &text);
                             steering_call = Some((text, fut));
                         }
+                    } else if delivery == SteerDelivery::ConcurrentPrompt {
+                        if interrupt.is_cancelled() {
+                            continue 'main;
+                        }
+                        let (prev, next) = rotate(&mut assistant_message_id);
+                        if !send(
+                            &event_tx,
+                            AgentEvent::Steered {
+                                assistant_message_id: Some(prev),
+                                next_assistant_message_id: Some(next),
+                            },
+                        )
+                        .await
+                        {
+                            break 'main;
+                        }
+                        // A correction owns a new RPC id, never a new session,
+                        // cancel, tool tracker, or terminal Done.
+                        turn.as_mut().expect("active turn").pending.push(prompt_turn(
+                            client.clone(),
+                            session_id.clone(),
+                            text,
+                            msg.attachments,
+                            allowed_images.clone(),
+                            images_supported,
+                            None,
+                            harness,
+                        ));
+                        prompt_stall_deadline =
+                            prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     } else {
-                        // No extension (Grok today): turn-boundary delivery.
+                        // No live steering: turn-boundary delivery.
                         queued_steers.push_back(text);
                     }
                 }
@@ -6010,21 +6168,21 @@ async fn run_session(session: Session) {
                 }
             },
 
-            // Prompt-stall watchdog: a prompt was sent and NOTHING has come
-            // back on the wire at all — no queue bookkeeping, no updates, no
-            // requests. Healthy grok acknowledges within milliseconds; total
-            // silence past the bound is a wedged agent (stale shared leader,
-            // launch-time update check). Surface a visible error instead of
-            // indefinite Working.
+            // Prompt-stall watchdog: no first response, or a live correction
+            // still has an outstanding RPC after a full interval of silence.
             _ = tokio::time::sleep_until(
                 prompt_stall_deadline.unwrap_or_else(tokio::time::Instant::now),
             ), if prompt_stall_deadline.is_some() && turn.is_some() && !interrupted => {
+                let problem = if turn.as_ref().is_some_and(PromptTurn::steered) {
+                    "did not finish the steered turn"
+                } else {
+                    "did not respond to the prompt at all"
+                };
                 let _ = send(
                     &event_tx,
                     AgentEvent::Error {
                         message: format!(
-                            "{agent_name} did not respond to the prompt at all \
-                             (no wire activity for {}s). {}",
+                            "{agent_name} {problem} (no wire activity for {}s). {}",
                             prompt_stall.map(|d| d.as_secs()).unwrap_or(0),
                             stall_hint,
                         ),

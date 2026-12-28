@@ -49,9 +49,9 @@ const resubscribe_delay_ms: i64 = 300;
 pub const archived_refusal = "chat is archived: archived chats take no peer messages. " ++
     "Do not retry; ask the person to restore the chat if it is needed again";
 
-const harness_ids = [_][]const u8{ "claude-code", "codex", "cursor", "devin", "grok", "hermes", "graff", "pi", "opencode", "antigravity", "exo", "mock" };
+const harness_ids = [_][]const u8{ "claude-code", "codex", "cursor", "devin", "grok", "hermes", "graff", "pi", "opencode", "antigravity", "exo", "gemini", "github-copilot-cli", "local-acp", "mock" };
 /// `{:?}` of `HarnessId`: the variant name.
-const harness_variants = [_][]const u8{ "ClaudeCode", "Codex", "Cursor", "Devin", "Grok", "Hermes", "Graff", "Pi", "Opencode", "Antigravity", "Exo", "Mock" };
+const harness_variants = [_][]const u8{ "ClaudeCode", "Codex", "Cursor", "Devin", "Grok", "Hermes", "Graff", "Pi", "Opencode", "Antigravity", "Exo", "Gemini", "GithubCopilotCli", "LocalAcp", "Mock" };
 const reasoning_levels = [_][]const u8{ "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode", "ultrathink" };
 const sandbox_levels = [_][]const u8{ "read-only", "workspace-write", "danger-full-access" };
 

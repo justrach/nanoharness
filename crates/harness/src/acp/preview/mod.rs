@@ -645,6 +645,11 @@ async fn run_inner(
                     if *foreground_reported { continue; }
                     foreground.update(update);
                     match update["sessionUpdate"].as_str() {
+                        Some("config_option_update" | "current_mode_update") => {
+                            for event in super::map_update(update) {
+                                let _ = send(&event_tx, event).await;
+                            }
+                        }
                         Some("available_commands_update") => if let Some(commands) = commands(&update["availableCommands"]) {
                             let _ = send(&event_tx, AgentEvent::AvailableCommands { commands }).await;
                         },

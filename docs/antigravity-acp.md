@@ -51,7 +51,19 @@ echo 'HARNESS_OPTED_IN=antigravity' >> ~/.harness/env
 
 Detection looks on `PATH`, the login shell's `PATH`, and well-known bins that a systemd unit's minimal `PATH` otherwise misses: `~/.local/bin`, `~/.antigravity/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/opt/Antigravity/bin`. Override with `ANTIGRAVITY_ACP_EXECUTABLE` if the binary lives elsewhere. There is no GUI or display requirement.
 
-`harness daemon install` captures `ANTIGRAVITY_ACP_EXECUTABLE`, `GEMINI_HOME` and `GEMINI_API_KEY` when they are set. You can also put them in `~/.harness/env` (the systemd unit already loads that file).
+`harness daemon install` captures `ANTIGRAVITY_ACP_EXECUTABLE`, `CODEGRAFF_AGY_PROFILE`, `GEMINI_HOME` and `GEMINI_API_KEY` when they are set. You can also put them in `~/.harness/env` (the systemd unit already loads that file).
+
+### Use a separate Antigravity account
+
+Choose one profile for the host at engine startup. For example, to start a headless host for the studio account, run
+
+```sh
+CODEGRAFF_AGY_PROFILE=studio-1 harness headless --opt-in antigravity
+```
+
+Sign in to Antigravity for that profile in **Settings → Agents**. Sign-in, model discovery, prompts and Antigravity usage use `$GEMINI_HOME/codegraff-profiles/studio-1`, which defaults to `~/.gemini/codegraff-profiles/studio-1`. Existing account files stay in place. Environment credentials such as `GEMINI_API_KEY` still apply to the entire process.
+
+Use lowercase letters, digits, hyphens and underscores. Empty names, paths, reserved device names and linked profile directories are rejected. Restart the engine with another name to switch, or unset `CODEGRAFF_AGY_PROFILE` and restart to return to the original home. A daemon installed with a profile keeps that selection until its service configuration changes.
 
 ### Sign-in on a host with no browser
 

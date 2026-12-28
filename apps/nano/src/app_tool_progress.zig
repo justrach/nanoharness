@@ -15,6 +15,26 @@ pub const Item = struct {
     tool_id: []const u8,
     output: []const u8,
     state: ?[]const u8 = null,
+
+    fn parse(raw: std.json.Value) ?Item {
+        if (raw != .object) return null;
+        const id = raw.object.get("toolId") orelse return null;
+        if (id != .string or id.string.len == 0) return null;
+        var item: Item = .{ .tool_id = id.string, .output = "" };
+        if (raw.object.get("output")) |v| {
+            if (v == .string) item.output = v.string;
+        }
+        if (raw.object.get("state")) |v| {
+            if (v == .string and v.string.len > 0) item.state = v.string;
+        }
+        return item;
+    }
+
+    fn same(x: Item, y: Item) bool {
+        return std.mem.eql(u8, x.tool_id, y.tool_id) and
+            std.mem.eql(u8, x.state orelse "", y.state orelse "") and
+            std.mem.eql(u8, x.output, y.output);
+    }
 };
 
 pub const WaitingAgent = struct {
@@ -81,8 +101,24 @@ pub const State = struct {
     }
 
     pub fn replace(s: *State, a: ?*App, v: std.json.Value) !void {
-        const values = if (v == .object) v.object.get("items") orelse return else v;
-        if (values != .array) return;
+        _ = try s.replaceChanged(a, v);
+    }
+
+    // The watch can repeat a complete snapshot. Compare borrowed values before
+    // allocating or retiring any storage that the current frame still uses.
+    fn matches(s: *const State, values: []const std.json.Value) bool {
+        var i: usize = 0;
+        for (values) |raw| {
+            const item = Item.parse(raw) orelse continue;
+            if (i >= s.items.len or !s.items[i].same(item)) return false;
+            i += 1;
+        }
+        return i == s.items.len;
+    }
+
+    pub fn replaceChanged(s: *State, a: ?*App, v: std.json.Value) !bool {
+        const values = if (v == .object) v.object.get("items") orelse return false else v;
+        if (values != .array or s.matches(values.array.items)) return false;
         var next_arena: std.heap.ArenaAllocator = .init(s.gpa);
         errdefer next_arena.deinit();
         const ar = next_arena.allocator();
@@ -92,16 +128,10 @@ pub const State = struct {
         var next_command: ?BuildWaitCommand = null;
 
         for (values.array.items) |raw| {
-            if (raw != .object) continue;
-            const o = raw.object;
-            const id_val = o.get("toolId") orelse continue;
-            if (id_val != .string or id_val.string.len == 0) continue;
-            const out_str = if (o.get("output")) |ov| (if (ov == .string) ov.string else "") else "";
-            const state_str: ?[]const u8 = if (o.get("state")) |sv| (if (sv == .string and sv.string.len > 0) sv.string else null) else null;
-
-            const dup_id = try ar.dupe(u8, id_val.string);
-            const dup_out = try ar.dupe(u8, out_str);
-            const dup_state = if (state_str) |st| try ar.dupe(u8, st) else null;
+            const item = Item.parse(raw) orelse continue;
+            const dup_id = try ar.dupe(u8, item.tool_id);
+            const dup_out = try ar.dupe(u8, item.output);
+            const dup_state = if (item.state) |st| try ar.dupe(u8, st) else null;
             try list.append(ar, .{ .tool_id = dup_id, .output = dup_out, .state = dup_state });
 
             if (std.mem.eql(u8, dup_id, graff_waiting_tool_id)) {
@@ -121,6 +151,7 @@ pub const State = struct {
             var old_ar = old;
             old_ar.deinit();
         }
+        return true;
     }
 };
 

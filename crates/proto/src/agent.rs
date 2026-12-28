@@ -28,8 +28,21 @@ pub enum HarnessId {
     /// Exo (exoharness/exo), driven over ACP through Harness's own bridge
     /// (`harness exo-acp`) onto Exo's agent-cli socket.
     Exo,
+    /// Opt-in CLI agents that implement ACP directly.
+    Gemini,
+    GithubCopilotCli,
+    /// One executable explicitly configured by this host.
+    LocalAcp,
     /// Test harness; never shown in production pickers.
     Mock,
+}
+
+impl HarnessId {
+    /// Host-installed ACP servers that require an explicit, current opt-in and
+    /// do not participate in the engine's background CLI update machinery.
+    pub fn is_registry_agent(self) -> bool {
+        matches!(self, Self::Gemini | Self::GithubCopilotCli | Self::LocalAcp)
+    }
 }
 
 /// Durable user preference for one agent's independently-installed CLI.
@@ -1159,6 +1172,12 @@ pub enum AgentEvent {
     /// example, a slash command). Updates the chat picker, not the transcript.
     ReasoningChanged {
         reasoning: Option<ReasoningLevel>,
+    },
+    /// Live ACP session reports. Missing fields are unchanged. The mode is
+    /// display metadata and cannot set automation or permission policy.
+    SessionPickerChanged {
+        model: Option<String>,
+        mode: Option<String>,
     },
     /// The agent switched the session's active working directory mid-run (for
     /// example, Graff `workspace use` emitting `session_info_update` with

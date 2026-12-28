@@ -1,0 +1,33 @@
+{
+  "width": 1200, "height": 780, "scale": 2, "surface": "opaque",
+  "dark": false, "darkTheme": "codegraff-dark", "lightTheme": "codegraff-light",
+  "workspaceScope": "local",
+  "devices": [{"id":"d","name":"Studio"}],
+  "spaces": [{"id":"g","deviceId":"d","path":"/work/fieldnotes","gitDetected":true,"checkoutId":"main-co"}],
+  "chats": [{
+    "id":"own","title":"Add pull request badges","archived":false,"deviceId":"d","spaceId":"g",
+    "cwd":"/work/fieldnotes-wt/badges","branch":"feat/badges",
+    "sourceContext":{"checkoutId":"wt-1","repoRoot":"/work/fieldnotes","cwd":"/work/fieldnotes-wt/badges","branch":"feat/badges","observedAt":"2026-12-17T11:00:00Z"}
+  }],
+  "open": "own", "openGitHub": true,
+  "replies": {
+    "ListProjectActions": {"actions": []},
+    "WatchCheckoutChangeRequest": {"$items":[{
+      "deviceId":"d","checkoutId":"wt-1","cwd":"/work/fieldnotes","branch":"feat/badges",
+      "updatedAt":"2026-12-17T11:40:00Z",
+      "changeRequest":{
+        "provider":"github","number":90,"state":"open","url":"https://github.com/acme/fieldnotes/pull/90",
+        "baseRef":"main","headRef":"feat/badges","title":"Add pull request badges",
+        "wakeSignals":{"ciFailed":false,"conflicted":false,"latestReviewId":""}
+      }
+    }]}
+  },
+  "steps": [
+    {"expect":"Session pull requests"},
+    {"snap":"pr-window"}, {"fullScreen":true}, {"snap":"pr-fullscreen"}, {"fullScreen":false},
+    {"click":"Watch PR"}, {"expect":"credits"}, {"expectExact":"Start watching"},
+    {"snap":"pr-consent-window"}, {"fullScreen":true}, {"snap":"pr-consent-fullscreen"},
+    {"click":"Start watching"}, {"expectExact":"Stop watching"}, {"snap":"pr-watched"},
+    {"click":"Stop watching"}, {"expectExact":"Watch PR"}
+  ]
+}

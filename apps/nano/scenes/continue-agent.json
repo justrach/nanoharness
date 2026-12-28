@@ -1,0 +1,51 @@
+{
+  "width": 1280,
+  "height": 820,
+  "scale": 1,
+  "dark": false,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "open": "poster",
+  "devices": [{ "id": "studio", "name": "Studio" }],
+  "spaces": [
+    { "id": "orchard", "deviceId": "studio", "name": "Orchard", "path": "/synthetic/orchard", "gitDetected": true }
+  ],
+  "harnesses": [
+    { "id": "graff", "name": "Graff", "enabled": true, "installed": true },
+    { "id": "codex", "name": "Codex", "enabled": true, "installed": true },
+    { "id": "antigravity", "name": "Antigravity", "enabled": true, "installed": true },
+    { "id": "hermes", "name": "Hermes", "enabled": false, "installed": true }
+  ],
+  "chats": [
+    { "id": "poster", "title": "Market poster", "deviceId": "studio", "spaceId": "orchard", "cwd": "/synthetic/orchard", "config": { "harness": "graff" } }
+  ],
+  "replies": {
+    "ListProjectActions": {"actions": []},
+    "WatchDocMessages": [],
+    "FocusChat": {},
+    "ListModels": [],
+    "ListCommands": [],
+    "ListSkills": []
+  },
+  "transcripts": {
+    "poster": [
+      { "id": "u", "role": "user", "parts": [{ "kind": "text", "text": "Design the orchard poster with a large 07 and a black headline." }] },
+      { "id": "a", "role": "assistant", "parts": [{ "kind": "text", "text": "The orange 07 fills the top half. The market name sits below it." }] }
+    ]
+  },
+  "steps": [
+    { "hover": [100, 175] },
+    { "clickAt": [195, 175] },
+    { "expect": "Rename…" },
+    { "snap": "menu" },
+    { "expect": "Continue with…" },
+    { "click": "Continue with…" },
+    { "expectExact": "Codex" },
+    { "expectExact": "Antigravity" },
+    { "expectNotExact": "Hermes" },
+    { "snap": "choose-agent" },
+    { "click": "Codex" },
+    { "expect": "Design the orchard poster" },
+    { "snap": "review-draft" }
+  ]
+}

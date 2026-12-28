@@ -147,13 +147,15 @@ fn provider(id: HarnessId) -> ProviderSpec {
             npm_package: None,
             manual_command: "exo-cli --version",
         },
-        HarnessId::Mock => ProviderSpec {
-            version_args: &["--version"],
-            latest: LatestSource::Manual,
-            update_args: None,
-            npm_package: None,
-            manual_command: "",
-        },
+        HarnessId::Gemini | HarnessId::GithubCopilotCli | HarnessId::LocalAcp | HarnessId::Mock => {
+            ProviderSpec {
+                version_args: &["--version"],
+                latest: LatestSource::Manual,
+                update_args: None,
+                npm_package: None,
+                manual_command: "",
+            }
+        }
     }
 }
 
@@ -386,7 +388,8 @@ impl HarnessUpdateCoordinator {
         let agents: Vec<_> = registry
             .eligibility_in_order()
             .into_iter()
-            .filter(|(id, _)| *id != HarnessId::Mock)
+            // The opt-in registry never probes for versions or modifies installations.
+            .filter(|(id, _)| *id != HarnessId::Mock && !id.is_registry_agent())
             .collect();
         let order: Vec<_> = agents.iter().map(|(id, _)| *id).collect();
         let statuses: HashMap<_, _> = agents

@@ -20,12 +20,17 @@ pub const Id = enum {
     opencode,
     antigravity,
     exo,
+    gemini,
+    github_copilot_cli,
+    local_acp,
     mock,
 
     /// The wire name (`kebab-case`).
     pub fn wire(id: Id) []const u8 {
         return switch (id) {
             .claude_code => "claude-code",
+            .github_copilot_cli => "github-copilot-cli",
+            .local_acp => "local-acp",
             else => @tagName(id),
         };
     }
@@ -50,6 +55,9 @@ pub const Id = enum {
             .opencode => "Opencode",
             .antigravity => "Antigravity",
             .exo => "Exo",
+            .gemini => "Gemini",
+            .github_copilot_cli => "GithubCopilotCli",
+            .local_acp => "LocalAcp",
             .mock => "Mock",
         };
     }
@@ -101,6 +109,9 @@ pub fn blurb(id: Id) []const u8 {
         .opencode => "SST's opencode agent (opencode CLI).",
         .antigravity => "Google's Antigravity agent over ACP (agy acp).",
         .exo => "Exo, the self-improving agent, over ACP via its agent-cli adapter.",
+        .gemini => "Runs gemini --acp with your Gemini CLI account or API key.",
+        .github_copilot_cli => "Runs copilot --acp with your Copilot CLI account.",
+        .local_acp => "Runs a trusted local program with your user permissions.",
         .mock => "Scripted test harness.",
     };
 }
@@ -112,6 +123,8 @@ pub fn cliName(id: Id) []const u8 {
         .cursor => "cursor-agent",
         .antigravity => "Antigravity",
         .exo => "exo-cli",
+        .github_copilot_cli => "copilot",
+        .local_acp => "local-acp",
         else => @tagName(id),
     };
 }
@@ -131,6 +144,9 @@ pub fn executableOverride(id: Id) ?[]const u8 {
         .opencode => "OPENCODE_EXECUTABLE",
         .antigravity => "ANTIGRAVITY_ACP_EXECUTABLE",
         .exo => "EXO_ACP_EXECUTABLE",
+        .gemini => "GEMINI_ACP_EXECUTABLE",
+        .github_copilot_cli => "COPILOT_ACP_EXECUTABLE",
+        .local_acp => "CODEGRAFF_ACP_EXECUTABLE",
         .cursor, .mock => null,
     };
 }
@@ -148,8 +164,22 @@ pub fn manualCommand(id: Id) ?[]const u8 {
         .hermes => "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
         .devin => "curl -fsSL https://cli.devin.ai/install.sh | bash",
         .exo => "curl -fsSL https://raw.githubusercontent.com/exoharness/exo/main/setup.sh -o setup.sh && bash setup.sh",
-        .antigravity, .graff, .mock => null,
+        .gemini => "npm install -g @google/gemini-cli@0.74.1",
+        .github_copilot_cli => "npm install -g @github/copilot@1.0.129",
+        .local_acp, .antigravity, .graff, .mock => null,
     };
+}
+
+/// Never echo raw arguments. They may carry private configuration or keys.
+pub fn localCommandLabel(a: Allocator, path: []const u8, args: ?[]const u8) ?[]const u8 {
+    const name = std.fs.path.basename(path);
+    if (!std.fs.path.isAbsolute(path) or name.len == 0 or !std.unicode.utf8ValidateSlice(name)) return null;
+    for (name) |ch| if (std.ascii.isControl(ch)) return null;
+    const raw = args orelse return name;
+    const parsed = json.parseFromSlice([]const []const u8, a, raw, .{}) catch return null;
+    defer parsed.deinit();
+    const n = parsed.value.len;
+    return if (n == 0) name else std.fmt.allocPrint(a, "{s} with {d} argument{s}", .{ name, n, if (n == 1) @as([]const u8, "") else "s" }) catch null;
 }
 
 pub fn offersSignIn(id: Id, installed: bool) bool {
@@ -163,6 +193,7 @@ pub fn offersInstall(id: Id, installed: bool, can_install: bool) bool {
 /// Why a missing agent can't be switched on, and how to get it
 /// (`install_hint`).
 pub fn installHint(a: Allocator, id: Id, enabled: bool, can_install: bool) ![]const u8 {
+    if (id == .local_acp) return "Set CODEGRAFF_ACP_EXECUTABLE to an absolute path. For arguments, set CODEGRAFF_ACP_ARGS to a JSON array of strings. Restart CodeGraff to apply.";
     if (id == .antigravity) return if (can_install)
         "Install the agy CLI with ACP support, or click Install for the legacy ACP server"
     else
@@ -281,6 +312,17 @@ pub fn titleHarnessLabel(id: ?Id) []const u8 {
 }
 
 const testing = std.testing;
+
+test "registry agent local command label omits directories and argument contents" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = if (@import("builtin").os.tag == .windows) "C:/private/demo.exe" else "/private/demo.exe";
+    try testing.expectEqualStrings("demo.exe", localCommandLabel(a, path, null).?);
+    try testing.expectEqualStrings("demo.exe with 2 arguments", localCommandLabel(a, path, "[\"--profile\",\"studio\"]").?);
+    try testing.expect(localCommandLabel(a, path, "[42]") == null);
+    try testing.expect(localCommandLabel(a, "demo", null) == null);
+}
 
 test "custom build override is advertised for bring-your-own agents" {
     try testing.expectEqualStrings("GRAFF_EXECUTABLE", executableOverride(.graff).?);

@@ -104,7 +104,9 @@ const Change = enum { harness, model, reasoning, orchestrator, service_tier };
 /// Only the new-chat canvas is sticky. An open chat's config belongs to its
 /// own row (`SetChatConfig`), and plain chats keep their code defaults.
 fn save(a: *App, change: Change) void {
-    if (a.selected != null or a.new_chat_mode) return;
+    // A model/effort change also writes the harness. A one-off handoff
+    // must keep all of those choices scoped to its draft.
+    if (a.selected != null or a.new_chat_mode or a.before_handoff != null) return;
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const gpa = arena.allocator();

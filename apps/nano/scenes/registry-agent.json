@@ -1,0 +1,26 @@
+{
+  "width": 1160,
+  "height": 1120,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "devices": [{"id": "d", "name": "Studio", "platform": "macos"}],
+  "replies": {
+    "GetNativeFlintStatus": {"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":64,"minRamGb":32,"modelKind":"qwen4","modelId":"qwen4-35b-a3b","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointValid":true},
+    "ListHarnesses": [
+      {"id": "graff", "name": "Graff", "installed": true, "enabled": true},
+      {"id": "gemini", "name": "Gemini CLI", "installed": true, "enabled": false},
+      {"id": "github-copilot-cli", "name": "GitHub Copilot", "installed": true, "enabled": false},
+      {"id": "local-acp", "name": "Local ACP", "installed": false, "enabled": false}
+    ]
+  },
+  "openSettings": "harnesses",
+  "steps": [
+    {"expect": "Gemini CLI"},
+    {"expect": "GitHub Copilot"},
+    {"expect": "Off by default — turn on to use"},
+    {"expect": "Local ACP"},
+    {"expect": "CODEGRAFF_ACP_EXECUTABLE"},
+    {"snap": "registry-agent"}
+  ]
+}

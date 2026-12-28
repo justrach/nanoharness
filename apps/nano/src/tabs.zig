@@ -25,6 +25,29 @@ const min_pane_share: f32 = 0.15;
 /// One ⌃⌘+arrow moves the divider by this share (`RESIZE_STEP`).
 const resize_step: f32 = 0.05;
 
+/// The agent and model options saved across a temporary change of agent.
+pub const Picks = struct {
+    harness: []u8,
+    model: ?[]u8 = null,
+    reasoning: ?[]u8 = null,
+    orchestrator: ?[]u8 = null,
+    service_tier: ?[]u8 = null,
+
+    pub fn clone(p: Picks, gpa: Allocator) !Picks {
+        var out: Picks = .{ .harness = try gpa.dupe(u8, p.harness) };
+        errdefer out.deinit(gpa);
+        inline for (.{ "model", "reasoning", "orchestrator", "service_tier" }) |f| if (@field(p, f)) |v| {
+            @field(out, f) = try gpa.dupe(u8, v);
+        };
+        return out;
+    }
+
+    pub fn deinit(p: *Picks, gpa: Allocator) void {
+        gpa.free(p.harness);
+        inline for (.{ "model", "reasoning", "orchestrator", "service_tier" }) |f| if (@field(p, f)) |v| gpa.free(v);
+    }
+};
+
 /// A new chat's unsent prompt and what it would run on, parked with its
 /// pane or tab while another is focused (`CanvasDraft`, pickers.rs). Owned.
 pub const Draft = struct {
@@ -34,6 +57,8 @@ pub const Draft = struct {
     reasoning: ?[]u8 = null,
     orchestrator: ?[]u8 = null,
     service_tier: ?[]u8 = null,
+    /// Only a handoff has a different agent for fresh siblings.
+    before_handoff: ?Picks = null,
     /// The project it starts in.
     space: ?[]u8 = null,
     no_project: bool = false,
@@ -48,13 +73,15 @@ pub const Draft = struct {
     pub fn deinit(d: *Draft, gpa: Allocator) void {
         gpa.free(d.text);
         gpa.free(d.harness);
+        if (d.before_handoff) |*p| p.deinit(gpa);
         inline for (.{ "model", "reasoning", "orchestrator", "service_tier", "space", "device", "ref", "completion" }) |f| if (@field(d, f)) |x| gpa.free(x);
     }
 
     /// An independent owned copy, including the exact unsent prompt.
     pub fn clone(d: Draft, gpa: Allocator) !Draft {
-        var out = try d.fresh(gpa);
+        var out = try d.copySettings(gpa);
         errdefer out.deinit(gpa);
+        if (d.before_handoff) |p| out.before_handoff = try p.clone(gpa);
         const text = try gpa.dupe(u8, d.text);
         gpa.free(out.text);
         out.text = text;
@@ -64,9 +91,17 @@ pub const Draft = struct {
         return out;
     }
 
-    /// The same picks with an empty prompt: a new pane or tab starts with
-    /// these, not with the prompt it was opened from (`fresh`).
+    /// New panes and tabs inherit the original picks and an empty prompt.
+    /// Keep a one-off destination only when restoring the actual handoff.
     pub fn fresh(d: Draft, gpa: Allocator) !Draft {
+        var base = d;
+        if (d.before_handoff) |p| {
+            inline for (.{ "harness", "model", "reasoning", "orchestrator", "service_tier" }) |f| @field(base, f) = @field(p, f);
+        }
+        return base.copySettings(gpa);
+    }
+
+    fn copySettings(d: Draft, gpa: Allocator) !Draft {
         var out: Draft = .{ .text = try gpa.dupe(u8, ""), .harness = &.{} };
         errdefer out.deinit(gpa);
         out.harness = try gpa.dupe(u8, d.harness);

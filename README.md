@@ -93,9 +93,20 @@ version=$(curl -fsSL "$release/latest/download/latest.txt") &&
 
 Open pull requests, inspect file diffs, read review activity, and check CI right beside your conversation without leaving the workspace.
 
+- **Compare models.** Open a new chat in a Git project and choose **New worktree**. In the full model picker, Shift-click or press Shift-Return on two to four models. Choose **Compare**, check the number of runs, then send once. Each model gets its own chat and worktree and is billed separately. Results open in adjacent panes when space permits.
+- **Continue with another agent.** Right-click the open local chat in the sidebar and choose **Continue with…**. Review the editable excerpt in the new tab before sending. The destination uses its own account. Imported chats continue in Graff.
+- **Review earlier changes.** Select **Review** on an earlier turn to inspect its saved edits. Missing snapshots are marked unavailable. The latest turn still opens the live changes.
+- **Watch a pull request.** In the GitHub pane choose **Watch PR** and confirm. A new failure, review or conflict can queue a follow-up in the original chat and consume credits. Choose **Stop watching** to end it early. The watch ends when the PR closes or the app disconnects.
+
+During a multi-question prompt, attach each file on the page it belongs to. Going back to a question restores its files.
+
 ## Agents and settings
 
-The CodeGraff app supports **graff**, Claude Code, Codex, Cursor, Devin, Grok, Hermes, Pi, OpenCode, Antigravity, and [Exo](https://github.com/exoharness/exo). Enable or configure installed agents from **Settings → Agents**. Exo is off by default and connects through its agent-cli adapter (`./exo.sh --setup agent-cli`) via the app's built-in ACP bridge.
+The CodeGraff app supports **graff**, Claude Code, Codex, Cursor, Devin, Grok, Hermes, Pi, OpenCode, Antigravity, Gemini CLI, GitHub Copilot, [Exo](https://github.com/exoharness/exo), and one local ACP server. Enable or configure installed agents from **Settings → Agents**. Exo is off by default and connects through its agent-cli adapter (`./exo.sh --setup agent-cli`) via the app's built-in ACP bridge.
+
+**Gemini CLI and GitHub Copilot** are off by default. Install the CLI using the command shown in Settings, sign in from the CLI, then enable the agent. CodeGraff runs `gemini --acp` or `copilot --acp` with that CLI's account. To use a specific installation, set `GEMINI_ACP_EXECUTABLE` or `COPILOT_ACP_EXECUTABLE` to its absolute path in the engine's environment.
+
+**Local ACP** runs a program you trust with your user permissions. Set `CODEGRAFF_ACP_EXECUTABLE` to its absolute path in the engine's environment. For optional arguments, set `CODEGRAFF_ACP_ARGS` to a JSON array of literal strings such as `["--profile", "Demo Notes"]`. Restart CodeGraff, then enable Local ACP. Arguments go directly to the program without shell expansion. Windows requires an .exe or .com file.
 
 <p align="center">
   <img src="docs/media/readme/nanoharness-agents-light.png" width="960" alt="CodeGraff Settings Agents page in light mode showing Graff, Claude Code, Codex, OpenCode, and Cursor">

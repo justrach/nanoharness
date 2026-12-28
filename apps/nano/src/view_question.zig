@@ -15,6 +15,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const attachments = @import("app_attachments.zig");
 const rules = @import("motion_rules.zig");
 const App = @import("app.zig").App;
 
@@ -203,13 +204,21 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
         }
     }
     {
-        const editor = ui.div(c).column().wFull().px(16);
+        const editor = ui.div(c).column().wFull().itemsCenter();
         defer editor.end();
         pinned += laidHeight(c, editor.index, 40);
-        _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.wash(0.06) }, .none, null);
-        const field = ui.div(c).column().wFull().pt(12).pb(4).px(4);
+        _ = c.leaf(.{ .width = .{ .px = @max(0, w - 32) }, .height = .{ .px = 1 }, .background = k.wash(0.06) }, .none, null);
+        @import("view_composer_attachments.zig").strip(c, a, k, w);
+        // Keep the field's identity when a file appears or is removed,
+        // and keep each page's selection and undo history independent.
+        ui.key(c, c.print("answer-{s}-{d}", .{ wz.request_id, wz.page }));
+        const line = ui.div(c).row().wFull().pt(8).pb(4).px(16).itemsCenter();
+        defer line.end();
+        @import("view_composer.zig").attachButtons(c, a, k, false);
+        const field = ui.div(c).column().grow().w(0).px(4);
         defer field.end();
         const any_pick = wz.picks[wz.page].items.len > 0;
+        attachments.paste(c, a);
         const field_id = c.peekId(null);
         const prev_edit = c.edits.get(field_id);
         const prev_caret: ?usize = if (prev_edit) |e| e.caret else null;
@@ -222,6 +231,7 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
         }
         a.view.composer_id = field_id;
         a.view.composer_frame = c.frame;
+        const strip_budget: f32 = if (attachments.count(a) > 0) 148 else 0;
         const r = ui.textField(c, &a.composer, .{
             .placeholder = if (q.options.len == 0)
                 "Type your answer"
@@ -233,7 +243,7 @@ pub fn panel(c: *ui.Context, a: *App, k: theme.Colors, w: f32, room: Room) void 
             .bare = true,
             .size = 14,
             .multiline = true,
-            .max_lines = @intFromFloat(std.math.clamp(@floor((max_h - 170) / 23), 1, 8)),
+            .max_lines = @intFromFloat(std.math.clamp(@floor((max_h - 170 - strip_budget) / 23), 1, 8)),
         });
         c.node(field_index).style.scroll_bar = false;
         _ = c.scrollbars.remove(field_id);

@@ -2360,7 +2360,11 @@ fn workRows(c: *ui.Context, a: *App, k: theme.Colors, e: *const tr.Entry, work: 
             if (item.kind == .tool) tool_parts.append(c.alloc(), item) catch return;
         }
         if (tool_parts.items.len == 0) {
-            if (!has_non_reasoning) {
+            // The first answer byte joins the live work list. Removing the
+            // leading reasoning here can drop several screens in one frame.
+            // Keep it above the answer until the normal end-of-turn fold.
+            const leading = mode == .live and r.start == 0;
+            if (!has_non_reasoning or leading) {
                 const thoughts = ui.div(c).column().wFull().pl(28).gap(6);
                 defer thoughts.end();
                 for (work[r.start..r.end]) |*tp| {

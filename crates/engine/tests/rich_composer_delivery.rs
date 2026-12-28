@@ -22,7 +22,7 @@ use harness_proto::{
 use tokio::sync::mpsc;
 
 const CHAT: &str = "rich-delivery";
-const HARNESSES: [HarnessId; 10] = [
+const HARNESSES: [HarnessId; 13] = [
     HarnessId::ClaudeCode,
     HarnessId::Codex,
     HarnessId::Cursor,
@@ -33,6 +33,9 @@ const HARNESSES: [HarnessId; 10] = [
     HarnessId::Antigravity,
     HarnessId::Opencode,
     HarnessId::Exo,
+    HarnessId::Gemini,
+    HarnessId::GithubCopilotCli,
+    HarnessId::LocalAcp,
 ];
 
 enum Delivery {

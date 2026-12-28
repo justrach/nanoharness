@@ -183,6 +183,14 @@ fn meta(c: *ui.Context, a: *App, k: theme.Colors, d: agents.Descriptor, enabled:
     const quiet = k.muted.alpha(0.65);
     var frags: std.ArrayList(Frag) = .empty;
     frags.append(al, .{ .text = .{ .s = agents.blurb(d.id), .color = quiet } }) catch return;
+    if (d.id == .local_acp and d.installed and p.target == null and !a.offscreen) {
+        if (std.c.getenv("CODEGRAFF_ACP_EXECUTABLE")) |path| {
+            const args = if (std.c.getenv("CODEGRAFF_ACP_ARGS")) |s| std.mem.span(s) else null;
+            if (agents.localCommandLabel(al, std.mem.span(path), args)) |name| {
+                frags.append(al, .{ .text = .{ .s = name, .color = k.muted } }) catch {};
+            }
+        }
+    }
     if (d.id == .graff) frags.append(al, .compact) catch {};
     if (d.id == .graff and d.can_install) frags.append(al, .{ .text = .{ .s = "Install beta updates the managed Codegraff CLI for new Graff sessions.", .color = k.muted } }) catch {};
     if (signing) {
@@ -199,7 +207,9 @@ fn meta(c: *ui.Context, a: *App, k: theme.Colors, d: agents.Descriptor, enabled:
     if (d.installed and !enabled and !agents.defaultOn(d.id)) frags.append(al, .{ .text = .{ .s = "Off by default — turn on to use", .color = k.muted } }) catch {};
     if (!d.installed) {
         frags.append(al, .{ .text = .{ .s = agents.installHint(al, d.id, enabled, d.can_install) catch "", .color = warningMuted(k).alpha(0.9) } }) catch {};
-        if (agents.executableOverride(d.id)) |v| frags.append(al, .{ .text = .{ .s = c.print("Custom build: set {s} to that binary.", .{v}), .color = k.muted } }) catch {};
+        if (d.id != .local_acp) {
+            if (agents.executableOverride(d.id)) |v| frags.append(al, .{ .text = .{ .s = c.print("Custom build: set {s} to that binary.", .{v}), .color = k.muted } }) catch {};
+        }
     }
     // Dots between, then lines as a wrapping row lays them out.
     var items: std.ArrayList(Frag) = .empty;
