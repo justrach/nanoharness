@@ -125,6 +125,7 @@ test "answer files an unfinished earlier upload blocks submission and reopens it
     for (h.a.engine.sent.items) |frame| try testing.expect(std.mem.indexOf(u8, frame, "\"respondInput\"") == null);
     item.status = .ready;
     try only(&h, ink);
+    h.draw();
     try next(&h);
     try only(&h, grid);
     try testing.expectEqualStrings("Two columns", h.a.composer.text());
