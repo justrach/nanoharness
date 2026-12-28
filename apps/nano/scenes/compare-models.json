@@ -1,0 +1,46 @@
+{
+  "width": 1100,
+  "height": 760,
+  "dark": false,
+  "surface": "opaque",
+  "devices": [{"id": "studio", "name": "Studio"}],
+  "spaces": [{"id": "posters", "deviceId": "studio", "path": "/synthetic/posters", "gitDetected": true}],
+  "selectedSpace": "posters",
+  "harness": "graff",
+  "harnesses": [
+    {"id": "graff", "name": "Graff", "installed": true, "enabled": true},
+    {"id": "codex", "name": "Codex", "installed": true, "enabled": true}
+  ],
+  "models": [
+    {"id": "openai/cedar", "label": "Cedar", "maker": "openai", "billing": "credits"},
+    {"id": "openai/maple", "label": "Maple", "maker": "openai", "billing": "credits"}
+  ],
+  "replies": {
+    "ListModels": [
+      {"id": "openai/cedar", "label": "Cedar", "maker": "openai", "billing": "credits"},
+      {"id": "openai/maple", "label": "Maple", "maker": "openai", "billing": "credits"}
+    ],
+    "Mutate": {},
+    "QueueCommand": {"commandId": "synthetic"}
+  },
+  "openCompactPicker": true,
+  "steps": [
+    {"composer": "Design a café poster with an enormous 07."},
+    {"press": "enter"},
+    {"expect": "Search models"},
+    {"snap": "models"},
+    {"press": "shift+enter"},
+    {"press": "down"},
+    {"press": "shift+enter"},
+    {"expectExact": "Compare 2 models"},
+    {"snap": "selected"},
+    {"click": "Compare 2 models"},
+    {"expect": "billed separately"},
+    {"expect": "2 models"},
+    {"snap": "draft"},
+    {"press": "ctrl+cmd+f"},
+    {"expect": "2 models"},
+    {"expect": "billed separately"},
+    {"snap": "fullscreen"}
+  ]
+}
