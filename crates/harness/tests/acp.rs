@@ -3,6 +3,8 @@
 
 #![cfg(unix)]
 
+#[path = "acp/agy_live.rs"]
+mod agy_live;
 #[path = "acp/command_edges.rs"]
 mod command_edges;
 #[path = "acp/preview.rs"]
