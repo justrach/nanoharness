@@ -349,6 +349,7 @@ impl Harness for CursorHarness {
         let (exe, args) = self.resolve_shim().await?;
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, controls.origin.as_ref());
+        crate::acp::graff_client::apply(&mut cmd, self.id(), false);
         cmd.args(&args);
         if lease.is_some() {
             cmd.env("HARNESS_CURSOR_STATE_DIR", state::state_root());

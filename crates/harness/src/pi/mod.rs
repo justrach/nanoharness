@@ -126,6 +126,7 @@ impl PiHarness {
         }
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, origin);
+        crate::acp::graff_client::apply(&mut cmd, self.id(), false);
         // Process group plus the same env scrubbing the ACP launch applied.
         crate::process::owned::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);

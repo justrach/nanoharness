@@ -558,6 +558,7 @@ impl ClaudeHarness {
         }
         let mut cmd = self.build_command(&exe, &request);
         crate::apply_run_environment(&mut cmd, controls.origin.as_ref().filter(|_| !title_only));
+        crate::acp::graff_client::apply(&mut cmd, self.id(), title_only);
         if title_only {
             cmd.args([
                 "--system-prompt",

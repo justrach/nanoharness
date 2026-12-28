@@ -709,6 +709,7 @@ impl CodexHarness {
         };
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, controls.origin.as_ref().filter(|_| !title_only));
+        crate::acp::graff_client::apply(&mut cmd, self.id(), title_only);
         cmd.arg("app-server");
         crate::compose_child_path(&mut cmd, &exe);
         if !request.cwd.is_empty() {

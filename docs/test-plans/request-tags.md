@@ -14,6 +14,7 @@ it ultimately sends.
 | RT-4 | Launches Grok, Devin, Hermes, Antigravity, Exo, Gemini, GitHub Copilot CLI or a local ACP executable | The same rules hold, including the stable `local-acp` label for a custom path. | Launch | `request_tags_identify_each_launcher` |
 | RT-5 | Sets either `GRAFF_HOST_APP` or `GRAFF_DEVICE_NAME` | The explicit value survives direct and nested launches. The other field still follows its own default. | Override | `request_tags_respect_independent_overrides` |
 | RT-6 | Sets `GRAFF_CLIENT_TAGS=off` | The switch survives direct, title and nested launches. Neither app nor device defaults are added. | Opt-out | `request_tags_off_suppresses_synthesized_values` |
+| RT-7 | Sets `GRAFF_CLIENT_TAGS` | `off`, `0` and `false` disable defaults regardless of case or surrounding whitespace. Other values leave them enabled. | Rule | `client_tag_opt_out_values` |
 
 Run from the repository root. The subprocess tests use a Unix shell.
 

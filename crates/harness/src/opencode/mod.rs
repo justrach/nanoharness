@@ -614,6 +614,7 @@ impl Server {
         let password = uuid::Uuid::new_v4().to_string();
         let mut cmd = Command::new(exe);
         crate::apply_run_environment(&mut cmd, origin);
+        crate::acp::graff_client::apply(&mut cmd, HarnessId::Opencode, false);
         cmd.arg("serve")
             .arg("--port")
             .arg(port.to_string())
