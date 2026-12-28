@@ -20,6 +20,9 @@ Repeat for `workflow-project.json` with its own output directory. Check the pict
 | S11 | Collapses Launch while Trail index sleeps | The urgent group stays visible, its members and the snoozed chat stay hidden | Scene | `workflow-sidebar.json` |
 | S12 | Splits two chats in a narrow window and toggles fullscreen | Check the purple star for Atlas and blue terminal for Maps in sidebar and split headers | Scene, visual | `workflow-project.json` |
 | S13 | Opens Atlas with Shift+F10, selects a star and green, then resets | Only Atlas changes. Maps keeps its style and the filter stays put | UI tree | `edit and reset appearance from the project picker` |
+| S14 | Snoozes a chat from its menu, checks the duration and opens Snoozed | Only that section shows the sleeping chat and an expired timer restores the ordinary row | UI tree | `menu snoozes for one hour and shows the chat in Snoozed` |
+| S15 | Creates a task from a chat, joins from another project and removes the first chat | The second chat stays assigned to the task | UI tree | `create join and leave a task via the chat menu` |
+| S16 | Changes a group when the settings folder is missing | The write fails and the old group remains | Failure | `failed write keeps the old group` |
 
 The scene settings represent this desktop's view of chats from multiple connected devices.
 Both approval cards and questions use the existing `needs_you` session state.

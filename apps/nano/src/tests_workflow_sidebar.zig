@@ -239,3 +239,71 @@ test "workflow sidebar edit and reset appearance from the project picker" {
     try testing.expectEqual(wf.Project{ .icon = .terminal, .color = .blue }, reset.projects.map.get("p2") orelse return error.MissingProject);
     try testing.expectEqual(null, h.a.view.filter);
 }
+
+test "workflow sidebar menu snoozes for one hour and shows the chat in Snoozed" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    menu.open(&h.a, "map", .{ .x = 160, .y = 100 });
+    h.t.settle(0.3);
+    try h.t.clickText("Snooze");
+    h.t.settle(0.3);
+    const start = h.a.nowMs();
+    try h.t.clickText("1 hour");
+    h.t.settle(0.3);
+    const until = h.a.settings.sidebar_workflow.snoozed.map.get("map") orelse return error.NotSnoozed;
+    try testing.expect(until >= start + std.time.ms_per_hour and until <= h.a.nowMs() + std.time.ms_per_hour);
+    try testing.expect(!h.t.hasText("Route map"));
+    try h.t.clickText("Snoozed (1)");
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("Route map"));
+    try wf.setSnooze(&h.a.settings, "map", 1);
+    h.t.settle(0.3);
+    try testing.expect(!h.t.containsText("Snoozed"));
+    try testing.expect(h.t.hasText("Route map"));
+    try testing.expect(!h.a.settings.sidebar_workflow.snoozed.map.contains("map"));
+}
+
+test "workflow sidebar create join and leave a task via the chat menu" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    for ([_][]const u8{ "map", "guide", "map" }, 0..) |id, step| {
+        menu.open(&h.a, id, .{ .x = 370, .y = 100 });
+        h.t.settle(0.3);
+        try h.t.clickText("Task group");
+        h.t.settle(0.3);
+        switch (step) {
+            0 => {
+                try h.t.clickText("New task group…");
+                h.t.settle(0.3);
+                h.t.typeText("Launch");
+                h.t.settle(0.3);
+                try h.t.clickText("Add to group");
+            },
+            1 => {
+                // Both the sidebar and the chooser contain Launch.
+                for (h.t.ctx.nodes.items) |node| {
+                    if (node.rect.x > 300 and node.content == .text and std.mem.eql(u8, node.content.text.str, "Launch")) {
+                        h.t.click(node.rect.x + 5, node.rect.y + node.rect.h / 2);
+                        break;
+                    }
+                } else return error.MissingChoice;
+            },
+            else => try h.t.clickText("Remove from group"),
+        }
+        h.t.settle(0.3);
+        try testing.expectEqual(if (step == 1) @as(usize, 2) else 1, h.a.settings.sidebar_workflow.groups.map.count());
+    }
+    try testing.expectEqualStrings("Launch", h.a.settings.sidebar_workflow.groups.map.get("guide") orelse return error.LostGroup);
+}
+
+test "workflow sidebar failed write keeps the old group" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var s: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/absent/settings.json", .{tmp.sub_path}) };
+    defer s.deinit();
+    s.setText(wf.key, "{\"groups\":{\"map\":\"Launch\"}}");
+    try testing.expectError(error.FileNotFound, wf.setGroup(&s, "map", "Planning"));
+    try testing.expectEqualStrings("Launch", s.sidebar_workflow.groups.map.get("map") orelse return error.LostGroup);
+}
