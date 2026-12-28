@@ -1175,6 +1175,29 @@ mod tests {
         })
     }
 
+    #[test]
+    fn pr_wake_observes_signals_in_the_existing_github_query() {
+        for field in ["statusCheckRollup", "mergeable", "latestReviews"] {
+            assert!(GITHUB_JSON_FIELDS.split(',').any(|f| f == field), "{field}");
+        }
+    }
+
+    #[test]
+    fn pr_wake_projects_github_events_without_review_bodies_or_check_titles() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/desktop/pr-wake.json")).unwrap();
+        for (name, case) in cases.as_object().unwrap() {
+            let mut pr = pull_request(90, "OPEN", "acme", "feat/badges", "2026-12-17T11:40:00Z");
+            pr.as_object_mut()
+                .unwrap()
+                .extend(case["github"].as_object().unwrap().clone());
+            let summary = to_summary("github", serde_json::from_value(pr).unwrap()).unwrap();
+            let frame = serde_json::to_value(summary).unwrap();
+            assert_eq!(frame["wakeSignals"], case["wakeSignals"], "{name}");
+            assert!(!frame.to_string().contains("Untrusted"), "{name}");
+        }
+    }
+
     async fn resolve_with(
         source: &CheckoutSourceContext,
         response: Result<ProcessOutput, ProcessRunError>,

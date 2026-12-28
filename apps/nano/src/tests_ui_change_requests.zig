@@ -479,3 +479,157 @@ test "pr navigation badge review requires a matching GitHub pull number" {
     summary.url = "https://github.com/acme/fieldnotes/pull/9223372036854775807";
     try testing.expectEqual(summary.number, prs.pullTarget(summary).?.number);
 }
+
+// Exercise the real subscription and outgoing RPCs with a synthetic host.
+// Hold its replies so no automatic stream end races the next injected item.
+fn wakeStream(h: *Harness) !u64 {
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{}", .{});
+    h.a.engine.state = .connected;
+    h.a.engine.hold = true;
+    if (h.a.device_id == null) h.a.device_id = try testing.allocator.dupe(u8, "d");
+    @import("app_git.zig").open(&h.a, .github);
+    merging.reconcile(&h.a);
+    h.t.settle(0.2);
+    for (h.a.change_requests.watches.items) |w| {
+        if (std.mem.eql(u8, w.key.branch, "feat/badges")) return w.id orelse error.NoStream;
+    }
+    return error.NoBranchWatch;
+}
+
+const WakeFrame = struct {
+    signals: ?[]const u8 = "baseline",
+    state: []const u8 = "open",
+    number: u64 = 90,
+    url: []const u8 = "https://github.com/acme/fieldnotes/pull/90",
+};
+
+fn wakeFrame(h: *Harness, id: u64, v: WakeFrame) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ @import("parity_options").protocol_dir, "pr-wake.json" });
+    const data = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(1 << 20));
+    const cases = try std.json.parseFromSliceLeaky(std.json.Value, a, data, .{});
+    const wire = try std.json.Stringify.valueAlloc(a, .{ .id = id, .item = .{
+        .deviceId = "d",
+        .checkoutId = "wt-1",
+        .cwd = "/work/fieldnotes",
+        .branch = "feat/badges",
+        .updatedAt = "2026-12-17T11:40:00Z",
+        .changeRequest = .{
+            .provider = "github",
+            .number = v.number,
+            .url = v.url,
+            .state = v.state,
+            .headRef = "feat/badges",
+            .baseRef = "main",
+            .title = "Untrusted PR title",
+            .wakeSignals = if (v.signals) |name| cases.object.get(name).?.object.get("wakeSignals") else null,
+        },
+    } }, .{ .emit_null_optional_fields = false });
+    try h.a.engine.mux.dispatch(wire);
+    h.t.settle(0.2);
+}
+
+fn expectWakeCount(h: *Harness, expected: usize) !void {
+    var count: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const row = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer row.deinit();
+        const method = (row.value.object.get("method") orelse continue).string;
+        if (!std.mem.eql(u8, method, "QueueMessage") and !std.mem.eql(u8, method, "QueueCommand")) continue;
+        const params = row.value.object.get("params").?.object;
+        if (params.get("command")) |cmd| try testing.expectEqualStrings("run", cmd.object.get("kind").?.string);
+        try testing.expectEqualStrings("own", params.get("chatId").?.string);
+        try testing.expect(std.mem.indexOf(u8, frame, "#90") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, "Untrusted") == null);
+        try testing.expect(std.mem.indexOf(u8, frame, "review-") == null);
+        count += 1;
+    }
+    try testing.expectEqual(expected, count);
+}
+
+fn startWatching(h: *Harness) !void {
+    try h.t.clickText("Watch PR");
+    h.t.settle(0.2);
+    try testing.expect(h.t.containsText("credits"));
+    try h.t.clickText("Start watching");
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Stop watching"));
+    try expectWakeCount(h, 0);
+}
+
+test "PR wake requires consent and an old host still shows its PR" {
+    var h: Harness = undefined;
+    try h.init("own", null);
+    defer h.deinit();
+    const id = try wakeStream(&h);
+    try wakeFrame(&h, id, .{ .signals = null });
+    try testing.expect(h.t.hasText("Untrusted PR title"));
+    try testing.expect(!h.t.hasText("Watch PR"));
+    try wakeFrame(&h, id, .{});
+    try testing.expect(h.t.hasText("Watch PR"));
+    try h.t.clickText("Watch PR");
+    h.t.settle(0.2);
+    try testing.expect(h.t.containsText("credits"));
+    try h.t.clickText("Cancel");
+    h.t.settle(0.2);
+    try wakeFrame(&h, id, .{ .signals = "combined" });
+    try expectWakeCount(&h, 0);
+    try startWatching(&h);
+    try wakeFrame(&h, id, .{ .signals = "combined" });
+    try expectWakeCount(&h, 0);
+}
+
+test "PR wake sends once per new signal to the opted-in chat even after switching chats" {
+    for ([_][]const u8{ "review", "checkRun", "statusContext", "conflict", "combined" }) |name| {
+        var h: Harness = undefined;
+        try h.init("own", null);
+        defer h.deinit();
+        const id = try wakeStream(&h);
+        try wakeFrame(&h, id, .{});
+        try startWatching(&h);
+        h.a.openChat("peer", null);
+        try wakeFrame(&h, id, .{ .signals = name });
+        try expectWakeCount(&h, 1);
+        try wakeFrame(&h, id, .{ .signals = name });
+        try expectWakeCount(&h, 1);
+    }
+}
+
+test "PR wake ignores recovery and wakes again on a fresh failure" {
+    var h: Harness = undefined;
+    try h.init("own", null);
+    defer h.deinit();
+    const id = try wakeStream(&h);
+    try wakeFrame(&h, id, .{ .signals = "checkRun" });
+    try startWatching(&h);
+    try wakeFrame(&h, id, .{});
+    try expectWakeCount(&h, 0);
+    try wakeFrame(&h, id, .{ .signals = "checkRun" });
+    try expectWakeCount(&h, 1);
+    try wakeFrame(&h, id, .{});
+    try wakeFrame(&h, id, .{ .signals = "statusContext" });
+    try expectWakeCount(&h, 2);
+}
+
+test "PR wake stops on unwatch, terminal state, or replacement even if the original PR returns" {
+    for ([_]?WakeFrame{
+        null,
+        .{ .state = "merged", .signals = "combined" },
+        .{ .state = "closed", .signals = "combined" },
+        .{ .number = 91, .url = "https://github.com/acme/fieldnotes/pull/91", .signals = "combined" },
+        .{ .url = "https://github.com/other/fieldnotes/pull/90", .signals = "combined" },
+    }) |stop| {
+        var h: Harness = undefined;
+        try h.init("own", null);
+        defer h.deinit();
+        const id = try wakeStream(&h);
+        try wakeFrame(&h, id, .{});
+        try startWatching(&h);
+        if (stop) |v| try wakeFrame(&h, id, v) else try h.t.clickText("Stop watching");
+        try wakeFrame(&h, id, .{ .signals = "review" });
+        try testing.expect(!h.t.hasText("Stop watching"));
+        try expectWakeCount(&h, 0);
+    }
+}
