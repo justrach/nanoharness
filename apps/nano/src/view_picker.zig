@@ -59,6 +59,7 @@ pub fn opened(a: *App) void {
     if (p.comparison.space_id) |id| {
         a.gpa.free(id);
         p.comparison.space_id = null;
+        p.comparison.preparing = null;
     } else p.comparison.clear(a.gpa);
     loadFavorites(a);
     p.query.clear();
@@ -73,6 +74,7 @@ pub fn opened(a: *App) void {
     p.aim = .{};
     p.starred = showsTabs(a) and a.selected == null and p.favorites.items.len > 0;
     p.reveal = true;
+    p.list_height = list_height;
     p.height = list_height;
     a.ensureModels(a.target().harness);
     _ = models.ensureCatalog(a, a.target().harness, true);
@@ -84,6 +86,13 @@ pub fn opened(a: *App) void {
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const list = models.rows(a, arena.allocator()) catch return;
+    if (compare.project(a) != null and !p.starred and list.len > 0) {
+        // Borders, tabs, search, divider, footer and scroll insets. Count the
+        // provider headings as rows too. Empty lists keep their room.
+        const chrome_h = 2 + 40 + 36 + 1 + 40 + 7;
+        p.list_height = @min(list_height, chrome_h + 34 * @as(f32, @floatFromInt(list.len)));
+        p.height = p.list_height;
+    }
     p.active = firstModel(list);
     const current = a.target().model orelse if (a.models.items.len > 0) a.models.items[0].id else "";
     for (list, 0..) |r, i| if (r.header == null and std.mem.eql(u8, r.harness, a.target().harness) and std.mem.eql(u8, r.model.id, current)) {
@@ -300,7 +309,7 @@ fn staged(a: *App) ?workspace.Model {
 fn back(c: *ui.Context, a: *App) void {
     const p = &a.view.model_picker;
     p.clearStage(a.gpa);
-    p.height = list_height;
+    p.height = p.list_height;
     p.focus = true;
     c.changed = true;
 }

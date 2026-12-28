@@ -35,6 +35,7 @@ pub const captured_env = [_][]const u8{
     "HARNESS_OPTED_IN",
     "HARNESS_DEVICE_NAME",
     "ANTIGRAVITY_ACP_EXECUTABLE",
+    "CODEGRAFF_AGY_PROFILE",
     "GEMINI_HOME",
     "GEMINI_API_KEY",
     "HARNESS_AUTH_DISABLED",
@@ -443,6 +444,7 @@ test "daemon capture includes HARNESS_OPTED_IN so a headless install keeps the e
     for ([_][]const u8{
         "HARNESS_OPTED_IN",
         "ANTIGRAVITY_ACP_EXECUTABLE",
+        "CODEGRAFF_AGY_PROFILE",
         "GEMINI_HOME",
         "GEMINI_API_KEY",
     }) |want| {

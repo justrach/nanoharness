@@ -15,7 +15,7 @@ pub const TurnChanges = struct {
 
 /// Where the turn holding `entries[i]` starts and ends: after the human
 /// prompt before it, up to the next one.
-fn turnBounds(entries: []const transcript.Entry, i: usize) struct { start: usize, end: usize } {
+pub fn turnBounds(entries: []const transcript.Entry, i: usize) struct { start: usize, end: usize } {
     var start = i;
     while (start > 0 and !entries[start - 1].isHumanPrompt()) start -= 1;
     var end = i + 1;

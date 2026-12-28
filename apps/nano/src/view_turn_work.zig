@@ -34,7 +34,6 @@ pub fn line(c: *ui.Context, a: *App, k: theme.Colors, entries: []const tr.Entry,
     const works = if (chat_id) |id| working(a, id) else false;
     if (latest and works) return;
     const own = chatTranscript(a, entries);
-    const this_turn = latest and own;
     // A question asked since the work changes nothing about where it stands.
     const stands = own and !works and !turn_work.changedSince(entries, index);
 
@@ -42,19 +41,29 @@ pub fn line(c: *ui.Context, a: *App, k: theme.Colors, entries: []const tr.Entry,
     const slot = ui.div(c).row().wFull().h(gap + text_h).pt(gap);
     defer slot.end();
     const words = kit.tabular(kit.style(c, kit.type_caption, text_h, .{ .color = k.muted }));
-    changes(c, a, k, &l, words, chat_id, this_turn);
+    if (changes(c, k, &l, words)) {
+        if (latest and own) {
+            review(a, chat_id, true);
+        } else {
+            // Copy the selected edits before focusing a different pane. Moving
+            // focus can replace the very transcript that supplied the button.
+            const saved = @import("turn_review.zig").capture(a.gpa, chat_id orelse a.selected, entries, index) catch
+                return a.setNotice("Couldn’t open this turn’s edits. There isn’t enough memory.");
+            panels.showEarlierTurn(a, saved);
+        }
+    }
     // Which of its words fit is known from its own width.
     c.node(slot.index).layout_dependent = true;
     if (stands) if (chat_id) |id| place(c, a, k, words, id, if (c.rects.get(c.node(slot.index).id)) |r| r.w else 0);
 }
 
-fn changes(c: *ui.Context, a: *App, k: theme.Colors, l: *const turn_work.Line, base: ui.TextStyle, chat_id: ?[]const u8, this_turn: bool) void {
+fn changes(c: *ui.Context, k: theme.Colors, l: *const turn_work.Line, base: ui.TextStyle) bool {
     const box = ui.div(c).row().h(32).py(reach).offset(0, -reach).gap(6).itemsCenter().rounded(4).control();
     defer box.end();
     const hot = box.hovered();
     const focused = c.focus == c.node(box.index).id;
-    const label = l.label(c.alloc().alloc(u8, 96) catch return);
-    if (@import("control_behavior.zig").activate(c, box, k, label, true, false)) review(a, chat_id, this_turn);
+    const label = l.label(c.alloc().alloc(u8, 96) catch return false);
+    const pressed = @import("control_behavior.zig").activate(c, box, k, label, true, false);
     const lit = hot or focused;
     var words = base;
     if (lit) words.color = k.text;
@@ -74,6 +83,7 @@ fn changes(c: *ui.Context, a: *App, k: theme.Colors, l: *const turn_work.Line, b
     var action = words;
     action.color = if (lit) k.accent else k.muted;
     ui.text(c, turn_work.Line.action, action);
+    return pressed;
 }
 
 /// Where the chat's work is, when that isn't the project's own folder, and
@@ -176,11 +186,8 @@ fn chatTranscript(a: *App, entries: []const tr.Entry) bool {
     return false;
 }
 
-/// Open the Changes panel, reusing an open Changes tab, as the palette's
-/// "Open diffs" does. A line in an unfocused pane focuses that pane first,
-/// so the panel shows its chat. The latest turn's line scopes the panel to
-/// that turn (`Scope.turn`); the panel can't show an older turn alone, so
-/// an older line opens it on the working tree rather than on the latest.
+/// Open a live checkout scope. Historical Review links have their own
+/// read-only route and never fall back to this chat’s current checkout.
 pub fn review(a: *App, chat_id: ?[]const u8, this_turn: bool) void {
     if (chat_id) |id| {
         const open = if (a.selected) |s| std.mem.eql(u8, s, id) else false;
@@ -196,10 +203,5 @@ pub fn review(a: *App, chat_id: ?[]const u8, this_turn: bool) void {
         p.diff = null;
         p.diff_first = null;
     }
-    for (p.tabs.items, 0..) |t, i| if (t.kind == .diffs) {
-        p.host_open = true;
-        a.view.strip.focused = .host;
-        return panels.showTab(a, i);
-    };
     panels.addDiffsTab(a);
 }

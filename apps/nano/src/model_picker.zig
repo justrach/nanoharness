@@ -109,6 +109,9 @@ pub const State = struct {
     scroll_id: u64 = 0,
     tab_offset: f32 = 0,
     height: f32 = 337,
+    /// Snapshot at open, so filtering or browsing other agents cannot move
+    /// the picker underneath the pointer.
+    list_height: f32 = 480,
     visible: bool = false,
     closing_since: ?f64 = null,
     /// First frame of this opening, for the menu's entrance tween.

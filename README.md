@@ -95,7 +95,11 @@ Open pull requests, inspect file diffs, read review activity, and check CI right
 
 ## Agents and settings
 
-The CodeGraff app supports **graff**, Claude Code, Codex, Cursor, Devin, Grok, Hermes, Pi, OpenCode, Antigravity, and [Exo](https://github.com/exoharness/exo). Enable or configure installed agents from **Settings → Agents**. Exo is off by default and connects through its agent-cli adapter (`./exo.sh --setup agent-cli`) via the app's built-in ACP bridge.
+The CodeGraff app supports **graff**, Claude Code, Codex, Cursor, Devin, Grok, Hermes, Pi, OpenCode, Antigravity, Gemini CLI, GitHub Copilot, [Exo](https://github.com/exoharness/exo), and one local ACP server. Enable or configure installed agents from **Settings → Agents**. Exo is off by default and connects through its agent-cli adapter (`./exo.sh --setup agent-cli`) via the app's built-in ACP bridge.
+
+**Gemini CLI and GitHub Copilot** are off by default. Install the CLI using the command shown in Settings, sign in from the CLI, then enable the agent. CodeGraff runs `gemini --acp` or `copilot --acp` with that CLI's account. To use a specific installation, set `GEMINI_ACP_EXECUTABLE` or `COPILOT_ACP_EXECUTABLE` to its absolute path in the engine's environment.
+
+**Local ACP** runs a program you trust with your user permissions. Set `CODEGRAFF_ACP_EXECUTABLE` to its absolute path in the engine's environment. For optional arguments, set `CODEGRAFF_ACP_ARGS` to a JSON array of literal strings such as `["--profile", "Demo Notes"]`. Restart CodeGraff, then enable Local ACP. Arguments go directly to the program without shell expansion. Windows requires an .exe or .com file.
 
 <p align="center">
   <img src="docs/media/readme/nanoharness-agents-light.png" width="960" alt="CodeGraff Settings Agents page in light mode showing Graff, Claude Code, Codex, OpenCode, and Cursor">

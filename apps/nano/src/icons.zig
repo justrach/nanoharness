@@ -167,6 +167,12 @@ pub fn harnessMark(harness: []const u8) HarnessMark {
         .@"antigravity-mark"
     else if (eq(u8, harness, "exo"))
         .@"exo-mark"
+    else if (eq(u8, harness, "gemini"))
+        .@"maker-gemini"
+    else if (eq(u8, harness, "github-copilot-cli"))
+        .@"github-mark"
+    else if (eq(u8, harness, "local-acp"))
+        .bot
     else
         .@"graff-mark";
     return .{ .name = name, .brand = null };

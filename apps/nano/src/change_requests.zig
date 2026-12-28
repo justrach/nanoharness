@@ -17,6 +17,21 @@ const Source = workspace.Source;
 /// `ChangeRequestState`.
 pub const State = enum { open, closed, merged };
 
+pub const WakeSignals = struct {
+    ci_failed: bool,
+    conflicted: bool,
+    latest_review_id: []const u8,
+
+    fn parse(a: Allocator, v: json.Value) ?WakeSignals {
+        if (v != .object) return null;
+        const ci = v.object.get("ciFailed") orelse return null;
+        const conflicts = v.object.get("conflicted") orelse return null;
+        const id = field(v.object, "latestReviewId") orelse return null;
+        if (ci != .bool or conflicts != .bool or id.len > 256) return null;
+        return .{ .ci_failed = ci.bool, .conflicted = conflicts.bool, .latest_review_id = a.dupe(u8, id) catch return null };
+    }
+};
+
 /// `ChangeRequestSummary`.
 pub const Summary = struct {
     provider: []const u8,
@@ -26,6 +41,7 @@ pub const Summary = struct {
     state: State,
     base_ref: []const u8,
     head_ref: []const u8,
+    wake_signals: ?WakeSignals = null,
 };
 
 /// `CheckoutChangeRequestStatus`: the latest lookup for one checkout and
@@ -267,6 +283,7 @@ pub fn parseStatus(a: Allocator, v: json.Value) ?Status {
         .state = std.meta.stringToEnum(State, st) orelse return null,
         .base_ref = a.dupe(u8, field(c, "baseRef") orelse return null) catch return null,
         .head_ref = a.dupe(u8, field(c, "headRef") orelse return null) catch return null,
+        .wake_signals = WakeSignals.parse(a, c.get("wakeSignals") orelse .null),
     };
     return s;
 }
@@ -372,6 +389,11 @@ pub const ClientState = struct {
             .state = c.state,
             .base_ref = try a.dupe(u8, c.base_ref),
             .head_ref = try a.dupe(u8, c.head_ref),
+            .wake_signals = if (c.wake_signals) |signals| .{
+                .ci_failed = signals.ci_failed,
+                .conflicted = signals.conflicted,
+                .latest_review_id = try a.dupe(u8, signals.latest_review_id),
+            } else null,
         };
         for (s.entries.items) |*e| if (e.key.eql(key)) {
             e.arena.deinit();

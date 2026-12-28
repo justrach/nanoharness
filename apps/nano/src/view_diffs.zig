@@ -13,6 +13,7 @@ const kit = @import("view_kit.zig");
 const control_behavior = @import("control_behavior.zig");
 const panels = @import("app_panels.zig");
 const diff = @import("diff.zig");
+const turn_review = @import("turn_review.zig");
 const highlight = @import("highlight.zig");
 const host_view = @import("view_host.zig");
 const tip = @import("view_tooltip.zig");
@@ -26,6 +27,7 @@ pub fn diffs(c: *ui.Context, a: *App, k: theme.Colors) void {
     toolbar(c, a, k);
     const p = &a.panels;
     p.diffs_frame = c.frame;
+    if (p.saved_turn) |*saved| return earlierTurn(c, a, k, saved);
     if (p.diff_error) |e| return centered(c, k, panels.friendlyDiffError(e));
     const d = p.diff orelse {
         if (p.diff_loading) return centered(c, k, "Preparing diff…");
@@ -175,7 +177,7 @@ pub fn keys(c: *ui.Context, a: *App) bool {
     const typing = c.focus != 0 and (c.focus_is_text or c.focus == a.actions.typing_in);
     // Escape in the message box is that box's: it doesn't throw away the
     // comment being written beside it.
-    if (shown) if (p.comment_draft) |*draft| if (!typing or c.focus == draft.text.last_id) {
+    if (shown and p.saved_turn == null) if (p.comment_draft) |*draft| if (!typing or c.focus == draft.text.last_id) {
         if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
             panels.cancelCommentDraft(a);
             c.focus = 0;
@@ -254,15 +256,19 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const bar = ui.div(c).row().wFull().h(38).px(8).gap(4).itemsCenter().bg(k.ink(0.015));
     defer bar.end();
     {
-        var dd = ui.div(c).row().h(24).px(8).gap(6).itemsCenter().rounded(6).bg(k.wash(0.05)).hover(k.wash(0.14));
-        if (p.scope_menu) dd = dd.bg(k.wash(0.14));
+        const dd = ui.div(c).row().h(32).itemsCenter().rounded(6).control();
         defer dd.end();
-        if (dd.clicked()) p.scope_menu = !p.scope_menu;
+        const scope = if (p.saved_turn != null) "Earlier turn" else p.scope.label();
+        if (pressButton(c, dd, k, scope, p.scope_menu)) p.scope_menu = !p.scope_menu;
         if (c.rects.get(c.node(dd.index).id)) |r| p.scope_anchor = r;
-        ui.text(c, p.scope.label(), .{ .size = 12, .color = k.text });
+        const face = ui.div(c).row().h(24).px(8).gap(6).itemsCenter().rounded(6).bg(k.wash(if (p.scope_menu or dd.hovered()) 0.14 else 0.05));
+        defer face.end();
+        ui.text(c, scope, .{ .size = 12, .color = k.text });
         icons.icon(c, .@"alt-arrow-down", 12, k.muted, 0);
     }
-    if (p.scope == .branch) {
+    if (p.saved_turn != null) {
+        if (a.view.chrome.host_width >= 250) ui.text(c, "Read only", .{ .size = 11.5, .color = k.muted });
+    } else if (p.scope == .branch) {
         ui.text(c, "HEAD", .{ .size = 11.5, .mono = true, .color = k.muted });
         icons.icon(c, .@"arrow-right", 12, k.faint, 0);
         ui.text(c, p.base_ref, .{ .size = 11.5, .mono = true, .color = k.text });
@@ -270,7 +276,7 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
     ui.spacer(c);
     const clean = if (p.diff) |d| d.files.len == 0 or d.truncated else true;
     // The footer's button, as an icon: the same name.
-    if (p.scope == .workingTree and kit.iconButton(c, k, .@"trash-bin-minimalistic", .{ .icon = 14, .disabled = clean, .tip = .{ .text = discard_all } }))
+    if (p.saved_turn == null and p.scope == .workingTree and kit.iconButton(c, k, .@"trash-bin-minimalistic", .{ .icon = 14, .disabled = clean, .tip = .{ .text = discard_all } }))
         panels.requestRevertAll(a);
     if (kit.iconButton(c, k, .@"fold-vertical", .{ .icon = 14, .tip = .{ .text = if (anyOpen(a)) "Collapse all files" else "Expand all files" } })) foldAll(a);
 }
@@ -278,17 +284,95 @@ fn toolbar(c: *ui.Context, a: *App, k: theme.Colors) void {
 /// Whether any file of the diff is unfolded: the fold button collapses
 /// them all, else expands them all.
 fn anyOpen(a: *const App) bool {
+    if (a.panels.saved_turn) |saved| {
+        for (saved.edits) |edit| if (!edit.folded) return true;
+        return false;
+    }
     const d = a.panels.diff orelse return false;
     for (d.files) |f| if (!a.panels.folded.contains(f.path)) return true;
     return false;
 }
 
 fn foldAll(a: *App) void {
+    if (a.panels.saved_turn) |saved| {
+        const fold = anyOpen(a);
+        for (saved.edits) |*edit| edit.folded = fold;
+        return a.redraw();
+    }
     const d = a.panels.diff orelse return;
     const any_open = anyOpen(a);
     for (d.files) |f| {
         if (a.panels.folded.contains(f.path) != any_open) panels.toggleFold(a, f.path);
     }
+}
+
+/// A saved edit has no checkout operations, comment anchors or review
+/// marks. Reuse the transcript's read-only diff with the panel's gutters.
+fn earlierTurn(c: *ui.Context, a: *App, k: theme.Colors, saved: *turn_review.Snapshot) void {
+    if (!saved.belongsTo(a.selected) or saved.edits.len == 0) return centered(c, k, "Diff unavailable");
+    const panel_w = if (a.view.chrome.host_width > 0) a.view.chrome.host_width else host_view.width;
+    if (saved.prompt.len > 0) {
+        const prompt = ui.div(c).row().wFull().h(34).px(12).itemsCenter().clip();
+        defer prompt.end();
+        kit.ellipsisText(c, saved.prompt, .{ .size = 12, .weight = .medium, .color = k.text }, panel_w - 24);
+    }
+    ui.key(c, c.print("turn-edits-{s}-{s}", .{ saved.chat_id orelse "", saved.entry_id }));
+    ui.scroll(c, .{ .grow = 1, .width = .fill });
+    defer ui.end(c);
+    var pending: usize = 0;
+    for (saved.edits, 0..) |*edit, i| {
+        ui.key(c, c.print("edit-{d}", .{i}));
+        const block = ui.div(c).column().wFull();
+        defer block.end();
+        const f = &edit.file;
+        {
+            const row = ui.div(c).row().wFull().h(38).px(12).gap(8).itemsCenter().bg(k.ink(0.025)).hover(k.ink(0.05)).control();
+            defer row.end();
+            const action = if (edit.folded) "Expand" else "Collapse";
+            if (pressButton(c, row, k, c.print("{s} {s}", .{ action, f.path }), !edit.folded)) edit.folded = !edit.folded;
+            icons.icon(c, if (edit.folded) .@"alt-arrow-right" else .@"alt-arrow-down", 13, k.muted, 0);
+            file_icons.icon(c, f.path, false, k.dark, 14);
+            const added = c.print("+{d}", .{edit.additions});
+            const removed = c.print("−{d}", .{edit.deletions});
+            const counts = countsFit(c, f, panel_w, laidOut(c, added, countStyle(k.diff_add)) + 8 + laidOut(c, removed, countStyle(k.diff_del)));
+            if (fileName(c, k, f, panel_w)) |whole| _ = tip.on(row, k, .{ .text = whole });
+            if (counts and (edit.additions > 0 or edit.deletions > 0)) {
+                ui.key(c, counts_key);
+                const pair = ui.div(c).row().gap(8).itemsCenter();
+                defer pair.end();
+                ui.text(c, added, countStyle(k.diff_add));
+                ui.text(c, removed, countStyle(k.diff_del));
+            }
+        }
+        if (edit.folded) continue;
+        // Bound concurrent sidecar reads even if many files were edited.
+        if (edit.state != .queued or pending < 4) edit.resolve(a, saved.arena.allocator());
+        if (edit.state == .pending) pending += 1;
+        switch (edit.state) {
+            .summary => editNotice(c, k, "Diff unavailable. This turn kept only the file summary."),
+            .invalid => editNotice(c, k, "Diff unavailable. The saved edit couldn’t be verified for this file."),
+            .queued, .pending => editNotice(c, k, "Loading saved edit…"),
+            .failed => {
+                editNotice(c, k, "Diff unavailable. Couldn’t load the saved edit.");
+                const retry = ui.div(c).row().h(32).px(12).itemsCenter().rounded(6).hover(k.ink(0.05)).control();
+                defer retry.end();
+                if (pressButton(c, retry, k, c.print("Retry loading {s}", .{f.path}), false)) edit.state = .queued;
+                ui.text(c, "Retry", .{ .size = 12, .color = k.accent });
+            },
+            .ready => {},
+        }
+        if (edit.state != .ready) continue;
+        if (f.added) notice(c, k, "New file");
+        if (f.hunks.len == 0) notice(c, k, "No line changes");
+        scrollBody(c, null, k, f, i, panel_w);
+        if (edit.truncated) editNotice(c, k, c.print("Showing the first {d} lines of this edit.", .{@import("tool_diff.zig").max_lines}));
+    }
+}
+
+fn editNotice(c: *ui.Context, k: theme.Colors, text: []const u8) void {
+    const box = ui.div(c).column().wFull().px(12).py(8);
+    defer box.end();
+    ui.text(c, text, kit.style(c, 12, 17, .{ .color = k.muted, .wrap = true }));
 }
 
 /// What changed and how much of it is reviewed. In a narrow panel the line
@@ -617,6 +701,10 @@ fn fileBlock(c: *ui.Context, a: *App, k: theme.Colors, f: *const diff.File, file
     if (f.mode) |m| notice(c, k, c.print("Mode changed to {s}", .{m}));
     const drew_img = @import("view_diff_image.zig").draw(c, a, k, f, panel_w);
     if (f.binary and !drew_img) notice(c, k, "Binary file — contents not shown");
+    scrollBody(c, a, k, f, file_ix, panel_w);
+}
+
+fn scrollBody(c: *ui.Context, a: ?*App, k: theme.Colors, f: *const diff.File, file_ix: usize, panel_w: f32) void {
     const content_w = fileContentWidth(c, f, panel_w);
     if (content_w > panel_w + 0.5) {
         // Its own key: files sharing one share their presses too.
@@ -661,7 +749,8 @@ fn bodyWithPane(c: *ui.Context, a_opt: ?*App, k: theme.Colors, f: *const diff.Fi
         {
             defer hr_w_box.end();
             const bg = if (is_selected) k.accent.alpha(if (k.dark) 0.14 else 0.11) else k.accent.alpha(if (k.dark) 0.08 else 0.07);
-            const hr = ui.div(c).row().wFull().h(28).px(12).gap(6).itemsCenter().bg(bg).hover(k.ink(0.05)).control();
+            var hr = ui.div(c).row().wFull().h(28).px(12).gap(6).itemsCenter().bg(bg);
+            if (a_opt != null) hr = hr.hover(k.ink(0.05)).control();
             defer hr.end();
             if (is_selected) {
                 _ = c.leaf(.{ .width = .{ .px = 2 }, .height = .{ .px = 16 }, .radius = 1, .background = k.accent }, .none, null);
@@ -896,9 +985,10 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
             ui.key(c, @tagName(s));
             const row = ui.div(c).row().wFull().h(30).px(8).itemsCenter().rounded(menu_surface.inner_radius);
             defer row.end();
-            if (a.view.popup.row(row, k.selected, s == p.scope).picked) panels.setScope(a, s);
+            const current = p.saved_turn == null and s == p.scope;
+            if (a.view.popup.row(row, k.selected, current).picked) panels.setScope(a, s);
             ui.text(c, s.label(), .{ .size = 13, .color = k.text });
-            if (s == p.scope) @import("view_menu_kit.zig").check(c, k);
+            if (current) @import("view_menu_kit.zig").check(c, k);
         }
     };
     const target: ?panels.RevertTarget = p.revert_target orelse if (p.discard_confirm) .all else null;

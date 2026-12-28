@@ -473,6 +473,9 @@ pub fn agentName(harness: []const u8) []const u8 {
     if (eq(u8, harness, "opencode")) return "OpenCode";
     if (eq(u8, harness, "antigravity")) return "Antigravity";
     if (eq(u8, harness, "exo")) return "Exo";
+    if (eq(u8, harness, "gemini")) return "Gemini CLI";
+    if (eq(u8, harness, "github-copilot-cli")) return "GitHub Copilot";
+    if (eq(u8, harness, "local-acp")) return "Local ACP";
     return harness;
 }
 

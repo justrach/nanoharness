@@ -172,14 +172,38 @@ pub fn github(c: *ui.Context, a: *App, k: theme.Colors) void {
                 .external => @import("app_browser.zig").openOnGitHub(a, pr.url),
             }
         }
-        {
+        const selected = if (a.selected) |id| std.mem.eql(u8, id, item.chat_id) else false;
+        const chat = if (selected) a.findChat(item.chat_id) else null;
+        const wake = if (chat) |owner| prs.wakeState(a, owner, pr) else .unavailable;
+        if (wake == .confirming) {
+            const confirm = ui.div(c).column().wFull().px(8).pb(8).gap(8);
+            defer confirm.end();
+            ui.text(c, c.print("Watch #{d} in this chat?", .{pr.number}), .{ .size = kit.text_body, .weight = .semibold, .color = k.text });
+            ui.text(c, "This chat can use credits to summarize failed checks, new reviews and merge conflicts. Watching ends when the PR closes or the app disconnects.", .{ .size = kit.text_body, .wrap = true, .color = k.muted });
+            const controls = ui.div(c).row().wFull().gap(8).itemsCenter();
+            defer controls.end();
+            if (kit.actionButton(c, k, "Start watching", .{ .kind = .primary })) prs.setWake(a, chat.?, pr, .watching);
+            if (kit.actionButton(c, k, "Cancel", .{ .key = "cancel-pr-watch" })) prs.setWake(a, chat.?, pr, .idle);
+        } else {
             const actions = ui.div(c).row().wFull().px(8).pb(8).gap(8).itemsCenter();
             defer actions.end();
-            if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right", .enabled = external })) @import("app_browser.zig").openOnGitHub(a, pr.url);
-            const selected = if (a.selected) |id| std.mem.eql(u8, id, item.chat_id) else false;
+            const compact = wake != .unavailable and a.view.chrome.host_width < 390;
+            if (kit.actionButton(c, k, "Open on GitHub", .{
+                .icon = if (compact) .@"arrow-up-right" else null,
+                .trailing = if (compact) null else .@"arrow-up-right",
+                .icon_only = compact,
+                .enabled = external,
+            })) @import("app_browser.zig").openOnGitHub(a, pr.url);
             if (!selected) {
                 if (kit.actionButton(c, k, "Open session", .{})) a.openChatInTab(item.chat_id);
-            } else if (a.findChat(item.chat_id)) |chat| prs_view.mergeControlsIn(c, a, k, chat, pr, .pane);
+            } else if (chat) |owner| {
+                if (!a.change_requests.isArmed(owner.id, pr.number)) switch (wake) {
+                    .idle => if (kit.actionButton(c, k, "Watch PR", .{ .tip = "Wake this chat on a failed check, review or merge conflict" })) prs.setWake(a, owner, pr, .confirming),
+                    .watching => if (kit.actionButton(c, k, "Stop watching", .{ .tip = "Stop automatic follow-ups in this chat" })) prs.setWake(a, owner, pr, .idle),
+                    else => {},
+                };
+                prs_view.mergeControlsIn(c, a, k, owner, pr, .pane);
+            }
         }
     }
 }

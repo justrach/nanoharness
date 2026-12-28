@@ -269,7 +269,7 @@ fn band(c: *ui.Context, a: *App, k: theme.Colors) void {
             const mark = icons.harnessMark(harness);
             icons.icon(c, mark.name, 12, mark.brand orelse k.muted, 0);
         } else if (t.browser != null) icons.icon(c, .globe, 12, k.muted, 0) else if (t.kind == .diffs) icons.icon(c, .list, 12, k.muted, 0) else file_icons.icon(c, t.path, false, k.dark, 12);
-        const title = if (t.agent) |s| s.title else if (t.browser) |browser| browser.title.text() else if (t.kind == .diffs) a.panels.scope.label() else std.fs.path.basename(t.path);
+        const title = if (t.agent) |s| s.title else if (t.browser) |browser| browser.title.text() else if (t.kind == .diffs) a.panels.diffTabTitle() else std.fs.path.basename(t.path);
         kit.fadeText(c, title, .{ .size = 11.5, .color = if (on) k.text else k.muted }, if (hot) 62 else 82);
         if (hot) {
             ui.spacer(c);

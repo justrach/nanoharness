@@ -9,6 +9,7 @@ const ui = nanoui.ui;
 const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
 const diff = @import("diff.zig");
+const turn_review = @import("turn_review.zig");
 const text_buffer = @import("text_buffer.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
@@ -236,6 +237,8 @@ pub const Panels = struct {
     /// letters, and the message box the rest (`view_diffs.keys`).
     keys_held: bool = false,
     revert_target: ?RevertTarget = null,
+    /// Read-only evidence of a particular reply. Never a checkout scope.
+    saved_turn: ?turn_review.Snapshot = null,
     diff: ?Diff = null,
     diff_loading: bool = false,
     /// The first request whose answer is still wanted: one before it was for
@@ -300,6 +303,7 @@ pub const Panels = struct {
             entry.value_ptr.deinit(p.gpa);
         }
         p.kept.deinit(p.gpa);
+        if (p.saved_turn) |*saved| saved.arena.deinit();
         if (p.diff) |*d| d.arena.deinit();
         if (p.diff_error) |e| p.gpa.free(e);
         p.listings.deinit(p.gpa);
@@ -314,6 +318,10 @@ pub const Panels = struct {
     pub fn bumpShown(p: *Panels) u64 {
         p.next_shown += 1;
         return p.next_shown;
+    }
+
+    pub fn diffTabTitle(p: *const Panels) []const u8 {
+        return if (p.saved_turn != null) "Changes" else p.scope.label();
     }
 
     pub fn activeTab(p: *const Panels) ?Tab {
@@ -561,6 +569,7 @@ pub fn chatChanged(a: *App) void {
     const p = &a.panels;
     const same = if (p.chat) |c| (if (a.selected) |s| std.mem.eql(u8, c, s) else false) else a.selected == null;
     if (same) return;
+    if (p.saved_turn) |saved| if (!saved.belongsTo(a.selected)) clearEarlierTurn(a);
     @import("app_git.zig").reset(a);
     @import("app_git_workflow.zig").reset(a);
     // GitHub is a child of its opener, not a mirror of split focus.
@@ -656,8 +665,46 @@ pub fn toggleHost(a: *App) void {
     a.redraw();
 }
 
+fn clearEarlierTurn(a: *App) void {
+    const p = &a.panels;
+    const saved = p.saved_turn orelse return;
+    a.retireArena(saved.arena);
+    p.saved_turn = null;
+    p.scope_menu = false;
+}
+
+pub fn showEarlierTurn(a: *App, saved: turn_review.Snapshot) void {
+    const p = &a.panels;
+    clearEarlierTurn(a);
+    // Install the snapshot before focusing its chat so chatChanged cannot
+    // request an unrelated checkout diff when Changes is already visible.
+    p.saved_turn = saved;
+    if (saved.chat_id) |id| if (!saved.belongsTo(a.selected)) a.openChat(id, null);
+    if (p.saved_turn == null or !saved.belongsTo(a.selected)) {
+        clearEarlierTurn(a);
+        return a.setNotice("Couldn’t open the chat for this turn.");
+    }
+    p.scope_menu = false;
+    if (p.revert_target != null or p.discard_confirm) cancelRevert(a);
+    // Ignore outstanding reads. Leave checkout drafts and review marks in
+    // their chat, ready for the next explicit request for a live scope.
+    if (p.diff) |d| a.retireArena(d.arena);
+    p.diff = null;
+    p.diff_first = null;
+    p.diff_loading = false;
+    if (p.diff_error) |e| a.retireSlice(e);
+    p.diff_error = null;
+    if (p.scope == .turn) p.scope = .workingTree;
+    showDiffsTab(a);
+}
+
 /// A tab showing the checkout's diff: the open one, else a new one.
 pub fn addDiffsTab(a: *App) void {
+    clearEarlierTurn(a);
+    showDiffsTab(a);
+}
+
+fn showDiffsTab(a: *App) void {
     const p = &a.panels;
     for (p.tabs.items, 0..) |t, i| if (t.kind == .diffs) {
         p.host_open = true;
@@ -681,6 +728,7 @@ pub fn closeTab(a: *App, i: usize) void {
     p.retired.ensureUnusedCapacity(p.gpa, 1) catch return;
     const was_active = p.active;
     const t = p.tabs.orderedRemove(i);
+    if (t.kind == .diffs) clearEarlierTurn(a);
     if (t.kind == .git) {
         @import("app_git.zig").reset(a);
         @import("app_git_workflow.zig").reset(a);
@@ -755,7 +803,7 @@ fn openDiffs(a: *App) void {
 /// is off, or once a restarted engine has forgotten the turn.
 fn watchFolder(a: *App) void {
     const p = &a.panels;
-    if (p.w_diffs != null) return;
+    if (p.w_diffs != null or p.saved_turn != null) return;
     p.diff_origin = checkoutOrigin(a, a.selected) orelse return;
     p.w_diffs = a.send_(requests.watchDiffs(host(a)), .of(App, a, onDiffs));
 }
@@ -773,6 +821,10 @@ pub fn turnSeen(a: *App) void {
 }
 
 pub fn setScope(a: *App, s: Scope) void {
+    if (a.panels.saved_turn != null) {
+        clearEarlierTurn(a);
+        watchFolder(a);
+    }
     a.panels.scope = s;
     a.panels.scope_menu = false;
     a.panels.diff_first = null;
@@ -823,6 +875,7 @@ pub fn friendlyDiffError(e: []const u8) []const u8 {
 
 pub fn fetchDiff(a: *App) void {
     const p = &a.panels;
+    if (p.saved_turn != null) return;
     const dir = cwd(a) orelse {
         p.diff_loading = false;
         return;

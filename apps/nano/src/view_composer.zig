@@ -78,8 +78,13 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
         {
             const copy = ui.div(c).column().grow().w(0);
             defer copy.end();
-            const format = if (w >= 310) " models in separate worktrees · billed separately" else " models · billed separately";
-            ui.text(c, c.print("{d}{s}", .{ picks.count, format }), .{ .size = 12, .line_height = 17, .weight = .medium, .color = k.muted, .wrap = true });
+            const status = if (picks.preparing != null)
+                c.print("Preparing {d} chats…", .{picks.count})
+            else if (w >= 310)
+                c.print("{d} models · {d} worktrees", .{ picks.count, picks.count })
+            else
+                c.print("{d} models", .{picks.count});
+            ui.text(c, c.print("{s} · billed separately", .{status}), .{ .size = 12, .line_height = 17, .weight = .medium, .color = k.muted, .wrap = true });
         }
         if (kit.iconButton(c, k, .close, .{ .size = 32, .icon = 14, .label = "Cancel comparison" })) {
             picks.clear(a.gpa);
@@ -1077,8 +1082,9 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
     };
     var state = sendButton(facts);
     const stop = state.stop;
+    const preparing = a.view.model_picker.comparison.preparing != null;
     const saving = !stop and a.queue_edit != null and a.queue_edit.?.saving;
-    if (saving) {
+    if (saving or preparing) {
         state.dimmed = true;
         state.acts = false;
     }
@@ -1098,6 +1104,8 @@ fn send(c: *ui.Context, a: *App, k: theme.Colors, pad_left: f32) void {
         "Queue message";
     const hint = if (stop)
         label
+    else if (preparing)
+        "Preparing comparison chats…"
     else if (saving)
         "Saving changes…"
     else if (!facts.connected)
