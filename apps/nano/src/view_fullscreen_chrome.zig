@@ -8,6 +8,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
+const project_style = @import("view_project_appearance.zig");
 const kit = @import("view_kit.zig");
 const status_view = @import("view_status.zig");
 const tip = @import("view_tooltip.zig");
@@ -549,7 +550,8 @@ pub fn chatHeader(
         const label_w = @ceil(c.text.width(caption_label, title_style));
         // Give the words and the session state priority over the folder
         // icon. If the folder repeats, share one line with the chat title.
-        const show_icon = !compact or (!shared and label_w + 19 <= room);
+        const appearance = if (space) |sp| project_style.get(a, sp.id) else null;
+        const show_icon = !compact or (!shared and label_w + 19 <= room) or (appearance != null and room >= 64);
         const words = if (show_icon) @max(0, room - 19) else room;
         const title_max = if (shared) @min(label_w, @floor(words * 0.5)) else words;
 
@@ -558,7 +560,7 @@ pub fn chatHeader(
             defer lead.end();
             if (focused) projectAnchor(c, a, pane_ix, c.node(lead.index).id);
             focusDot(c, focused and is_split);
-            if (show_icon) icons.icon(c, proj_icon, 12.5, ui.Color.white.alpha(if (focused) 0.78 else 0.45), 0);
+            if (show_icon) project_style.glyph(c, dk, appearance, 12.5, proj_icon, ui.Color.white.alpha(if (focused) 0.78 else 0.45));
             var title_wrap = ui.div(c).row().grow().w(0).itemsCenter().clip();
             if (compact) {
                 const path = proj_tip orelse caption_label;
@@ -650,7 +652,7 @@ pub fn chatHeader(
                 a.view.strip.active_folder_anchor = r;
                 if (pickerOpenAt(a, pane_ix)) a.view.strip.anchor = r;
             };
-            if (icons_visible) icons.icon(c, .folder, 11, ui.Color.white.alpha(if (focused) 0.85 else 0.55), 0);
+            if (icons_visible) project_style.glyph(c, dk, if (proj) |f| project_style.get(a, f.space_id) else null, 11, .folder, ui.Color.white.alpha(if (focused) 0.85 else 0.55));
             kit.ellipsisText(c, proj_name, .{
                 .size = 11.5,
                 .line_height = 14,

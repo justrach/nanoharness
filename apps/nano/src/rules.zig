@@ -134,6 +134,12 @@ const palette = [8][2]u24{
     .{ 0xfcd34d, 0xa16207 }, .{ 0x6ee7b7, 0x047857 }, .{ 0x5eead4, 0x0f766e }, .{ 0xfdba74, 0xc2410c },
 };
 
+pub const ProjectTone = enum(u3) { slate, blue, purple, red, amber, green, teal, orange };
+
+pub fn projectColor(tone: ProjectTone, dark: bool) Color {
+    return .hex(palette[@backingInt(tone)][if (dark) 0 else 1]);
+}
+
 pub const Monogram = struct { letter: u8, color: Color };
 
 /// A project's badge without artwork: its name's first letter, and a

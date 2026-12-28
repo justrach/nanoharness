@@ -734,7 +734,7 @@ pub fn device(a: *const App, panel: Panel) ?[]const u8 {
 pub fn deviceLabel(a: *const App, id: ?[]const u8) []const u8 {
     return @import("strip_device.zig").label(id, a.device_id, a.devices.items, a.cloud_sandboxes.list);
 }
-pub const Folder = struct { name: []const u8, changeable: bool };
+pub const Folder = struct { name: []const u8, changeable: bool, space_id: ?[]const u8 = null };
 pub fn folder(a: *const App, panel: Panel) ?Folder {
     const pane = switch (panel) {
         .chat => |ix| ix,
@@ -743,14 +743,16 @@ pub fn folder(a: *const App, panel: Panel) ?Folder {
     if (chatId(a, pane)) |id| {
         const ch = a.findChat(id) orelse return null;
         const space = a.findSpace(ch.space_id) orelse return .{ .name = rules.projectLabel(ch.cwd), .changeable = true };
-        return .{ .name = space.name, .changeable = true };
+        return .{ .name = space.name, .changeable = true, .space_id = space.id };
     }
     if (a.tabs.layout()) |s| if (pane != s.focus and pane < s.drafts.items.len) {
         const draft = s.drafts.items[pane] orelse return .{ .name = rules.home_folder, .changeable = true };
         const space = parkedSpace(a, draft);
-        return .{ .name = if (space) |sp| sp.name else rules.home_folder, .changeable = true };
+        return .{ .name = if (space) |sp| sp.name else rules.home_folder, .changeable = true, .space_id = if (space) |sp| sp.id else null };
     };
-    return .{ .name = @import("app_agent.zig").draftFolder(a), .changeable = true };
+    const agent = @import("app_agent.zig");
+    if (agent.newChatSpace(a)) |sp| return .{ .name = sp.name, .changeable = true, .space_id = sp.id };
+    return .{ .name = agent.draftFolder(a), .changeable = true };
 }
 fn parkedSpace(a: *const App, draft: tabs.Draft) ?workspace.Space {
     if (draft.no_project) return null;

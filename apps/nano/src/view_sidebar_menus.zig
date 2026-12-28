@@ -18,6 +18,7 @@ const mg = @import("menu_geometry.zig");
 const mk = @import("view_menu_kit.zig");
 const App = @import("app.zig").App;
 const S = ui.Shortcut;
+const identity = @import("view_project_appearance.zig");
 
 const phi: f32 = 1.618;
 /// `popover::CARD_INSET`, and the card's 1-point border inside it.
@@ -45,8 +46,22 @@ pub const State = struct {
     ctx_id: std.ArrayList(u8) = .empty,
     ctx_at: ?ui.Point = null,
     ctx_h: ?f32 = null,
-    /// That menu's keyboard row (Rename…, Remove…).
+    appearance_open: bool = false,
     ctx_cursor: mk.MenuCursor = .{},
+
+    fn projectMenu(m: *State, a: *App, id: []const u8, at: ui.Point) void {
+        m.ctx_id.clearRetainingCapacity();
+        m.ctx_id.appendSlice(a.gpa, id) catch return;
+        m.ctx_at = at;
+        m.ctx_cursor = .{};
+        m.appearance_open = false;
+    }
+
+    fn appearancePage(m: *State, open: bool) void {
+        m.appearance_open = open;
+        m.ctx_cursor = .{ .owner = .space, .at = 1 };
+        m.ctx_h = null;
+    }
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         @import("text_buffer.zig").deinit(&s.query);
@@ -103,17 +118,28 @@ pub fn keys(c: *ui.Context, a: *App) void {
     if (a.view.filter_menu) {
         // A project's own menu over the list takes the keys first; Escape
         // closes it alone.
-        if (a.view.menus.ctx_at != null) {
+        const m = &a.view.menus;
+        if (m.ctx_at != null) {
             if (c.shortcut(.{ .key = S.escape })) {
-                a.view.menus.ctx_at = null;
-                return;
+                if (m.appearance_open) m.appearancePage(false) else m.ctx_at = null;
+            } else if (m.appearance_open) {
+                identity.keys(c, &m.ctx_cursor);
+            } else if (c.shortcut(.{ .key = S.left })) {
+                m.ctx_at = null;
+            } else if (m.ctx_cursor.at == 1 and c.shortcut(.{ .key = S.right })) {
+                m.appearancePage(true);
+            } else {
+                _ = m.ctx_cursor.keys(c);
             }
-            _ = a.view.menus.ctx_cursor.keys(c);
             return;
         }
         if (c.shortcut(.{ .key = S.escape })) return close(a);
         const rows = projectRows(a, c.alloc()) catch return;
-        const m = &a.view.menus;
+        if (m.active < rows.len and rows[m.active] == .space and c.shortcut(.{ .key = S.f(10), .shift = true })) {
+            const anchor = a.view.filter_anchor orelse return;
+            m.projectMenu(a, rows[m.active].space, .{ .x = anchor.x + anchor.w, .y = anchor.y + anchor.h });
+            return;
+        }
         if (c.shortcut(.{ .key = S.down })) m.active = rules.menuStep(m.active, rows.len + 1, 1) orelse 0;
         if (c.shortcut(.{ .key = S.up })) m.active = rules.menuStep(m.active, rows.len + 1, -1) orelse 0;
         if (c.shortcut(.{ .key = S.enter }) or c.shortcut(.{ .key = S.enter, .cmd = true }))
@@ -333,10 +359,7 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
             if (it.clicked()) picked = row;
             // A project's own menu, where it's right-clicked.
             if (row == .space and kit.secondaryClicked(it)) {
-                m.ctx_id.clearRetainingCapacity();
-                m.ctx_id.appendSlice(a.gpa, row.space) catch {};
-                m.ctx_at = c.input.mouse;
-                m.ctx_cursor = .{};
+                m.projectMenu(a, row.space, c.input.mouse);
             }
             switch (row) {
                 .all => labelWeight(c, k, "All projects", lit or selected, .medium),
@@ -344,7 +367,9 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
                     const tag = c.print("@ {s}", .{a.deviceName(s.device_id)});
                     const tag_w = @min(c.text.width(tag, .{ .size = 10, .weight = .medium }), (w - 2 * (inset + 1) - 16) / 2);
                     const off = !online(a, s.device_id, now);
-                    const name_w = w - 2 * (inset + 1) - 16 - 10 - tag_w - (if (off) @as(f32, 22) else 0) - (if (selected) @as(f32, 22) else 0);
+                    const style = identity.get(a, id);
+                    if (style) |p| identity.draw(c, k, p, 14);
+                    const name_w = w - 2 * (inset + 1) - 16 - 10 - tag_w - (if (style != null) @as(f32, 24) else 0) - (if (off) @as(f32, 22) else 0) - (if (selected) @as(f32, 22) else 0);
                     {
                         const t = ui.div(c).row().grow().w(0).clip();
                         defer t.end();
@@ -378,7 +403,7 @@ fn projects(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect) void {
     if (picked) |p| activate(a, p);
 }
 
-/// A project's menu (`space_menu`): Rename… and Remove…, 170 wide at the
+/// A project's menu (`space_menu`): Rename, appearance and removal at the
 /// pointer, over the project menu; a press outside it closes it alone.
 fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
     const m = &a.view.menus;
@@ -395,8 +420,8 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         }
     }
-    const w: f32 = 170;
-    const h = m.ctx_h orelse 90;
+    const w: f32 = identity.width;
+    const h = m.ctx_h orelse if (m.appearance_open) @as(f32, 196) else 114;
     const x = rules.snapToWindow(at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(at.y, h, c.size.h, 8);
     // No gap between its rows (`.flex_col()` only).
@@ -407,6 +432,10 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
     const cur = &m.ctx_cursor;
     cur.begin(.space);
     defer cur.end();
+    if (m.appearance_open) {
+        if (identity.picker(c, a, k, space.id, cur)) m.appearancePage(false);
+        return;
+    }
     {
         ui.key(c, "space-menu-rename");
         const it = menuRow(c);
@@ -417,6 +446,20 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (r.picked) {
             m.ctx_at = null;
             return chat_menu.renameSpace(a, space);
+        }
+    }
+    {
+        ui.key(c, "space-menu-appearance");
+        const it = menuRow(c).control();
+        defer it.end();
+        c.addA11y(it.index, .button, identity.title, "", false, true);
+        const r = cur.row(it, k.selected, false);
+        identity.glyph(c, k, identity.get(a, space.id), 16, .@"palette-search", k.muted);
+        label(c, k, identity.title, r.lit);
+        icons.icon(c, .@"alt-arrow-right", 12, k.muted, 0);
+        if (r.picked) {
+            m.appearancePage(true);
+            return;
         }
     }
     separator(c, k, w);
