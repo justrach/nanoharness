@@ -10,6 +10,7 @@ const testing = std.testing;
 test {
     _ = @import("agent_work.zig");
     _ = @import("app_tool_progress.zig");
+    _ = @import("tests_stream_work.zig");
     _ = @import("view_agent_work.zig");
     _ = @import("view_host.zig");
 }
