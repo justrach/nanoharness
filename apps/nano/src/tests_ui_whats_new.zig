@@ -190,3 +190,32 @@ test "whats new keeps keyboard focus on Close" {
     }
     return error.MissingControl;
 }
+
+test "whats new blocks modified Return from sending a draft" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{}}
+    , .{});
+    h.a.engine.state = .connected;
+    const draft = "Keep this draft تأكد";
+    h.a.composer.set(draft);
+    try open(&h.t);
+    const sent = h.a.engine.sent.items.len;
+    h.press(.{ .key = ui.Shortcut.enter, .cmd = true });
+    try testing.expectEqual(sent, h.a.engine.sent.items.len);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+}
+
+test "whats new closes on a raw Escape key event" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try open(&h.t);
+    h.t.key(.escape);
+    h.t.settle(1);
+    try testing.expect(fragment(&h.t, "Shift-click") == null);
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+}
