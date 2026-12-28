@@ -86,7 +86,7 @@ fn graffRow(
             defer ms.end();
             for (g.usage_windows, 0..) |win, i| {
                 ui.key(c, c.print("graff-meter-{d}", .{i}));
-                rows.meter(c, k, win, w, now_ms);
+                rows.meter(c, a, k, win, w, now_ms, g.name, g.account orelse g.id);
             }
         }
     }

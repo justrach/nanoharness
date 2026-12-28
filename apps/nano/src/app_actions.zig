@@ -101,6 +101,8 @@ pub const Run = struct {
     name: []u8,
     log: termlog.Log,
     exited: ?i64 = null,
+    stopping: ?u64 = null,
+    stopped: bool = false,
     opening: ?u64 = null,
     watch: ?u64 = null,
     host: ?[]u8 = null,
@@ -116,10 +118,12 @@ pub const Run = struct {
     }
 
     pub fn agentStatus(r: Run) []const u8 {
+        if (r.stopping != null) return "Stopping";
+        if (r.stopped) return "Stopped";
         if (r.opening != null) return "Starting";
         if (r.exited) |code| return if (code == 0) "Done" else "Failed";
         if (r.watch == null) return "Terminal status unavailable";
-        return if (r.agent.?.waiting) "Waiting for input" else "Running";
+        return if (r.agent != null and r.agent.?.waiting) "Waiting for input" else "Running";
     }
 
     pub fn visible(r: Run, chat: ?[]const u8) bool {
@@ -243,6 +247,8 @@ pub fn disconnected(a: *App) void {
                 r.log.feed("Engine disconnected before confirming terminal launch.\n");
             } else failRun(r, "Engine disconnected while opening terminal");
         }
+        if (r.stopping != null) a.setNotice("Couldn’t confirm the process stopped. The engine disconnected.");
+        r.stopping = null;
         r.watch = null;
         r.writing = null;
         r.pending_input.clearAndFree(x.gpa);
@@ -258,7 +264,7 @@ pub fn reconnected(a: *App) void {
     }
     if (a.selected != null) refresh(a);
     for (x.runs.items) |*r| {
-        if (r.agent != null and r.watch == null and r.terminal.len != 0 and r.exited == null) watchRun(a, r);
+        if (r.agent != null and !r.stopped and r.watch == null and r.terminal.len != 0 and r.exited == null) watchRun(a, r);
     }
 }
 
@@ -553,6 +559,18 @@ pub fn canReview(a: *const App, review: *const CommandReview) bool {
     return std.mem.eql(u8, cwd, review.cwd);
 }
 
+/// A live terminal stays reachable from its chat when the dock is hidden.
+/// Otherwise keep the latest handoff's result and dismissal semantics.
+pub fn processNoticeRun(a: *const App) ?usize {
+    var i = a.actions.runs.items.len;
+    while (i > 0) {
+        i -= 1;
+        const r = &a.actions.runs.items[i];
+        if (@import("workflow_jobs.zig").canStop(r, a.selected, a.engine.state == .connected)) return i;
+    }
+    return agentNoticeRun(a);
+}
+
 /// Only the latest agent run for this chat owns the notice. Dismissing
 /// its result must not uncover an older result or remove any dock tabs.
 pub fn agentNoticeRun(a: *const App) ?usize {
@@ -635,7 +653,7 @@ pub fn startCommand(a: *App) void {
 }
 
 pub fn terminalInput(a: *App, r: *Run, bytes: []const u8) void {
-    if (!r.interactive() or r.watch == null or r.exited != null or !r.visible(a.selected) or bytes.len == 0) return;
+    if (!r.interactive() or r.stopping != null or r.stopped or r.watch == null or r.exited != null or !r.visible(a.selected) or bytes.len == 0) return;
     if (bytes.len > 64 * 1024 - r.pending_input.items.len) {
         a.setNotice("Terminal input is too large");
         return a.redraw();
@@ -645,7 +663,7 @@ pub fn terminalInput(a: *App, r: *Run, bytes: []const u8) void {
 }
 
 fn flushInput(a: *App, r: *Run) void {
-    if (r.writing != null or r.watch == null or r.exited != null or r.pending_input.items.len == 0) return;
+    if (r.stopping != null or r.stopped or r.writing != null or r.watch == null or r.exited != null or r.pending_input.items.len == 0) return;
     // The RPC server dispatches calls concurrently. Wait for each write's
     // acknowledgement so Return (or Ctrl+C) cannot overtake typed bytes.
     const enc = std.base64.standard.Encoder;
@@ -775,13 +793,46 @@ fn onOutput(a: *App, id: u64, r: rpc.Reply) void {
     a.redraw();
 }
 
+/// Keep the output tab. A stop is final only after the engine closes this
+/// exact PTY, even if the user has selected another tab in the meantime.
+pub fn stopProcess(a: *App, i: usize) void {
+    if (i >= a.actions.runs.items.len) return;
+    const r = &a.actions.runs.items[i];
+    if (!@import("workflow_jobs.zig").canStop(r, a.selected, a.engine.state == .connected)) return;
+    r.stopping = if (r.agent != null)
+        a.send_(requests.closeAgentTerminal(r.chat.?, r.terminal), .of(App, a, onStop))
+    else
+        a.send_(requests.closeTerminal(r.terminal, null), .of(App, a, onStop));
+    if (r.stopping == null) a.setNotice("Couldn’t send the stop request to the engine.");
+    r.pending_input.clearAndFree(a.gpa);
+    a.redraw();
+}
+
+fn onStop(a: *App, id: u64, reply: rpc.Reply) void {
+    for (a.actions.runs.items) |*r| {
+        if (r.stopping != id) continue;
+        r.stopping = null;
+        if (reply == .ok) {
+            r.stopped = true;
+            if (r.watch) |watch| a.engine.cancel(watch);
+            r.watch = null;
+            r.writing = null;
+        } else {
+            var buf: [200]u8 = undefined;
+            const reason = if (reply == .err) reply.err else "No confirmation from the engine.";
+            a.setNotice(std.fmt.bufPrint(&buf, "Couldn’t stop the process. {s}", .{reason}) catch "The engine did not confirm the process stopped.");
+        }
+        return a.redraw();
+    }
+}
+
 /// Closes a dock tab, ending its program if it still runs.
 pub fn closeRun(a: *App, i: usize) void {
     const x = &a.actions;
-    if (i >= x.runs.items.len or x.runs.items[i].opening != null) return;
+    if (i >= x.runs.items.len or x.runs.items[i].opening != null or x.runs.items[i].stopping != null) return;
     var r = x.runs.orderedRemove(i);
     if (r.watch) |w| a.engine.cancel(w);
-    if (r.terminal.len > 0) {
+    if (!r.stopped and r.terminal.len > 0) {
         if (r.agent != null) a.request(requests.closeAgentTerminal(r.chat.?, r.terminal), .of(App, a, App.onNotice)) else a.request(requests.closeTerminal(r.terminal, r.host), .of(App, a, App.onNotice));
     }
     freeRun(x.gpa, &r);

@@ -106,6 +106,7 @@ pub fn Slot(comptime T: type) type {
 /// The page's state, kept between visits.
 pub const Page = struct {
     started: bool = false,
+    reminders: std.ArrayList(@import("workflow_jobs.zig").Alarm) = .empty,
     /// Another device's logins (owned); null for this one.
     target: ?[]u8 = null,
     menu: bool = false,
@@ -143,6 +144,7 @@ pub const Page = struct {
     browse: browse.State = .{},
 
     pub fn deinit(p: *Page, gpa: Allocator) void {
+        p.reminders.deinit(gpa);
         p.cloud.deinit(gpa);
         p.browse.deinit(gpa);
         p.snapshot.deinit(gpa);
@@ -587,9 +589,11 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (p.key_notice) if (rows.warningStrip(c, k, key_rejected_notice)) {
         p.key_notice = false;
     };
+    for (p.reminders.items) |*alarm| alarm.shown = false;
     codegraff(c, a, k, now);
     graff.group(c, a, k, now);
     providerSections(c, a, k, now);
+    rows.otherReminders(c, a, k, now);
     {
         set.space(c, 24);
         const f = ui.div(c).column().w(set.inner_w);
@@ -763,7 +767,7 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         switch (p.usage.shown()) {
             .idle, .loading => rows.skeleton(c, k, true, false),
             .failed => quietBody(c, k, c.print("CodeGraff usage unavailable: {s}", .{p.usage.why.items}), 12),
-            .ready => if (p.usage.value) |u| usageRow(c, k, u, now) else if (deviceName(a)) |name|
+            .ready => if (p.usage.value) |u| usageRow(c, a, k, u, now) else if (deviceName(a)) |name|
                 // Signing in works for this computer only: say where to.
                 quietBody(c, k, c.print("To see its usage, sign in from CodeGraff on {s}.", .{name}), 13)
             else
@@ -794,7 +798,7 @@ pub fn codegraffSignedOut(c: *ui.Context, a: *App, k: theme.Colors, purpose: []c
 }
 
 /// The signed-in CodeGraff account: credits, 30 days' spend, the key budget.
-fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
+fn usageRow(c: *ui.Context, a: *App, k: theme.Colors, u: accounts.Usage, now: i64) void {
     const name = u.organization_name orelse u.email;
     const badge = if (u.organization_name != null) "Organization" else u.tier;
     const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsStretch();
@@ -819,7 +823,7 @@ fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
         ui.text(c, if (u.organization_name != null) "Billed to your organization" else "Graff CLI account on this device", style);
         ui.text(c, c.print("{s} credits available", .{accounts.formatMicroUsd(&b1, u.credits_micro_usd)}), style);
         ui.text(c, c.print("{s} spent · {d} requests in 30 days", .{ accounts.formatMicroUsd(&b2, u.spend_30d_micro_usd), u.requests_30d }), style);
-        if (accounts.budgetWindow(u)) |m| rows.meter(c, k, m, w, now);
+        if (accounts.budgetWindow(u)) |m| rows.meter(c, a, k, m, w, now, "CodeGraff", name);
     }
     const b = ui.div(c).row().gap(6).itemsStart();
     defer b.end();
@@ -929,7 +933,7 @@ fn providerSections(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
             var first = true;
             for (s.accounts) |acc| if (accounts.isOf(acc, pv.harness)) {
                 ui.key(c, c.print("account-{s}", .{acc.id}));
-                switch (rows.accountRow(c, k, acc, first, eqOpt(p.busy_account, acc.id), now)) {
+                switch (rows.accountRow(c, a, k, pv.name, acc, first, eqOpt(p.busy_account, acc.id), now)) {
                     .switch_to => {
                         replace(a.gpa, &p.confirm_sign_out, null);
                         accountAction(a, "ActivateAgentAccount", acc);

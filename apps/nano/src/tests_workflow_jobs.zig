@@ -134,3 +134,67 @@ test "workflow jobs reminder rejects stale times and respects cancellation" {
     try testing.expect(!reminder.takeDue(1001));
     try testing.expect(!reminder.takeDue(5000));
 }
+
+test "workflow jobs failed stop preserves the watch and successful retry keeps the log" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const a = &h.a;
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa,
+        \\{"CloseTerminal":{"$seq":[{"$err":"Terminal unavailable"},{}]}}
+    , .{});
+    a.engine.state = .connected;
+    try a.actions.runs.append(a.gpa, .{
+        .name = try a.gpa.dupe(u8, "Shell"),
+        .chat = try a.gpa.dupe(u8, "a"),
+        .terminal = try a.gpa.dupe(u8, "local-shell"),
+        .block = 7,
+        .watch = 9001,
+        .log = .{ .gpa = a.gpa, .palette = a.ansi },
+    });
+    const run = &a.actions.runs.items[0];
+    run.log.feed("Server started\n");
+    h.t.settle(0.2);
+    try testing.expect(h.t.hasText("Server started"));
+    try testing.expect(h.t.hasText("Open terminal"));
+    actions.stopProcess(a, 0);
+    try testing.expect(run.stopping != null);
+    actions.stopProcess(a, 0);
+    actions.closeRun(a, 0);
+    try testing.expectEqual(@as(usize, 1), a.engine.sent.items.len);
+    try testing.expect(a.engine.pump());
+    try testing.expect(!run.stopped);
+    try testing.expect(std.mem.indexOf(u8, a.noticeText().?, "Terminal unavailable") != null);
+    try testing.expect(jobs.canStop(run, a.selected, true));
+    actions.stopProcess(a, 0);
+    try testing.expect(a.engine.pump());
+    try testing.expect(run.stopped and run.watch == null and run.stopping == null);
+    try testing.expectEqualStrings("Server started", jobs.outputTail(&run.log, 80));
+    actions.closeRun(a, 0);
+    try testing.expectEqual(@as(usize, 2), a.engine.sent.items.len);
+}
+
+test "workflow jobs clock wakes for the earliest reminder and never retries a request" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const a = &h.a;
+    const reminders = &a.view.accounts.reminders;
+    var later = jobs.Alarm.init(null, "Provider", "example", "Weekly");
+    var sooner = jobs.Alarm.init(null, "Provider", "example", "Session");
+    try testing.expect(later.timer.arm(4000, 1000));
+    try testing.expect(sooner.timer.arm(2000, 1000));
+    try reminders.append(a.gpa, later);
+    try reminders.append(a.gpa, sooner);
+    const sent = a.engine.sent.items.len;
+    try testing.expectEqual(@as(?f64, 51), jobs.tickAt(a, 50, 1000));
+    try testing.expectEqual(@as(?f64, 53), jobs.tickAt(a, 51, 2000));
+    try testing.expectEqualStrings("Provider · Session reached its scheduled reset time.", a.noticeText().?);
+    a.clearNotice();
+    try testing.expectEqual(@as(?f64, 53), jobs.tickAt(a, 51, 2000));
+    try testing.expect(a.noticeText() == null);
+    try testing.expect(jobs.tickAt(a, 52, 5000) == null);
+    try testing.expectEqualStrings("Provider · Weekly reached its scheduled reset time.", a.noticeText().?);
+    try testing.expectEqual(@as(usize, 0), reminders.items.len);
+    try testing.expectEqual(sent, a.engine.sent.items.len);
+}
