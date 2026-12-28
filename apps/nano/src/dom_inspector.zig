@@ -89,7 +89,7 @@ pub const enable_js =
     \\    } catch (_) {}
     \\    return '';
     \\  };
-++ "\n" ++ sources.source_js ++ "\n" ++
+++ "\n" ++ sources.source_js ++ "\n" ++ @embedFile("inspect_marks.js") ++ "\n" ++
     \\  const onMove = (ev) => {
     \\    const el = document.elementFromPoint(ev.clientX, ev.clientY);
     \\    if (!el || el === box || el === tip) return;
@@ -118,6 +118,7 @@ pub const enable_js =
     \\    const el = ev.target?.nodeType === 1 ? ev.target : document.elementFromPoint(ev.clientX, ev.clientY);
     \\    stop();
     \\    if (!el) { post({ cancelled: true }); return; }
+    \\    window.__cgInspectMarks.picked(el);
     \\    const cs = getComputedStyle(el);
     \\    const r = el.getBoundingClientRect();
     \\    post({
@@ -316,7 +317,7 @@ pub fn workspace(b: *const Browser) ?Workspace {
     return .{ .root = root, .origin = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, device), root) };
 }
 
-fn current(b: *const Browser) bool {
+pub fn current(b: *const Browser) bool {
     const a = b.app;
     return b.isLocalPreview() and !b.choosing_site and a.panels.host_open and
         std.mem.eql(u8, b.parent, a.selected orelse return false) and
@@ -370,6 +371,7 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
         const label = loc.label(alloc) catch return;
         note = std.fmt.allocPrint(alloc, "{s}\n- Source: `{s}`", .{ note, label }) catch return;
     }
+    note = std.fmt.allocPrint(alloc, "{s}\n- Element {d}", .{ note, b.links.next }) catch return;
     const joined = appendDraft(alloc, a.composer.text(), note) catch return;
     if (!@import("text_buffer.zig").reserveInline(&a.composer, joined.len -| a.composer.text().len))
         return a.setNotice("The draft is too long. Shorten it and inspect again.");
@@ -378,6 +380,10 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
         owned.path = a.gpa.dupe(u8, loc.path) catch return;
         b.inspected_source = owned;
     }
+    b.links.add(a.gpa, info.selector, note, joined.len - note.len) catch {
+        b.clearSource();
+        return a.setNotice("Couldn't link the element to your draft. Inspect it again.");
+    };
     a.composer.set(joined);
     a.composer.want_caret = joined.len;
     a.view.focus_composer = true;
@@ -389,7 +395,8 @@ fn cleanField(a: Allocator, obj: std.json.ObjectMap, key: []const u8, cap: usize
     if (v != .string) return "";
     const trimmed = std.mem.trim(u8, v.string, " \t\r\n");
     if (trimmed.len == 0) return "";
-    const take = @min(trimmed.len, cap);
+    var take = @min(trimmed.len, cap);
+    while (take < trimmed.len and take > 0 and trimmed[take] & 0xc0 == 0x80) take -= 1;
     const out = a.alloc(u8, take) catch return "";
     var n: usize = 0;
     for (trimmed[0..take]) |ch| {

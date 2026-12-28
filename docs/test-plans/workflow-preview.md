@@ -8,6 +8,7 @@
 | WP-4 | Types part of a name or a colon and digits | Name matching ignores case. Port prefixes use the service port. Unrelated addresses and malformed prefixes miss. | Rule | `workflow preview matches a running service name or port prefix` |
 | WP-5 | Types in the address bar on an external page, opens a local service and filters again | The list excludes nonlocal and unmatched sites. Opening uses the discovered URL. A removed service disappears without navigation. | UI tree, refusal | `workflow preview address offers only matching live local services from any page` |
 | WP-6 | Uses Inspect twice on the phone layout and edits a note | The numbered chips and draft remain visible through a fullscreen change. | Scene | `workflow-preview.json`, `workflow-preview-dark.json` |
+| WP-7 | Picks a synthetic loopback button in WebKit, paints it alongside a selector containing quotes, then clears | The numbered highlight matches the button's live geometry, a missing target stays hidden, and clearing removes the layer. | Native | `preview source: the native DOM inspector rejects saved views and captures a clicked element on loopback` |
 
 Run from `apps/nano` on macOS with synthetic callbacks and no network.
 
