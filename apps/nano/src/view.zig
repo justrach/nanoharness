@@ -102,6 +102,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_transcript.zig").column_w = @import("view_settings_appearance.zig").transcriptWidth(a);
     a.ansi = k.ansi;
     if (a.tick(c.time)) |wait| c.frameIn(wait);
+    sidebar.wakeDue(c, a);
     if (a.transcript.arrival) |r| {
         if (c.reduced_motion or c.reduce_motion or (c.time - r.started) * 1000 >= @import("veil.zig").arrival_ms)
             a.transcript.arrival = null;
@@ -198,6 +199,7 @@ pub fn view(a: *App, c: *ui.Context) void {
         a.view.press_kept_keys = a.view.sidebar_press_focus or menuKeepsKeys(a);
     }
     strip.settle(a);
+    @import("workflow_side.zig").settle(a);
     @import("view_attachment_drop.zig").prepare(a);
     if (!@import("whats_new.zig").keys(c, a) and !pasted_text.keys(c, a) and !@import("view_image_zoom.zig").keys(c, a)) keys(c, a);
     @import("view_fullscreen_chrome.zig").updatePeek(c, a);
@@ -379,6 +381,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_diffs.zig").overlays(c, a, popup);
     @import("view_artifact_viewer.zig").overlays(c, a, popup);
     @import("view_actions.zig").overlays(c, a, popup);
+    @import("view_workflow_composer.zig").menu(c, a, popup);
     @import("view_menus.zig").menus(c, a, popup);
     @import("view_sidebar_menus.zig").menus(c, a, popup);
     @import("view_picker.zig").popover(c, a, popup);
@@ -434,7 +437,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
     return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.whats_new_open or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
-        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or a.artifact_viewer.switcher_open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
+        v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or a.artifact_viewer.switcher_open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.prompt_stash.menu != null or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
 /// Enforces `Nano.OverlayMutex`: clears all Tier-1 popovers before opening a
@@ -459,6 +462,7 @@ pub fn closeTransientPopovers(a: *App) void {
     v.context = .{ .anchor = v.context.anchor };
     v.theme_menu = null;
     a.actions.menu = false;
+    a.prompt_stash.menu = null;
     a.panels.scope_menu = false;
     a.artifact_viewer.switcher_open = false;
     a.picker = .none;
@@ -469,7 +473,7 @@ pub fn closeTransientPopovers(a: *App) void {
 pub fn popupOpen(a: *const App) bool {
     const v = &a.view;
     return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.github_ci.size_menu != null or
-        a.panels.scope_menu or a.artifact_viewer.switcher_open or a.actions.menu or v.account_usage.open;
+        a.panels.scope_menu or a.artifact_viewer.switcher_open or a.prompt_stash.menu != null or a.actions.menu or v.account_usage.open;
 }
 
 /// Escape on one of them: it closes, nothing else does.
@@ -484,6 +488,7 @@ fn closePopup(a: *App) void {
     a.panels.scope_menu = false;
     a.artifact_viewer.switcher_open = false;
     a.actions.menu = false;
+    a.prompt_stash.menu = null;
     v.account_usage.open = false;
     v.account_usage.card = null;
 }
@@ -1028,6 +1033,7 @@ fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]con
         header_view.draw(c, a, k, id, w, false);
         const peer_top: f32 = if (header_view.shownInMode(a)) 16 else 8;
         if (a.peer(id)) |p| _ = transcript_view.entries(c, a, k, &p.transcript, w, p.watch != null, peer_top);
+        _ = @import("view_quotes.zig").draftPreview(c, a, k, ix, id, w);
         // Looked up again: a press in there can bring this pane forward,
         // and its transcript moves to the open chat's place at once.
         if (a.peer(id)) |p| {
@@ -1049,6 +1055,7 @@ fn neighbor(c: *ui.Context, a: *App, k: theme.Colors, ix: usize, chat_id: ?[]con
     }
     const body = ui.div(c).column().grow().wFull();
     defer body.end();
+    if (@import("view_quotes.zig").draftPreview(c, a, k, ix, null, w)) return false;
     const empty = ui.div(c).column().grow().wFull().px(16).gap(4).center();
     defer empty.end();
     ui.text(c, "Empty pane", .{ .size = 13, .color = k.muted.alpha(0.8) });

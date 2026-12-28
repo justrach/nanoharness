@@ -6,6 +6,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
+const project_style = @import("view_project_appearance.zig");
 const kit = @import("view_kit.zig");
 const controls = @import("control_behavior.zig");
 const empty_height = 148;
@@ -16,6 +17,7 @@ const session_state = @import("session_state.zig");
 const status_view = @import("view_status.zig");
 const App = @import("app.zig").App;
 const settings = @import("settings.zig");
+const wf = @import("workflow_sidebar.zig");
 const GroupIndex = @import("sidebar_groups.zig").Index;
 
 const builtin = @import("builtin");
@@ -596,7 +598,8 @@ fn zenNavRows(c: *ui.Context, a: *App, k: theme.Colors) void {
         };
         if (item.action == .search) _ = tip.on(row, k, .{ .text = tip.withChord(c, "Search sessions", @import("shortcuts.zig").search_sessions), .delay = tip.delayFor(.sidebar) });
         const hot = item.active or row.hovered();
-        icons.icon(c, item.icon, 16, if (hot) k.text else k.muted, 0);
+        const appearance = if (item.action == .projects and space != null) project_style.get(a, space.?.id) else null;
+        project_style.glyph(c, k, appearance, 16, item.icon, if (hot) k.text else k.muted);
         const style: ui.TextStyle = .{ .size = 14, .line_height = 18, .color = if (hot) k.text else k.text.alpha(0.92) };
         if (item.action == .projects) {
             // Insets, icon, two gaps and the disclosure arrow.
@@ -812,7 +815,7 @@ const RowLookup = struct {
             out.use_sessions = true;
             for (a.sessions.items) |s| out.sessions.putAssumeCapacity(s.chat_id, s);
         } else |_| {};
-        if (a.chats.items.len > 4 and a.settings.pins.items.len > 0) if (out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len))) |_| {
+        if (a.chats.items.len > 4 and (a.settings.pins.items.len > 0 or a.settings.sidebar_workflow.snoozed.map.count() > 0)) if (out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len))) |_| {
             out.use_chats = true;
             for (a.chats.items, 0..) |ch, i| out.chats.putAssumeCapacity(ch.id, i);
         } else |_| {};
@@ -874,7 +877,7 @@ fn visiblePinsWith(a: *const App, gpa: std.mem.Allocator, lk: *const RowLookup, 
     const last_activity = a.settings.lastActivity();
     for (a.settings.pins.items) |id| if (lk.chatIndex(a, id)) |i| {
         const ch = a.chats.items[i];
-        if (!ch.archived and listedWith(a, ch, lk, filter_space) and last_activity.matches(ch.timeMs(), now)) try out.append(gpa, ch.id);
+        if (!ch.archived and !a.settings.sidebar_workflow.snoozed.map.contains(id) and listedWith(a, ch, lk, filter_space) and last_activity.matches(ch.timeMs(), now)) try out.append(gpa, ch.id);
     };
     return out.items;
 }
@@ -927,6 +930,8 @@ const ChatItem = struct {
     needs: bool = false,
     row_h: f32 = 30,
     group_key: []const u8 = "",
+    task: ?[]const u8 = null,
+    asleep: bool = false,
 };
 
 /// The flat list's rows, as indexes into the chats: those with a question
@@ -977,6 +982,10 @@ fn prepareItems(
             continue;
         };
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
+        if (!ch.archived and a.settings.sidebar_workflow.snoozed.map.contains(ch.id)) {
+            out[idx] = .{ .asleep = true, .row_h = row_h };
+            continue;
+        }
         const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
         const sess = if (!ch.archived) lk.sessionOf(a, ch.id) else null;
         const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
@@ -992,6 +1001,12 @@ fn prepareItems(
         if (!ch.archived and !is_pinned and last_activity != .all) {
             if (mark != .working and mark != .stopping and mark != .needs_you and !last_activity.matches(ch.timeMs(), by.now)) {
                 out[idx] = .{ .outside_activity = true };
+                continue;
+            }
+        }
+        if (!ch.archived and !is_pinned) {
+            if (a.settings.sidebar_workflow.groups.map.get(ch.id)) |task| {
+                out[idx] = .{ .task = task, .row_h = row_h };
                 continue;
             }
         }
@@ -1030,6 +1045,7 @@ const Inputs = struct {
     sessions: Stamp,
     bots: Stamp,
     pins: Stamp,
+    workflow: Stamp,
     org: settings.Organization,
     activity: settings.LastActivity,
     look: Look,
@@ -1047,6 +1063,7 @@ const Inputs = struct {
             .bots = .of(a.bots.list.items, a.bots.list.revision),
             // Settings replaces the list in its doc arena; it never edits pins in place.
             .pins = .of(a.settings.pins.items, 0),
+            .workflow = .of(a.settings.text(wf.key) orelse "", 0),
             .org = by.org,
             .activity = a.settings.lastActivity(),
             .look = Look.of(a),
@@ -1079,7 +1096,24 @@ const TimeLabel = struct {
     }
 };
 
+const Task = struct {
+    name: []const u8,
+    members: std.ArrayList(usize) = .empty,
+    height: f32 = 0,
+
+    fn add(t: *Task, alloc: std.mem.Allocator, i: usize, h: f32) !void {
+        try t.members.append(alloc, i);
+        t.height += h + 2;
+    }
+
+    fn expanded(t: Task, a: *const App) bool {
+        return !(a.settings.sidebar_workflow.collapsed.map.get(t.name) orelse false);
+    }
+};
+
 const Prepared = struct {
+    tasks: []const Task,
+    asleep: Task,
     inputs: Inputs,
     filter: ?[]const u8,
     local_device: ?[]const u8,
@@ -1124,7 +1158,15 @@ const Prepared = struct {
         var archived_heights: std.ArrayList(f32) = .empty;
         try archived_heights.append(gpa, 0);
         const titles = try TitleIndex.build(gpa, a.chats.items);
-        for (a.chats.items, items) |ch, item| {
+        var tasks: std.StringArrayHashMapUnmanaged(Task) = .empty;
+        var asleep = Task{ .name = "Snoozed" };
+        for (a.chats.items, items, 0..) |ch, item, i| {
+            if (item.asleep) try asleep.add(gpa, i, item.row_h);
+            if (item.task) |name| {
+                const entry = try tasks.getOrPut(gpa, name);
+                if (!entry.found_existing) entry.value_ptr.* = .{ .name = name };
+                try entry.value_ptr.add(gpa, i, item.row_h);
+            }
             if (!item.listed) {
                 filtered = filtered or item.outside_activity;
                 continue;
@@ -1143,6 +1185,8 @@ const Prepared = struct {
         const prep = try gpa.create(Prepared);
         prep.* = .{
             .inputs = inputs,
+            .tasks = tasks.values(),
+            .asleep = asleep,
             .filter = filter,
             .local_device = device,
             .sampled = by.now,
@@ -1178,6 +1222,8 @@ fn sameId(x: ?[]const u8, y: ?[]const u8) bool {
 pub const Cache = struct {
     arena: ?std.heap.ArenaAllocator = null,
     prepared: ?*Prepared = null,
+    snoozed_open: bool = false,
+    retry_wake: i64 = 0,
     /// What had the keys when the list was last drawn, so a new holder is
     /// scrolled into view once.
     focus: u64 = 0,
@@ -1234,6 +1280,14 @@ fn measureList(_: *ui.Context, a: *const App, p: *const Prepared) ListStats {
         if (a.view.pinned_open) height += 6 + p.pin_height;
         if (!grouped) height += 12;
     }
+    for (p.tasks) |task| {
+        height += 30;
+        if (task.expanded(a)) height += task.height;
+    }
+    if (p.asleep.members.items.len > 0) {
+        height += 30;
+        if (a.sidebar_cache.snoozed_open) height += p.asleep.height;
+    }
     if (p.groups) |index| {
         for (index.groups.items, p.collapse_keys) |g, collapse| {
             const open = a.view.groupOpen(collapse, true);
@@ -1243,7 +1297,7 @@ fn measureList(_: *ui.Context, a: *const App, p: *const Prepared) ListStats {
     const archived = p.archived_heights.len - 1;
     const archived_full_h = p.archived_heights[@min(archived, a.view.archived_limit)];
     const show_more_h: f32 = if (archived > a.view.archived_limit) (if (a.settings.get(.sidebar_compact)) @as(f32, 29) else 36) + 2 else 0;
-    const placeholder = if (p.active == 0 and p.pins.len == 0) emptyState(a, p.filtered, archived > 0) else null;
+    const placeholder = if (p.active == 0 and p.pins.len == 0 and p.tasks.len == 0 and p.asleep.members.items.len == 0) emptyState(a, p.filtered, archived > 0) else null;
     if (placeholder != null) height += empty_height + 2;
     if (!grouped and p.active > 0) height += 30 + (if (a.view.sessions_open) @as(f32, 2) else 0);
     const zen = a.settings.uiMode() == .zen;
@@ -1392,6 +1446,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
         a.view.pin_header = null;
         a.view.pin_rows = null;
     }
+    for (prep.tasks) |task| taskSection(c, a, k, prep, task, false, by.now, &window);
     // A drag still needs a real Sessions disclosure as its drop target.
     if (active == 0 and moving == null) {
         a.view.sessions_header = null;
@@ -1443,6 +1498,7 @@ fn lists(c: *ui.Context, a: *App, k: theme.Colors) usize {
             ui.text(c, "Drop here to unpin", .{ .size = 12, .line_height = 12 * 1.618, .color = k.muted });
         }
     }
+    if (prep.asleep.members.items.len > 0) taskSection(c, a, k, prep, prep.asleep, true, by.now, &window);
     // Show › Archived off, or Zen keeps Archived pinned to the bottom until opened.
     const zen = a.settings.uiMode() == .zen;
     const arch_flag = if (zen) &a.view.zen_archived_open else &a.view.archived_open;
@@ -1524,7 +1580,7 @@ fn groups(c: *ui.Context, a: *App, k: theme.Colors, prep: *Prepared, by: Groupin
             const needs = std.mem.eql(u8, key, "needs");
             const can_create = by_project and !std.mem.startsWith(u8, key, "home:") and !needs;
             const glyph: icons.Name = if (needs) .bell else if (by_project) .folder else if (by.org == .by_device) .monitor else .calendar;
-            icons.icon(c, glyph, 14, if (needs) k.accent else k.muted, 0);
+            project_style.glyph(c, k, if (can_create) project_style.get(a, key) else null, 14, glyph, if (needs) k.accent else k.muted);
             ui.div(c).w(6).end();
             // Keep the name still when the pointer reveals the project action.
             const room = cardInnerW(a) - 16 - 16 - 20 - 12 - (if (can_create) @as(f32, 32) else 4);
@@ -1587,6 +1643,11 @@ pub fn visibleSessionIds(c: *ui.Context, a: *App) []const []const u8 {
     const by = Grouping.of(a);
     const prep = a.sidebar_cache.get(a, gpa, by) orelse return &.{};
     if (a.view.pinned_open) out.appendSlice(gpa, prep.pins) catch {};
+    for (prep.tasks) |task| {
+        if (task.expanded(a)) for (task.members.items) |i| {
+            out.append(gpa, a.chats.items[i].id) catch {};
+        };
+    }
     if (prep.groups) |index| {
         for (index.groups.items, prep.collapse_keys) |group, collapse| {
             if (!a.view.groupOpen(collapse, true)) continue;
@@ -1612,6 +1673,9 @@ fn displayOrder(c: *ui.Context, a: *App) []const []const u8 {
     // The cached list keeps the filter the sidebar is drawn with.
     const prep = (if (filter == null) a.sidebar_cache.get(a, gpa, by) else Prepared.build(gpa, a, by, Inputs.of(a, by)) catch null) orelse return &.{};
     out.appendSlice(gpa, prep.pins) catch {};
+    for (prep.tasks) |task| {
+        for (task.members.items) |i| out.append(gpa, a.chats.items[i].id) catch {};
+    }
     if (prep.groups) |index| {
         for (index.groups.items) |group| {
             var member: ?usize = group.first;
@@ -1634,7 +1698,7 @@ pub fn adjacentActiveChat(c: *ui.Context, a: *const App, forward: bool) ?[]const
     for (0..span) |_| {
         i = if (forward) (i + 1) % n else (i + n - 1) % n;
         const chat = a.chats.items[i];
-        if (chat.archived or !listedWith(a, chat, &lk, null)) continue;
+        if (chat.archived or a.settings.sidebar_workflow.snoozed.map.contains(chat.id) or !listedWith(a, chat, &lk, null)) continue;
         const state = lk.markOf(a, chat, now);
         if (state == .working or state == .needs_you) return chat.id;
     }
@@ -1801,7 +1865,7 @@ fn marksWith(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat,
         // `project_icon_frame`: the project and its device on hover.
         const b = tip.project(c, ui.div(c).row().opacity(if (muted) 0.4 else 1), k, if (space) |sp| sp.name else "Home", a.deviceName(ch.device_id));
         defer b.end();
-        badgeWith(c, k, space, lit);
+        badgeWith(c, a, k, space, lit);
     }
 }
 
@@ -2467,6 +2531,7 @@ fn chatTip(c: *ui.Context, a: *App, k: theme.Colors, title: ui.Div, ch: workspac
 }
 
 pub fn zenMonogram(c: *ui.Context, a: *const App, k: theme.Colors, ch: workspace.Chat, size: f32) void {
+    if (project_style.get(a, ch.space_id)) |style| return project_style.draw(c, k, style, size);
     zenMonogramWith(c, k, ch, a.findSpace(ch.space_id), size);
 }
 
@@ -2488,10 +2553,11 @@ fn zenMonogramWith(c: *ui.Context, k: theme.Colors, ch: workspace.Chat, space: ?
 
 /// The project's monogram tile (`project_icon.rs`).
 pub fn badge(c: *ui.Context, a: *const App, k: theme.Colors, space_id: ?[]const u8, lit: bool) void {
-    badgeWith(c, k, a.findSpace(space_id), lit);
+    badgeWith(c, a, k, a.findSpace(space_id), lit);
 }
 
-fn badgeWith(c: *ui.Context, k: theme.Colors, space: ?workspace.Space, lit: bool) void {
+fn badgeWith(c: *ui.Context, a: *const App, k: theme.Colors, space: ?workspace.Space, lit: bool) void {
+    if (space) |sp| if (project_style.get(a, sp.id)) |style| return project_style.draw(c, k, style, 13);
     const m = rules.monogram(if (space) |s| s.name else "Home", if (space) |s| s.path else null, k.dark);
     // The project's own tone (`project_icon::monogram`), its letter's
     // lightness raised (lowered, in light) when the row is lit.
@@ -3022,4 +3088,77 @@ test "render cache refreshes sidebar membership, ordering, settings and exact cl
     const gone = a.sidebar_cache.get(&a, tmp, by) orelse return error.MissingSnapshot;
     try testing.expectEqual(@as(usize, 0), gone.active);
     try testing.expectEqual(@as(usize, 0), gone.groups.?.groups.items.len);
+}
+
+/// Evaluate snoozes even while a search, settings or fullscreen hides the
+/// list. No selection or navigation changes. Only sleeping IDs are visited.
+pub fn wakeDue(c: *ui.Context, a: *App) void {
+    const snoozed = &a.settings.sidebar_workflow.snoozed.map;
+    if (snoozed.count() == 0) return;
+    const by = Grouping.of(a);
+    const cache = &a.sidebar_cache;
+    if (cache.retry_wake > by.now) {
+        c.frameIn(@as(f32, @floatFromInt(cache.retry_wake - by.now)) / 1000);
+        return;
+    }
+    const prep = cache.get(a, c.alloc(), by) orelse return;
+    var wake: std.ArrayList([]const u8) = .empty;
+    var next: i64 = std.math.maxInt(i64);
+    for (snoozed.keys(), snoozed.values()) |id, at| {
+        const mark = if (prep.lookup.chatIndex(a, id)) |i| prep.lookup.markOf(a, a.chats.items[i], by.now) else .idle;
+        if (wf.decision(at, by.now, mark) == .wake) {
+            wake.append(c.alloc(), id) catch return;
+        } else next = @min(next, at);
+    }
+    if (next != std.math.maxInt(i64)) c.frameIn(@as(f32, @floatFromInt(next - by.now)) / 1000);
+    if (wake.items.len == 0) return;
+    wf.wakeAll(&a.settings, wake.items) catch {
+        cache.retry_wake = by.now + 30_000;
+        c.frameIn(30);
+        a.setNotice("Couldn't wake snoozed sessions. Check that settings are writable.");
+    };
+}
+
+fn taskSection(c: *ui.Context, a: *App, k: theme.Colors, prep: *Prepared, task: Task, snoozed: bool, now: i64, window: *Window) void {
+    var open = if (snoozed) a.sidebar_cache.snoozed_open else task.expanded(a);
+    ui.key(c, if (snoozed) "snoozed" else c.print("task:{s}", .{task.name}));
+    {
+        const h = ui.div(c).row().wFull().h(28).px(8).gap(6).itemsCenter().rounded(7).hover(k.hover.alpha(0.4)).control();
+        defer h.end();
+        var urgent: session_state.State = .idle;
+        if (!open and !snoozed) {
+            for (task.members.items) |i| {
+                urgent = session_state.louder(urgent, prep.lookup.markOf(a, a.chats.items[i], now));
+                if (urgent == .needs_you) break;
+            }
+        }
+        const attention = session_state.wantsYou(urgent);
+        const caption = if (open) task.name else c.print("{s} ({d})", .{ task.name, task.members.items.len });
+        const st: ui.TextStyle = .{ .size = 12, .weight = .medium, .tabular = true, .color = k.muted };
+        const room = cardInnerW(a) - 80 - (if (attention) @as(f32, 72) else 0);
+        icons.icon(c, if (snoozed) .@"clock-circle" else .tag, 14, k.muted, 0);
+        kit.ellipsisText(c, caption, st, room);
+        if (c.text.width(caption, st) > room) _ = tip.on(h, k, .{ .text = caption });
+        ui.spacer(c);
+        if (attention) ui.text(c, session_state.look(urgent).label.?, .{ .size = 11, .weight = .medium, .color = if (urgent == .failed) k.danger else k.accent });
+        icons.icon(c, if (open) .@"alt-arrow-down" else .@"alt-arrow-right", 12, k.muted, 0);
+        if (controls.activate(c, h, k, caption, true, open)) {
+            if (snoozed) {
+                a.sidebar_cache.snoozed_open = !open;
+            } else {
+                wf.setCollapsed(&a.settings, task.name, open) catch {
+                    a.setNotice("Couldn't save the task group. Check that settings are writable.");
+                };
+            }
+            open = if (snoozed) a.sidebar_cache.snoozed_open else task.expanded(a);
+            c.changed = true;
+        }
+    }
+    window.y += 30;
+    if (!open) return;
+    var rows: Rows = .{};
+    for (task.members.items) |i| {
+        if (rows.include(c, window, prep.items[i].row_h)) sessionRowWith(c, a, k, a.chats.items[i], prep, i, now);
+    }
+    rows.flush(c);
 }

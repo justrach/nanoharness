@@ -604,6 +604,7 @@ pub const App = struct {
     attachments: @import("app_attachments.zig").State = .{},
     /// The passages "Add to chat" put on each chat's draft.
     quotes: @import("app_quotes.zig").State = .{},
+    side_chat: @import("workflow_side.zig").State = .{},
     artifacts: @import("artifact_links.zig").State = .{},
     file_drop: @import("view_attachment_drop.zig").State = .{},
     /// The last error the engine gave, shown under the composer.
@@ -662,6 +663,7 @@ pub const App = struct {
     /// freed at the next tick.
     retired_wizard: ?@import("wizard.zig").Wizard = null,
     draft_stash: std.ArrayList(u8) = .empty,
+    prompt_stash: @import("workflow_composer.zig").State = .{},
     question_drafts: @import("question_drafts.zig").State = .{},
     /// The open chat's queue, what the engine can do with it, and a row
     /// being edited in the composer (or asked for).
@@ -820,11 +822,13 @@ pub const App = struct {
         a.artifact_viewer.deinit(a.gpa);
         a.completion.deinit(a.gpa);
         a.external_navigation.deinit(a.gpa);
+        // Reaping a send can navigate or restore a draft. Neither belongs
+        // in teardown, after the engine and composer have gone away.
+        @import("app_send_feedback.zig").deinit(a);
         a.reap();
         a.attachments.deinit(a.gpa);
         a.quotes.deinit(a.gpa);
         a.file_drop.deinit(a.gpa);
-        @import("app_send_feedback.zig").deinit(a);
         var blobs = a.tool_blobs.valueIterator();
         while (blobs.next()) |value| {
             const b = value.*;
@@ -834,6 +838,7 @@ pub const App = struct {
         }
         a.tool_blobs.deinit(a.gpa);
         a.flushRememberedTabs();
+        a.side_chat.deinit(a.gpa);
         a.spaces.deinit();
         a.chats.deinit();
         a.sessions.deinit();
@@ -850,6 +855,7 @@ pub const App = struct {
         }
         a.peers.deinit(a.gpa);
         drafts.deinit(a);
+        a.prompt_stash.deinit();
         a.prompt_nav.reset(a.gpa);
         a.account.deinit(a.gpa);
         a.cloud_sandboxes.deinit();
@@ -1114,6 +1120,7 @@ pub const App = struct {
         if (@import("agent_updates.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_subagents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_actions.zig").tickHandoff(a, now)) |t| next = if (next) |n| @min(n, t) else t;
+        if (@import("workflow_jobs.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_mcp_apps.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("view_settings_agents.zig").tick(a, now)) |t| next = if (next) |n| @min(n, t) else t;
         if (@import("app_panels.zig").tickFiles(a, now)) |t| next = if (next) |n| @min(n, t) else t;
@@ -2394,6 +2401,8 @@ pub const App = struct {
             a.view.focus_composer = true;
             return a.redraw();
         }
+        a.prompt_stash.generation +%= 1;
+        a.prompt_stash.menu = null;
         drafts.leave(a);
         defer drafts.enter(a);
         a.view.focus_composer = true;
@@ -2603,6 +2612,10 @@ pub const App = struct {
     /// As `send`, with a follow-up during a run named by the shortcut that
     /// asked for it (`choose_follow_up`) rather than Settings' choice.
     pub fn sendFollowUp(a: *App, explicit: ?queue_mod.FollowUp) void {
+        a.sendPrompt(explicit, null);
+    }
+
+    pub fn sendPrompt(a: *App, explicit: ?queue_mod.FollowUp, advance: ?[]const []const u8) void {
         if (a.queue_edit != null) return queue_mod.finishEdit(a, .commit);
         // A bare `/name` is the agent's command once its catalog confirms it;
         // until the catalog answers, the send waits rather than going as text.
@@ -2684,9 +2697,15 @@ pub const App = struct {
             } else queue_mod.queueMessage(a, prompt, prompt_quotes);
             attachments.clear(a);
             quotes.clear(a);
+            @import("workflow_preview.zig").sent(a);
             a.composer.clear();
             return a.redraw();
         }
+        var continuation = if (advance) |ids| @import("workflow_composer.zig").Advance.init(a, ids) catch {
+            a.setNotice("Couldn’t keep a copy of this prompt. Nothing was sent.");
+            return a.redraw();
+        } else null;
+        defer if (continuation) |x| x.deinit(a.gpa);
         var chat_buf: [36]u8 = undefined;
         var message_buf: [36]u8 = undefined;
         const message_id = uuid(a.io, &message_buf);
@@ -2735,16 +2754,21 @@ pub const App = struct {
             a.setNotice("Couldn't prepare the message. Please try again.");
             return a.redraw();
         };
+        pending.advance = continuation;
+        continuation = null;
         a.send_motion = .{ .chat = std.hash.Wyhash.hash(0, chat_id), .message = message_buf, .started = a.now };
         run.promptQuotes = if (prompt_quotes.len == 0) null else prompt_quotes;
         a.request(requests.run(chat_id, message_id, run), .of(feedback.Pending, pending, feedback.Pending.onReply));
         // Sent: the prompt is no one's draft any more.
         attachments.clear(a);
         quotes.clear(a);
+        @import("workflow_preview.zig").sent(a);
         a.composer.clear();
-        if (a.selected == null) {
+        if (a.selected == null and advance == null) {
+            const linked = if (a.side_chat.sent(a.gpa, chat_id)) true else |_| false;
             a.tabs.setCurrent(chat_id);
             a.select(chat_id, null);
+            if (!linked) a.setNotice("Couldn't keep the link to the parent chat. Copy the reply to its draft manually.");
         }
         a.view.stick_end = true;
         a.view.local_send = true;

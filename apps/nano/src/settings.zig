@@ -10,6 +10,7 @@ const engine_cli = @import("engine_cli.zig");
 const icons = @import("icons.zig");
 const shortcuts = @import("shortcuts.zig");
 const Allocator = std.mem.Allocator;
+const sidebar = @import("workflow_sidebar.zig");
 
 /// The GPUI app's Appshots section is left out: Nano has no capture path,
 /// so its switches would promise captures nothing takes. A file that saved
@@ -516,6 +517,9 @@ pub const Store = struct {
     /// The GPUI app's `openTabs`: chats opened as tabs, in visual order.
     open_tabs: std.ArrayList([]const u8) = .empty,
     doc_arena: ?std.heap.ArenaAllocator = null,
+    /// Parse once when the setting changes. Like pins, frames can borrow
+    /// the names even when a menu changes the preference during paint.
+    sidebar_workflow: sidebar.Snapshot = .{},
     /// Saved `dictationProvider` key (`"parakeet"`, `"cohere"`, `"cohere-2b"`, or `"codex"`), or null if unchosen.
     dictation_provider: ?[]const u8 = null,
     /// The file wasn't there to read: a first run (view_setup.zig).
@@ -643,7 +647,14 @@ pub const Store = struct {
         s.write(key, .{ .string = value });
     }
 
+    /// Publish only after a successful write for actions with error UI.
+    pub fn setTextChecked(s: *Store, key: []const u8, value: []const u8) !void {
+        try s.writeManyChecked(&.{.{ .key = key, .value = .{ .string = value } }});
+        s.remember(key, .{ .string = value });
+    }
+
     pub fn clearText(s: *Store, key: []const u8) void {
+        if (std.mem.eql(u8, key, sidebar.key)) s.sidebar_workflow = .{};
         _ = s.doc.orderedRemove(key);
         s.write(key, .null);
     }
@@ -812,7 +823,8 @@ pub const Store = struct {
             else => value,
         };
         const k = if (s.doc.getKey(key)) |have| have else a.dupe(u8, key) catch return;
-        s.doc.put(a, k, v) catch {};
+        s.doc.put(a, k, v) catch return;
+        if (std.mem.eql(u8, key, sidebar.key)) s.sidebar_workflow = sidebar.read(a, s);
     }
 
     /// The file in Harness's data folder, found the way the engine finds it
@@ -1241,15 +1253,22 @@ pub const Store = struct {
     /// Several keys in one atomic replacement, for state whose parts must
     /// agree (the open tabs and which one is active).
     fn writeMany(s: *Store, entries: []const WriteEntry) void {
+        s.writeManyChecked(entries) catch {};
+    }
+
+    fn writeManyChecked(s: *Store, entries: []const WriteEntry) !void {
         const path = s.path orelse return;
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const body = std.Io.Dir.cwd().readFileAlloc(s.io, path, a, .limited(8 << 20)) catch "{}";
-        const out = mergedEntries(a, body, entries) catch return;
-        const tmp = std.fmt.allocPrint(a, "{s}.nano-tmp", .{path}) catch return;
-        std.Io.Dir.cwd().writeFile(s.io, .{ .sub_path = tmp, .data = out }) catch return;
-        std.Io.Dir.cwd().rename(tmp, std.Io.Dir.cwd(), path, s.io) catch return;
+        const body = std.Io.Dir.cwd().readFileAlloc(s.io, path, a, .limited(8 << 20)) catch |err| switch (err) {
+            error.FileNotFound => "{}",
+            else => return err,
+        };
+        const out = try mergedEntries(a, body, entries);
+        const tmp = try std.fmt.allocPrint(a, "{s}.nano-tmp", .{path});
+        try std.Io.Dir.cwd().writeFile(s.io, .{ .sub_path = tmp, .data = out });
+        try std.Io.Dir.cwd().rename(tmp, std.Io.Dir.cwd(), path, s.io);
     }
 };
 

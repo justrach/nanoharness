@@ -15,6 +15,7 @@ const attachments = @import("app_attachments.zig");
 const attachmentStrip = @import("view_composer_attachments.zig").strip;
 const quotes = @import("app_quotes.zig");
 const transcript_view = @import("view_transcript.zig");
+const draft_menu = @import("view_workflow_composer.zig");
 const footer_view = @import("view_session_footer.zig");
 const App = @import("app.zig").App;
 
@@ -125,7 +126,7 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     const expanded = attachments.count(a) > 0 or quotes.count(a) > 0 or composerFlip(
         a.view.composer_expanded,
         c.text.width(a.composer.text(), .{ .size = text_size, .line_height = line_height }),
-        compactCapacity(w, dictate.shown(a)),
+        compactCapacity(w, dictate.shown(a)) - draft_menu.width(a, w),
         std.mem.indexOfScalar(u8, a.composer.text(), '\n') != null,
     );
     a.view.composer_expanded = expanded;
@@ -372,6 +373,7 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
     if (shape == .expanded) {
         attachmentStrip(c, a, k, w);
         @import("view_quotes.zig").strip(c, a, k, w);
+        @import("workflow_preview.zig").strip(c, a, k, w);
     }
     {
         // Keep the field's keyed ancestry in both shapes. Only styles and
@@ -395,14 +397,17 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
             defer inner.end();
             // Compact capacity excludes an 8pt expansion reserve. Expanded
             // gutters already include the field's range-wash side padding.
-            const text_w = if (shape == .compact) compactCapacity(w, compact_mic) + 8 else w - 2 - 2 * text_gutter;
+            const text_w = if (shape == .compact) compactCapacity(w, compact_mic) + 8 - draft_menu.width(a, w) else w - 2 - 2 * text_gutter;
             input(c, a, k, shape, text_w);
         }
-        if (shape == .compact) send(c, a, k, 8);
+        if (shape == .compact) {
+            draft_menu.button(c, a, k, w);
+            send(c, a, k, 8);
+        }
     }
     if (shape == .compact) return;
     // Expanded: attach (and the mic) at the start, Send at the end.
-    const act = expandedActionsLayout(w, dictate.shown(a));
+    const act = expandedActionsLayout(w - draft_menu.width(a, w), dictate.shown(a));
     const actions = ui.div(c).row().wFull().h(42).px(act.px).pt(2).pb(8).itemsCenter();
     defer actions.end();
     attachButtons(c, a, k, act.show_mic);
@@ -416,6 +421,7 @@ pub fn pill(c: *ui.Context, a: *App, k: theme.Colors, w: f32, shape: Shape, corn
     }
     if (a.view.write_open) a.view.focus_composer = false;
     ui.spacer(c);
+    draft_menu.button(c, a, k, w);
     send(c, a, k, act.send_pl);
 }
 
