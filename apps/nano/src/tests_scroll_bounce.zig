@@ -5,16 +5,16 @@ const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
 const testing = std.testing;
 
-const Fixture = struct {
+pub const Fixture = struct {
     a: App,
     box: u64 = 0,
 
-    fn draw(f: *@This(), c: *ui.Context) void {
+    pub fn draw(f: *@This(), c: *ui.Context) void {
         f.a.markdown_cache.beginFrame();
         f.box = @import("view_transcript.zig").entries(c, &f.a, @import("theme.zig").colors(true), &f.a.transcript, c.size.w, false, 0).box;
     }
 
-    fn init(f: *@This()) !void {
+    pub fn init(f: *@This()) !void {
         @import("theme.zig").registerFonts();
         f.* = .{ .a = .init(testing.allocator, testing.io, 1) };
         errdefer f.a.deinit();
@@ -51,7 +51,7 @@ fn warm(f: *Fixture, t: *ui.Tester) !void {
 
 /// Match AppKit's existing phase ownership, including its persistent holding
 /// bit: clearEdges resets the per-frame phase, not fingers still on the pad.
-fn gesture(t: *ui.Tester, phase: ui.ScrollPhase, dy: f32) void {
+pub fn gesture(t: *ui.Tester, phase: ui.ScrollPhase, dy: f32) void {
     t.ctx.input.precise = true;
     t.ctx.input.scroll_phase = phase;
     t.ctx.scroll_holding = phase == .began or phase == .changed;
@@ -216,7 +216,7 @@ test "transcript scroll bounce keeps a completed turn at the bottom under a held
     try testing.expectApproxEqAbs(base, f.bodyY(&t), 0.1);
 }
 
-fn appendLines(f: *Fixture, lines: usize) !void {
+pub fn appendLines(f: *Fixture, lines: usize) !void {
     const line = "\n\nAnother line of the assistant's live answer arrives as the reader scrolls.";
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -226,7 +226,7 @@ fn appendLines(f: *Fixture, lines: usize) !void {
     try appendText(f, text.items);
 }
 
-fn appendText(f: *Fixture, delta: []const u8) !void {
+pub fn appendText(f: *Fixture, delta: []const u8) !void {
     const entries = f.a.transcript.entries.items;
     const tail = &entries[entries.len - 1];
     const part = &tail.parts.items[0];
@@ -585,7 +585,7 @@ fn liveWork(f: *Fixture, tail: []const u8) !void {
     return liveWorkWithParagraphs(f, 10, tail);
 }
 
-fn liveWorkWithParagraphs(f: *Fixture, paragraphs: usize, tail: []const u8) !void {
+pub fn liveWorkWithParagraphs(f: *Fixture, paragraphs: usize, tail: []const u8) !void {
     var json: std.ArrayList(u8) = .empty;
     defer json.deinit(testing.allocator);
     try json.appendSlice(testing.allocator,
