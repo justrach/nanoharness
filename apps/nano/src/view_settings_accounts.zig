@@ -732,7 +732,7 @@ pub fn quietBody(c: *ui.Context, k: theme.Colors, text: []const u8, size: f32) v
 
 fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
     const p = &a.view.accounts;
-    const signed_in = if (p.usage.get()) |u| u != null else false;
+    const usage = p.usage.get() orelse null;
     set.space(c, 24);
     {
         const h = ui.div(c).row().wFull().gap(8).itemsCenter();
@@ -740,9 +740,21 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
         rows.sectionHead(c, k, .@"graff-mark", null, "CodeGraff");
         ui.spacer(c);
         // Signing out of Codegraff lives here, beside what it pays for.
-        if (signed_in) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out of CodeGraff", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
-        if (rows.ghost(c, k, .{ .label = "Add credits" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/billing");
-        if (rows.ghost(c, k, .{ .label = "View usage" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/usage");
+        if (usage != null and deviceName(a) == null) if (rows.ghost(c, k, .{ .label = if (p.signing_out) "Signing out…" else "Sign out of CodeGraff", .dim = p.signing_out }) and !p.signing_out) signOutCodegraff(a);
+        if (usage != null and usage.?.organization_name != null) {
+            const label = "Organization dashboard";
+            if (rows.word(c, k, label, label, false, false)) {
+                const failure = "Couldn’t open the organization dashboard. Check your default browser.";
+                if (!@import("app_browser.zig").open_external_url("https://codegraff.com/dashboard/org")) {
+                    setNotice(a, failure);
+                } else if (std.mem.eql(u8, p.notice.items, failure)) {
+                    p.notice.clearRetainingCapacity();
+                }
+            }
+        } else {
+            if (rows.ghost(c, k, .{ .label = "Add credits" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/billing");
+            if (rows.ghost(c, k, .{ .label = "View usage" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/usage");
+        }
     }
     {
         var cd = rows.card(c, k, 8);
@@ -767,8 +779,12 @@ pub fn codegraffSignedOut(c: *ui.Context, a: *App, k: theme.Colors, purpose: []c
     const waiting = a.account.codegraff.pending;
     const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsCenter();
     defer r.end();
-    ui.text(c, if (waiting) "Waiting for your browser" else purpose, st(c, 13, .{ .color = k.muted }));
-    ui.spacer(c);
+    {
+        const words = ui.div(c).column().grow().w(0).gap(1);
+        defer words.end();
+        ui.text(c, if (waiting) "Waiting for your browser" else purpose, st(c, 13, .{ .weight = .medium, .color = k.text }));
+        ui.text(c, "In your browser, choose Personal or an organization if available.", st(c, 12, .{ .wrap = true, .color = k.muted }));
+    }
     ui.key(c, "codegraff-sign-in");
     const label = if (waiting) "Reopen browser" else "Sign in";
     if (rows.word(c, k, label, if (waiting) "Reopen browser to sign in to CodeGraff" else "Sign in to CodeGraff", true, false)) {
@@ -779,26 +795,28 @@ pub fn codegraffSignedOut(c: *ui.Context, a: *App, k: theme.Colors, purpose: []c
 
 /// The signed-in CodeGraff account: credits, 30 days' spend, the key budget.
 fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
+    const name = u.organization_name orelse u.email;
+    const badge = if (u.organization_name != null) "Organization" else u.tier;
     const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsStretch();
     defer r.end();
     {
         const av = ui.div(c).column().justifyCenter();
         defer av.end();
-        rows.avatar(c, k, u.email);
+        rows.avatar(c, k, name);
     }
-    const right_w = rows.badgeActiveW(c, "In use") + 6 + rows.badgeW(c, u.tier);
+    const right_w = rows.badgeActiveW(c, "In use") + 6 + rows.badgeW(c, badge);
     const w = rows.rowInner() - 32 - 12 - 12 - right_w;
     {
         const col = ui.div(c).column().grow().w(0);
         defer col.end();
-        rows.title(c, k, u.email, w);
+        rows.title(c, k, name, w);
         set.space(c, 6);
         const lines = ui.div(c).column().gap(4);
         defer lines.end();
         const style = st(c, 11.5, .{ .color = k.muted });
         var b1: [32]u8 = undefined;
         var b2: [32]u8 = undefined;
-        ui.text(c, "Graff CLI account on this device", style);
+        ui.text(c, if (u.organization_name != null) "Billed to your organization" else "Graff CLI account on this device", style);
         ui.text(c, c.print("{s} credits available", .{accounts.formatMicroUsd(&b1, u.credits_micro_usd)}), style);
         ui.text(c, c.print("{s} spent · {d} requests in 30 days", .{ accounts.formatMicroUsd(&b2, u.spend_30d_micro_usd), u.requests_30d }), style);
         if (accounts.budgetWindow(u)) |m| rows.meter(c, k, m, w, now);
@@ -806,7 +824,7 @@ fn usageRow(c: *ui.Context, k: theme.Colors, u: accounts.Usage, now: i64) void {
     const b = ui.div(c).row().gap(6).itemsStart();
     defer b.end();
     rows.badgeActive(c, k, "In use");
-    rows.badge(c, k, u.tier);
+    rows.badge(c, k, badge);
 }
 
 /// Recent PR-agent runs (`render_codegraff_jobs`): nothing while signed

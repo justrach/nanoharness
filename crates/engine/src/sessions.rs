@@ -115,6 +115,7 @@ struct RuntimeConfig {
     /// was worked out (`HandedSets::generation`): a run from before the
     /// latest isn't kept when the set can't be told (third visit, A2).
     mcp_generation: u64,
+    codegraff_generation: u64,
 }
 
 impl RuntimeConfig {
@@ -130,6 +131,7 @@ impl RuntimeConfig {
             worktree: request.worktree.clone(),
             mcp: String::new(),
             mcp_generation: 0,
+            codegraff_generation: 0,
         }
     }
 
@@ -139,6 +141,18 @@ impl RuntimeConfig {
         self.mcp = mcp;
         self.mcp_generation = generation;
         self
+    }
+
+    fn with_codegraff_generation(mut self, generation: u64) -> Self {
+        self.codegraff_generation = generation;
+        self
+    }
+
+    /// None during an active turn. An idle Graff child must resume under
+    /// the current login before accepting either a prompt or a late steer.
+    fn same_login(&self, current: Option<u64>) -> bool {
+        self.harness_id != HarnessId::Graff
+            || current.is_none_or(|g| g == self.codegraff_generation)
     }
 
     /// Whether a run with this configuration still has the handed set
@@ -157,10 +171,12 @@ impl RuntimeConfig {
         steers_attachments: bool,
         steerable: bool,
         current_mcp: Option<&str>,
+        current_codegraff_generation: Option<u64>,
     ) -> Route {
         // Compare borrowed fields under the run lock, without cloning either
         // configuration. MCP is observed separately at the turn boundary.
         let same = self.harness_id == harness_id
+            && self.same_login(current_codegraff_generation)
             && self.model == request.model
             && self.reasoning == request.reasoning
             && self.model_options == request.model_options
@@ -392,6 +408,7 @@ pub(crate) fn has_open_question(entry: &SessionMessageEntry) -> bool {
 
 struct Inner {
     device_id: String,
+    codegraff_auth: OnceLock<Arc<crate::codegraff_auth::CodegraffAuth>>,
     journal: Arc<RunJournal>,
     registry: Arc<HarnessRegistry>,
     /// Set-once (first wins), cleared on runtime retirement: sessions and
@@ -501,6 +518,7 @@ impl SessionsEngine {
         Self {
             inner: Arc::new(Inner {
                 device_id,
+                codegraff_auth: OnceLock::new(),
                 journal,
                 registry,
                 doc_host: Mutex::new(None),
@@ -527,6 +545,17 @@ impl SessionsEngine {
                 boot_update: OnceLock::new(),
             }),
         }
+    }
+
+    pub(crate) fn set_codegraff_auth(&self, auth: Arc<crate::codegraff_auth::CodegraffAuth>) {
+        let _ = self.inner.codegraff_auth.set(auth);
+    }
+
+    fn codegraff_generation(&self) -> Option<u64> {
+        self.inner
+            .codegraff_auth
+            .get()
+            .map(|auth| auth.generation())
     }
 
     /// Bind the scoped MCP IPC bearer token passed to Harness's own MCP server
@@ -717,6 +746,7 @@ impl SessionsEngine {
                 h.steers_attachments,
                 h.steerable,
                 None,
+                None,
             ) != Route::Steer
         })
     }
@@ -890,11 +920,15 @@ impl SessionsEngine {
         // them; a different set at this message replaces it. A message
         // while its turn is still running steers that turn (DE-1): the
         // changed set waits for the next start.
-        let current_mcp = if self.turn_in_flight(chat_id) {
+        let active = self.turn_in_flight(chat_id);
+        let current_mcp = if active {
             None
         } else {
             self.current_mcp(chat_id, harness_id, &request.cwd).await
         };
+        // Sign-in changes take effect at the next turn boundary. Never
+        // interrupt an active turn merely to refresh a parked login.
+        let generation = self.codegraff_generation();
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -904,6 +938,7 @@ impl SessionsEngine {
                     h.steers_attachments,
                     h.steerable,
                     current_mcp.as_deref(),
+                    if active { None } else { generation },
                 ),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
@@ -1188,6 +1223,7 @@ impl SessionsEngine {
                 steerable: harness.supports_steering_for(&request),
                 steers_attachments: harness.steers_attachments(),
                 runtime_config: RuntimeConfig::from_request(harness_id, &request)
+                    .with_codegraff_generation(generation.unwrap_or_default())
                     .with_mcp(handed_mcp, handed_generation),
                 turn_cwd,
                 steer_tx,
@@ -1303,9 +1339,16 @@ impl SessionsEngine {
         turn_origin: TurnOrigin,
         prompt_quotes: &[harness_proto::PromptQuote],
     ) -> Result<SteerOutcome, EngineError> {
+        // The turn may have finished since the sender chose Steer. Returning
+        // NotSteerable makes the queue redispatch the same message and ID.
+        let generation = if self.turn_in_flight(chat_id) {
+            None
+        } else {
+            self.codegraff_generation()
+        };
         let target = lock(&self.inner.runs)
             .get(chat_id)
-            .filter(|h| h.steerable)
+            .filter(|h| h.steerable && h.runtime_config.same_login(generation))
             .map(|h| {
                 (
                     h.run_id.clone(),
@@ -6316,7 +6359,7 @@ mod tests {
         follow_up.prompt = "second".into();
         follow_up.resume = Some("session-1".into());
         let route = |request: &RunRequest, images| {
-            config.route(HarnessId::Grok, request, images, true, None)
+            config.route(HarnessId::Grok, request, images, true, None, None)
         };
         assert_eq!(route(&follow_up, false), Route::Steer);
 
@@ -6332,6 +6375,86 @@ mod tests {
         assert_eq!(route(&follow_up, false), Route::Replace);
         // A harness whose steers carry images takes the send live.
         assert_eq!(route(&follow_up, true), Route::Steer);
+    }
+
+    #[test]
+    fn organization_billing_replaces_only_parked_graff_after_a_login_change() {
+        let mut initial = request();
+        initial.model = None;
+        let mut next = initial.clone();
+        next.prompt = "continue".into();
+        next.resume = Some("same-chat".into());
+        let route = |agent, launched, current| {
+            RuntimeConfig::from_request(agent, &initial)
+                .with_codegraff_generation(launched)
+                .route(agent, &next, false, true, None, current)
+        };
+
+        // No login check during an active turn. The next idle send must
+        // still see both a sign-out and a full sign-out/sign-in cycle.
+        assert_eq!(route(HarnessId::Graff, 7, None), Route::Steer);
+        assert_eq!(route(HarnessId::Graff, 7, Some(7)), Route::Steer);
+        assert_eq!(route(HarnessId::Grok, 7, Some(9)), Route::Steer);
+        assert_eq!(route(HarnessId::Graff, 7, Some(8)), Route::Replace);
+        assert_eq!(route(HarnessId::Graff, 7, Some(9)), Route::Replace);
+        assert_eq!(route(HarnessId::Graff, 9, Some(9)), Route::Steer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn organization_billing_declines_a_late_steer_after_sign_out() {
+        use super::*;
+        use crate::doc_host::DocHostConfig;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = crate::codegraff_auth::tests::auth_in(dir.path(), String::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        let (_feed, rx) = mpsc::unbounded_channel();
+        registry.register(Arc::new(FeedHarness {
+            steerable: true,
+            feed: Mutex::new(Some(rx)),
+        }));
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            registry,
+        );
+        sessions.set_codegraff_auth(auth.clone());
+        sessions.set_doc_host(DocHost::new(
+            Arc::new(harness_sync::DocsStore::open(dir.path()).unwrap()),
+            DocHostConfig {
+                device_id: "host".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        ));
+        let chat = "synthetic-late-steer";
+        sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        // Give the synthetic run a graff configuration and an observable mailbox.
+        let (tx, mut mailbox) = mpsc::channel(2);
+        {
+            let mut runs = lock(&sessions.inner.runs);
+            let run = runs.get_mut(chat).unwrap();
+            run.runtime_config.harness_id = HarnessId::Graff;
+            run.steer_tx = tx;
+        }
+        auth.sign_out().await;
+        assert_eq!(
+            sessions.steer(chat, "while busy", None).await.unwrap(),
+            SteerOutcome::Accepted
+        );
+        assert_eq!(mailbox.try_recv().unwrap().prompt, "while busy");
+
+        // A queued steer arriving just after the turn ends must fall back
+        // to normal dispatch before writing into the old login's mailbox.
+        sessions.set_status(chat, SessionStatus::Idle, false);
+        assert_eq!(
+            sessions.steer(chat, "next turn", None).await.unwrap(),
+            SteerOutcome::NotSteerable
+        );
+        assert!(mailbox.is_empty());
     }
 
     #[test]

@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -104,6 +105,9 @@ pub struct CodegraffStatus {
 pub struct CodegraffUsage {
     pub email: String,
     pub tier: String,
+    /// Present only when the key charges an organization's API credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
     pub credits_micro_usd: i64,
     pub spend_30d_micro_usd: i64,
     pub requests_30d: i64,
@@ -149,6 +153,9 @@ pub struct CodegraffJobs {
 }
 
 pub struct CodegraffAuth {
+    /// A parked graff has a copy of the old login. Signal key changes without
+    /// storing a credential in the session or reading the key on every prompt.
+    generation: AtomicU64,
     identity: PathBuf,
     key_file: Option<PathBuf>,
     gateway: String,
@@ -199,6 +206,7 @@ impl CodegraffAuth {
 
     fn new(data_dir: &Path, key_file: Option<PathBuf>, gateway: String) -> Self {
         Self {
+            generation: AtomicU64::new(0),
             identity: data_dir.join(IDENTITY_FILE),
             key_file,
             gateway,
@@ -206,6 +214,10 @@ impl CodegraffAuth {
             lookup: Mutex::new(None),
             last_error: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// The key graff would use: its credential file, else `CODEGRAFF_API_KEY`.
@@ -399,6 +411,7 @@ impl CodegraffAuth {
             let _ = std::fs::remove_file(path);
         }
         let _ = std::fs::remove_file(&self.identity);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Start a device sign-in: returns the approval URL for the caller to open
@@ -502,6 +515,7 @@ impl CodegraffAuth {
         let bytes = serde_json::to_vec_pretty(&serde_json::json!({ "api_key": key }))
             .map_err(|e| e.to_string())?;
         write_private(path, &bytes).map_err(|e| format!("couldn't save the Codegraff key: {e}"))?;
+        self.generation.fetch_add(1, Ordering::Release);
         // Older gateways omit the email from the poll; ask /v1/me instead.
         let (email, user_id) = match email {
             Some(email) => (Some(email), user_id),
@@ -621,7 +635,7 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -804,12 +818,44 @@ mod tests {
         (base, seen)
     }
 
-    pub(super) fn auth_in(dir: &Path, gateway: String) -> Arc<CodegraffAuth> {
+    pub(crate) fn auth_in(dir: &Path, gateway: String) -> Arc<CodegraffAuth> {
         Arc::new(CodegraffAuth::new(
             dir,
             Some(dir.join("home").join(KEY_FILE)),
             gateway,
         ))
+    }
+
+    #[tokio::test]
+    async fn organization_billing_tracks_saved_logins_and_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        // An invalid gateway keeps revocation offline. Both approvals supply
+        // their email so neither needs an identity lookup.
+        let auth = auth_in(dir.path(), String::new());
+        let email = Some("member@example.test".to_string());
+        let initial = auth.generation();
+        let home = dir.path().join("home");
+        std::fs::write(&home, b"blocked").unwrap();
+        assert!(
+            auth.finish("cg_sk_unsaved", email.clone(), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(auth.generation(), initial);
+        std::fs::remove_file(home).unwrap();
+
+        auth.finish("cg_sk_personal", email.clone(), None)
+            .await
+            .unwrap();
+        let personal = auth.generation();
+        assert_ne!(personal, initial);
+        auth.sign_out().await;
+        let signed_out = auth.generation();
+        assert_ne!(signed_out, personal);
+        auth.finish("cg_sk_team", email, None).await.unwrap();
+        let organization = auth.generation();
+        assert_ne!(organization, signed_out);
+        assert_ne!(organization, personal);
     }
 
     #[tokio::test]
@@ -881,6 +927,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(auth.status().email, None);
+    }
+
+    #[test]
+    fn usage_round_trips_organization_billing_from_the_gateway_to_the_desktop() {
+        let mut summary = serde_json::json!({
+            "email": "org-42@example.test", "tier": "free",
+            "credits_micro_usd": 12_340_000, "spend_30d_micro_usd": 2_500_000,
+            "requests_30d": 31, "prompt_tokens_30d": 800, "completion_tokens_30d": 40,
+            "key_budget_monthly_micro_usd": 20_000_000, "key_spend_monthly_micro_usd": 5_000_000,
+            "key_budget_resets_at": ""
+        });
+        let round_trip = |value| {
+            let usage: CodegraffUsage = serde_json::from_value(value).unwrap();
+            serde_json::to_value(usage).unwrap()
+        };
+
+        // A legacy response and a personal account with the same address
+        // both lack an organization, even if the address looks like one.
+        let legacy = round_trip(summary.clone());
+        assert!(legacy["organization_name"].is_null());
+        assert_eq!(legacy["email"], "org-42@example.test");
+        assert_eq!(legacy["tier"], "free");
+        summary["organization_name"] = serde_json::Value::Null;
+        assert_eq!(round_trip(summary.clone()), legacy);
+        summary["organization_name"] = serde_json::json!("Café North");
+        assert_eq!(round_trip(summary.clone()), summary);
     }
 
     #[tokio::test]

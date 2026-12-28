@@ -110,6 +110,7 @@ pub const GraffLogin = struct {
 pub const Usage = struct {
     email: []const u8,
     tier: []const u8,
+    organization_name: ?[]const u8 = null,
     credits_micro_usd: i64 = 0,
     spend_30d_micro_usd: i64 = 0,
     requests_30d: i64 = 0,
@@ -314,6 +315,7 @@ pub fn parseUsage(ar: Allocator, v: json.Value) !?Usage {
     return .{
         .email = (try str(ar, o, "email")) orelse "",
         .tier = (try str(ar, o, "tier")) orelse "",
+        .organization_name = nonBlank(try shownStr(ar, o, "organization_name", shown_max)),
         .credits_micro_usd = int(o, "credits_micro_usd") orelse 0,
         .spend_30d_micro_usd = int(o, "spend_30d_micro_usd") orelse 0,
         .requests_30d = int(o, "requests_30d") orelse 0,
@@ -1282,6 +1284,25 @@ test "sign-in dialog titles name the graff provider" {
     try testing.expectEqualStrings("Sign in to ChatGPT (Codex)", loginTitle(&buf, .codex, null, true));
     try testing.expectEqualStrings("Connect Cursor", loginTitle(&buf, .cursor, null, false));
     try testing.expectEqualStrings("Add Claude account", loginTitle(&buf, .claude_code, null, false));
+}
+
+test "organization billing: ignore invisible names and keep long right-to-left names legible" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const blank = try parsed(
+        \\{"organization_name":"\u200b \t\u202e\n"}
+    );
+    defer blank.deinit();
+    try testing.expect((try parseUsage(arena.allocator(), blank.value)).?.organization_name == null);
+
+    const long = comptime repeated("نور", 200);
+    const reply = try parsed("{\"organization_name\":\"\\u202e" ++ long ++ "\"}");
+    defer reply.deinit();
+    const name = (try parseUsage(arena.allocator(), reply.value)).?.organization_name.?;
+    try testing.expect(std.mem.startsWith(u8, name, "نور"));
+    try testing.expect(std.mem.endsWith(u8, name, "…"));
+    try testing.expect(name.len <= shown_max);
+    try testing.expect(std.unicode.utf8ValidateSlice(name));
 }
 
 test "CodeGraff usage, money, the key budget, avatars and empty copy" {
