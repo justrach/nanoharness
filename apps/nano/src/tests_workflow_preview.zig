@@ -191,3 +191,29 @@ test "workflow preview address offers only matching live local services from any
     try testing.expect(!h.t.hasText("Docs"));
     try testing.expectEqualStrings("http://trails.localhost:7331/", b.url);
 }
+
+test "workflow preview rejected send restores both draft and editable link" {
+    var h: Harness = undefined;
+    const b = try open(&h, page);
+    defer h.deinit();
+    h.a.composer.set("Leave the footer as it is.");
+    try pick(&h, b, save);
+    try edit(&h, first, "Keep the label");
+    h.t.moveTo(2, 2);
+    const draft = try testing.allocator.dupe(u8, h.a.composer.text());
+    defer testing.allocator.free(draft);
+    h.a.engine.state = .connected;
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"QueueCommand":{"$err":"Synthetic rejection"}}
+    , .{});
+    h.a.send();
+    try testing.expectEqual(@as(usize, 1), h.a.pending_sends.items.len);
+    try testing.expect(preview.marker(b, 1) == null);
+    h.t.settle(1);
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try expectMarker(b, 1, "#save", false);
+    try edit(&h, first, "Use a shorter label");
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Keep the label") == null);
+    try testing.expect(std.mem.indexOf(u8, h.a.composer.text(), "Use a shorter label") != null);
+}
