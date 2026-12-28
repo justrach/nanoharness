@@ -148,6 +148,13 @@ impl RuntimeConfig {
         self
     }
 
+    /// None during an active turn. An idle Graff child must resume under
+    /// the current login before accepting either a prompt or a late steer.
+    fn same_login(&self, current: Option<u64>) -> bool {
+        self.harness_id != HarnessId::Graff
+            || current.is_none_or(|g| g == self.codegraff_generation)
+    }
+
     /// Whether a run with this configuration still has the handed set
     /// `current` digests; none (it couldn't be told, or the agent is
     /// handed nothing in its frame) keeps the run.
@@ -169,8 +176,7 @@ impl RuntimeConfig {
         // Compare borrowed fields under the run lock, without cloning either
         // configuration. MCP is observed separately at the turn boundary.
         let same = self.harness_id == harness_id
-            && (harness_id != HarnessId::Graff
-                || current_codegraff_generation.is_none_or(|g| g == self.codegraff_generation))
+            && self.same_login(current_codegraff_generation)
             && self.model == request.model
             && self.reasoning == request.reasoning
             && self.model_options == request.model_options
@@ -545,6 +551,13 @@ impl SessionsEngine {
         let _ = self.inner.codegraff_auth.set(auth);
     }
 
+    fn codegraff_generation(&self) -> Option<u64> {
+        self.inner
+            .codegraff_auth
+            .get()
+            .map(|auth| auth.generation())
+    }
+
     /// Bind the scoped MCP IPC bearer token passed to Harness's own MCP server
     /// child processes (`RunOrigin::ipc_token`).
     pub fn set_ipc_mcp_token(&self, token: String) {
@@ -915,11 +928,7 @@ impl SessionsEngine {
         };
         // Sign-in changes take effect at the next turn boundary. Never
         // interrupt an active turn merely to refresh a parked login.
-        let generation = self
-            .inner
-            .codegraff_auth
-            .get()
-            .map(|auth| auth.generation());
+        let generation = self.codegraff_generation();
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1330,9 +1339,16 @@ impl SessionsEngine {
         turn_origin: TurnOrigin,
         prompt_quotes: &[harness_proto::PromptQuote],
     ) -> Result<SteerOutcome, EngineError> {
+        // The turn may have finished since the sender chose Steer. Returning
+        // NotSteerable makes the queue redispatch the same message and ID.
+        let generation = if self.turn_in_flight(chat_id) {
+            None
+        } else {
+            self.codegraff_generation()
+        };
         let target = lock(&self.inner.runs)
             .get(chat_id)
-            .filter(|h| h.steerable)
+            .filter(|h| h.steerable && h.runtime_config.same_login(generation))
             .map(|h| {
                 (
                     h.run_id.clone(),

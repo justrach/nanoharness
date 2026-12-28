@@ -83,3 +83,9 @@ A separate check found that a steer arriving after the turn ended could
 still reach the old graff mailbox. OB-14 reproduces this with a synthetic
 run. Both typed and queued steers can fall back to normal dispatch using
 the original message ID when the mailbox returns `NotSteerable`.
+
+OB-14 failed 20 times before the fix. After applying the same login
+check to direct steering, all 60 focused engine tests passed. The four
+organization billing tests passed 20 consecutive runs. This covers
+desktop sign-in and sign-out events. It does not detect a credential
+file changed by a separate terminal process.
