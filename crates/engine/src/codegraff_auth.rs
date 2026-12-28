@@ -211,6 +211,10 @@ impl CodegraffAuth {
         }
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        0
+    }
+
     /// The key graff would use: its credential file, else `CODEGRAFF_API_KEY`.
     pub(crate) fn current_key(&self) -> Option<String> {
         self.key_file
@@ -813,6 +817,38 @@ mod tests {
             Some(dir.join("home").join(KEY_FILE)),
             gateway,
         ))
+    }
+
+    #[tokio::test]
+    async fn organization_billing_tracks_saved_logins_and_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        // An invalid gateway keeps revocation offline. Both approvals supply
+        // their email so neither needs an identity lookup.
+        let auth = auth_in(dir.path(), String::new());
+        let email = Some("member@example.test".to_string());
+        let initial = auth.generation();
+        let home = dir.path().join("home");
+        std::fs::write(&home, b"blocked").unwrap();
+        assert!(
+            auth.finish("cg_sk_unsaved", email.clone(), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(auth.generation(), initial);
+        std::fs::remove_file(home).unwrap();
+
+        auth.finish("cg_sk_personal", email.clone(), None)
+            .await
+            .unwrap();
+        let personal = auth.generation();
+        assert_ne!(personal, initial);
+        auth.sign_out().await;
+        let signed_out = auth.generation();
+        assert_ne!(signed_out, personal);
+        auth.finish("cg_sk_team", email, None).await.unwrap();
+        let organization = auth.generation();
+        assert_ne!(organization, signed_out);
+        assert_ne!(organization, personal);
     }
 
     #[tokio::test]

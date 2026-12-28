@@ -120,6 +120,25 @@ const organization_usage =
     \\ "key_budget_monthly_micro_usd":20000000,"key_spend_monthly_micro_usd":5000000}
 ;
 
+test "organization billing: remote usage never offers local sign-out" {
+    inline for (.{
+        .{ organization_usage, "Café North" },
+        .{ "{\"email\":\"member@example.test\",\"tier\":\"pro\"}", "member@example.test" },
+    }) |account_case| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        h.a.view.accounts.target = try testing.allocator.dupe(u8, "remote");
+        try connect(&h,
+            \\{"ListAgentAccounts":{"accounts":[],"warnings":[]},"ListGraffLogins":[],"CodegraffJobs":{"jobs":[]},"CodegraffUsage":
+        ++ account_case[0] ++ "}");
+        open(&h, .agents);
+        try testing.expect(h.t.hasText(account_case[1]));
+        try testing.expect(!h.t.hasText("Sign out of CodeGraff"));
+        try testing.expect(control(&h, "Sign out of CodeGraff") == null);
+    }
+}
+
 test "organization billing: show the organization and usage, then clear both on sign-out" {
     var h: Harness = undefined;
     try h.init(false);

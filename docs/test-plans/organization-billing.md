@@ -46,3 +46,17 @@ After restoring the implementation, all 57 Rust `codegraff_auth` tests
 and all 25 tests in the filtered Nano binary passed. OB-1 and the Nano
 binary each passed 20 consecutive runs, including the expanded OB-8 and
 new OB-10 in Nano.
+
+## Switching accounts in an existing chat
+
+| Id | The user or caller | Then | Layer | Test |
+|---|---|---|---|---|
+| OB-11 | Fails to save a key, then signs in, signs out and signs back in with an organization under the same email | A failed save leaves the login generation unchanged. Each successful change advances it, so the new login differs from the original one. | Engine state | `organization_billing_tracks_saved_logins_and_sign_out` |
+| OB-12 | Sends another prompt to a parked graff run after signing out or switching accounts | The next prompt replaces the stale runtime. Active steering, unchanged logins and other agents keep their runtime. | Routing rule | `organization_billing_replaces_only_parked_graff_after_a_login_change` |
+| OB-13 | Views another computer's personal or organization usage | The account stays visible without a control to sign out this computer. OB-4 and OB-6 cover the local control. | UI tree | `organization billing: remote usage never offers local sign-out` |
+
+```sh
+scripts/heavy-build.sh cargo test --locked -p harness-engine --lib organization_billing
+cd apps/nano
+../../scripts/heavy-build.sh zig build test -Dtest-filter='organization billing'
+```

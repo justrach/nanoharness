@@ -141,6 +141,10 @@ impl RuntimeConfig {
         self
     }
 
+    fn with_codegraff_generation(self, _generation: u64) -> Self {
+        self
+    }
+
     /// Whether a run with this configuration still has the handed set
     /// `current` digests; none (it couldn't be told, or the agent is
     /// handed nothing in its frame) keeps the run.
@@ -157,6 +161,7 @@ impl RuntimeConfig {
         steers_attachments: bool,
         steerable: bool,
         current_mcp: Option<&str>,
+        _current_codegraff_generation: Option<u64>,
     ) -> Route {
         // Compare borrowed fields under the run lock, without cloning either
         // configuration. MCP is observed separately at the turn boundary.
@@ -717,6 +722,7 @@ impl SessionsEngine {
                 h.steers_attachments,
                 h.steerable,
                 None,
+                None,
             ) != Route::Steer
         })
     }
@@ -904,6 +910,7 @@ impl SessionsEngine {
                     h.steers_attachments,
                     h.steerable,
                     current_mcp.as_deref(),
+                    None,
                 ),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
@@ -6316,7 +6323,7 @@ mod tests {
         follow_up.prompt = "second".into();
         follow_up.resume = Some("session-1".into());
         let route = |request: &RunRequest, images| {
-            config.route(HarnessId::Grok, request, images, true, None)
+            config.route(HarnessId::Grok, request, images, true, None, None)
         };
         assert_eq!(route(&follow_up, false), Route::Steer);
 
@@ -6332,6 +6339,29 @@ mod tests {
         assert_eq!(route(&follow_up, false), Route::Replace);
         // A harness whose steers carry images takes the send live.
         assert_eq!(route(&follow_up, true), Route::Steer);
+    }
+
+    #[test]
+    fn organization_billing_replaces_only_parked_graff_after_a_login_change() {
+        let mut initial = request();
+        initial.model = None;
+        let mut next = initial.clone();
+        next.prompt = "continue".into();
+        next.resume = Some("same-chat".into());
+        let route = |agent, launched, current| {
+            RuntimeConfig::from_request(agent, &initial)
+                .with_codegraff_generation(launched)
+                .route(agent, &next, false, true, None, current)
+        };
+
+        // No login check during an active turn. The next idle send must
+        // still see both a sign-out and a full sign-out/sign-in cycle.
+        assert_eq!(route(HarnessId::Graff, 7, None), Route::Steer);
+        assert_eq!(route(HarnessId::Graff, 7, Some(7)), Route::Steer);
+        assert_eq!(route(HarnessId::Grok, 7, Some(9)), Route::Steer);
+        assert_eq!(route(HarnessId::Graff, 7, Some(8)), Route::Replace);
+        assert_eq!(route(HarnessId::Graff, 7, Some(9)), Route::Replace);
+        assert_eq!(route(HarnessId::Graff, 9, Some(9)), Route::Steer);
     }
 
     #[test]
