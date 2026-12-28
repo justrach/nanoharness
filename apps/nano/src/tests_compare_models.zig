@@ -165,6 +165,34 @@ test "compare models: two explicit picks cost two runs, each with a fresh worktr
     try h.expectPair("graff", "openai/maple");
 }
 
+test "compare models: a partial chat creation failure keeps the draft and queues no runs" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.shiftClick("Cedar");
+    try h.shiftClick("Maple");
+    try h.accept();
+    const scene = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\{"Mutate":{"$seq":[{},{"$err":"Synthetic create failure"}]},"QueueCommand":{}}
+    , .{});
+    h.a.engine.scene.?.deinit();
+    h.a.engine.scene = scene;
+    h.a.send();
+    h.a.send(); // A second Return before the replies arrive must not start another pair.
+    h.draw();
+    var creates: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"createChat\"") != null) creates += 1;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"QueueCommand\"") == null);
+    }
+    try testing.expectEqual(@as(usize, 2), creates);
+    try testing.expectEqualStrings(prompt, h.a.composer.text());
+    try testing.expect(h.a.selected == null);
+    try testing.expect(h.a.notice_len > 0);
+    try testing.expect(h.t.containsText("2 models"));
+    try testing.expect(h.t.containsText("billed separately"));
+}
+
 test "compare models: the same model id from two agents is two independent choices" {
     var h: Harness = undefined;
     try h.init();
