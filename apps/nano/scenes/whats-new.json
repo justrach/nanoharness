@@ -27,7 +27,7 @@
     { "expectExact": "What's New" },
     { "expectNot": "Shift-click" },
     { "click": "What's New" },
-    { "expect": "0.2.308" },
+    { "expect": "0.2.309" },
     { "expect": "Shift-click" },
     { "expect": "New worktree" },
     { "snap": "guide" },

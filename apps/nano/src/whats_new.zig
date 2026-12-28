@@ -7,7 +7,7 @@ const App = @import("app.zig").App;
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 
-const release = "0.2.308";
+const release = "0.2.309";
 const marker = "whatsNewSeen";
 
 pub fn shouldShow(seen: ?[]const u8, onboarding: bool) bool {
