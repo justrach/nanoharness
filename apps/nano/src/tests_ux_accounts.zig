@@ -92,6 +92,136 @@ test "ux accounts: Sign in to CodeGraff is on the Accounts page and on GitHub CI
     }
 }
 
+const billing_choice = "In your browser, choose Personal or an organization if available.";
+
+test "organization billing: only local sign-in explains the browser choice" {
+    for ([_]bool{ true, false }) |remote| {
+        var h: Harness = undefined;
+        try h.init(false);
+        defer h.deinit();
+        if (remote) h.a.view.accounts.target = try testing.allocator.dupe(u8, "remote");
+        try connect(&h, signed_out);
+        open(&h, .agents);
+        try testing.expectEqual(!remote, h.t.hasText(billing_choice));
+        try testing.expectEqual(!remote, control(&h, "Sign in to CodeGraff") != null);
+        if (remote) continue;
+        try press(&h, "Sign in to CodeGraff");
+        try testing.expectEqual(@as(usize, 1), try sentCount(&h, "CodegraffSignIn"));
+        // No URL in the synthetic reply. Keep the choice and retry available.
+        try testing.expect(h.t.containsText("open the sign-in page"));
+        try testing.expect(h.t.hasText(billing_choice));
+        try testing.expect(control(&h, "Sign in to CodeGraff") != null);
+    }
+}
+
+const organization_usage =
+    \\{"email":"org-42@example.test","tier":"free","organization_name":"Café North",
+    \\ "credits_micro_usd":12340000,"spend_30d_micro_usd":2500000,"requests_30d":31,
+    \\ "key_budget_monthly_micro_usd":20000000,"key_spend_monthly_micro_usd":5000000}
+;
+
+test "organization billing: show the organization and usage, then clear both on sign-out" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListAgentAccounts":{"accounts":[],"warnings":[]},"ListGraffLogins":[],
+        \\ "CodegraffJobs":{"jobs":[]},"CodegraffSignOut":{},"CodegraffUsage":{"$seq":[
+    ++ organization_usage ++ ",null]}}");
+    open(&h, .agents);
+    for ([_][]const u8{
+        "Café North",
+        "Organization",
+        "Billed to your organization",
+        "In use",
+        "$12.34 credits available",
+        "$2.50 spent · 31 requests in 30 days",
+        "25% used",
+        "Organization dashboard",
+        "Sign out of CodeGraff",
+    }) |label| _ = try y(&h, label);
+    for ([_][]const u8{ "org-42@example.test", "free", "Add credits", "View usage", billing_choice }) |label| {
+        try testing.expect(!h.t.hasText(label));
+    }
+    try h.t.clickText("Sign out of CodeGraff");
+    h.t.settle(0.5);
+    try testing.expectEqual(@as(usize, 1), try sentCount(&h, "CodegraffSignOut"));
+    try testing.expect(h.t.hasText(billing_choice));
+    for ([_][]const u8{ "Café North", "Organization", "Organization dashboard", "Sign out of CodeGraff", "25% used" }) |label| {
+        try testing.expect(!h.t.hasText(label));
+    }
+}
+
+test "organization billing: only a nonempty name changes personal controls on refresh" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListAgentAccounts":{"accounts":[],"warnings":[]},"ListGraffLogins":[],"CodegraffJobs":{"jobs":[]},
+        \\ "CodegraffUsage":{"$seq":[
+        \\   {"email":"org-42@example.test","tier":"free"},
+        \\   {"email":"org-42@example.test","tier":"free","organization_name":null},
+        \\   {"email":"org-42@example.test","tier":"free","organization_name":""},
+        \\   {"email":"org-42@example.test","tier":"free","organization_name":"  "},
+        \\   {"email":"ada@example.test","tier":"free","organization_name":"West Studio"},
+        \\   {"$err":"summary offline"},
+        \\   {"email":"ada@example.test","tier":"pro"}]}}
+    );
+    open(&h, .agents);
+    for (0..4) |_| {
+        for ([_][]const u8{ "org-42@example.test", "free", "Graff CLI account on this device", "Add credits", "View usage", "Sign out of CodeGraff" }) |label| _ = try y(&h, label);
+        try testing.expect(!h.t.hasText("Organization"));
+        try testing.expect(!h.t.hasText("Organization dashboard"));
+        try h.t.clickText("Refresh");
+        h.t.settle(0.5);
+    }
+    try testing.expect(h.t.hasText("West Studio"));
+    try testing.expect(!h.t.hasText("ada@example.test"));
+    try testing.expect(h.t.hasText("Organization dashboard"));
+    try h.t.clickText("Refresh");
+    h.t.settle(0.5);
+    try testing.expect(h.t.hasText("CodeGraff usage unavailable: summary offline"));
+    try testing.expect(!h.t.hasText("West Studio"));
+    try testing.expect(!h.t.hasText("Organization dashboard"));
+    try h.t.clickText("Refresh");
+    h.t.settle(0.5);
+    for ([_][]const u8{ "ada@example.test", "pro", "Add credits", "View usage" }) |label| _ = try y(&h, label);
+    try testing.expect(!h.t.hasText("Organization dashboard"));
+}
+
+test "organization billing: dashboard opens the organization URL and reports a browser failure" {
+    const browser = @import("app_browser.zig");
+    const Capture = struct {
+        var calls: usize = 0;
+        var correct: bool = true;
+        fn record(url: []const u8) bool {
+            calls += 1;
+            correct = correct and std.mem.eql(u8, url, "https://codegraff.com/dashboard/org");
+            return calls == 1;
+        }
+    };
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.record;
+    defer browser.open_external_url = saved;
+    Capture.calls = 0;
+    Capture.correct = true;
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try connect(&h,
+        \\{"ListAgentAccounts":{"accounts":[],"warnings":[]},"ListGraffLogins":[],"CodegraffJobs":{"jobs":[]},"CodegraffUsage":
+    ++ organization_usage ++ "}");
+    open(&h, .agents);
+    const failure = "Couldn’t open the organization dashboard. Check your default browser.";
+    for (1..3) |attempt| {
+        try h.t.clickText("Organization dashboard");
+        h.t.settle(0.5);
+        try testing.expectEqual(attempt, Capture.calls);
+        try testing.expect(Capture.correct);
+        try testing.expectEqual(attempt == 2, h.t.hasText(failure));
+    }
+}
+
 test "ux accounts: finishing a CodeGraff sign-in refreshes the open Accounts and GitHub CI pages" {
     const setup = @import("view_setup.zig");
     for ([_]struct { Section, []const u8, []const u8 }{

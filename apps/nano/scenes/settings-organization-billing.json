@@ -1,0 +1,55 @@
+{
+  "width": 1100, "height": 760, "scale": 2, "surface": "opaque",
+  "dark": false, "darkTheme": "codegraff-dark", "lightTheme": "codegraff-light",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "openSettings": "agents",
+  "replies": {
+    "ListHarnesses": [{"id": "graff", "name": "graff", "installed": true, "enabled": true}],
+    "ListAgentAccounts": {"accounts": [], "warnings": []},
+    "ListGraffLogins": [{"id": "xai", "name": "xAI", "signedIn": false}],
+    "CodegraffJobs": {"jobs": []},
+    "CodegraffComputer": null,
+    "CodegraffSandboxes": null,
+    "CodegraffUsage": {"$seq": [
+      null,
+      {
+        "email": "org-42@example.test", "tier": "free", "organization_name": "Café North",
+        "credits_micro_usd": 12340000, "spend_30d_micro_usd": 2500000, "requests_30d": 31,
+        "key_budget_monthly_micro_usd": 20000000, "key_spend_monthly_micro_usd": 5000000
+      },
+      {"email": "ada@example.test", "tier": "pro", "credits_micro_usd": 5000000}
+    ]}
+  },
+  "steps": [
+    {"expect": "In your browser, choose Personal or an organization if available."},
+    {"expectExact": "Sign in"},
+    {"snap": "sign-in"},
+    {"press": "ctrl+cmd+f"}, {"resize": [1440, 900]},
+    {"expect": "choose Personal or an organization"},
+    {"snap": "sign-in-fullscreen"},
+    {"click": "Refresh"}, {"hover": [0, 0]},
+    {"expectExact": "Café North"},
+    {"expectExact": "Organization"},
+    {"expectExact": "Billed to your organization"},
+    {"expectExact": "Organization dashboard"},
+    {"expectExact": "Sign out of CodeGraff"},
+    {"expectNot": "org-42@example.test"},
+    {"expectNotExact": "free"},
+    {"expectNotExact": "Add credits"},
+    {"expectNotExact": "View usage"},
+    {"snap": "organization-fullscreen"},
+    {"press": "ctrl+cmd+f"}, {"resize": [1100, 760]},
+    {"expectExact": "Café North"},
+    {"expectExact": "Organization dashboard"},
+    {"expectExact": "25% used"},
+    {"snap": "organization"},
+    {"click": "Refresh"}, {"hover": [0, 0]},
+    {"expectExact": "ada@example.test"},
+    {"expectExact": "pro"},
+    {"expectExact": "Add credits"},
+    {"expectExact": "View usage"},
+    {"expectNot": "Café North"},
+    {"expectNotExact": "Organization dashboard"},
+    {"snap": "personal"}
+  ]
+}

@@ -883,6 +883,32 @@ mod tests {
         assert_eq!(auth.status().email, None);
     }
 
+    #[test]
+    fn usage_round_trips_organization_billing_from_the_gateway_to_the_desktop() {
+        let mut summary = serde_json::json!({
+            "email": "org-42@example.test", "tier": "free",
+            "credits_micro_usd": 12_340_000, "spend_30d_micro_usd": 2_500_000,
+            "requests_30d": 31, "prompt_tokens_30d": 800, "completion_tokens_30d": 40,
+            "key_budget_monthly_micro_usd": 20_000_000, "key_spend_monthly_micro_usd": 5_000_000,
+            "key_budget_resets_at": ""
+        });
+        let round_trip = |value| {
+            let usage: CodegraffUsage = serde_json::from_value(value).unwrap();
+            serde_json::to_value(usage).unwrap()
+        };
+
+        // A legacy response and a personal account with the same address
+        // both lack an organization, even if the address looks like one.
+        let legacy = round_trip(summary.clone());
+        assert!(legacy["organization_name"].is_null());
+        assert_eq!(legacy["email"], "org-42@example.test");
+        assert_eq!(legacy["tier"], "free");
+        summary["organization_name"] = serde_json::Value::Null;
+        assert_eq!(round_trip(summary.clone()), legacy);
+        summary["organization_name"] = serde_json::json!("Café North");
+        assert_eq!(round_trip(summary.clone()), summary);
+    }
+
     #[tokio::test]
     async fn usage_reads_the_signed_in_graff_accounts_summary() {
         let (gateway, seen) = fake_gateway(r#"{"status":"pending"}"#).await;
