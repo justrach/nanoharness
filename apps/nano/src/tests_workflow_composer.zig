@@ -266,3 +266,65 @@ test "workflow composer menu stashes and restores explicitly without submitting"
     try testing.expectEqualStrings("Count the acorns", a.composer.text());
     try testing.expectEqual(0, runs(&a));
 }
+
+test "workflow composer last visible chat opens a fresh draft in its project" {
+    var a: App = undefined;
+    try setup(&a, accepted);
+    defer a.deinit();
+    a.openChat("elm", "park");
+    a.composer.set("Review the canopy");
+    workflow.sendAndAdvance(&a, visible);
+    try testing.expectEqualStrings("elm", a.selected.?);
+    try settle(&a);
+    try testing.expectEqual(1, runs(&a));
+    try testing.expect(a.selected == null);
+    try testing.expectEqualStrings("park", a.space.?);
+    try testing.expectEqualStrings("", a.composer.text());
+}
+
+test "workflow composer late acceptance leaves new edits in place" {
+    var a: App = undefined;
+    try setup(&a, accepted);
+    defer a.deinit();
+    a.openChat("oak", "park");
+    a.composer.set("Review the canopy");
+    workflow.sendAndAdvance(&a, visible);
+    a.composer.set("Still typing");
+    try settle(&a);
+    try testing.expectEqualStrings("oak", a.selected.?);
+    try testing.expectEqualStrings("Still typing", a.composer.text());
+}
+
+test "workflow composer rejected project send restores the exact text and file" {
+    var a: App = undefined;
+    try setup(&a, rejected);
+    defer a.deinit();
+    a.select(null, "grove");
+    a.composer.set("  Check the seedlings\n");
+    try files.attachExisting(&a, "/synthetic/uploads/seedlings.png");
+    workflow.sendAndAdvance(&a, visible);
+    try settle(&a);
+    try testing.expectEqual(1, runs(&a));
+    try testing.expect(a.selected == null);
+    try testing.expectEqualStrings("grove", a.space.?);
+    try testing.expectEqualStrings("  Check the seedlings\n", a.composer.text());
+    try testing.expectEqual(1, files.count(&a));
+    try testing.expectEqual(0, workflow.count(&a));
+}
+
+test "workflow composer stash cancels held sends and comparison consent" {
+    var a: App = undefined;
+    try setup(&a, accepted);
+    defer a.deinit();
+    a.select(null, "grove");
+    a.composer.set("/synthetic");
+    a.completion.held_send = .{ .text = try a.gpa.dupe(u8, a.composer.text()), .explicit = null };
+    a.view.model_picker.comparison.space_id = try a.gpa.dupe(u8, "grove");
+    try testing.expect(workflow.stash(&a));
+    try testing.expect(a.completion.held_send == null);
+    try testing.expect(!a.view.model_picker.comparison.confirmed());
+    try testing.expect(workflow.restore(&a, 0));
+    try settle(&a);
+    try testing.expectEqual(0, runs(&a));
+    try testing.expectEqualStrings("/synthetic", a.composer.text());
+}

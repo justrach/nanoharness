@@ -15,3 +15,7 @@ All fixtures use made-up projects and chats. The restart test reopens temporary 
 | WC-9 | Receives a rejection and retries offline | The user stays on the same chat with the prompt intact | Failure | `workflow composer send and advance stays on rejection or offline submission` |
 | WC-10 | Opens Drafts, stashes and chooses a saved prompt | Send and advance is available separately and restoration issues no run | UI tree | `workflow composer menu stashes and restores explicitly without submitting` |
 | WC-11 | Stashes two prompts and restores one in the desktop client | Both appear in the menu. The other stays saved in fullscreen | Scene | `apps/nano/scenes/workflow-composer.json` |
+| WC-12 | Sends from the last visible chat | A fresh draft opens in the same project after acceptance | App | `workflow composer last visible chat opens a fresh draft in its project` |
+| WC-13 | Starts another edit while the first send is awaiting acceptance | The new edit keeps focus in the same chat | App | `workflow composer late acceptance leaves new edits in place` |
+| WC-14 | Receives a rejection for a new draft with an image | The original project, exact whitespace and image attachment are restored | Failure | `workflow composer rejected project send restores the exact text and file` |
+| WC-15 | Stashes and restores a pending slash command | The catalog reply cannot submit it and a previous model comparison is disarmed | State | `workflow composer stash cancels held sends and comparison consent` |
