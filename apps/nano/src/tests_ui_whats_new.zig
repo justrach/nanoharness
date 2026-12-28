@@ -8,7 +8,7 @@ const guide = @import("whats_new.zig");
 
 const entry = "What's New";
 const seen = "whatsNewSeen";
-const release = "0.2.308";
+const release = "0.2.309";
 
 fn fragment(t: *ui.Tester, words: []const u8) ?ui.Rect {
     for (t.ctx.nodes.items) |node| {
@@ -40,10 +40,10 @@ fn open(t: *ui.Tester) !void {
 
 test "whats new offers only an unseen guide outside setup" {
     try testing.expect(guide.shouldShow(null, false));
-    try testing.expect(guide.shouldShow("0.2.307", false));
+    try testing.expect(guide.shouldShow("0.2.308", false));
     try testing.expect(!guide.shouldShow(release, false));
     try testing.expect(!guide.shouldShow(null, true));
-    try testing.expect(!guide.shouldShow("0.2.307", true));
+    try testing.expect(!guide.shouldShow("0.2.308", true));
 }
 
 test "whats new waits for setup and an explicit click in both sidebars" {
@@ -93,7 +93,7 @@ test "whats new dismiss survives a restart without opening the guide" {
     const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/settings.json", .{tmp.sub_path});
     defer testing.allocator.free(path);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "settings.json", .data =
-        \\{"whatsNewSeen":"0.2.307","uiMode":"zen","starBannerDismissed":true}
+        \\{"whatsNewSeen":"0.2.308","uiMode":"zen","starBannerDismissed":true}
     });
     for ([_]bool{ false, true }) |restarted| {
         var h: Harness = undefined;
