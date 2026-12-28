@@ -11,10 +11,14 @@ const input =
     \\{"id":"text","header":"Details","question":"Describe the synthetic implementation plan.","options":[],"multiline":true}]}]}]}
 ;
 
-const Harness = struct {
+test {
+    _ = @import("tests_answer_files.zig");
+}
+
+pub const Harness = struct {
     a: App,
     t: ui.Tester,
-    fn init(h: *Harness, width: f32, height: f32, splits: usize) !void {
+    pub fn init(h: *Harness, width: f32, height: f32, splits: usize) !void {
         return h.initWithInput(width, height, splits, input);
     }
     fn initWithInput(h: *Harness, width: f32, height: f32, splits: usize, payload: []const u8) !void {
@@ -39,15 +43,15 @@ const Harness = struct {
         h.t.ctx.reduced_motion = true;
         h.draw();
     }
-    fn deinit(h: *Harness) void {
+    pub fn deinit(h: *Harness) void {
         h.t.deinit();
         h.a.deinit();
     }
-    fn draw(h: *Harness) void {
+    pub fn draw(h: *Harness) void {
         h.t.ctx.changed = true;
         h.t.settle(8);
     }
-    fn snap(h: *Harness, name: []const u8) !void {
+    pub fn snap(h: *Harness, name: []const u8) !void {
         const dir = std.c.getenv("NANO_QUESTION_SNAP_DIR") orelse return;
         var buf: [1024]u8 = undefined;
         try h.t.screenshot(try std.fmt.bufPrint(&buf, "{s}/{s}.png", .{ std.mem.span(dir), name }));
@@ -232,7 +236,7 @@ fn bounded(t: *ui.Tester, label: []const u8, width: f32, height: f32) !void {
     try testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= width and r.y + r.h <= height);
 }
 
-fn command(h: *Harness, kind: []const u8) !std.json.Parsed(std.json.Value) {
+pub fn command(h: *Harness, kind: []const u8) !std.json.Parsed(std.json.Value) {
     var i = h.a.engine.sent.items.len;
     while (i > 0) {
         i -= 1;
