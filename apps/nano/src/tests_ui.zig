@@ -2262,6 +2262,40 @@ fn agentToggle(h: *Harness, name: []const u8, line: []const u8) !void {
     h.t.settle(1);
 }
 
+test "Settings › Agents: registry agent names, setup and off-by-default toggles" {
+    const agents = @import("agents.zig");
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    openAgents(&h);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const path = try std.fs.path.join(ar, &.{ @import("parity_options").protocol_dir, "registry-agent.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, ar, .limited(4096));
+    const rows = try std.json.parseFromSliceLeaky(std.json.Value, ar, text, .{});
+    try agentList(&h, text);
+    for (rows.array.items) |row| {
+        const wire = row.object.get("id").?.string;
+        const id = agents.Id.parse(wire) orelse return error.MissingRegistryAgent;
+        try testing.expectEqualStrings(wire, id.wire());
+        try testing.expect(h.t.hasText(row.object.get("name").?.string));
+        try testing.expectEqualStrings(row.object.get("executable").?.string, agents.executableOverride(id) orelse return error.MissingOverride);
+        const pin = row.object.get("package").?;
+        if (pin == .string) {
+            const hint = agents.manualCommand(id) orelse return error.MissingPackage;
+            try testing.expect(std.mem.indexOf(u8, hint, pin.string) != null);
+        } else {
+            try testing.expect(agents.manualCommand(id) == null);
+        }
+    }
+    try testing.expect(h.t.hasText("Off by default — turn on to use"));
+    try testing.expect(!h.t.hasText("Engine not connected"));
+    const local = agents.Id.parse("local-acp") orelse return error.MissingRegistryAgent;
+    try agentToggle(&h, "Local ACP", agents.blurb(local));
+    try testing.expect(h.t.hasText("Engine not connected"));
+}
+
 test "Settings › Agents: with no engine, the GPUI app's waiting page" {
     var h: Harness = undefined;
     try h.init();

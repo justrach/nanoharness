@@ -1,0 +1,25 @@
+{
+  "width": 1160,
+  "height": 1120,
+  "dark": false,
+  "scale": 2,
+  "surface": "opaque",
+  "devices": [{"id": "d", "name": "Studio", "platform": "macos"}],
+  "replies": {
+    "ListHarnesses": [
+      {"id": "graff", "name": "Graff", "installed": true, "enabled": true},
+      {"id": "gemini", "name": "Gemini CLI", "installed": true, "enabled": false},
+      {"id": "github-copilot-cli", "name": "GitHub Copilot", "installed": true, "enabled": false},
+      {"id": "local-acp", "name": "Local ACP", "installed": false, "enabled": false}
+    ]
+  },
+  "openSettings": "harnesses",
+  "steps": [
+    {"expect": "Gemini CLI"},
+    {"expect": "GitHub Copilot"},
+    {"expect": "Off by default — turn on to use"},
+    {"expect": "Local ACP"},
+    {"expect": "CODEGRAFF_ACP_EXECUTABLE"},
+    {"snap": "registry-agent"}
+  ]
+}

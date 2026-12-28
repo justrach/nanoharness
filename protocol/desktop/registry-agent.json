@@ -1,0 +1,26 @@
+[
+  {
+    "id": "gemini",
+    "name": "Gemini CLI",
+    "executable": "GEMINI_ACP_EXECUTABLE",
+    "package": "@google/gemini-cli@0.74.1",
+    "installed": true,
+    "enabled": false
+  },
+  {
+    "id": "github-copilot-cli",
+    "name": "GitHub Copilot",
+    "executable": "COPILOT_ACP_EXECUTABLE",
+    "package": "@github/copilot@1.0.129",
+    "installed": true,
+    "enabled": false
+  },
+  {
+    "id": "local-acp",
+    "name": "Local ACP",
+    "executable": "CODEGRAFF_ACP_EXECUTABLE",
+    "package": null,
+    "installed": true,
+    "enabled": false
+  }
+]
