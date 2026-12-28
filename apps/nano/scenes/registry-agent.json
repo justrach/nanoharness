@@ -6,6 +6,7 @@
   "surface": "opaque",
   "devices": [{"id": "d", "name": "Studio", "platform": "macos"}],
   "replies": {
+    "GetNativeFlintStatus": {"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":64,"minRamGb":32,"modelKind":"qwen4","modelId":"qwen4-35b-a3b","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"checkpointValid":true},
     "ListHarnesses": [
       {"id": "graff", "name": "Graff", "installed": true, "enabled": true},
       {"id": "gemini", "name": "Gemini CLI", "installed": true, "enabled": false},

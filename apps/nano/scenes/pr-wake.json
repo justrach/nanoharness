@@ -11,6 +11,7 @@
   }],
   "open": "own", "openGitHub": true,
   "replies": {
+    "ListProjectActions": {"actions": []},
     "WatchCheckoutChangeRequest": {"$items":[{
       "deviceId":"d","checkoutId":"wt-1","cwd":"/work/fieldnotes","branch":"feat/badges",
       "updatedAt":"2026-12-17T11:40:00Z",

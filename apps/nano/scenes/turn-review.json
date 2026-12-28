@@ -37,6 +37,7 @@
     ]
   },
   "replies": {
+    "ListProjectActions": {"actions": []},
     "GetCheckoutDiff": {"checkoutId": "checkout", "checksum": "different", "patch": "diff --git a/checkout.txt b/checkout.txt\n--- a/checkout.txt\n+++ b/checkout.txt\n@@ -1 +1 @@\n-baseline\n+checkout_only\n", "additions": 1, "deletions": 1}
   },
   "steps": [

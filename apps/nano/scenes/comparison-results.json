@@ -1,0 +1,29 @@
+{
+  "width": 1340, "height": 780, "scale": 1, "surface": "opaque", "uiMode": "developer", "dark": true,
+  "devices": [{"id": "studio", "name": "Studio"}],
+  "spaces": [{"id": "orchard", "deviceId": "studio", "name": "Orchard", "path": "/synthetic/orchard", "gitDetected": true}],
+  "harnesses": [{"id":"graff","name":"Graff","enabled":true,"installed":true}],
+  "models": [{"id":"openai/cedar","label":"Cedar","maker":"openai"},{"id":"openai/maple","label":"Maple","maker":"openai"}],
+  "chats": [
+    {"id":"a","deviceId":"studio","spaceId":"orchard","title":"Poster · Cedar","branch":"poster/cedar","cwd":"/synthetic/cedar","config":{"harness":"graff","model":"openai/cedar"}},
+    {"id":"b","deviceId":"studio","spaceId":"orchard","title":"Poster · Maple","branch":"poster/maple","cwd":"/synthetic/maple","config":{"harness":"graff","model":"openai/maple"}}
+  ],
+  "open":"a",
+  "splitChat":"b",
+  "replies":{
+    "ListProjectActions": {"actions": []},"WatchDocMessages":[],"FocusChat":{},"ListCommands":[],"ListSkills":[],"WatchQueue":{"$items":[]}},
+  "transcripts": {
+    "a": [
+      {"id":"u1","role":"user","parts":[{"kind":"text","text":"Design a farmers market poster with an oversized 07, black type, and a bold orange detail."}]},
+      {"id":"a1","role":"assistant","status":"complete","parts":[{"kind":"text","text":"Use a giant orange **07** above a two-line black headline. Leave the lower right corner for the venue and opening hours."}]}
+    ],
+    "b": [
+      {"id":"u2","role":"user","parts":[{"kind":"text","text":"Design a farmers market poster with an oversized 07, black type, and a bold orange detail."}]},
+      {"id":"a2","role":"assistant","status":"complete","parts":[{"kind":"text","text":"Set **07** in ultramarine on cream. Tuck the market name into the curve of the zero and keep the date in the margin."}]}
+    ]
+  },
+  "steps":[
+    {"wait":0.4},{"expect":"giant orange"},{"expect":"ultramarine"},{"snap":"results"},
+    {"fullScreen":true},{"focusPane":0},{"expect":"giant orange"},{"expect":"ultramarine"},{"snap":"results-fullscreen"}
+  ]
+}

@@ -20,6 +20,7 @@
     { "id": "poster", "title": "Market poster", "deviceId": "studio", "spaceId": "orchard", "cwd": "/synthetic/orchard", "config": { "harness": "graff" } }
   ],
   "replies": {
+    "ListProjectActions": {"actions": []},
     "WatchDocMessages": [],
     "FocusChat": {},
     "ListModels": [],

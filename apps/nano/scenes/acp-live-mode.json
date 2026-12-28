@@ -12,7 +12,8 @@
   }],
   "harnesses": [{"id": "devin", "name": "Devin", "enabled": true}],
   "models": [{"id": "test-fast", "label": "Synthetic Fast", "reasoningLevels": ["low", "high"]}],
-  "replies": {"ListCommands": [], "ListSkills": [], "FocusChat": {}, "Mutate": {}},
+  "replies": {
+    "ListProjectActions": {"actions": []},"ListCommands": [], "ListSkills": [], "FocusChat": {}, "Mutate": {}},
   "open": "synthetic-feedback",
   "transcripts": {
     "synthetic-feedback": [
