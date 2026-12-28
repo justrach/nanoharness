@@ -207,6 +207,26 @@ test "compare models: the same model id from two agents is two independent choic
     try h.expectPair("codex", "openai/cedar");
 }
 
+test "compare models: a late success cannot clear or send an edited draft" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try h.shiftClick("Cedar");
+    try h.shiftClick("Maple");
+    try h.accept();
+    h.a.engine.hold = true;
+    h.a.send();
+    const updated = "Use the winter palette 雪";
+    h.a.composer.set(updated);
+    h.a.engine.hold = false;
+    try testing.expect(h.a.engine.held.items.len >= 2);
+    for (h.a.engine.held.items) |reply| try h.a.engine.mux.dispatch(reply);
+    h.draw();
+    try testing.expectEqualStrings(updated, h.a.composer.text());
+    try testing.expect(h.a.selected == null);
+    for (h.a.engine.sent.items) |frame| try testing.expect(std.mem.indexOf(u8, frame, "\"QueueCommand\"") == null);
+}
+
 test "compare models: toggling a row off and back on preserves a single pair after reconnect" {
     var h: Harness = undefined;
     try h.init();

@@ -111,6 +111,25 @@ test "answer files return to their original pages after host rejection" {
     try only(&h, ink);
 }
 
+test "answer files an unfinished earlier upload blocks submission and reopens its question" {
+    var h: surface.Harness = undefined;
+    try h.init(960, 720, 0);
+    defer h.deinit();
+    try both(&h);
+    const item = h.a.attachments.items.items[0];
+    item.status = .uploading;
+    question.advance(&h.a);
+    try testing.expect(h.a.wizard != null);
+    try testing.expectEqual(@as(usize, 0), h.a.wizard.?.page);
+    try testing.expectEqualStrings("Use navy", h.a.composer.text());
+    for (h.a.engine.sent.items) |frame| try testing.expect(std.mem.indexOf(u8, frame, "\"respondInput\"") == null);
+    item.status = .ready;
+    try only(&h, ink);
+    try next(&h);
+    try only(&h, grid);
+    try testing.expectEqualStrings("Two columns", h.a.composer.text());
+}
+
 test "answer files stay separate from the original unsent draft" {
     var h: surface.Harness = undefined;
     try h.init(960, 720, 0);

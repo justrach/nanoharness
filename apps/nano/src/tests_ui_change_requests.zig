@@ -613,6 +613,19 @@ test "PR wake ignores recovery and wakes again on a fresh failure" {
     try expectWakeCount(&h, 2);
 }
 
+test "PR wake sign-in changes revoke the watch even when the same PR persists" {
+    var h: Harness = undefined;
+    try h.init("own", null);
+    defer h.deinit();
+    const id = try wakeStream(&h);
+    try wakeFrame(&h, id, .{});
+    try startWatching(&h);
+    h.a.account.codegraff.signed_in = !h.a.account.codegraff.signed_in;
+    try wakeFrame(&h, id, .{ .signals = "review" });
+    try testing.expect(!h.t.hasText("Stop watching"));
+    try expectWakeCount(&h, 0);
+}
+
 test "PR wake stops on unwatch, terminal state, or replacement even if the original PR returns" {
     for ([_]?WakeFrame{
         null,
