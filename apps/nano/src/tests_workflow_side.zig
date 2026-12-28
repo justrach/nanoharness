@@ -40,6 +40,19 @@ fn apply(h: *Harness, raw: []const u8) !void {
     h.t.settle(1);
 }
 
+/// A document reset acknowledges the sent question by its actual message ID.
+/// Without that echo the optimistically rendered prompt follows the reply.
+fn echoAndAnswer(h: *Harness, reply: []const u8) !void {
+    try testing.expectEqual(@as(usize, 1), h.a.pending_sends.items.len);
+    const pending = h.a.pending_sends.items[0];
+    const raw = try std.json.Stringify.valueAlloc(testing.allocator, .{ .reset = .{
+        .{ .id = pending.message, .role = "user", .parts = .{.{ .id = "p", .kind = "text", .text = pending.part.text.items }} },
+        .{ .id = "r2", .role = "assistant", .status = "complete", .parts = .{.{ .id = "t", .kind = "text", .text = reply }} },
+    } }, .{});
+    defer testing.allocator.free(raw);
+    try apply(h, raw);
+}
+
 fn selectText(h: *Harness, text: []const u8) !void {
     for (h.t.ctx.nodes.items) |node| {
         if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
@@ -121,12 +134,11 @@ test "workflow side brings an answer back only by request and keeps later edits"
     h.a.focusPane(0);
     h.a.composer.set(newer);
     h.a.focusPane(1);
-    try apply(&h,
-        \\{"reset":[{"id":"r2","role":"assistant","status":"complete","parts":[{"id":"t","kind":"text","text":"Rebuild it after edits.\n\nUnrelated notes."}]}]}
-    );
+    try echoAndAnswer(&h, answer ++ "\n\nUnrelated notes.");
     h.a.composer.set("Keep this side follow-up.");
     try selectText(&h, answer);
     try testing.expectEqualStrings(newer, h.a.drafts.get("b") orelse return error.LostDraft);
+    try testing.expectEqualStrings("b", side.parent(&h.a) orelse return error.MissingParentLink);
     try h.t.clickText(bring_back);
     h.t.settle(1);
     h.a.focusPane(0);
@@ -156,9 +168,7 @@ test "workflow side keeps a sent side chat while its creation syncs" {
     h.a.focusPane(1);
     try testing.expectEqualStrings(id, h.a.selected orelse return error.LostPendingSideChat);
     try testing.expectEqualStrings("Keep this side follow-up.", h.a.composer.text());
-    try apply(&h,
-        \\{"reset":[{"id":"r2","role":"assistant","status":"complete","parts":[{"id":"t","kind":"text","text":"Rebuild it after edits."}]}]}
-    );
+    try echoAndAnswer(&h, answer);
     try selectText(&h, answer);
     try testing.expect(h.t.hasText(bring_back));
     try expectNoSend(h.a.engine.sent.items[sent..]);
