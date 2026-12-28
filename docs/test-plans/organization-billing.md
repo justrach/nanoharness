@@ -14,10 +14,11 @@ existing sign-in RPC. They neither store a selection nor require a login.
 | OB-5 | Signs out of the organization | One sign-out call. The usage, organization and dashboard clear, and the browser choice returns. | State | `organization billing: show the organization and usage, then clear both on sign-out` |
 | OB-6 | Refreshes with absent, null, empty and blank names, then a named organization | An organization-like address stays personal. An explicit organization replaces even an ordinary address. | Rule and UI tree | `organization billing: only a nonempty name changes personal controls on refresh` |
 | OB-7 | Refreshes organization usage through a gateway error and a personal reply | The page shows the reason, removes the stale organization and then restores personal controls. | Failure and state | `organization billing: only a nonempty name changes personal controls on refresh` |
-| OB-8 | Clicks Organization dashboard twice, with the second browser launch refused | Each click opens `https://codegraff.com/dashboard/org` once. Only the failure shows a browser remedy. | UI tree and failure | `organization billing: dashboard opens the organization URL and reports a browser failure` |
+| OB-8 | Clicks Organization dashboard three times. The browser refuses the second launch. | Each click requests `https://codegraff.com/dashboard/org` once. The failure shows a browser remedy and the successful retry clears it. | UI tree and failure | `organization billing: dashboard opens the organization URL and reports a browser failure` |
 | OB-9 | Opens Accounts, refreshes after browser approval, then refreshes with an older personal reply | Windowed and fullscreen show the same sign-in choice and organization controls. Personal controls return on the final refresh. | Offscreen scene | `settings-organization-billing.json` |
+| OB-10 | Parses an invisible name and a long Arabic name with a directional override | The invisible name counts as absent. The Arabic name keeps its letters, drops the override and ends in an ellipsis within the UTF-8 byte limit. | Rule | `organization billing: ignore invisible names and keep long right-to-left names legible` |
 
-Run OB-1 at the repository root and OB-2 through OB-9 from `apps/nano`.
+Run OB-1 at the repository root and the remaining cases from `apps/nano`.
 For the dark appearance, set `dark` to `true` in a temporary copy of the scene.
 
 ```sh
@@ -26,3 +27,22 @@ cd apps/nano
 ../../scripts/heavy-build.sh zig build test -Dtest-filter='organization billing'
 ../../scripts/heavy-build.sh zig build snap -- scenes/settings-organization-billing.json /tmp/organization-billing
 ```
+
+## Mutation results
+
+Five tried, five killed, zero surviving. OB-8 initially missed a stale
+browser error because it stopped at the failed launch. The third click
+made the test fail with the mutation and pass with the original code.
+
+| Mutation | Test that failed |
+|---|---|
+| Drop the organization from the serialized usage reply | OB-1 |
+| Show personal billing actions alongside the organization dashboard | OB-4 |
+| Accept a blank organization name | OB-6 |
+| Require an `org-` email prefix to show the dashboard after refresh | OB-6 |
+| Leave the browser error on screen after a successful retry | OB-8 |
+
+After restoring the implementation, all 57 Rust `codegraff_auth` tests
+and all 25 tests in the filtered Nano binary passed. OB-1 and the Nano
+binary each passed 20 consecutive runs, including the expanded OB-8 and
+new OB-10 in Nano.

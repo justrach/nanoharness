@@ -197,7 +197,7 @@ test "organization billing: dashboard opens the organization URL and reports a b
         fn record(url: []const u8) bool {
             calls += 1;
             correct = correct and std.mem.eql(u8, url, "https://codegraff.com/dashboard/org");
-            return calls == 1;
+            return calls != 2;
         }
     };
     const saved = browser.open_external_url;
@@ -213,7 +213,8 @@ test "organization billing: dashboard opens the organization URL and reports a b
     ++ organization_usage ++ "}");
     open(&h, .agents);
     const failure = "Couldn’t open the organization dashboard. Check your default browser.";
-    for (1..3) |attempt| {
+    // The browser refuses the second launch. A successful retry clears the remedy.
+    for (1..4) |attempt| {
         try h.t.clickText("Organization dashboard");
         h.t.settle(0.5);
         try testing.expectEqual(attempt, Capture.calls);
