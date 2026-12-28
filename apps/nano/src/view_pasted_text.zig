@@ -46,20 +46,7 @@ pub fn keys(c: *ui.Context, a: *App) bool {
         return false;
     }
     a.view.focus_composer = false;
-    s.scope.keys(c);
-    if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
-        c.input.key = null;
-        dismiss(c, s);
-    } else if (c.input.shortcut) |shortcut| {
-        // The composer has some shortcuts (including Send) even when its
-        // field lacks focus. Only Copy and unmodified button activation
-        // may pass through to the overlay's controls or selection code.
-        const native = shortcut.native();
-        const copy = (ui.Shortcut{ .key = 'c', .cmd = true }).native();
-        const activate = !native.cmd and !native.ctrl and !native.alt and !native.shift and
-            (native.key == ui.Shortcut.enter or native.key == ' ');
-        if (!activate and !std.meta.eql(native, copy)) _ = c.shortcut(shortcut);
-    }
+    if (s.scope.readOnlyKeys(c)) dismiss(c, s);
     return true;
 }
 

@@ -237,6 +237,8 @@ pub const View = struct {
     ref_reveal: bool = false,
     /// Its list's height since it opened, which typing never shrinks.
     ref_list_h: f32 = 0,
+    whats_new_open: bool = false,
+    whats_new_focus: @import("preview_focus.zig").State = .{},
     account_menu: bool = false,
     /// Where the controls that open popovers were, as last laid out.
     filter_anchor: ?nanoui.ui.Rect = null,

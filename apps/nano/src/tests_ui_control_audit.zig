@@ -619,7 +619,7 @@ test "voice guidance: compact and regular cards keep the action and close clear 
         const pill = h.a.view.composer_anchor orelse return error.MissingComposer;
         const title = h.t.findText(voice_title) orelse return error.MissingVoiceTitle;
         const body = h.t.findText(dictate.setupText(&h.a)) orelse return error.MissingVoiceBenefit;
-        const close = button(&h, "Dismiss") orelse return error.MissingDismiss;
+        const close = button(&h, "Dismiss voice setup") orelse return error.MissingDismiss;
         const x = rectOf(&h, close);
         const download = button(&h, "Download (2.4 GB)") orelse return error.MissingDownload;
         const action = rectOf(&h, download);

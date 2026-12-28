@@ -364,6 +364,7 @@ fn accountMenu(c: *ui.Context, a: *App, k: theme.Colors, r: ui.Rect, cursor_node
         separator(c, a, w);
     }
     var key_buf: [64]u8 = undefined;
+    if (menuRow(c, a, k, cursor_node, .@"split-columns", k.muted, "What's New", 1)) @import("whats_new.zig").open(c, a);
     const settings_key = @import("shortcuts.zig").chordBadge(&key_buf, @import("shortcuts.zig").open_settings);
     if (menuRowHint(c, a, k, cursor_node, .@"settings-minimalistic", k.muted, "Settings", 1, settings_key)) @import("view_settings.zig").open(a);
 }

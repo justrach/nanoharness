@@ -1810,10 +1810,6 @@ impl AcpHarness {
                     cmd.env("GRAFF_CONTEXT", flint.context.to_string());
                 }
             }
-            // Which Harness and which computer sent each gateway request.
-            for (key, value) in graff_client::env() {
-                cmd.env(key, value);
-            }
         }
         if self.spec.id == HarnessId::Antigravity
             && let Some(parent) = executable.parent()
@@ -1854,6 +1850,7 @@ impl AcpHarness {
         let (exe, args) = self.resolve_program(block_on_install).await?;
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, origin);
+        graff_client::apply(&mut cmd, self.spec.id, false);
         cmd.args(args);
         cmd.args(extra_args);
         child::configure(&mut cmd);
@@ -2554,6 +2551,7 @@ impl Harness for AcpHarness {
         let (exe, _) = self.resolve_program(false).await?;
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, None);
+        graff_client::apply(&mut cmd, self.spec.id, true);
         crate::compose_child_path(&mut cmd, &exe);
         self.configure_adapter_environment(&mut cmd, &exe);
         cmd.arg("--json")

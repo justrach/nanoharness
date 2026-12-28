@@ -269,6 +269,7 @@ test {
     _ = @import("view_context.zig");
     _ = @import("view_account_usage.zig");
     _ = @import("tests_ui_desktop_sidebar_composer.zig");
+    _ = @import("tests_ui_whats_new.zig");
     _ = @import("tests_ui_tool_tree.zig");
     _ = @import("tests_activity_card.zig");
     _ = @import("tests_ui_activity_card.zig");
