@@ -37,9 +37,17 @@ mod tests {
     fn graff_gets_the_harness_version_and_device_name() {
         set_device_name("  Work laptop ");
         let vars = env();
+        if std::env::var("GRAFF_CLIENT_TAGS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+            set_device_name("");
+            assert!(vars.is_empty());
+            return;
+        }
         if std::env::var_os("GRAFF_HOST_APP").is_none() {
             let app = vars.iter().find(|(k, _)| *k == "GRAFF_HOST_APP").unwrap();
-            assert_eq!(app.1, concat!("harness/", env!("CARGO_PKG_VERSION")));
+            assert_eq!(
+                app.1,
+                concat!("harness/", env!("CARGO_PKG_VERSION"), " graff")
+            );
         }
         if std::env::var_os("GRAFF_DEVICE_NAME").is_none() {
             let device = vars
