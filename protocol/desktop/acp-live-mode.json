@@ -1,0 +1,16 @@
+[
+  {
+    "id": "synthetic-feedback", "deviceId": "d", "title": "Layout audit", "archived": false,
+    "config": {
+      "harness": "devin", "model": "test-fast", "reasoning": "high", "sandbox": "read-only",
+      "modelOptions": {"keep": "unrelated", "acpMode": "plan"}
+    }
+  },
+  {
+    "id": "other", "deviceId": "d", "title": "Spacing review", "archived": false,
+    "config": {
+      "harness": "devin", "model": "test-old", "reasoning": "high", "sandbox": "read-only",
+      "modelOptions": {"keep": "unrelated"}
+    }
+  }
+]
