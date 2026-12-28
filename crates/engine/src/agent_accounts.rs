@@ -2661,6 +2661,9 @@ fn harness_slug(harness: HarnessId) -> &'static str {
         HarnessId::Opencode => "opencode",
         HarnessId::Antigravity => "antigravity",
         HarnessId::Exo => "exo",
+        HarnessId::Gemini => "gemini",
+        HarnessId::GithubCopilotCli => "github-copilot-cli",
+        HarnessId::LocalAcp => "local-acp",
         HarnessId::Mock => "mock",
     }
 }

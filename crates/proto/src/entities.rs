@@ -799,6 +799,16 @@ pub enum ChangeRequestState {
     Merged,
 }
 
+/// Signals for a locally opted-in watch. Review text and check names never
+/// become part of a wake message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRequestWakeSignals {
+    pub ci_failed: bool,
+    pub conflicted: bool,
+    pub latest_review_id: String,
+}
+
 /// Compact provider-neutral change request metadata for checkout surfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -810,6 +820,8 @@ pub struct ChangeRequestSummary {
     pub state: ChangeRequestState,
     pub base_ref: String,
     pub head_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_signals: Option<ChangeRequestWakeSignals>,
 }
 
 /// Result of merging a checkout's change request on its host. `merged: false`
@@ -1379,6 +1391,7 @@ mod tests {
                     state,
                     base_ref: "main".into(),
                     head_ref: "feature/change".into(),
+                    wake_signals: None,
                 }),
                 updated_at: Utc.with_ymd_and_hms(2026, 8, 15, 12, 30, 0).unwrap(),
             };

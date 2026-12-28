@@ -21,6 +21,25 @@ pub(crate) struct State {
     completed_at: Option<Instant>,
 }
 
+impl State {
+    /// A compatible command probe already received the live session catalog.
+    /// Keep the normal refresh policy, including any existing cooldown.
+    pub(crate) fn seed(&mut self, key: [u8; 32], models: Vec<Model>) {
+        let now = Instant::now();
+        if models.is_empty()
+            || (self.context == Some(key) && self.retry_at.is_some_and(|at| at > now))
+        {
+            return;
+        }
+        *self = Self {
+            context: Some(key),
+            models: Some(models),
+            retry_at: Some(now + Duration::from_secs(60)),
+            ..Self::default()
+        };
+    }
+}
+
 impl Catalog {
     #[cfg(test)]
     pub(crate) async fn get<F, Fut, K>(

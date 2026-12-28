@@ -120,10 +120,11 @@ fn project_dirs(harness: HarnessId) -> &'static [&'static str] {
         HarnessId::Graff => &[".agents/skills", ".claude/skills"],
         HarnessId::Pi => &[".agents/skills", ".pi/skills"],
         HarnessId::Devin => &[".agents/skills"],
-        HarnessId::Antigravity => &[".agents/skills", ".gemini/skills"],
+        HarnessId::Antigravity | HarnessId::Gemini => &[".agents/skills", ".gemini/skills"],
+        HarnessId::GithubCopilotCli => &[".agents/skills", ".github/skills"],
         HarnessId::Codex => &[".agents/skills", ".codex/skills"],
         // Exo works inside its own sandbox and loads its own tools.
-        HarnessId::Exo | HarnessId::Mock => &[],
+        HarnessId::Exo | HarnessId::LocalAcp | HarnessId::Mock => &[],
     }
 }
 

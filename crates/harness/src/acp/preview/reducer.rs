@@ -394,6 +394,7 @@ impl Reducer {
             // into replay or synthesize absent configuration/usage/notices.
             "available_commands_update"
             | "config_option_update"
+            | "current_mode_update"
             | "session_info_update"
             | "usage_update"
             | "notice" => {

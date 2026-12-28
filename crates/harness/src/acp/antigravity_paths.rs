@@ -1,8 +1,10 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::HarnessError;
 
-pub(super) fn home() -> Result<PathBuf, HarnessError> {
+/// Resolve the same host-selected home for login, discovery, sessions and usage.
+pub fn home() -> Result<PathBuf, HarnessError> {
     let cwd = std::env::current_dir()?;
     // sign-in starts in home; anchor every launch there so project cwd changes
     // cannot switch the settings and credentials used after authentication.
@@ -11,11 +13,65 @@ pub(super) fn home() -> Result<PathBuf, HarnessError> {
         .unwrap_or(cwd);
     let gemini_home = std::env::var_os("GEMINI_HOME");
     let home = user_home()?;
-    resolve_home(
+    let base = resolve_home(
         gemini_home.as_deref().map(Path::new),
         home.as_deref(),
         &child_cwd,
-    )
+    )?;
+    profile_home(base, std::env::var_os("CODEGRAFF_AGY_PROFILE").as_deref())
+}
+
+fn profile_home(mut base: PathBuf, profile: Option<&OsStr>) -> Result<PathBuf, HarnessError> {
+    let Some(profile) = profile else {
+        return Ok(base);
+    };
+    // A single portable slug avoids case and Unicode aliases on macOS and
+    // Windows. Never trim or normalize an invalid name into a different account.
+    let name = profile.to_str().unwrap_or_default();
+    let reserved = matches!(name, "con" | "prn" | "aux" | "nul")
+        || matches!(
+            name.as_bytes(),
+            [b'c', b'o', b'm', b'0'..=b'9'] | [b'l', b'p', b't', b'0'..=b'9']
+        );
+    if name.is_empty()
+        || reserved
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    {
+        return Err(HarnessError::Protocol(
+            "Invalid CODEGRAFF_AGY_PROFILE. Choose a non-reserved name using a-z, 0-9, - or _."
+                .into(),
+        ));
+    }
+    // Let agy create its own home on first sign-in. Existing components must
+    // be real directories, including the parent shared by all profiles.
+    for component in ["codegraff-profiles", name] {
+        base.push(component);
+        match base.symlink_metadata() {
+            Ok(meta) if meta.is_dir() && !is_redirect(&meta) => {}
+            Ok(_) => return Err(HarnessError::Protocol(
+                "CODEGRAFF_AGY_PROFILE requires a directory without symbolic links or junctions"
+                    .into(),
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(base)
+}
+
+fn is_redirect(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
 }
 
 pub(super) fn resolve_home(
@@ -100,7 +156,7 @@ fn named_home(name: &str) -> Result<PathBuf, HarnessError> {
         )
     })?;
     let username = std::env::var_os("USERNAME");
-    if username.as_deref() == Some(std::ffi::OsStr::new(name)) {
+    if username.as_deref() == Some(OsStr::new(name)) {
         return Ok(home);
     }
     if username.is_some() && home.file_name() == username.as_deref() {
@@ -115,7 +171,7 @@ fn named_home(name: &str) -> Result<PathBuf, HarnessError> {
 
 #[cfg(unix)]
 pub(super) fn passwd_entry(name: Option<&str>) -> Result<(String, PathBuf), HarnessError> {
-    use std::ffi::{CStr, CString, OsStr};
+    use std::ffi::{CStr, CString};
     use std::os::unix::ffi::OsStrExt;
 
     let name = name
@@ -173,5 +229,45 @@ pub(super) fn passwd_entry(name: Option<&str>) -> Result<(String, PathBuf), Harn
             ));
         }
         return Ok((username, home));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_home_uses_a_single_portable_directory_name() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().to_owned();
+        assert_eq!(profile_home(base.clone(), None).unwrap(), base);
+        assert_eq!(
+            profile_home(base.clone(), Some(OsStr::new("second_team-1"))).unwrap(),
+            base.join("codegraff-profiles/second_team-1"),
+        );
+        for name in [
+            "", "Team", "team.", " team", "team ", "../x", r"a\b", "x:y", "con", "lpt1",
+        ] {
+            assert!(
+                profile_home(base.clone(), Some(OsStr::new(name))).is_err(),
+                "{name:?}"
+            );
+        }
+        assert!(!base.join("codegraff-profiles").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_home_rejects_linked_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let profiles = base.join("codegraff-profiles");
+        let select = || profile_home(base.to_owned(), Some(OsStr::new("studio")));
+        std::os::unix::fs::symlink(base, &profiles).unwrap();
+        assert!(select().is_err());
+        std::fs::remove_file(&profiles).unwrap();
+        std::fs::create_dir(&profiles).unwrap();
+        std::os::unix::fs::symlink(base, profiles.join("studio")).unwrap();
+        assert!(select().is_err());
     }
 }

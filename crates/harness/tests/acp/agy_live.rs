@@ -19,6 +19,7 @@ async fn exercise(version: &str, order: &str) {
         rx
     });
 
+    assert_eq!(agent.steering_mode(), SteeringMode::TurnBoundary);
     let mut stream = agent.run(req, controls).await.unwrap();
     let mut events = Vec::new();
     let result = tokio::time::timeout(Duration::from_secs(5), async {
@@ -26,6 +27,14 @@ async fn exercise(version: &str, order: &str) {
         while let Some(event) = stream.next().await {
             let event = event.unwrap();
             if matches!(&event, AgentEvent::TextDelta { text } if text == "draft") {
+                // Both ListHarnesses and the engine's in-flight queue
+                // consult this descriptor after the handshake.
+                let expected = if order == "legacy" {
+                    SteeringMode::TurnBoundary
+                } else {
+                    SteeringMode::StepBoundary
+                };
+                assert_eq!(agent.steering_mode(), expected);
                 let tx = sender.take().unwrap();
                 tx.send(SteerMessage {
                     prompt: "Use charcoal".into(),
@@ -100,7 +109,7 @@ async fn original_can_finish_first() {
 
 #[tokio::test]
 async fn older_or_unidentified_agents_still_queue() {
-    for version in ["1.4.99", "missing", "malformed"] {
+    for version in ["1.4.99", "1.5.0-beta.1", "missing", "malformed"] {
         exercise(version, "legacy").await;
     }
 }

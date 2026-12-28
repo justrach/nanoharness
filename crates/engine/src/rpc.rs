@@ -4353,9 +4353,15 @@ impl EngineRpc {
                         let journals = config.data_dir.join("journals");
                         let codex_home = config.codex_home;
                         let claude_dir = config.claude_config_dir;
-                        let antigravity_home = std::env::var_os("GEMINI_HOME")
-                            .map(std::path::PathBuf::from)
-                            .unwrap_or_else(|| config.graff_home.join(".gemini"));
+                        let antigravity_home = if std::env::var_os("CODEGRAFF_AGY_PROFILE")
+                            .is_some()
+                        {
+                            harness_adapters::acp::antigravity_home().map_err(|e| e.to_string())?
+                        } else {
+                            std::env::var_os("GEMINI_HOME")
+                                .map(std::path::PathBuf::from)
+                                .unwrap_or_else(|| config.graff_home.join(".gemini"))
+                        };
                         let as_of = chrono::Local::now();
                         crate::local_token_usage::collect(
                             &projects,

@@ -14,7 +14,9 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use harness_proto::{ChangeRequestMergeResult, ChangeRequestState, ChangeRequestSummary};
+use harness_proto::{
+    ChangeRequestMergeResult, ChangeRequestState, ChangeRequestSummary, ChangeRequestWakeSignals,
+};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(20);
@@ -24,7 +26,8 @@ const MERGE_MESSAGE_LIMIT: usize = 240;
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
-const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
+const GITHUB_BASIC_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
+const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner,statusCheckRollup,mergeable,latestReviews";
 
 /// Repository identity extracted from a Git remote URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,7 +225,7 @@ impl GitHubCli {
         source: &CheckoutSourceContext,
         selector: &str,
     ) -> Result<Vec<GhPullRequest>, ChangeRequestError> {
-        let request = ProcessRequest {
+        let request = |fields: &str| ProcessRequest {
             program: "gh".into(),
             args: vec![
                 "pr".into(),
@@ -234,14 +237,29 @@ impl GitHubCli {
                 "--limit".into(),
                 GITHUB_RESULT_LIMIT.into(),
                 "--json".into(),
-                GITHUB_JSON_FIELDS.into(),
+                fields.into(),
             ],
             cwd: source.checkout_root.clone(),
             env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
             timeout: GITHUB_TIMEOUT,
             output_limit: GITHUB_OUTPUT_LIMIT,
         };
-        let output = self.runner.run(request).await.map_err(classify_run_error)?;
+        let mut output = self
+            .runner
+            .run(request(GITHUB_JSON_FIELDS))
+            .await
+            .map_err(classify_run_error)?;
+        // Preserve the badge and merge actions when gh can't query check data.
+        if !output.success {
+            let reason = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+            if reason.contains("unknown json field") || reason.contains("resource not accessible") {
+                output = self
+                    .runner
+                    .run(request(GITHUB_BASIC_FIELDS))
+                    .await
+                    .map_err(classify_run_error)?;
+            }
+        }
         if !output.success {
             return Err(classify_github_failure(&output.stderr));
         }
@@ -790,6 +808,57 @@ struct GhPullRequest {
     updated_at: DateTime<Utc>,
     is_cross_repository: bool,
     head_repository_owner: GhRepositoryOwner,
+    status_check_rollup: Option<Vec<GhCheck>>,
+    mergeable: Option<String>,
+    latest_reviews: Option<Vec<GhReview>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhCheck {
+    conclusion: Option<String>,
+    state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhReview {
+    id: Option<String>,
+    submitted_at: Option<DateTime<Utc>>,
+    state: Option<String>,
+}
+
+impl GhPullRequest {
+    fn wake_signals(&self) -> Option<ChangeRequestWakeSignals> {
+        let mergeable = self.mergeable.as_deref()?;
+        let ci_failed = self.status_check_rollup.iter().flatten().any(|check| {
+            matches!(
+                check.conclusion.as_deref().or(check.state.as_deref()),
+                Some("FAILURE" | "ERROR" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
+            )
+        });
+        // gh's latestReviews normally returns submittedAt without a node
+        // ID. Use that stable submission instant when an ID is unavailable.
+        let latest_review_id = self
+            .latest_reviews
+            .iter()
+            .flatten()
+            .filter(|r| !matches!(r.state.as_deref(), Some("PENDING" | "DISMISSED")))
+            .filter_map(|r| Some((r.submitted_at?, r.id.as_deref().unwrap_or(""))))
+            .max()
+            .map(|(when, id)| {
+                if id.is_empty() {
+                    when.to_rfc3339()
+                } else {
+                    id.to_owned()
+                }
+            })
+            .unwrap_or_default();
+        Some(ChangeRequestWakeSignals {
+            ci_failed,
+            conflicted: mergeable == "CONFLICTING",
+            latest_review_id,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -883,6 +952,7 @@ fn to_summary(
     }
 
     Ok(ChangeRequestSummary {
+        wake_signals: pull_request.wake_signals(),
         provider: provider.to_owned(),
         number: pull_request.number,
         title: pull_request.title,
@@ -1176,10 +1246,45 @@ mod tests {
     }
 
     #[test]
+    fn pr_wake_uses_submission_time_for_gh_reviews_without_an_id() {
+        let mut pr = pull_request(90, "OPEN", "acme", "feat/badges", "2026-12-17T11:40:00Z");
+        assert!(
+            serde_json::from_value::<GhPullRequest>(pr.clone())
+                .unwrap()
+                .wake_signals()
+                .is_none()
+        );
+        pr["mergeable"] = serde_json::json!("MERGEABLE");
+        pr["latestReviews"] = serde_json::json!([
+            {"state":"COMMENTED","submittedAt":"2026-12-17T11:19:00Z"},
+            {"state":"APPROVED","submittedAt":"2026-12-17T10:00:00Z"}
+        ]);
+        let summary = to_summary("github", serde_json::from_value(pr).unwrap()).unwrap();
+        assert_eq!(
+            summary.wake_signals.unwrap().latest_review_id,
+            "2026-12-17T11:19:00+00:00"
+        );
+    }
+
+    #[test]
     fn pr_wake_observes_signals_in_the_existing_github_query() {
         for field in ["statusCheckRollup", "mergeable", "latestReviews"] {
             assert!(GITHUB_JSON_FIELDS.split(',').any(|f| f == field), "{field}");
         }
+    }
+
+    #[tokio::test]
+    async fn pr_wake_older_cli_preserves_basic_pr_without_signals() {
+        let source = source("feature/status", "acme", Some("main"));
+        let pr = pull_request(90, "OPEN", "acme", "feature/status", "2026-12-17T11:40:00Z");
+        let runner = FakeProcessRunner::with_responses([
+            command_failure("Unknown JSON field: latestReviews"),
+            command_success(serde_json::to_vec(&[pr]).unwrap()),
+        ]);
+        let github = GitHubCli::with_runner(runner);
+        let summary = github.find_for_branch(&source).await.unwrap().unwrap();
+        assert_eq!(summary.number, 90);
+        assert!(summary.wake_signals.is_none());
     }
 
     #[test]

@@ -58,7 +58,7 @@ fn methods(id: HarnessId, platform: Platform) -> Vec<Method> {
     match id {
         // Exo's setup is interactive (API key, names) and needs Docker: the
         // user runs it; Settings shows the documented command.
-        Mock | Exo => vec![],
+        Mock | Exo | Gemini | GithubCopilotCli | LocalAcp => vec![],
         Graff if windows => vec![],
         Graff => vec![GraffRelease],
         Antigravity => vec![Archive],
@@ -170,7 +170,9 @@ pub fn manual_command(id: HarnessId) -> Option<&'static str> {
         Exo => {
             "curl -fsSL https://raw.githubusercontent.com/exoharness/exo/main/setup.sh -o setup.sh && bash setup.sh"
         }
-        Antigravity | Graff | Mock => return None,
+        Gemini => "npm install -g @google/gemini-cli@0.74.1",
+        GithubCopilotCli => "npm install -g @github/copilot@1.0.129",
+        Antigravity | Graff | LocalAcp | Mock => return None,
     })
 }
 
@@ -188,6 +190,9 @@ fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
         Devin => ("devin", "~/.local/bin"),
         Antigravity => ("agy", "~/.local/bin or ~/.harness/adapters"),
         Exo => ("exo-cli", "~/bin"),
+        Gemini => ("gemini", "the npm global bin"),
+        GithubCopilotCli => ("copilot", "the npm global bin"),
+        LocalAcp => ("local-acp", "CODEGRAFF_ACP_EXECUTABLE"),
         Mock => ("mock", "PATH"),
     }
 }
@@ -206,12 +211,18 @@ pub fn installed(id: HarnessId) -> bool {
         Devin => crate::AcpHarness::devin().installed(),
         Antigravity => crate::AcpHarness::antigravity().installed(),
         Exo => crate::AcpHarness::exo().installed(),
+        Gemini => crate::AcpHarness::gemini().installed(),
+        GithubCopilotCli => crate::AcpHarness::github_copilot_cli().installed(),
+        LocalAcp => crate::AcpHarness::local_acp().installed(),
         Mock => false,
     }
 }
 
 /// Resolve the installed agent CLI binary on this device for version/update probes.
 pub fn resolve_executable(id: HarnessId) -> Option<PathBuf> {
+    if id.is_registry_agent() {
+        return None;
+    }
     if id == HarnessId::ClaudeCode {
         return crate::claude::resolve_claude_executable_with_override();
     }

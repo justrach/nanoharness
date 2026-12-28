@@ -33,7 +33,7 @@ fn decision(case: &Value) -> Decision {
     serde_json::from_value(case.clone()).unwrap_or_else(|e| panic!("not a decision {case}: {e}"))
 }
 
-fn every_agent() -> [HarnessId; 12] {
+fn every_agent() -> [HarnessId; 15] {
     // A new agent fails to compile here until it is placed in the vector.
     let all = [
         HarnessId::ClaudeCode,
@@ -47,6 +47,9 @@ fn every_agent() -> [HarnessId; 12] {
         HarnessId::Opencode,
         HarnessId::Antigravity,
         HarnessId::Exo,
+        HarnessId::Gemini,
+        HarnessId::GithubCopilotCli,
+        HarnessId::LocalAcp,
         HarnessId::Mock,
     ];
     for id in all {
@@ -62,6 +65,9 @@ fn every_agent() -> [HarnessId; 12] {
             | HarnessId::Opencode
             | HarnessId::Antigravity
             | HarnessId::Exo
+            | HarnessId::Gemini
+            | HarnessId::GithubCopilotCli
+            | HarnessId::LocalAcp
             | HarnessId::Mock => {}
         }
     }

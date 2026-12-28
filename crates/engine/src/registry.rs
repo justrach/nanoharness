@@ -332,7 +332,7 @@ pub struct HarnessRegistry {
     slots: Mutex<HashMap<HarnessId, Slot>>,
     order: Mutex<Vec<HarnessId>>,
     /// This device's enabled set; `None` inner value = the default set.
-    prefs: Mutex<HarnessPrefsFile>,
+    prefs: Arc<Mutex<HarnessPrefsFile>>,
     graff_draft_subagents: Arc<AtomicBool>,
     /// The spawn-time view of `graff_compact_at`; 0 = graff's default.
     graff_compact_at: Arc<AtomicU8>,
@@ -369,7 +369,7 @@ impl HarnessRegistry {
             installs: Default::default(),
             slots: Mutex::new(HashMap::new()),
             order: Mutex::new(Vec::new()),
-            prefs: Mutex::new(HarnessPrefsFile::default()),
+            prefs: Arc::default(),
             graff_draft_subagents: Arc::new(AtomicBool::new(false)),
             graff_compact_at: Arc::new(AtomicU8::new(0)),
             graff_native_flint: Arc::new(std::sync::RwLock::new(None)),
@@ -1425,6 +1425,24 @@ pub fn default_registry() -> HarnessRegistry {
         Box::new(|| harness_adapters::AcpHarness::exo().installed()),
         Box::new(|| Ok(Arc::new(harness_adapters::AcpHarness::exo()) as Arc<dyn Harness>)),
     );
+    // These three constructors only describe the slot. Executables are checked
+    // by installed() and are launched only on actual discovery or a run.
+    for agent in [
+        harness_adapters::AcpHarness::gemini(),
+        harness_adapters::AcpHarness::github_copilot_cli(),
+        harness_adapters::AcpHarness::local_acp(),
+    ] {
+        // An old chat or a direct RPC can still hold an adapter after it was
+        // switched off. Recheck the current preference at every launch.
+        let prefs = Arc::downgrade(&registry.prefs);
+        registry.register(Arc::new(agent.with_registry_opt_in(move |id| {
+            prefs.upgrade().is_some_and(|prefs| {
+                prefs.lock().is_ok_and(|prefs| {
+                    prefs.opted_in.contains(&id) && !prefs.disabled.contains(&id)
+                })
+            })
+        })));
+    }
     registry
 }
 
@@ -1585,7 +1603,10 @@ mod tests {
                 HarnessId::Pi,
                 HarnessId::Opencode,
                 HarnessId::Antigravity,
-                HarnessId::Exo
+                HarnessId::Exo,
+                HarnessId::Gemini,
+                HarnessId::GithubCopilotCli,
+                HarnessId::LocalAcp,
             ]
         );
         assert!(registry.resolve(HarnessId::Mock).is_ok());
@@ -2061,6 +2082,9 @@ mod tests {
             HarnessId::Opencode,
             HarnessId::Antigravity,
             HarnessId::Exo,
+            HarnessId::Gemini,
+            HarnessId::GithubCopilotCli,
+            HarnessId::LocalAcp,
         ];
         let dir = tempfile::tempdir().unwrap();
         let registry = HarnessRegistry::new();

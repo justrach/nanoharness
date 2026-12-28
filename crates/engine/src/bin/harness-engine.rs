@@ -176,6 +176,9 @@ fn harness_from_env() -> HarnessId {
         Some("pi") => HarnessId::Pi,
         Some("antigravity") => HarnessId::Antigravity,
         Some("exo") => HarnessId::Exo,
+        Some("gemini") => HarnessId::Gemini,
+        Some("github-copilot-cli") => HarnessId::GithubCopilotCli,
+        Some("local-acp") => HarnessId::LocalAcp,
         _ => HarnessId::Graff,
     }
 }

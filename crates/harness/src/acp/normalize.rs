@@ -580,6 +580,41 @@ fn typed_call(update: &Value) -> ToolCall {
     }
 }
 
+/// IDs are persisted in workspace rows and drawn in a single-line control.
+fn picker_id(value: &Value) -> Option<String> {
+    let id = value.as_str()?.trim();
+    (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then(|| id.to_owned())
+}
+
+fn config_events(options: &[Value]) -> Vec<AgentEvent> {
+    // An empty configuration explicitly clears the effort. A partial model
+    // or mode update must leave the user's reasoning choice alone.
+    if options.is_empty() {
+        return vec![AgentEvent::ReasoningChanged { reasoning: None }];
+    }
+    let current = |category: &str| {
+        options
+            .iter()
+            .find(|o| o["category"].as_str() == Some(category))
+            .map(|o| &o["currentValue"])
+    };
+    let model = current("model").and_then(picker_id);
+    let mode = current("mode").and_then(picker_id);
+    let mut events = Vec::new();
+    if model.is_some() || mode.is_some() {
+        events.push(AgentEvent::SessionPickerChanged { model, mode });
+    }
+    if let Some(reasoning) = current("thought_level")
+        .and_then(Value::as_str)
+        .and_then(super::reasoning_from_value)
+    {
+        events.push(AgentEvent::ReasoningChanged {
+            reasoning: Some(reasoning),
+        });
+    }
+    events
+}
+
 /// Map one `session/update` payload's `update` object to events.
 /// Message/thought chunks are handled here too (unlike codex, ACP has no
 /// separate delta channel).
@@ -731,27 +766,17 @@ pub(crate) fn map_update(update: &Value) -> Vec<AgentEvent> {
             events.extend(context_savings(update));
             events
         }
-        "config_option_update" => match update.get("configOptions").and_then(Value::as_array) {
-            Some(options) => {
-                let thought = options.iter().find(|option| {
-                    option.get("category").and_then(Value::as_str) == Some("thought_level")
-                });
-                match thought {
-                    None => vec![AgentEvent::ReasoningChanged { reasoning: None }],
-                    Some(option) => option
-                        .get("currentValue")
-                        .and_then(Value::as_str)
-                        .and_then(super::reasoning_from_value)
-                        .map(|reasoning| AgentEvent::ReasoningChanged {
-                            reasoning: Some(reasoning),
-                        })
-                        .into_iter()
-                        .collect(),
-                }
-            }
-            None => Vec::new(),
-        },
-        "current_mode_update" => Vec::new(),
+        "config_option_update" => update["configOptions"]
+            .as_array()
+            .map(|options| config_events(options))
+            .unwrap_or_default(),
+        "current_mode_update" => picker_id(&update["currentModeId"])
+            .map(|mode| AgentEvent::SessionPickerChanged {
+                model: None,
+                mode: Some(mode),
+            })
+            .into_iter()
+            .collect(),
         "session_info_update" => {
             let mut events: Vec<AgentEvent> = super::graff_worktree::session_cwd(update)
                 .map(|cwd| AgentEvent::SessionCwdChanged { cwd })
@@ -1670,6 +1695,47 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn config_update_keeps_picker_fields_independent() {
+        let update = |options: Value| {
+            map_update(&json!({
+                "sessionUpdate": "config_option_update", "configOptions": options,
+            }))
+        };
+        assert_eq!(
+            update(json!([
+                {"category": "mode", "currentValue": "plan"},
+                {"category": "model", "currentValue": "local/mock"},
+                {"category": "thought_level", "currentValue": "medium"},
+            ])),
+            vec![
+                AgentEvent::SessionPickerChanged {
+                    model: Some("local/mock".into()),
+                    mode: Some("plan".into()),
+                },
+                AgentEvent::ReasoningChanged {
+                    reasoning: Some(ReasoningLevel::Medium),
+                },
+            ]
+        );
+        assert!(
+            update(json!([
+                {"category": "mode", "currentValue": true},
+                {"category": "model", "currentValue": " "},
+                {"category": "extension", "currentValue": "future"},
+            ]))
+            .is_empty()
+        );
+        for mode in [json!(null), json!("plan\nedit"), json!("a".repeat(257))] {
+            assert!(
+                map_update(&json!({
+                    "sessionUpdate":"current_mode_update", "currentModeId":mode,
+                }))
+                .is_empty()
+            );
+        }
     }
 
     #[test]
