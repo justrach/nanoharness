@@ -2697,7 +2697,7 @@ pub const App = struct {
             } else queue_mod.queueMessage(a, prompt, prompt_quotes);
             attachments.clear(a);
             quotes.clear(a);
-            @import("workflow_preview.zig").sent(a);
+            @import("workflow_preview.zig").sent(a, null);
             a.composer.clear();
             return a.redraw();
         }
@@ -2762,7 +2762,7 @@ pub const App = struct {
         // Sent: the prompt is no one's draft any more.
         attachments.clear(a);
         quotes.clear(a);
-        @import("workflow_preview.zig").sent(a);
+        @import("workflow_preview.zig").sent(a, pending);
         a.composer.clear();
         if (a.selected == null and advance == null) {
             const linked = if (a.side_chat.sent(a.gpa, chat_id)) true else |_| false;
