@@ -896,7 +896,7 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
         .{ "Reasoning", models.reasoningRange(range_buf, levels) },
         .{ "Speed", if (m.service_tier_supported) (if (m.service_tier_ultrafast) "Standard · Fast · Ultra Fast" else "Standard · Fast") else null },
         .{ "Context", if (m.context) |n| models.contextLabel(ctx_buf, n) else null },
-        .{ "Billing", if (m.billing) |b| models.billingLabel(b) else null },
+        .{ "Billing", if (m.billing) |b| (if (std.mem.eql(u8, m.id, "codegraff/deepseek-v4.1-flash-1214") and std.mem.eql(u8, b, "credits")) "Plan or credits" else models.billingLabel(b)) else null },
     };
     for (facts) |f| if (f[1]) |value| {
         const line_ = ui.div(c).row().wFull().itemsCenter();

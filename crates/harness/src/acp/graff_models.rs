@@ -354,10 +354,16 @@ fn models_from_acp(catalog: &Value) -> Result<Vec<Model>, HarnessError> {
         if row.get("orchestratorSupported").and_then(Value::as_bool) == Some(true) {
             options.push(orchestrator_option(orchestrator_default));
         }
+        let mut description = describe_acp(provider, context, separate_quota);
+        if provider == "codegraff" && name == "deepseek-v4.1-flash-1214" {
+            description.push_str(
+                " · DeepSeek Coding Plan ($100/month): up to 2.4B tokens. Separate limits: 2,052M cached input, 228M uncached input and 120M output. Without a plan, credits apply.",
+            );
+        }
         let model = Model {
             id: format!("{provider}/{name}"),
             label: name.to_owned(),
-            description: Some(describe_acp(provider, context, separate_quota)),
+            description: Some(description),
             reasoning_levels,
             options,
             maker: text("maker"),
