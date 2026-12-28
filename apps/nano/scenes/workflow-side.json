@@ -7,7 +7,7 @@
   "chats": [
     {"id": "review", "deviceId": "local", "spaceId": "index", "title": "Review the import", "archived": false, "config": {"harness": "graff"}}
   ],
-  "sessions": [{"chatId": "review", "status": "working"}],
+  "sessions": [{"chatId": "review", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"}],
   "open": "review",
   "transcripts": {
     "review": [
