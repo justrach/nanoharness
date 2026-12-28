@@ -163,3 +163,32 @@ test "workflow side keeps a sent side chat while its creation syncs" {
     try testing.expect(h.t.hasText(bring_back));
     try expectNoSend(h.a.engine.sent.items[sent..]);
 }
+
+test "workflow side restores the parent of a sent chat without storing prompts" {
+    const layout = @import("app_tab_layout.zig");
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try start(&h);
+    h.t.typeText("When does it expire?");
+    h.a.send();
+    const id = h.a.selected orelse return error.MissingSide;
+    _ = layout.rememberInMemory(&h.a);
+    const saved = h.a.settings.tabLayout() orelse return error.NoLayout;
+    try testing.expect(std.mem.indexOf(u8, saved, draft) == null);
+    try testing.expect(std.mem.indexOf(u8, saved, passage) == null);
+
+    var restored: @import("app.zig").App = .init(testing.allocator, testing.io, 1);
+    defer restored.deinit();
+    const raw = try std.fmt.allocPrint(testing.allocator,
+        \\[{{"id":"b","title":"Beta"}},{{"id":"{s}","title":"The index"}}]
+    , .{id});
+    defer testing.allocator.free(raw);
+    const list = try std.json.parseFromSlice(std.json.Value, testing.allocator, raw, .{});
+    defer list.deinit();
+    try restored.chats.replace(list.value);
+    _ = restored.settings.updateTabLayout(saved);
+    try testing.expect(layout.restore(&restored, false));
+    try testing.expectEqualStrings(id, restored.selected orelse return error.MissingSide);
+    try testing.expectEqualStrings("b", side.parent(&restored) orelse return error.MissingLink);
+}
