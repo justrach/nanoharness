@@ -10,7 +10,7 @@ const rules = @import("completion_rules.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
-pub const Action = enum { model, new, resume_chat, settings, diff, files, terminal, rename, stop, help, custom_theme, zen_mode, design_mode };
+pub const Action = enum { model, new, resume_chat, settings, diff, files, terminal, rename, stop, help, custom_theme, zen_mode, design_mode, swarm };
 pub const SkillCommand = struct { name: []const u8, harness: []const u8 };
 pub const Entry = struct {
     name: []const u8,
@@ -295,6 +295,7 @@ const Native = struct { action: Action, name: []const u8, description: []const u
 const native = [_]Native{
     .{ .action = .model, .name = "model", .description = "Choose agent, model and reasoning" },
     .{ .action = .new, .name = "new", .description = "Start a new session" },
+    .{ .action = .swarm, .name = "swarm", .description = "Compare independent reviews from multiple agents" },
     .{ .action = .resume_chat, .name = "resume", .description = "Resume a CodeGraff session" },
     .{ .action = .settings, .name = "settings", .description = "Open CodeGraff settings" },
     .{ .action = .help, .name = "help", .description = "Show keyboard shortcuts" },
@@ -494,6 +495,7 @@ pub fn activate(a: *App, action: Action) void {
     switch (action) {
         .model => a.togglePicker(),
         .new => a.replaceCurrent(null),
+        .swarm => @import("swarm.zig").show(a, ""),
         .resume_chat => @import("view_palette.zig").toggle(a, .replace_current),
         .settings => @import("view_settings.zig").open(a),
         .help => {
@@ -548,7 +550,7 @@ pub fn sendGate(a: *App, explicit: ?FollowUp, advance: ?@import("workflow_compos
     };
     const name = text[bare.start + 1 .. bare.end];
     // The workspace's own: `sendFollowUp` handles them as typed.
-    for ([_][]const u8{ "resume", "zen", "custom-theme", "harness:model" }) |own| if (std.mem.eql(u8, name, own)) return .proceed;
+    for ([_][]const u8{ "swarm", "harness:swarm", "resume", "zen", "custom-theme", "harness:model" }) |own| if (std.mem.eql(u8, name, own)) return .proceed;
     ensure(a);
     s.sync(a.gpa, text) catch return .proceed;
     for (s.selected.items) |sel| if (sel.start == bare.start and sel.end == bare.end) return .proceed;

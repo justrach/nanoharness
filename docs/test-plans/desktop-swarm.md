@@ -14,3 +14,10 @@ Each bit in a plan identifies one task. Bits zero through N−1 are the independ
 | SW-8 | Click the menu entry and toggle fullscreen | Setup remains visible at both sizes. | Scene | `apps/nano/scenes/swarm.json` |
 
 Run `scripts/heavy-build.sh cargo test -p harness-engine --lib swarm::tests` from the repository root. From `apps/nano`, run `../../scripts/heavy-build.sh zig build test -Dtest-filter="completion swarm"` and `../../scripts/heavy-build.sh zig build snap -- scenes/swarm.json <out-dir>`. Repeat the scene with dark set to false for the light scheme.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-9 | Stop a worker, simulate shutdown, retry the attempt and reuse its old control | The queue waits for resume. Old controls cannot stop or restart the replacement. | Recovery | `swarm_recovery_rejects_stale_actions_and_retries_under_new_identity` |
+| SW-10 | Start synthetic reviewers and a verifier with the device on full access | Reject duplicate teams, missing folders and second launch. Create three restricted chats without app MCP access. Only completed trailing answers reach the verifier. | Engine integration | `swarm_local_chats_forward_only_completed_replies` |
+
+The initial integration run reproduced the live handoff problem. The synthetic verifier received progress-only prose from before an intermediate step. The fix takes the final text after work, following the desktop answer boundary. The test separately checks that both completed reports arrive.

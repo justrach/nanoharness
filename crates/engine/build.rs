@@ -1,13 +1,14 @@
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Command};
 
-const RULES: [(&str, &str); 6] = [
+const RULES: [(&str, &str); 7] = [
     ("main", "nanoharness_main"),
     ("replay", "harness_replay_decision"),
     ("turn", "nanoharness_turn"),
     ("cli", "nanoharness_cli"),
     ("schedule", "nanoharness_schedule"),
     ("executor", "nanoharness_executor"),
+    ("swarm", "nanoharness_swarm"),
 ];
 
 // Ordinary builds (including cross-builds) need neither Fire nor a network.

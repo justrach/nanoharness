@@ -1,5 +1,45 @@
-pub(crate) fn decide(_mask: u64) -> u64 {
-    u64::MAX
+//! Fire admits a task. The engine owns reservations, permissions and attempts.
+mod host;
+pub(crate) use host::{Action, Supervisor};
+
+#[cfg(not(fire_native))]
+#[allow(dead_code)]
+#[path = "fire_program.rs"]
+mod generated;
+
+#[cfg(fire_native)]
+#[link(name = "nanoharness_fire", kind = "static")]
+unsafe extern "C" {
+    fn nanoharness_swarm(mask: u64) -> u64;
+}
+
+pub(crate) fn decide(mask: u64) -> u64 {
+    #[cfg(fire_native)]
+    // SAFETY: swarm.fire takes one unrestricted scalar. No pointers or shared state.
+    unsafe {
+        nanoharness_swarm(mask)
+    }
+    #[cfg(not(fire_native))]
+    {
+        u8::try_from(mask).map_or(5, |i| generated::SWARM[0][i as usize] as u64)
+    }
+}
+
+pub(crate) fn worker(id: &str) -> bool {
+    id.starts_with("swarm-")
+}
+
+pub(crate) fn apply_access(
+    id: &str,
+    default: harness_proto::Autonomy,
+    request: &mut harness_proto::RunRequest,
+) {
+    if worker(id) {
+        request.model_options.remove("mode");
+        harness_proto::Autonomy::ReadOnly.apply(request);
+    } else {
+        default.apply(request);
+    }
 }
 
 pub(crate) struct Plan {
@@ -16,7 +56,36 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn starts(&self) -> Vec<usize> {
-        Vec::new()
+        if !(2..=4).contains(&self.worker_count) {
+            return Vec::new();
+        }
+        let workers = (1u8 << self.worker_count) - 1;
+        let owned = self.running | self.stopping;
+        let mut taken = owned.count_ones();
+        let mut starts = Vec::new();
+        for index in 0..=self.worker_count {
+            let task = 1 << index;
+            let ready = index < self.worker_count || self.done & workers == workers;
+            let flags = [
+                ready,
+                self.granted & task != 0,
+                taken < 2,
+                self.cancelled & task != 0,
+                self.synced,
+                self.paused,
+                self.budget,
+                (owned | self.done) & task != 0,
+            ];
+            let mask = flags
+                .iter()
+                .rev()
+                .fold(0, |mask, &b| mask * 2 + u64::from(b));
+            if decide(mask) == 3 {
+                taken += 1;
+                starts.push(index);
+            }
+        }
+        starts
     }
 }
 

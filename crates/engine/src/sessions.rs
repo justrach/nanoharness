@@ -722,7 +722,7 @@ impl SessionsEngine {
         // sandbox the sender stamped.
         let mut request = request.clone();
         request.model_options.remove("acpMode");
-        self.inner.registry.autonomy().apply(&mut request);
+        crate::swarm::apply_access(chat_id, self.inner.registry.autonomy(), &mut request);
         lock(&self.inner.runs).get(chat_id).is_some_and(|h| {
             h.runtime_config.route(
                 harness_id,
@@ -859,7 +859,7 @@ impl SessionsEngine {
         // workspace-write while agents ran unattended). Stamped before the
         // runtime-config comparison below, so changing the setting replaces
         // a live runtime on its next send instead of steering into it.
-        self.inner.registry.autonomy().apply(&mut request);
+        crate::swarm::apply_access(chat_id, self.inner.registry.autonomy(), &mut request);
         // Imported Claude Code / Codex chats always run in graff — callers
         // that bypass the doc host (MCP send_message, crash recovery) reach
         // dispatch with the source harness still named.
@@ -1177,7 +1177,12 @@ impl SessionsEngine {
         let interrupt_token = CancellationToken::new();
         // browse, while paired and running: this run's own pages, closed
         // when it ends (`remove_run`).
-        let mcp_servers = match self.inner.browse_link.get() {
+        let mcp_servers = match self
+            .inner
+            .browse_link
+            .get()
+            .filter(|_| !crate::swarm::worker(chat_id))
+        {
             Some(link) => link.mcp_server_for_run(&run_id).await.into_iter().collect(),
             None => Vec::new(),
         };
@@ -1190,7 +1195,12 @@ impl SessionsEngine {
             origin: Some(harness_adapters::RunOrigin {
                 chat_id: chat_id.to_string(),
                 submission_id: Some(user_id.clone()),
-                ipc_token: self.inner.ipc_mcp_token.get().cloned(),
+                ipc_token: self
+                    .inner
+                    .ipc_mcp_token
+                    .get()
+                    .filter(|_| !crate::swarm::worker(chat_id))
+                    .cloned(),
                 agent_terminal_token: agent_terminal_token.clone(),
                 ..Default::default()
             }),
@@ -1200,7 +1210,11 @@ impl SessionsEngine {
             mcp_servers,
         };
         let (controls, agent_token, handed_mcp, handed_generation) =
-            self.hand_mcp(controls, harness_id, &request.cwd).await;
+            if crate::swarm::worker(chat_id) {
+                (controls, None, String::new(), 0)
+            } else {
+                self.hand_mcp(controls, harness_id, &request.cwd).await
+            };
 
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
@@ -1909,6 +1923,13 @@ impl SessionsEngine {
                 prompt.is_some(),
                 attempts,
             );
+            // The swarm reconciles its own attempts. A restart must not silently
+            // charge another turn or re-run a stopped worker.
+            let plan = if crate::swarm::worker(&chat_id) {
+                CrashRecovery::Settle
+            } else {
+                plan
+            };
             let note = match plan {
                 CrashRecovery::AwaitAnswer => harness_doc::restart_note::AWAITING_ANSWER.to_owned(),
                 CrashRecovery::Resume => harness_doc::restart_note::resuming(self.updated_to()),
@@ -2038,6 +2059,9 @@ impl SessionsEngine {
         use crate::run_journal::RestartResume;
         let mut resumed = 0;
         for (chat_id, kind, at) in self.inner.journal.take_restart_resumes() {
+            if crate::swarm::worker(&chat_id) {
+                continue;
+            }
             if lock(&self.inner.runs).contains_key(&chat_id) {
                 continue;
             }

@@ -713,6 +713,7 @@ pub const App = struct {
     extensions: @import("view_settings_extensions.zig").State = .{},
     /// graff Bots: the user's standing roles, and the page shown for them.
     bots: @import("bots.zig").Bots,
+    swarm: @import("swarm.zig").State = .{},
     /// The workspace's scope, the Harness account and the Codegraff
     /// sign-in, for the account badge's menu (app_account.zig).
     account: account.Account = .{},
@@ -865,6 +866,7 @@ pub const App = struct {
         a.settings.deinit();
         a.mcp.deinit(a.gpa);
         a.extensions.deinit(a.gpa);
+        a.swarm.deinit();
         a.bots.deinit(a.gpa);
         a.view.deinit(a.gpa);
         a.optimistic.deinit(a.gpa);
@@ -1095,6 +1097,7 @@ pub const App = struct {
         if (a.w_spaces.id == null) a.w_spaces = .{ .id = a.send_(requests.none("WatchSpaces"), .of(App, a, onSpaces)) };
         if (a.w_chats.id == null) a.w_chats = .{ .id = a.send_(requests.none("WatchChats"), .of(App, a, onChats)) };
         @import("bots.zig").connected(a);
+        @import("swarm.zig").connected(a);
         if (a.w_sessions.id == null) a.w_sessions = .{ .id = a.send_(requests.none("WatchSessions"), .of(App, a, onSessions)) };
     }
 
@@ -2636,6 +2639,9 @@ pub const App = struct {
         };
         defer if (completed) |p| a.gpa.free(p);
         const text = std.mem.trim(u8, completed orelse a.composer.text(), " \n\t");
+        if (@import("swarm.zig").goalOf(text)) |goal| {
+            return @import("swarm.zig").show(a, goal);
+        }
         const quotes = @import("app_quotes.zig");
         const quote_result = quotes.promptWithQuotes(a, text) catch {
             a.setNotice("Couldn't prepare the quoted passages. Your draft is preserved.");
