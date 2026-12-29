@@ -677,6 +677,13 @@ mod tests {
         }
     }
     #[test]
+    fn swarm_recovery_rejects_ambiguous_worker_controls() {
+        let mut review = example();
+        review.tasks[1].chat_id = review.tasks[0].chat_id.clone();
+        assert!(review.recover().is_err());
+    }
+
+    #[test]
     fn swarm_recovery_rejects_stale_actions_and_retries_under_new_identity() {
         let mut r = example();
         r.tasks[0].phase = Phase::Running;

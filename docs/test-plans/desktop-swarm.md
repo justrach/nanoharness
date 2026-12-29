@@ -21,3 +21,26 @@ Run `scripts/heavy-build.sh cargo test -p harness-engine --lib swarm::tests` fro
 | SW-10 | Start synthetic reviewers and a verifier with the device on full access | Reject duplicate teams, missing folders and second launch. Create three restricted chats without app MCP access. Only completed trailing answers reach the verifier. | Engine integration | `swarm_local_chats_forward_only_completed_replies` |
 
 The initial integration run reproduced the live handoff problem. The synthetic verifier received progress-only prose from before an intermediate step. The fix takes the final text after work, following the desktop answer boundary. The test separately checks that both completed reports arrive.
+
+## Mutation and edge cases
+
+The four portable scheduling tests passed 20 consecutive runs. Ten mutations were tried, ten were killed, and none survived. Each run changed one condition in the working tree, compiled the rule and its tests with the generated Fire table using `scripts/heavy-build.sh rustc --test --edition 2024`, then restored the file. The isolated test build excluded the host and adapter code. The full engine checks cover those separately.
+
+| Mutation | Killed by |
+|---|---|
+| Permit a third concurrent launch | SW-2 and SW-4 |
+| Release a stopping worker’s slot immediately | SW-2 |
+| Start the verifier before every review completes | SW-2 and SW-3 |
+| Ignore pause | SW-4 |
+| Ignore recovery reconciliation | SW-4 |
+| Ignore exhausted budget | SW-4 |
+| Ignore missing approval | SW-3 |
+| Ignore cancellation | SW-3 and SW-4 |
+| Invert the admission decision | SW-2, SW-3 and SW-4 |
+| Accept five reviewers | SW-2 |
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-11 | Send a goal beginning with a Markdown bullet | The swarm setup requests confirmation before any prompt is sent. | UI tree and wire | `completion swarm a bulleted goal still requires confirmation` |
+| SW-12 | Retry an independent reviewer while another has failed | The monitor keeps checking the runnable task even with the sheet closed. | UI and RPC | `completion swarm keeps polling a retried worker despite another failure` |
+| SW-13 | Restore a saved review with two workers sharing a chat ID | Reject the ambiguous target before a control can affect the wrong worker. | Recovery | `swarm_recovery_rejects_ambiguous_worker_controls` |

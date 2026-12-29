@@ -980,3 +980,34 @@ test "completion swarm preserves the explicit native agent count and unrelated t
         try testing.expect(!h.t.hasText("Start swarm"));
     }
 }
+
+test "completion swarm a bulleted goal still requires confirmation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const text = "/swarm - Compare colors\n- Check contrast";
+    h.draft(text, text.len);
+    h.a.send();
+    h.draw();
+    try expectSwarmSetup(&h);
+}
+
+test "completion swarm keeps polling a retried worker despite another failure" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const swarm = @import("swarm.zig");
+    const Review = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Review, testing.allocator,
+        \\{"id":"review","cwd":"/synthetic","goal":"Compare","paused":false,"tasks":[
+        \\{"agent":"antigravity","chatId":"a","phase":"failed","attempt":1},
+        \\{"agent":"codex","chatId":"b","phase":"queued","attempt":2},
+        \\{"agent":"graff","chatId":"c","phase":"queued","attempt":1}]}
+    , .{});
+    // Exercise the live refresh condition with the synthetic RPC sink. The
+    // sheet is closed, so no native window or drawing pass is required.
+    h.a.offscreen = false;
+    defer h.a.offscreen = true;
+    swarm.overlay(&h.t.ctx, &h.a, @import("theme.zig").colors(true));
+    try testing.expect(h.a.swarm.poll_id != null);
+}
