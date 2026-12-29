@@ -65,6 +65,39 @@ Also: answering the agent's questions, the message queue, the changes pane,
 the file explorer and its editor, project actions with their terminal dock,
 attachments, dictation, pins and settings.
 
+## Working across chats
+
+- **Ask a side question.** Select part of an assistant reply and choose
+  **Ask in side chat**. The selected passage opens as a quote in a new pane.
+  Edit the question and send it when ready. Select text in the side reply
+  and choose **Add to parent draft** to bring it back without sending it.
+- **Save a prompt for later.** Open **Drafts** beside Send and choose
+  **Stash prompt**. Choose a saved prompt from an empty composer to restore
+  it. Existing chats have separate lists. New drafts share a list within
+  the same project and device. Saved prompts are local and reference
+  completed attachments by path, so keep those files available.
+- **Start work and move on.** In an idle chat, choose **Drafts → Send and
+  advance**. Once the engine accepts the prompt, the next visible chat opens.
+  After the last chat, you get a new draft. Starting from a fresh draft
+  keeps the project and checkout ready for another prompt.
+- **Organize a task.** Right-click a chat and choose **Task group** to
+  collect related chats, including chats from other projects and devices.
+  **Snooze** hides a chat for a chosen interval. A question, approval
+  request or error can bring it back early. Expand **Snoozed** to wake a
+  chat manually. These sidebar preferences are local to this desktop.
+- **Identify a project.** Open the project menu and choose **Project
+  appearance**. Pick an icon and color or use **Reset appearance**.
+- **Review a running site.** Type a service name or a port such as
+  `:3000` in Web preview. Use **Inspect** on a local page to add an
+  element to your draft. Hover its numbered chip to locate it, click to
+  edit the note, or remove it with the ×. Navigation clears live markers.
+- **Check a background command.** Open the terminal dock to inspect the
+  output of a running local agent terminal or command. **Stop process**
+  targets the watched terminal in that chat.
+- **Get a usage reminder.** In **Settings → Agents → Accounts**, choose
+  **Remind me** on a usage window with a known reset time. Keep CodeGraff
+  open for the reminder. It never sends a prompt automatically.
+
 ## Releases
 
 Releases build this app for macOS, Linux and Windows
