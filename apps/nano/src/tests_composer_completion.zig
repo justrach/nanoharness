@@ -931,3 +931,52 @@ test "completion /terminal toggles the terminal dock like the palette and Cmd J,
     try testing.expect(!h.a.actions.dock_open);
     try testing.expectEqual(host_before, h.a.panels.host_open);
 }
+
+fn expectSwarmSetup(h: *Harness) !void {
+    try expectNothingSent(h);
+    for (h.a.engine.sent.items) |frame| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        try testing.expect(!std.mem.eql(u8, "SwarmAction", parsed.value.object.get("method").?.string));
+    }
+    try testing.expect(h.t.hasText("Start swarm"));
+    for ([_][]const u8{ "Antigravity", "Codex", "Graff" }) |agent| try testing.expect(h.t.containsText(agent));
+}
+
+test "completion swarm menu opens setup without dispatch in both themes" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.initTheme(dark);
+        defer h.deinit();
+        h.draft("/swa", 4);
+        try testing.expect(h.t.hasText("/swarm"));
+        _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
+        h.draw();
+        try expectSwarmSetup(&h);
+    }
+}
+
+test "completion swarm with a goal asks before starting workers" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const text = "/swarm Compare synthetic colors";
+    h.draft(text, text.len);
+    h.a.send();
+    h.draw();
+    try expectSwarmSetup(&h);
+    try testing.expect(h.t.containsText("Compare synthetic colors"));
+}
+
+test "completion swarm preserves the explicit native agent count and unrelated text" {
+    for ([_][]const u8{ "/swarm -n 3 Compare synthetic colors", "/swarming synthetic colors", "Discuss /swarm in a guide" }) |text| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.draft(text, text.len);
+        h.a.send();
+        h.draw();
+        try expectTextOnWire(&h, text);
+        try testing.expect(!h.t.hasText("Start swarm"));
+    }
+}

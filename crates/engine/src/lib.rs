@@ -91,6 +91,7 @@ pub mod sessions;
 pub mod simulators;
 pub mod source_control;
 pub mod spaces;
+mod swarm;
 pub mod terminals;
 pub mod titles;
 mod transcript_history;
