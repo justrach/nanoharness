@@ -276,6 +276,7 @@ pub const Panels = struct {
     history: @import("app_git.zig").State = .{},
     git_workflow: @import("app_git_workflow.zig").State = .{},
     github_repository: @import("app_github_repository.zig").State = .{},
+    review_pins: std.ArrayList(@import("review_pins.zig").Pin) = .empty,
 
     pub fn init(gpa: Allocator) Panels {
         return .{ .gpa = gpa, .arena = .init(gpa), .listing_arena = .init(gpa) };
@@ -285,6 +286,8 @@ pub const Panels = struct {
         p.history.deinit(p.gpa);
         p.git_workflow.deinit(p.gpa);
         p.github_repository.deinit(p.gpa);
+        for (p.review_pins.items) |pin| p.gpa.free(pin.storage);
+        p.review_pins.deinit(p.gpa);
         @import("text_buffer.zig").deinit(&p.search);
         if (p.pending_agent) |s| s.destroy();
         if (p.pending_browser) |b| b.destroy();
