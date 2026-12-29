@@ -1,0 +1,30 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": false,
+  "surface": "opaque",
+  "uiMode": "developer",
+  "devices": [{"id": "sample", "name": "Studio"}],
+  "spaces": [{"id": "field", "deviceId": "sample", "path": "/synthetic/field"}],
+  "chats": [{"id": "review", "spaceId": "field", "deviceId": "sample", "title": "Review the notes", "archived": false}],
+  "open": "review",
+  "attachments": [{"name": "notes.md", "text": "Synthetic first draft"}],
+  "steps": [
+    {"composer": "Review."},
+    {"key": "left"},
+    {"expectExact": "notes.md"},
+    {"snap": "staged"},
+    {"hover": [428, 593]},
+    {"snap": "revealed"},
+    {"hover": [760, 460]},
+    {"press": "cmd+,"},
+    {"expect": "Search settings"},
+    {"type": "theme"},
+    {"press": "escape"},
+    {"type": " this"},
+    {"expectNot": "Search settings"},
+    {"expect": "Review this."},
+    {"expectExact": "notes.md"},
+    {"snap": "resumed"}
+  ]
+}
