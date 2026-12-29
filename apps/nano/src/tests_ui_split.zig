@@ -621,3 +621,69 @@ test "reading flow clearing a draft follows new lines only for a reader who stay
         try testing.expect(!h.t.ctx.scroll_follow.get(box).?);
     }
 }
+
+test "reading flow rapid numbered replies keep the same trajectory under repeated end pulls" {
+    // A model may print many lines between display updates. Compare the same
+    // synthetic burst with and without input, including the first and last
+    // frames of each glide and a fresh pull after the answer settles.
+    var reference: [240]f32 = undefined;
+    for ([_]bool{ false, true }) |pull| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.offscreen = false;
+        const t = &h.t;
+        t.dt = 1.0 / 120.0;
+        try readingReply(&h, true, reading_prefix);
+        t.settle(1);
+        const c = &t.ctx;
+        const box = h.a.view.jump_box;
+        const view = c.rects.get(box).?;
+        const x = view.x + view.w / 2;
+        const y = view.y + view.h / 2;
+        t.scroll(x, y, -10000);
+        t.advance(1);
+        var list: std.ArrayList(u8) = .empty;
+        defer list.deinit(testing.allocator);
+        try list.appendSlice(testing.allocator, reading_prefix);
+        const start = c.scroll.get(box).?;
+        var pos = start;
+        for (&reference, 0..) |*expected, tick| {
+            if (tick < 180 and tick % 9 == 0) {
+                const old = list.items.len;
+                for (1..4) |j| {
+                    try list.print(testing.allocator, "\n\n{d}. Pass the blue tent and look for the last stall selling winter flowers.", .{tick / 3 + j});
+                }
+                const update = try std.json.Stringify.valueAlloc(testing.allocator, .{
+                    .append = .{.{ .entry = "answer", .part = "p", .text = list.items[old..], .len = list.items.len }},
+                }, .{});
+                defer testing.allocator.free(update);
+                try applyFrame(&h.a.transcript, update);
+            }
+            if (pull and tick % 2 == 0) {
+                const phase = ([_]ui.ScrollPhase{ .began, .changed, .changed, .momentum, .none })[(tick / 2) % 5];
+                c.input.precise = phase != .none;
+                c.input.scroll_phase = phase;
+                c.scroll_holding = phase == .began or phase == .changed;
+                t.scroll(x, y, -96);
+            } else t.frame();
+            const next = c.scroll.get(box).?;
+            errdefer std.debug.print("burst tick {d} pulling={} at {d} from {d}\n", .{ tick, pull, next, pos });
+            try testing.expect(next >= pos - 0.1);
+            try testing.expect(c.scroll_follow.get(box).?);
+            try testing.expectEqual(@as(f32, 0), c.overscroll.get(box) orelse 0);
+            if (pull) try testing.expectApproxEqAbs(expected.*, next, 0.1) else expected.* = next;
+            pos = next;
+        }
+        try testing.expect(pos > start + view.h);
+        try testing.expectApproxEqAbs(c.scroll_max.get(box).?, pos, 0.5);
+        try readingReply(&h, false, list.items);
+        t.advance(3);
+        const bottom = c.scroll.get(box).?;
+        for (0..10) |_| {
+            t.scroll(x, y, -160);
+            try testing.expectEqual(bottom, c.scroll.get(box).?);
+            try testing.expect((try readingJump(t)) == null);
+        }
+    }
+}

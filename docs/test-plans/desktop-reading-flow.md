@@ -11,6 +11,7 @@ Run the NanoUI tests with the filter `reading flow` and the offscreen scene `sce
 | RF-5 | Add queue items and attachments and grow the input. | The arrow sits above the whole tray and input. Both scrolling the queue and clicking the arrow work. | UI | reading flow composer dock separates queue tray jump button and growing input |
 | RF-6 | Expand a draft, scroll up, then repeatedly scroll to the bottom. | Compare the Sunday market heading across bottom and draft, then caught-up and held. The arrow appears while reading away from the bottom. | Scene | reading-flow.json |
 | RF-7 | Twice expand and clear a multilingual draft, first at the end and then 64 pt above it. Append a line at 1× and 2×. | Each edit keeps the text in place. Clearing restores follow only at the end. New output leaves the reader who scrolled up alone. | UI and layout | reading flow clearing a draft follows new lines only for a reader who stayed at the end |
+| RF-8 | Deliver 60 numbered lines in 20 bursts at 120 Hz. Replay with 120 downward inputs during 240 frames and 10 more after completion. | Both traces agree within 0.1 pt, never reverse or stretch, and keep following. Three seconds after completion, the final offset stays fixed. | UI and input | reading flow rapid numbered replies keep the same trajectory under repeated end pulls |
 
 ## Desktop mutation pass
 
