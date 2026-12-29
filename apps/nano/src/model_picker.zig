@@ -371,7 +371,7 @@ pub fn makerIcon(m: workspace.Model) ?icons.Name {
     return null;
 }
 
-fn contains(text: []const u8, query: []const u8) bool {
+pub fn contains(text: []const u8, query: []const u8) bool {
     if (query.len > text.len) return false;
     for (0..text.len - query.len + 1) |i| if (std.ascii.eqlIgnoreCase(text[i..][0..query.len], query)) return true;
     return false;

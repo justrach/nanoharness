@@ -8,7 +8,13 @@
     {"id": "codex", "name": "Codex", "enabled": true},
     {"id": "antigravity", "name": "Antigravity", "enabled": true}
   ],
-  "replies": {"ListCommands": [], "ListSkills": [], "FocusChat": {}, "Mutate": {}},
+  "replies": {
+    "ListModels": [
+      {"id":"codegraff/deepseek-v4-flash","label":"DeepSeek V4 Flash","billing":"credits","reasoningLevels":["none","high"]},
+      {"id":"codegraff/deepseek-v4-pro","label":"DeepSeek V4 Pro","billing":"credits","reasoningLevels":["low","high"]},
+      {"id":"openrouter/deepseek-v4-flash","label":"DeepSeek V4 Flash","billing":"api"}
+    ],
+    "ListCommands": [], "ListSkills": [], "FocusChat": {}, "Mutate": {}},
   "open": "a",
   "transcripts": {"a": [
     {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Compare spacing in the card grid."}]},
@@ -21,10 +27,24 @@
     {"snap": "menu"},
     {"click": "/swarm"},
     {"expect": "Start swarm"},
+    {"snap": "blank"},
+    {"type": "Compare spacing in the card grid."},
+    {"click": "Choose model"},
+    {"wait": 0.3},
+    {"snap": "models"},
+    {"type": "codegraff/"},
+    {"click": "Codegraff · Credits"},
+    {"wait": 0.3},
+    {"expect": "Credit budget (USD)"},
     {"snap": "window"},
     {"press": "ctrl+cmd+f"},
     {"wait": 0.5},
     {"expect": "Start swarm"},
-    {"snap": "fullscreen"}
+    {"snap": "fullscreen"},
+    {"click": "Custom"},
+    {"expect": "Reviewer 1"},
+    {"snap": "custom"},
+    {"click": "Auto"},
+    {"snap": "auto"}
   ]
 }

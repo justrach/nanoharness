@@ -2603,7 +2603,9 @@ impl Harness for AcpHarness {
                 .model
                 .take()
                 .map(|id| graff_models::normalize_legacy_id(&id).into_owned());
-            graff_models::launch_args(request.model.as_deref())
+            let mut args = graff_models::launch_args(request.model.as_deref());
+            args.extend(graff_models::swarm_budget_args(&mut request.model_options));
+            args
         } else {
             Vec::new()
         };

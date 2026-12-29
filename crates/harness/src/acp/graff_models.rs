@@ -16,8 +16,14 @@ use crate::jsonrpc::RpcClient;
 use crate::process::{Command, Stdio};
 use crate::{CatalogFailure, CatalogFailureCode, HarnessError, HarnessId};
 
-pub(super) fn swarm_budget_args(_options: &mut serde_json::Map<String, Value>) -> Vec<String> {
-    vec![]
+pub(super) fn swarm_budget_args(options: &mut serde_json::Map<String, Value>) -> Vec<String> {
+    let Some(micros) = options.remove("swarmCreditMicros").and_then(|v| v.as_u64()) else {
+        return Vec::new();
+    };
+    vec![
+        "--credit-budget".into(),
+        format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000),
+    ]
 }
 
 pub(super) fn launch_args(model: Option<&str>) -> Vec<String> {

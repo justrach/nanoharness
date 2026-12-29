@@ -56,7 +56,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn starts(&self) -> Vec<usize> {
-        if !(2..=4).contains(&self.worker_count) {
+        if !(2..=6).contains(&self.worker_count) {
             return Vec::new();
         }
         let workers = (1u8 << self.worker_count) - 1;
