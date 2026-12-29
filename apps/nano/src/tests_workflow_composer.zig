@@ -57,6 +57,27 @@ fn runs(a: *const App) usize {
     return n;
 }
 
+test "workflow composer stash and writer lock use platform file permissions" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var a: App = undefined;
+    try setup(&a, accepted);
+    defer a.deinit();
+    a.settings.path = try std.fmt.allocPrint(a.gpa, ".zig-cache/tmp/{s}/settings.json", .{tmp.sub_path});
+    a.settings.load();
+    a.select("oak", "park");
+    a.composer.set("Check the trail");
+    try testing.expect(workflow.stash(&a));
+    for ([_][]const u8{ "settings.json.drafts", "settings.json.drafts.lock" }) |name| {
+        const file = try tmp.dir.openFile(testing.io, name, .{ .mode = .read_write });
+        defer file.close(testing.io);
+        if (@import("builtin").os.tag != .windows) {
+            const st = try file.stat(testing.io);
+            try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+        }
+    }
+}
+
 test "workflow composer stash restores the selected draft and its attachment after restart" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

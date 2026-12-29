@@ -25,6 +25,7 @@ All fixtures use made-up projects and chats. The restart test reopens temporary 
 | WC-19 | Opens Settings before the engine answers | Acceptance leaves Settings open and preserves the original chat selection | App | `workflow composer late acceptance leaves Settings open` |
 | WC-20 | Opens Drafts at compact width in a new or existing chat | A single accessible icon in the footer opens the stash menu while the composer keeps its 49-point height | UI tree | `workflow composer compact footer keeps Drafts reachable without shortening the writing area` |
 | WC-21 | Sends from Elm, advances to Oak and shrinks the window to 390 points | The Oak reply is visible. The footer menu stashes and restores a new prompt in that chat | Scene | `scenes/workflow-advance.json` |
+| WC-22 | Stashes a prompt on a clean installation | Both the atomic file and its lock are writable, with mode 0600 on POSIX and native file permissions on Windows | Storage | `workflow composer stash and writer lock use platform file permissions` |
 
 ## Breaker results
 

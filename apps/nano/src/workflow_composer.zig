@@ -123,6 +123,9 @@ pub const State = struct {
 };
 
 const limit = 32 << 20;
+// Use the containing directory's ACL on Windows. Both files are owner-only on POSIX.
+const storage_permissions: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+
 fn pathFor(a: *App, gpa: Allocator) !?[]u8 {
     if (a.settings.path) |path| return try std.fmt.allocPrint(gpa, "{s}.drafts", .{path});
     if (!a.offscreen) return error.NoStorage;
@@ -152,7 +155,7 @@ fn save(a: *App, rows: []const Saved) !void {
     errdefer parsed.deinit();
     if (try pathFor(a, a.gpa)) |path| {
         defer a.gpa.free(path);
-        var staged = try std.Io.Dir.cwd().createFileAtomic(a.io, path, .{ .make_path = true, .replace = true, .permissions = .fromMode(0o600) });
+        var staged = try std.Io.Dir.cwd().createFileAtomic(a.io, path, .{ .make_path = true, .replace = true, .permissions = storage_permissions });
         defer staged.deinit(a.io);
         try staged.file.writeStreamingAll(a.io, bytes);
         try staged.file.sync(a.io);
@@ -169,7 +172,7 @@ fn writerLock(a: *App) !?std.Io.File {
     if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(a.io, dir);
     const lock = try std.fmt.allocPrint(a.gpa, "{s}.lock", .{path});
     defer a.gpa.free(lock);
-    return try std.Io.Dir.cwd().createFile(a.io, lock, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = .fromMode(0o600) });
+    return try std.Io.Dir.cwd().createFile(a.io, lock, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = storage_permissions });
 }
 
 fn prepend(a: *App, saved: Saved) !void {
