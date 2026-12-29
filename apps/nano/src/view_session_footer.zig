@@ -22,7 +22,7 @@ const App = @import("app.zig").App;
 /// under the pill.
 pub const height: f32 = 24;
 pub const gap: f32 = 8;
-const jump_size: f32 = 20;
+const chip_height: f32 = 20;
 const jump_label = "Scroll to bottom";
 
 /// `FOOTER_LABEL_MIN_WIDTH`: two 8-point insets, a 12-point glyph and the
@@ -75,8 +75,6 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     // Its place is kept while nothing runs, so the rest of the footer
     // doesn't move as a turn starts and ends.
     const keep_follow = w >= 120;
-    const has_jump_slot = w >= 96;
-    const show_jump = jumpShown(a) and has_jump_slot;
     // Asked for here: the ring can't, since it isn't drawn until it is known.
     if (w >= 200) acct_view.maybeProbe(c, a);
     const show_acct = acct_view.hasRing(a) and w >= 200;
@@ -101,21 +99,12 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const trailing_total: f32 = trailing_base + pill_space;
     const mid_gap: f32 = if (trailing_total > 0) item_gap else 0;
     const leading_budget = w - pad_x * 2 - follow_space - trailing_total - mid_gap;
-    const jump_style = kit.style(c, 12, 16, .{ .weight = .medium, .color = k.text });
-    const labeled_jump_w = @ceil(c.text.width(jump_label, jump_style)) + 13 + 4 + 12;
-    // Reserve the slot even at the end of the chat. Giving its space back to
-    // the animated model chip makes the neighboring follow-up action move
-    // under the pointer when the jump hides. Beside a worktree's actions it
-    // is its glyph, so they keep their words when it shows.
-    const jump_w: f32 = if (!in_tree and leading_budget >= labeled_jump_w + item_gap + 88) labeled_jump_w else jump_size;
-    const jump_space: f32 = if (has_jump_slot) jump_w + item_gap else 0;
-    const visible_jump_space: f32 = if (show_jump) jump_w + item_gap else 0;
     // A worktree's actions come before a long model name, where there is
     // room for them at all.
     const agent_w: f32 = if (show_agent_work) (if (a.view.agent_work.anchor) |ar| ar.w + 6 else 26) else 0;
     const tree_min: f32 = if (in_tree) 20 + treeMinWidth(a) + agent_w else 0;
-    const tree_space: f32 = if (leading_budget - jump_space - 28 >= tree_min) tree_min else 0;
-    const chip_budget: f32 = @max(28, @min(248, leading_budget - jump_space - tree_space));
+    const tree_space: f32 = if (leading_budget - 28 >= tree_min) tree_min else 0;
+    const chip_budget: f32 = @max(28, @min(248, leading_budget - tree_space));
 
     const row = ui.div(c).row().w(w).h(height).px(pad_x).itemsCenter().clip();
     defer row.end();
@@ -129,7 +118,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         const rings_w: f32 = (if (show_acct) @as(f32, 128) else if (has_ctx) ctx_w else 0) + agent_w + pill_space;
         const slot = ui.div(c).row().grow().w(0).hFull().itemsCenter().clip();
         defer slot.end();
-        const slot_w = if (c.rects.get(c.node(slot.index).id)) |sr| sr.w else @max(0, w - pad_x * 2 - model_w - visible_jump_space - rings_w);
+        const slot_w = if (c.rects.get(c.node(slot.index).id)) |sr| sr.w else @max(0, w - pad_x * 2 - model_w - rings_w);
         session(c, a, k, if (w >= 220) slot_w else 0, .{
             .on = keep_follow and composer_view.followUpShown(a),
             .glyph_only = follow_glyph_only,
@@ -137,12 +126,9 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             .gap = item_gap,
         });
     }
-    // Mount the jump target only while `show_jump` is active so hidden jump
-    // capacity never pushes trailing PR badges left (`tests_ui_change_requests`).
-    if (show_jump or show_acct or show_pill or show_agent_work or has_ctx) {
+    if (show_acct or show_pill or show_agent_work or has_ctx) {
         const trailing = ui.div(c).row().hFull().gap(item_gap).itemsCenter();
         defer trailing.end();
-        if (show_jump) jumpButton(c, a, k, jump_w, jump_style);
         if (show_acct) acct_view.indicator(c, a, k);
         if (show_pill) artifactPill(c, a, k, pill_text, pill_w, pill_style);
         if (show_agent_work) @import("view_agent_work.zig").indicator(c, a, k);
@@ -160,7 +146,7 @@ const pill_text_max: f32 = 112;
 fn artifactPill(c: *ui.Context, a: *App, k: theme.Colors, text: []const u8, w: f32, style: ui.TextStyle) void {
     ui.key(c, "artifact-pill");
     const labeled = text.len > 0;
-    var chip = ui.div(c).row().size(w, jump_size).center().gap(4).rounded(6).bg(k.ink(0.08)).hover(k.hover).control();
+    var chip = ui.div(c).row().size(w, chip_height).center().gap(4).rounded(6).bg(k.ink(0.08)).hover(k.hover).control();
     chip = @import("view_tooltip.zig").on(chip, k, .{ .text = @import("view_tooltip.zig").withKey(c, &a.settings, "Show artifacts", "showArtifacts") });
     chip = kit.pressFeedback(chip);
     defer chip.end();
@@ -175,7 +161,6 @@ fn artifactPill(c: *ui.Context, a: *App, k: theme.Colors, text: []const u8, w: f
     if (clicked) @import("app_artifact_viewer.zig").showLatest(a);
 }
 
-/// Keep the jump available when reading older messages without overlaying them.
 fn jumpShown(a: *App) bool {
     a.view.jump_shown = a.view.jump_box != 0 and jumpVisible(a.view.jump_distance, a.view.jump_following, a.view.jump_shown);
     return a.view.jump_shown;
@@ -194,18 +179,26 @@ pub fn jumpVisible(from_end: f32, following: bool, showing: bool) bool {
     return from_end > threshold;
 }
 
-fn jumpButton(c: *ui.Context, a: *App, k: theme.Colors, w: f32, style: ui.TextStyle) void {
+/// An absolute child of the dock follows its top edge through queue, draft
+/// and approval changes, without taking space from either the chat or footer.
+pub fn jumpButton(c: *ui.Context, a: *App, k: theme.Colors) void {
+    if (!jumpShown(a)) return;
+    const size = 32;
     ui.key(c, "jump-to-bottom");
-    const labeled = w > jump_size;
-    var chip = ui.div(c).row().size(w, jump_size).center().gap(4).rounded(6).bg(k.ink(0.08)).hover(k.hover).control();
-    if (!labeled) chip = @import("view_tooltip.zig").on(chip, k, .{ .text = jump_label });
+    const anchor = ui.div(c).absolute().offset(0, -size - 8).wFull().h(size).row().center();
+    defer anchor.end();
+    var chip = ui.div(c).size(size, size).center().rounded(size / 2)
+        .bg(k.composer).border(k.border).borderW(1).shadowMd().hover(k.composer.mix(k.text, 0.07)).control();
+    chip = @import("view_tooltip.zig").on(chip, k, .{ .text = jump_label });
     chip = kit.pressFeedback(chip);
     defer chip.end();
     const clicked = @import("control_behavior.zig").activate(c, chip, k, jump_label, true, false);
-    icons.icon(c, .@"alt-arrow-down", 13, k.text, 0);
-    if (labeled) ui.text(c, jump_label, style);
+    const glyph = ui.div(c).size(16, 16).rotate(std.math.pi);
+    icons.icon(c, .@"arrow-up", 16, k.text, 0);
+    glyph.end();
     if (!clicked) return;
     const box = a.view.jump_box;
+    _ = c.scroll_cap.remove(box);
     c.scroll.put(c.gpa, box, std.math.floatMax(f32)) catch {};
     c.scroll_follow.put(c.gpa, box, true) catch {};
     a.view.jump_shown = false;

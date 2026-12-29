@@ -34,6 +34,10 @@ test {
 /// setting, less its 16-point gutters only once the pane is narrower
 /// (shell.rs `composer_target_width`, less the composer's `px(SPACE_LG)`).
 pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
+    dockedForTranscript(c, a, k, null);
+}
+
+pub fn dockedForTranscript(c: *ui.Context, a: *App, k: theme.Colors, scroll: ?u32) void {
     // A selected chat can be visible while host/files own the keys. Do not
     // mount its answer field or replace it with a second prompt editor.
     const question = @import("app_question.zig");
@@ -49,6 +53,7 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     // the queue's scroll viewport or use decorative padding as scroll content.
     const outer = ui.div(c).column().wFull().px(16).pb(if (a.selected == null and @import("view_newchat.zig").needsTargetRow(c, a, w)) @as(f32, 64) else 40).gap(if (queued) queue_view.gap else 0).itemsCenter();
     defer outer.end();
+    if (a.selected != null and a.wizard == null) footer_view.jumpButton(c, a, k);
     // Keyed: the tray coming and going must not change the input's id
     // (which would take its focus).
     dictationStatus(c, a, k, w);
@@ -132,6 +137,9 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
     a.view.composer_expanded = expanded;
     const p = ui.div(c).column();
     defer p.end();
+    // Associate only the writing plane with the focused transcript. Queue,
+    // approval and question rows can change independently of this draft.
+    if (scroll) |index| c.node(index).style.scroll_editor = p.index;
     pill(c, a, k, w, if (expanded) .expanded else .compact, radius);
     // The session footer, in the slot the 40 points under the pill keep
     // for it (`SESSION_FOOTER_HEIGHT`, 8 under the pill).

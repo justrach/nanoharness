@@ -679,8 +679,8 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
         @import("view_chat_header.zig").draw(c, a, k, a.selected.?, transcript_view.paneWidth(c, a), true);
         if (a.settings.hierarchyProfile().shows_action_toolbar) @import("view_actions.zig").toolbar(c, a, k);
         @import("view_bots.zig").strip(c, a, k, @min(transcript_view.paneWidth(c, a), transcript_view.column_w));
-        transcript_view.transcript(c, a, k);
-        @import("view_composer.zig").docked(c, a, k);
+        const scroll = transcript_view.transcript(c, a, k);
+        @import("view_composer.zig").dockedForTranscript(c, a, k, scroll);
         @import("view_actions.zig").dock(c, a, k);
     }
 }
