@@ -338,9 +338,12 @@ pub fn derive(
         for (w.agents) |wa| {
             var exists = false;
             for (agents.items) |existing| {
-                if ((wa.id.len > 0 and (std.mem.eql(u8, existing.part_id, wa.id) or std.mem.eql(u8, existing.subagent_ref, wa.id))) or
-                    (wa.name.len > 0 and std.mem.eql(u8, existing.title, wa.name)))
-                {
+                // Different workers can share a role name. Only fall back to it for ID-less updates.
+                const same_worker = if (wa.id.len > 0)
+                    std.mem.eql(u8, existing.part_id, wa.id) or std.mem.eql(u8, existing.subagent_ref, wa.id)
+                else
+                    wa.name.len > 0 and std.mem.eql(u8, existing.title, wa.name);
+                if (same_worker) {
                     exists = true;
                     break;
                 }
