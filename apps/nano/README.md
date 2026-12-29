@@ -71,11 +71,12 @@ attachments, dictation, pins and settings.
   **Ask in side chat**. The selected passage opens as a quote in a new pane.
   Edit the question and send it when ready. Select text in the side reply
   and choose **Add to parent draft** to bring it back without sending it.
-- **Save a prompt for later.** Open **Drafts** beside Send and choose
-  **Stash prompt**. Choose a saved prompt from an empty composer to restore
-  it. Existing chats have separate lists. New drafts share a list within
-  the same project and device. Saved prompts are local and reference
-  completed attachments by path, so keep those files available.
+- **Save a prompt for later.** Open **Drafts** and choose **Stash prompt**.
+  Look beside Send, or in the footer of a narrow pane. Choose a saved
+  prompt from an empty composer to restore it. Existing chats have separate
+  lists. New drafts share a list within the same project and device. Saved
+  prompts are local and reference completed attachments by path, so keep
+  those files available.
 - **Start work and move on.** In an idle chat, choose **Drafts → Send and
   advance**. Once the engine accepts the prompt, the next visible chat opens.
   After the last chat, you get a new draft. Starting from a fresh draft

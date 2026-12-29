@@ -23,10 +23,10 @@ All fixtures use made-up projects and chats. The restart test reopens temporary 
 | WC-17 | Snoozes Elm while an Oak send is pending | Acceptance leaves Oak selected and Elm asleep | App | `workflow composer late acceptance skips a newly snoozed destination` |
 | WC-18 | Chooses Send and advance for a slash command before its catalog arrives | One command goes to Oak, then acceptance moves to Elm | App | `workflow composer send and advance survives delayed command discovery` |
 | WC-19 | Opens Settings before the engine answers | Acceptance leaves Settings open and preserves the original chat selection | App | `workflow composer late acceptance leaves Settings open` |
+| WC-20 | Opens Drafts at compact width in a new or existing chat | A single accessible icon in the footer opens the stash menu while the composer keeps its 49-point height | UI tree | `workflow composer compact footer keeps Drafts reachable without shortening the writing area` |
 
 ## Breaker results
 
 Two mutations tried, two killed, none survived. WC-3 caught a restore guard that checked only text and allowed overwriting an attachment-only draft. WC-13 caught a late acceptance that advanced despite fresh edits. Each test passed in the unmodified run and failed in the shared mutation run.
 
 The unmodified run reproduced four additional defects. WC-16 lost the rejected prompt, WC-17 opened a snoozed chat, WC-18 stayed in the original chat after the catalog answered and WC-19 closed Settings.
-| WC-20 | Opens Drafts at compact width in a new or existing chat | A single accessible icon in the footer opens the stash menu while the composer keeps its 49-point height | UI tree | `workflow composer compact footer keeps Drafts reachable without shortening the writing area` |
