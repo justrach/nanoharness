@@ -573,3 +573,51 @@ test "reading flow growing a draft holds the reading line until a pull or jump i
         try testing.expectEqualStrings(reading_draft, h.a.composer.text());
     }
 }
+
+test "reading flow clearing a draft follows new lines only for a reader who stayed at the end" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var h: Harness = undefined;
+        try h.initAtScale(scale);
+        defer h.deinit();
+        h.a.offscreen = false;
+        h.a.settings.set(.transcript_compact_mode, false);
+        try readingReply(&h, true, reading_prefix);
+        h.t.settle(1);
+        const box = h.a.view.jump_box;
+        const view = h.t.ctx.rects.get(box).?;
+        const x = view.x + view.w / 2;
+        const y = view.y + view.h / 2;
+        h.t.scroll(x, y, -10000);
+        h.t.advance(1);
+        const start = try textTop(&h, reading_line);
+
+        for ([_]bool{ false, true }) |read_back| {
+            if (read_back) {
+                h.t.scroll(x, y, 64);
+                h.t.advance(0.3);
+            }
+            const top = try textTop(&h, reading_line);
+            try testing.expectApproxEqAbs(start + @as(f32, if (read_back) 64 else 0), top, 0.5);
+            for (0..2) |_| {
+                h.a.composer.set("الأحد\nSunday\n日曜日\n🌷");
+                h.t.advance(0.3);
+                try testing.expectApproxEqAbs(top, try textTop(&h, reading_line), 0.1);
+                try testing.expect((try readingJump(&h.t)) != null);
+                h.a.composer.clear();
+                h.t.advance(0.3);
+                try testing.expectApproxEqAbs(top, try textTop(&h, reading_line), 0.1);
+                try testing.expectEqual(!read_back, h.t.ctx.scroll_follow.get(box).?);
+                try testing.expectEqual(read_back, (try readingJump(&h.t)) != null);
+            }
+        }
+        const addition = "\n\nTake the first bus.";
+        const update = try std.json.Stringify.valueAlloc(testing.allocator, .{
+            .append = .{.{ .entry = "answer", .part = "p", .text = addition, .len = reading_prefix.len + addition.len }},
+        }, .{});
+        defer testing.allocator.free(update);
+        try applyFrame(&h.a.transcript, update);
+        h.t.advance(1);
+        try testing.expectApproxEqAbs(start + 64, try textTop(&h, reading_line), 0.5);
+        try testing.expect(!h.t.ctx.scroll_follow.get(box).?);
+    }
+}

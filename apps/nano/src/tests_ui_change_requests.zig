@@ -750,3 +750,31 @@ test "reading flow pinned review returns to its chat from sidebar or rail and un
         try expectOwnReview(&h);
     }
 }
+
+test "reading flow review pins distinguish the same number in different chats and repositories" {
+    const pins = @import("review_pins.zig");
+    var h: Harness = undefined;
+    try h.init("own", .open);
+    defer h.deinit();
+    var first: pins.Pin = .{ .chat = "own", .owner = "Acme", .repo = "FieldNotes", .number = 90, .section = .activity };
+    var second = first;
+    second.chat = "main";
+    var third = first;
+    third.repo = "weather";
+    pins.toggle(&h.a, first);
+    first.owner = "acme";
+    first.repo = "fieldnotes";
+    first.section = .code;
+    try testing.expect(pins.pinned(&h.a, first));
+    try testing.expect(!pins.pinned(&h.a, second));
+    try testing.expect(!pins.pinned(&h.a, third));
+    pins.toggle(&h.a, second);
+    pins.toggle(&h.a, third);
+    try testing.expectEqual(@as(usize, 3), pins.list(&h.a).len);
+    try testing.expectEqual(.activity, pins.list(&h.a)[0].section);
+    pins.toggle(&h.a, first);
+    h.t.settle(0.2);
+    try testing.expect(!pins.pinned(&h.a, first));
+    try testing.expect(pins.pinned(&h.a, second));
+    try testing.expect(pins.pinned(&h.a, third));
+}

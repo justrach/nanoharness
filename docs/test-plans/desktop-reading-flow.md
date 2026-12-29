@@ -10,3 +10,17 @@ Run the NanoUI tests with the filter `reading flow` and the offscreen scene `sce
 | RF-4 | Show or hide the jump while changing model choices in a narrow pane. | The model can use the old jump slot. The model and jump never displace each other. | UI | reading flow composer dock uses the former jump slot for the model without shifting the narrow footer |
 | RF-5 | Add queue items and attachments and grow the input. | The arrow sits above the whole tray and input. Both scrolling the queue and clicking the arrow work. | UI | reading flow composer dock separates queue tray jump button and growing input |
 | RF-6 | Expand a draft, scroll up, then repeatedly scroll to the bottom. | Compare the Sunday market heading across bottom and draft, then caught-up and held. The arrow appears while reading away from the bottom. | Scene | reading-flow.json |
+| RF-7 | Twice expand and clear a multilingual draft, first at the end and then 64 pt above it. Append a line at 1× and 2×. | Each edit keeps the text in place. Clearing restores follow only at the end. New output leaves the reader who scrolled up alone. | UI and layout | reading flow clearing a draft follows new lines only for a reader who stayed at the end |
+
+## Desktop mutation pass
+
+The six independent changes ran together under the `reading flow` filter. Seven tests failed, including two that detected a 106 pt shift. After restoration all 35 tests passed.
+
+| Mutation | Test that caught it | Result |
+|---|---|---|
+| Reverse the editor growth comparison | RF-1 and RF-7 above | Killed |
+| Shrink the jump target to 26 pt | RF-3 above | Killed |
+| Reveal removal on hover alone | [Attachment RF-3](reading-flow-focus.md) | Killed |
+| Discard the pending Settings return | [Settings RF-1](reading-flow-focus.md) | Killed |
+| Route rail search to a new chat | [RR-2](reading-rail.md) | Killed |
+| Omit selection of a pinned review's chat | [RR-3](reading-rail.md) | Killed |
