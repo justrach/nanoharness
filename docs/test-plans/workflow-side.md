@@ -21,3 +21,9 @@ From `apps/nano` run the following with the synthetic engine and offscreen rende
 ```
 
 For dark captures, run the scene with `dark` set to `true`. The selection frame precedes the new action assertion so the original popover can be captured on the baseline as well.
+
+## Breaker results
+
+One mutation tried, one killed, none surviving. SC-5 caught a return action that appended the answer to the side follow-up in place of the latest parent draft.
+
+SC-9 reproduced a separate failure before the fix. The reply retired the pending message before the chat list caught up, so returning to the side pane dropped its chat identity. SC-10 confirmed that changing chats cancels an action waiting for the next frame.

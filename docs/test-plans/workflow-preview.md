@@ -22,3 +22,14 @@ Run from `apps/nano` on macOS with synthetic callbacks and no network.
 ```
 
 The tester delivers WebKit's pick callback and checks the requested marker state. Confirm the actual outline over a local synthetic page separately. Re-run the existing annotation capture and preview source tests to check screenshot staging and source navigation.
+
+## Breaker results
+
+Two mutations tried, two killed, none surviving.
+
+| Mutation | Tests that caught it |
+|---|---|
+| Hovering one chip highlights every marker | WP-1 |
+| Filtering by port requires all digits | WP-4 and WP-5 |
+
+Two separate failures reproduced before the fixes. WP-9 lost the original indentation and trailing blank lines when the chip was removed. WP-10 appended a second element from the previous page after Reload.
