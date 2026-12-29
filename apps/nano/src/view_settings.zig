@@ -53,6 +53,7 @@ pub fn compactComputerUse(a: *const App, width: f32) bool {
 
 pub fn close(a: *App) void {
     a.view.agents.computer_use = .normal;
+    a.view.settings_restore_editor = a.view.settings_open;
     a.view.settings_open = false;
     a.view.settings_search_focus = false;
     a.view.settings_search.clear();
@@ -66,16 +67,11 @@ pub fn close(a: *App) void {
 /// focus on the way through the account menu. Check the rebuilt tree before
 /// overriding the normal composer fallback: a draft may have been cancelled.
 pub fn restoreEditor(c: *ui.Context, a: *App) void {
-    const Origin = struct { editor: u64 = 0, in_settings: bool = false };
-    ui.key(c, "settings-return-editor");
-    const origin = c.state(Origin, "workspace");
-    if (a.view.settings_open) {
-        origin.in_settings = true;
-        return;
-    }
-    if (origin.in_settings) {
-        const editor = origin.editor;
-        origin.* = .{};
+    if (a.view.settings_open) return;
+    if (a.view.settings_restore_editor) {
+        a.view.settings_restore_editor = false;
+        const editor = a.view.settings_editor;
+        a.view.settings_editor = 0;
         if (editor != 0 and editor != c.focus and (c.focus == 0 or c.focus == a.view.composer_id) and
             std.mem.indexOfScalar(u64, c.focusable_ids.items, editor) != null)
         {
@@ -85,7 +81,7 @@ pub fn restoreEditor(c: *ui.Context, a: *App) void {
             return;
         }
     }
-    if (c.focused_text) |field| origin.editor = field.id;
+    if (c.focused_text) |field| a.view.settings_editor = field.id;
 }
 
 fn show(a: *App, s: Section) void {
