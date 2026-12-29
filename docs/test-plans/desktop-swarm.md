@@ -44,3 +44,11 @@ The four portable scheduling tests passed 20 consecutive runs. Ten mutations wer
 | SW-11 | Send a goal beginning with a Markdown bullet | The swarm setup requests confirmation before any prompt is sent. | UI tree and wire | `completion swarm a bulleted goal still requires confirmation` |
 | SW-12 | Retry an independent reviewer while another has failed | The monitor keeps checking the runnable task even with the sheet closed. | UI and RPC | `completion swarm keeps polling a retried worker despite another failure` |
 | SW-13 | Restore a saved review with two workers sharing a chat ID | Reject the ambiguous target before a control can affect the wrong worker. | Recovery | `swarm_recovery_rejects_ambiguous_worker_controls` |
+| SW-14 | Begin a review inside an existing project chat and leave the monitor | Worker chats stay in the same project and remain accessible from the sidebar. | Engine and workspace | `swarm_chats_remain_visible_after_leaving_the_monitor` |
+
+## Desktop interaction checks
+
+- **Controls and status**. Confirm the goal, project and team before starting. Each row opens its own chat. The synthesis agent gets no launch until all reviews have complete text. Pause affects queued work only. Stop holds a slot while the session is active. Retry creates a new chat. Dismissing the monitor keeps the project chats.
+- **Errors and state**. Try an unavailable reviewer, switch to a worker chat and return to the monitor. On restart, unfinished attempts require a user decision. A stopped task cannot silently become a successful one.
+- **Text and interaction**. Use the normal text field, theme colors, focus rings, sheet animation and keyboard dismissal. The transcript renderer owns selection, Markdown, math and copying. A single View answer action takes the user to the final chat.
+- **Layout and evidence**. Use the synthetic swarm scene in windowed and fullscreen modes in both themes. The fixture test uses made-up agent responses and temporary project storage. For a live smoke test use a separate development bundle with a fresh data directory and port. Place a random token in a temporary project file. Ask the reviewers for the token without putting its value in the goal. Pause the queue and compare both answers, then resume to check the third chat.

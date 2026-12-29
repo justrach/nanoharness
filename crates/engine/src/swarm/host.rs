@@ -138,8 +138,12 @@ impl Review {
             &others.iter().map(|t| t.agent).collect::<Vec<_>>(),
             last.agent,
         )?;
+        let mut seen = std::collections::HashSet::new();
         for t in &mut self.tasks {
-            ensure!(super::worker(&t.chat_id), "Invalid worker identity");
+            ensure!(
+                super::worker(&t.chat_id) && seen.insert(t.chat_id.as_str()),
+                "Invalid or duplicate worker identity"
+            );
             if t.active() {
                 t.phase = Phase::Stopped;
                 t.message = Some("Engine restarted. Check the chat before retrying.".into());
@@ -496,7 +500,9 @@ impl Inner {
                 ][i],
             );
         }
-        self.workspace.create_chat_with_parent(
+        // The review owns the association. parent_chat_id is reserved for native
+        // subagent docs, which the sidebar hides after this panel closes.
+        self.workspace.create_chat(
             &task.chat_id,
             Some(&r.space_id),
             Some(self.docs.device_id()),
@@ -509,7 +515,6 @@ impl Inner {
                 chat_mode: false,
             }),
             Some(r.cwd.clone()),
-            r.parent.clone(),
         )?;
         self.workspace.rename_chat(
             &task.chat_id,
@@ -779,6 +784,35 @@ mod tests {
         assert!(review.starts().is_empty());
         assert_eq!(core.workspace.read_chats().unwrap().len(), 3);
         drop(state);
+        core.shutdown().await;
+    }
+    #[tokio::test]
+    async fn swarm_chats_remain_visible_after_leaving_the_monitor() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(Synthetic(HarnessId::Codex)));
+        let core =
+            crate::EngineCore::assemble(dir.path(), registry, HarnessId::Codex, None).unwrap();
+        core.workspace
+            .create_space(
+                "s",
+                &core.device_id,
+                dir.path().to_str().unwrap(),
+                None,
+                false,
+            )
+            .unwrap();
+        core.workspace
+            .create_chat("parent", Some("s"), None, None, None)
+            .unwrap();
+        let mut r = example();
+        r.parent = Some("parent".into());
+        r.cwd = dir.path().to_string_lossy().into_owned();
+        core.swarms.0.launch(&r, 1).await.unwrap();
+        let row = core.workspace.chat(&r.tasks[1].chat_id).unwrap().unwrap();
+        assert_eq!(row.space_id.as_deref(), Some("s"));
+        // Desktop sidebar excludes native subagent docs with a parent ID.
+        assert!(row.parent_chat_id.is_none());
         core.shutdown().await;
     }
 }

@@ -35,6 +35,16 @@ const Review = struct {
         for (r.tasks) |t| if (t.active()) return true;
         return false;
     }
+    fn needsRefresh(r: Review) bool {
+        if (r.live()) return true;
+        if (r.paused) return false;
+        // An unsuccessful peer blocks only the final synthesis. Another
+        // reviewer may still be queued, including a freshly retried one.
+        for (r.tasks, 0..) |t, i| {
+            if (t.phase == .queued and (i + 1 < r.tasks.len or !blocked(r))) return true;
+        }
+        return false;
+    }
     fn pending(r: Review) bool {
         for (r.tasks) |t| if (t.phase == .queued) return true;
         return false;
@@ -67,7 +77,11 @@ pub fn goalOf(text: []const u8) ?[]const u8 {
         if (text.len > prefix.len and !std.ascii.isWhitespace(text[prefix.len])) continue;
         const tail = std.mem.trim(u8, text[prefix.len..], " \t\r\n");
         // Explicit agent flags (e.g. Graff's -n) stay on the native route.
-        return if (std.mem.startsWith(u8, tail, "-")) null else tail;
+        const flag = tail[0 .. std.mem.indexOfAny(u8, tail, " \n\r\t") orelse tail.len];
+        const count_flag = eql(u8, flag, "-n") or eql(u8, flag, "--agents") or
+            std.mem.startsWith(u8, flag, "-n=") or std.mem.startsWith(u8, flag, "--agents=") or
+            (std.mem.startsWith(u8, flag, "-n") and flag.len > 2 and std.ascii.isDigit(flag[2]));
+        return if (count_flag and eql(u8, prefix, "/swarm")) null else tail;
     }
     return null;
 }
@@ -162,7 +176,7 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.swarm;
     if (s.current) |review| {
         const r = review.value;
-        if (r.live() or (r.pending() and !r.paused and !blocked(r))) {
+        if (r.needsRefresh()) {
             if (a.nowMs() - s.asked >= 750) refresh(a);
             if (!a.offscreen) c.frameIn(0.75);
         }
