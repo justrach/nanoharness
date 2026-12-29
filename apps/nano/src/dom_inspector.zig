@@ -264,6 +264,7 @@ pub fn formatForComposer(a: Allocator, info: ElementInfo, page_url: []const u8) 
         try w.print("{s} `{s}: {s}`", .{ if (styled) "," else "\n- Style:", prop.name, prop.value });
         styled = true;
     }
+    try w.writeByte('\n');
     return aw.toOwnedSlice();
 }
 
@@ -382,9 +383,9 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
     var note = formatForComposer(alloc, info, b.url) catch return;
     if (location) |loc| {
         const label = loc.label(alloc) catch return;
-        note = std.fmt.allocPrint(alloc, "{s}\n- Source: `{s}`", .{ note, label }) catch return;
+        note = std.fmt.allocPrint(alloc, "{s}- Source: `{s}`\n", .{ note, label }) catch return;
     }
-    note = std.fmt.allocPrint(alloc, "{s}\n- Element {d}", .{ note, if (b.links.submitted == null) b.links.next else 1 }) catch return;
+    note = std.fmt.allocPrint(alloc, "{s}- Element {d}", .{ note, if (b.links.submitted == null) b.links.next else 1 }) catch return;
     const joined = appendDraft(alloc, a.composer.text(), note) catch return;
     if (!@import("text_buffer.zig").reserveInline(&a.composer, joined.len -| a.composer.text().len))
         return a.setNotice("The draft is too long. Shorten it and inspect again.");
