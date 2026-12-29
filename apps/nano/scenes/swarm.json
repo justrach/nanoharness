@@ -45,6 +45,11 @@
     {"expect": "Reviewer 1"},
     {"snap": "custom"},
     {"click": "Auto"},
-    {"snap": "auto"}
+    {"snap": "auto"},
+    {"click": "Custom"},
+    {"resize": [420, 590]},
+    {"wait": 0.3},
+    {"snap": "narrow"},
+    {"expectNotExact": "DeepSeek V4…"}
   ]
 }

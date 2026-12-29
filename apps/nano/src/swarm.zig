@@ -237,10 +237,16 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.spacer(c);
         if (kit.actionButton(c, k, "Close swarm", .{ .kind = .quiet, .icon = .close, .icon_only = true })) return close(a);
     }
-    ui.key(c, if (s.picking != null) "model-list" else "team");
+    if (s.current == null and s.picking == null) return setup(c, a, k, width);
+    ui.key(c, if (s.picking != null) "model-list" else "monitor");
     const body = ui.div(c).column().wFull().maxH(@max(80, c.size.h - 112)).scrollY().gap(12);
     defer body.end();
-    if (s.current) |review| monitor(c, a, k, review.value, width) else if (s.picking) |index| picker(c, a, k, width, index) else setup(c, a, k, width);
+    if (s.current) |review| monitor(c, a, k, review.value, width) else if (s.picking) |index| picker(c, a, k, width, index);
+    showError(c, a, k);
+}
+
+fn showError(c: *ui.Context, a: *App, k: theme.Colors) void {
+    const s = &a.swarm;
     if (!a.engine.up()) {
         ui.text(c, "Engine offline. Reconnect to manage workers.", .{ .size = 13, .color = k.danger, .wrap = true });
     } else if (s.failure.text().len > 0) ui.text(c, s.failure.text(), .{ .size = 13, .color = k.danger, .wrap = true });
@@ -411,9 +417,9 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, width: f32, index: usize) 
     const row = ui.div(c).row().wFull().itemsCenter().gap(4);
     defer row.end();
     if (!same) {
-        const title = ui.div(c).w(if (width < 400) 68 else 88);
+        const title = ui.div(c).w(if (width < 400) 42 else 88);
         defer title.end();
-        ui.text(c, if (width < 400 and index != team.final) c.print("#{d}", .{index + 1}) else role, .{ .size = 12, .color = k.muted });
+        ui.text(c, if (width >= 400) role else if (index == team.final) "Final" else c.print("#{d}", .{index + 1}), .{ .size = 12, .color = k.muted });
     }
     const title = if (model) |m| m.label else if (choice.len > 0) "Re-select model" else "Choose model";
     const has_effort = levels.len > 0;
@@ -426,7 +432,10 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, width: f32, index: usize) 
         {
             const text = ui.div(c).column().w(0).grow().gap(1);
             defer text.end();
-            const limit = @max(64, width - (if (same) @as(f32, 115) else @as(f32, 207)) - (if (has_effort) @as(f32, 96) else 0));
+            // Measure the live column. Compact roles and the hidden maker mark
+            // give the model back enough space to distinguish Flash from Pro.
+            const estimate = width - (if (same) @as(f32, 115) else @as(f32, 207)) - (if (has_effort) @as(f32, 96) else 0);
+            const limit = if (c.rects.get(c.node(text.index).id)) |r| r.w else @max(64, estimate);
             kit.ellipsisText(c, title, .{ .size = 13, .weight = .medium, .color = if (model == null and choice.len > 0) k.danger else k.text }, limit);
             if (model) |m| {
                 const route = if (choice.agent == 0) mp.providerInfo(mp.route(m)).name else agents[choice.agent].label;
@@ -473,10 +482,13 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, width: f32, index: usize) 
 fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
     const s = &a.swarm;
     const draft = &s.draft;
+    // Scroll the assignments, keeping the run count and Start in reach.
+    ui.key(c, "team");
+    const body = ui.div(c).column().wFull().maxH(@max(80, c.size.h - 158)).scrollY().pr(8).gap(12);
     const project = if (a.selected) |id| if (a.findChat(id)) |chat| a.findSpace(chat.space_id) else null else a.newChatSpace();
     if (project) |p| {
         const cwd = if (a.selected) |id| if (a.findChat(id)) |chat| chat.cwd orelse p.path else p.path else p.path;
-        kit.ellipsisText(c, cwd, .{ .size = 12, .color = k.muted }, width - 42);
+        kit.ellipsisText(c, cwd, .{ .size = 12, .color = k.muted }, width - 50);
     } else label(c, k, "Open a local project to start a swarm.");
     {
         const field = ui.div(c).row().wFull().px(10).py(10).rounded(8).border(k.border).borderW(1);
@@ -511,7 +523,7 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
         if (auto) {
             const models = modelsFor(a, 0);
             if (draft.slot(0).find(models)) |first| {
-                const last = draft.slot(team.final).find(models) orelse return;
+                const last = draft.slot(team.final).find(models) orelse first;
                 label(c, k, "Graff uses Flash for reviews and can use Pro for complex summaries. All runs use CodeGraff credits.");
                 kit.ellipsisText(c, c.print("{d} × {s}  →  {s}", .{ count, first.label, last.label }), .{ .size = 13, .weight = .medium, .color = k.text }, width - 42);
             } else {
@@ -557,6 +569,8 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
         } else label(c, k, c.print("Split across {d} runs including retries. Graff stops new requests at the estimate. In-flight requests can cost more.", .{limit}));
     }
     label(c, k, c.print("{d} reviews + 1 final answer · {d} {s} available\nTwo run at a time. Each chat requests read-only access and uses the chosen agent’s account.", .{ count, draft.extra, if (draft.extra == 1) @as([]const u8, "retry") else "retries" }));
+    showError(c, a, k);
+    body.end();
     const foot = ui.div(c).row().itemsCenter().wFull();
     defer foot.end();
     ui.text(c, c.print("{d} runs", .{total}), .{ .size = 13, .weight = .medium, .color = k.text });

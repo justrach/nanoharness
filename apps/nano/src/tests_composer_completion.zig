@@ -1144,3 +1144,19 @@ test "completion swarm searches a friendly provider name and launches the same e
     }
     try testing.expectEqual(@as(usize, 1), calls);
 }
+
+test "completion swarm six custom reviewers keep the start action in a short window" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openSwarmRoutePicker(&h);
+    try h.t.clickText("ChatGPT plan");
+    h.draw();
+    try h.t.clickText("Custom");
+    h.a.swarm.draft.count = 6;
+    h.t.resize(420, 540);
+    h.draw();
+    const start = h.t.findText("Start swarm") orelse return error.MissingStart;
+    try testing.expect(start.y > 0 and start.y + start.h <= 540);
+    try expectNothingSent(&h);
+}
