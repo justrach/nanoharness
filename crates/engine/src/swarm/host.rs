@@ -763,12 +763,29 @@ mod tests {
         host.handle(start("s", agents())).await.unwrap();
         assert!(host.handle(start("s", agents())).await.is_err());
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            let mut measured = false;
             loop {
                 let done = events
                     .borrow_and_update()
                     .iter()
                     .filter(|e| e.last_completed_turn.is_some())
                     .count();
+                if done >= 2 && !measured {
+                    // Advance only the handoff deadline. Read the reservation
+                    // under the driver lock, without timing file I/O or model
+                    // work. The old driver cannot wake until its 350 ms tick.
+                    let old_tick = std::time::Duration::from_millis(350);
+                    tokio::time::pause();
+                    tokio::time::advance(old_tick / 5).await;
+                    tokio::time::resume();
+                    let state = host.0.review.lock().await;
+                    let verifier = state.as_ref().unwrap().tasks.last().unwrap();
+                    assert!(
+                        matches!(verifier.phase, Phase::Running | Phase::Complete),
+                        "verifier still queued one fifth of a polling interval after both reports"
+                    );
+                    measured = true;
+                }
                 if done == 3 {
                     break;
                 }

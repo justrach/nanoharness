@@ -45,6 +45,8 @@ The four portable scheduling tests passed 20 consecutive runs. Ten mutations wer
 | SW-12 | Retry an independent reviewer while another has failed | The monitor keeps checking the runnable task even with the sheet closed. | UI and RPC | `completion swarm keeps polling a retried worker despite another failure` |
 | SW-13 | Restore a saved review with two workers sharing a chat ID | Reject the ambiguous target before a control can affect the wrong worker. | Recovery | `swarm_recovery_rejects_ambiguous_worker_controls` |
 | SW-14 | Begin a review inside an existing project chat and leave the monitor | Worker chats stay in the same project and remain accessible from the sidebar. | Engine and workspace | `swarm_chats_remain_visible_after_leaving_the_monitor` |
+| SW-15 | Two synthetic reviewers report complete turns with Tokio time paused | The driver reserves the verifier within one fifth of the old 350 ms poll interval after the second report. | Engine and sessions | `swarm_local_chats_forward_only_completed_replies` |
+| SW-16 | While a poll is fresh, an unrelated session is idle and then a tracked running reviewer goes idle | Only the tracked transition issues a refresh immediately. Repainting while it is in flight does not send another request. | UI and RPC | `completion swarm refreshes once when a tracked worker goes idle before the poll deadline` |
 
 ## Desktop interaction checks
 

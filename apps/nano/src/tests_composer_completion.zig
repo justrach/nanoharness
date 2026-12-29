@@ -1011,3 +1011,45 @@ test "completion swarm keeps polling a retried worker despite another failure" {
     swarm.overlay(&h.t.ctx, &h.a, @import("theme.zig").colors(true));
     try testing.expect(h.a.swarm.poll_id != null);
 }
+
+test "completion swarm refreshes once when a tracked worker goes idle before the poll deadline" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const swarm = @import("swarm.zig");
+    const Review = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Review, testing.allocator,
+        \\{"id":"review","cwd":"/synthetic","goal":"Compare","paused":false,"tasks":[
+        \\{"agent":"antigravity","chatId":"a","phase":"running","attempt":1},
+        \\{"agent":"codex","chatId":"b","phase":"complete","attempt":1},
+        \\{"agent":"graff","chatId":"c","phase":"queued","attempt":1}]}
+    , .{});
+    var unrelated = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"unrelated","status":"idle","updatedAt":"2026-12-01T00:00:00Z"},
+        \\ {"chatId":"a","status":"working","updatedAt":"2026-12-01T00:00:00Z"}]
+    , .{});
+    defer unrelated.deinit();
+    var completed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"a","status":"idle","updatedAt":"2026-12-01T00:00:01Z"}]
+    , .{});
+    defer completed.deinit();
+    const k = @import("theme.zig").colors(true);
+    h.a.offscreen = false;
+    defer h.a.offscreen = true;
+    try h.a.sessions.replace(unrelated.value);
+    h.a.swarm.asked = h.a.nowMs();
+    swarm.overlay(&h.t.ctx, &h.a, k);
+    try testing.expect(h.a.swarm.poll_id == null);
+
+    try h.a.sessions.replace(completed.value);
+    h.a.swarm.asked = h.a.nowMs();
+    swarm.overlay(&h.t.ctx, &h.a, k);
+    const refresh = h.a.swarm.poll_id orelse return error.MissingImmediateSwarmRefresh;
+    swarm.overlay(&h.t.ctx, &h.a, k);
+    try testing.expectEqual(refresh, h.a.swarm.poll_id.?);
+    var polls: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"method\":\"SwarmState\"") != null) polls += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), polls);
+}
