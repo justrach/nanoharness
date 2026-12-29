@@ -346,12 +346,21 @@ impl Supervisor {
             let weak = Arc::downgrade(host);
             let shutdown = host.shutdown.clone();
             let wake = host.wake.clone();
+            // Subscribe before the first launch. Even a reviewer that finishes
+            // during dispatch leaves a pending notification for the next tick.
+            let mut sessions = host.sessions.watch_sessions();
             tokio::spawn(async move {
                 let mut active = false;
                 loop {
                     tokio::select! {
                         _=shutdown.cancelled()=>break,
                         _=wake.notified()=>{},
+                        change = sessions.changed(), if active => {
+                            if change.is_err() {
+                                break;
+                            }
+                        },
+                        // A stop can settle after the last session transition.
                         _=tokio::time::sleep(std::time::Duration::from_millis(350)), if active=>{},
                     }
                     let Some(host) = weak.upgrade() else { break };

@@ -59,6 +59,7 @@ pub const State = struct {
     included: [4]bool = .{ true, true, false, false },
     verifier: usize = 2,
     asked: i64 = 0,
+    sessions_seen: u64 = 0,
     poll_id: ?u64 = null,
     busy: bool = false,
     starting: bool = false,
@@ -172,12 +173,32 @@ pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (@import("control_behavior.zig").activate(c, b, k, "Open swarm", true, a.swarm.open)) show(a, "");
 }
 
+// WatchSessions can get here before the supervisor publishes its new phase.
+// Ask for a fresh snapshot once per changed session list, never per paint.
+fn transition(a: *App, review: Review) bool {
+    if (a.swarm.sessions_seen == a.sessions.revision or a.swarm.poll_id != null or a.swarm.busy) return false;
+    a.swarm.sessions_seen = a.sessions.revision;
+    for (review.tasks) |task| {
+        if (!task.active() and task.phase != .queued) continue;
+        const row = @import("workspace.zig").sessionOf(a.sessions.items, task.chatId) orelse continue;
+        const changed = switch (task.phase) {
+            .queued => true,
+            .running => row.status != .working,
+            .waiting => row.status != .awaiting_input,
+            .stopping => row.status == .idle or row.status == .errored,
+            else => false,
+        };
+        if (changed) return true;
+    }
+    return false;
+}
+
 pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.swarm;
     if (s.current) |review| {
         const r = review.value;
         if (r.needsRefresh()) {
-            if (a.nowMs() - s.asked >= 750) refresh(a);
+            if (transition(a, r) or a.nowMs() - s.asked >= 750) refresh(a);
             if (!a.offscreen) c.frameIn(0.75);
         }
     }
