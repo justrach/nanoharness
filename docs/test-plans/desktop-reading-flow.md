@@ -12,6 +12,7 @@ Run the NanoUI tests with the filter `reading flow` and the offscreen scene `sce
 | RF-6 | Expand a draft, scroll up, then repeatedly scroll to the bottom. | Compare the Sunday market heading across bottom and draft, then caught-up and held. The arrow appears while reading away from the bottom. | Scene | reading-flow.json |
 | RF-7 | Twice expand and clear a multilingual draft, first at the end and then 64 pt above it. Append a line at 1× and 2×. | Each edit keeps the text in place. Clearing restores follow only at the end. New output leaves the reader who scrolled up alone. | UI and layout | reading flow clearing a draft follows new lines only for a reader who stayed at the end |
 | RF-8 | Deliver 60 numbered lines in 20 bursts at 120 Hz. Replay with 120 downward inputs during 240 frames and 10 more after completion. | Both traces agree within 0.1 pt, never reverse or stretch, and keep following. Three seconds after completion, the final offset stays fixed. | UI and input | reading flow rapid numbered replies keep the same trajectory under repeated end pulls |
+| RF-9 | Miss a paint for 53 or 155 ms while four new paragraphs appear, with and without downward momentum. Repeat the longer gap twice. | A single late frame moves at most one third of the distance plus rounding. The text never reverses. Consecutive slow frames still catch up. | UI and timing | bottom pin spreads a delayed streaming frame across the next paints |
 
 ## Desktop mutation pass
 

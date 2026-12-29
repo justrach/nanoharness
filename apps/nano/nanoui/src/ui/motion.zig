@@ -131,6 +131,11 @@ pub fn jump(c: *Context, id: u64, salt: u32, value: f32) void {
 /// `curve`, from where it was when the target changed; the first call is
 /// `target`.
 pub fn tween(c: *Context, id: u64, salt: u32, target: f32, duration: f32, curve: Curve) f32 {
+    return tweenWithStep(c, id, salt, target, duration, curve, c.dt);
+}
+
+/// Like tween, with an elapsed step specific to this animation in seconds.
+pub fn tweenWithStep(c: *Context, id: u64, salt: u32, target: f32, duration: f32, curve: Curve, dt: f32) f32 {
     const e = entry(c, id, salt, target, target) orelse return target;
     if (e.target != target) {
         e.from = e.value;
@@ -139,7 +144,7 @@ pub fn tween(c: *Context, id: u64, salt: u32, target: f32, duration: f32, curve:
     }
     if (e.stepped != c.frame) {
         e.stepped = c.frame;
-        e.elapsed += @min(c.dt, 0.5);
+        e.elapsed += @min(dt, 0.5);
     }
     const p = if (duration <= 0) 1 else @min(1, e.elapsed / duration);
     e.value = if (p >= 1) target else e.from + (target - e.from) * ease(curve, p);

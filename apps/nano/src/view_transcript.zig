@@ -226,6 +226,17 @@ pub const TranscriptLayout = struct {
     /// Start the next glide from the end pinned by a rewrap.
     repin: bool = false,
     gliding: bool = false,
+    last_late_frame: u64 = 0,
+
+    fn glideStep(self: *TranscriptLayout, frame: u64, dt: f32) f32 {
+        // A single missed paint should not spend a whole glide at once.
+        // On consecutive slow frames use real time to avoid falling behind.
+        const limit = glide_seconds / 3;
+        if (dt <= limit) return dt;
+        const consecutive = self.last_late_frame +% 1 == frame;
+        self.last_late_frame = frame;
+        return if (consecutive) dt else limit;
+    }
 };
 
 /// Place a sent prompt at the top. A reader at the end follows it once the
@@ -702,7 +713,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 // A separate spring kick on every arriving line makes the
                 // whole page pulse. Spread the distance over 100 ms, starting
                 // each new target at the current displayed position.
-                const cap = ui.tween(c, drawn.box, glide_salt, max_s, glide_seconds, .linear);
+                const step = layout.glideStep(c.frame, c.dt);
+                const cap = ui.tweenWithStep(c, drawn.box, glide_salt, max_s, glide_seconds, .linear, step);
                 layout.gliding = cap < max_s;
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
             } else {

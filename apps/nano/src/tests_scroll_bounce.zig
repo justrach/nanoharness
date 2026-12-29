@@ -961,3 +961,53 @@ test "transcript scroll bounce spends fewer glyphs on ordinary scrolling with id
     if (std.c.getenv("NANO_SCROLL_PAINT_STATS") != null or live.glyphs * 2 >= full.glyphs) std.debug.print("mid-scroll glyphs {d} vs full {d}\n", .{ live.glyphs, full.glyphs });
     try testing.expect(live.glyphs * 2 < full.glyphs);
 }
+
+test "bottom pin spreads a delayed streaming frame across the next paints" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.a.deinit();
+    f.a.offscreen = false;
+    const entries = f.a.transcript.entries.items;
+    entries[entries.len - 2].role = .user;
+    entries[entries.len - 1].status = .streaming;
+    try appendLines(&f, 32);
+    var t: ui.Tester = undefined;
+    try warmStreaming(&f, &t);
+    defer t.deinit();
+
+    // A late paint can spend a whole 100 ms glide on a single frame.
+    // Check visual travel both with and without pressure on the edge.
+    for ([_]f32{ 0.053, 0.155 }) |gap| {
+        for ([_]bool{ false, true }) |pull| {
+            t.dt = 1.0 / 120.0;
+            try appendLines(&f, 4);
+            t.frame();
+            const start = f.bodyY(&t);
+            const distance = t.ctx.scroll_max.get(f.box).? - t.ctx.scroll.get(f.box).?;
+            try testing.expect(distance > 60);
+            var prev = start;
+            var peak: f32 = 0;
+            for (0..16) |i| {
+                t.dt = if (i == 1) gap else 1.0 / 120.0;
+                if (pull) gesture(&t, .momentum, -120) else t.frame();
+                const y = f.bodyY(&t);
+                try testing.expect(y <= prev + 0.1);
+                peak = @max(peak, prev - y);
+                prev = y;
+                try testing.expect(t.ctx.scroll_follow.get(f.box).?);
+                try testing.expectEqual(@as(f32, 0), overscroll(&f, &t));
+            }
+            errdefer std.debug.print("gap {d} s, peak {d} pt over {d} pt\n", .{ gap, peak, distance });
+            try testing.expect(peak <= distance / 3 + 1);
+            try testing.expectApproxEqAbs(start - distance, prev, 1);
+        }
+    }
+
+    // A consistently slow renderer should still catch up to a moving end.
+    try appendLines(&f, 4);
+    t.frame();
+    t.dt = 0.155;
+    t.frame();
+    t.frame();
+    try testing.expectApproxEqAbs(t.ctx.scroll_max.get(f.box).?, t.ctx.scroll.get(f.box).?, 0.1);
+}
