@@ -1876,10 +1876,13 @@ pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane
     const dev_room: f32 = if (!settings_open and showDevicePicker(a)) chrome.device_room else 0;
     const right_extra = trailingReserve(a);
     const x = if (a.view.full_screen) chrome.fsTabsX(a.view.sidebar_width) else if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    // The compact rail sits below the title bar. A split may reclaim that
+    // space for its panes, but the window's tab row has it in either case.
+    const rail = @max(0, a.view.chrome.x - a.view.chrome.leading - a.view.sidebar_width);
     const available = if (a.view.full_screen or zen)
         @max(0, c.size.w - x - dev_room - caption.trailing - right_extra - 12)
     else
-        @max(0, a.view.chrome.width - a.view.chrome.tab_reserve - left - dev_room - caption.trailing - right_extra - 4);
+        @max(0, a.view.chrome.width + rail - a.view.chrome.tab_reserve - left - dev_room - caption.trailing - right_extra - 4);
     const show_add = !settings_open and (!zen or n > 1);
     return .{ .x = x, .available = available, .add_room = if (show_add) 27 else 0 };
 }
