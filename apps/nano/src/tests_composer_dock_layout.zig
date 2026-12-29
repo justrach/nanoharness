@@ -237,7 +237,7 @@ test "composer dock wrapped queue controls dispatch their original actions" {
     };
 }
 
-test "composer dock puts the jump action below the input at every pane width" {
+test "reading flow composer dock floats one jump above the queue at every pane width" {
     theme.registerFonts();
     var a: App = .init(t.allocator, t.io, 1);
     defer a.deinit();
@@ -257,24 +257,19 @@ test "composer dock puts the jump action below the input at every pane width" {
         tester.ctx.scroll_follow.put(t.allocator, 777, false) catch unreachable;
         tester.settle(0.5);
         const chip = try jumpRect(&tester);
-        switch (width) {
-            140 => try t.expect(tester.findText("Scroll to bottom") == null),
-            520 => {
-                const label = tester.findText("Scroll to bottom") orelse return error.MissingJumpLabel;
-                try t.expect(label.x >= chip.x and label.x + label.w <= chip.x + chip.w + 0.5);
-            },
-            else => {},
-        }
+        try t.expect(tester.findText("Scroll to bottom") == null);
         const pill = a.view.composer_anchor orelse return error.MissingComposer;
+        const tray = try trayRect(&tester, pill);
         try t.expect(chip.x >= pill.x and chip.x + chip.w <= pill.x + pill.w + 0.5);
-        try t.expect(chip.y >= pill.y + pill.h and chip.y + chip.h <= tester.size.h);
-        try t.expectEqual(@as(f32, 20), chip.h);
+        try t.expectApproxEqAbs(pill.x + pill.w / 2, chip.x + chip.w / 2, 0.5);
+        try t.expect(chip.y >= 0 and chip.y + chip.h <= tray.y - 4);
+        try t.expect(chip.w == chip.h and chip.h >= 28);
         try clickJump(&tester);
         try t.expect(tester.ctx.scroll_follow.get(777) orelse false);
         try t.expectEqual(@as(f32, 0), a.view.jump_distance);
     }
 }
-test "composer dock keeps the narrow footer stable through a jump to bottom" {
+test "reading flow composer dock uses the former jump slot for the model without shifting the narrow footer" {
     theme.registerFonts();
     var a: App = .init(t.allocator, t.io, 1);
     defer a.deinit();
@@ -298,8 +293,18 @@ test "composer dock keeps the narrow footer stable through a jump to bottom" {
     tester.advance(0.3);
     const rest = a.view.chip_anchor orelse return error.MissingModelChipAnchor;
 
+    // A 138pt footer has two 2pt insets, a 22pt follow-up slot and a
+    // 26pt context slot. The long model should get the entire remainder.
+    const pill = a.view.composer_anchor orelse return error.MissingComposer;
+    // The final glyph width depends on the platform's text engine.
+    const budget = for (tester.ctx.a11y_items.items) |item| {
+        if (item.role == .button and std.mem.eql(u8, item.label, "Choose model"))
+            break tester.ctx.node(item.node_index).style.max_width;
+    } else return error.MissingModelChip;
+    try t.expectApproxEqAbs(pill.w - 4 - 22 - 26, budget, 0.5);
     a.view.jump_distance = 800;
     tester.advance(0.3);
+    try expectSameRect(rest, a.view.chip_anchor orelse return error.MissingModelChipAnchor);
     const jump = try jumpRect(&tester);
     try t.expect(tester.findText("Scroll to bottom") == null);
     const x = jump.x + jump.w / 2;
@@ -330,7 +335,7 @@ test "composer dock keeps the narrow footer stable through a jump to bottom" {
     }
 }
 
-test "composer dock separates queue tray jump button and growing input" {
+test "reading flow composer dock separates queue tray jump button and growing input" {
     theme.registerFonts();
     for ([_]usize{ 320, 520, 900 }) |width| for (0..3) |draft| for ([_]usize{ 1, 8 }) |count| {
         var a: App = .init(t.allocator, t.io, 1);
@@ -353,7 +358,7 @@ test "composer dock separates queue tray jump button and growing input" {
         const tray = try trayRect(&tester, pill);
         const jump = try jumpRect(&tester);
         try t.expect(tray.y + tray.h + 7 <= pill.y);
-        try t.expect(pill.y + pill.h <= jump.y and jump.y + jump.h <= 600);
+        try t.expect(jump.y >= 0 and jump.y + jump.h <= tray.y - 4);
         try t.expect(pill.y + pill.h <= 600);
         if (count == 8) {
             const viewport = for (tester.ctx.nodes.items) |node| {
