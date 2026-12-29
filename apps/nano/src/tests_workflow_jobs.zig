@@ -208,3 +208,26 @@ test "workflow jobs clock wakes for the earliest reminder and never retries a re
     try testing.expectEqual(@as(usize, 0), reminders.items.len);
     try testing.expectEqual(sent, a.engine.sent.items.len);
 }
+
+test "workflow jobs waking after two resets reports both to the foreground user" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const a = &h.a;
+    const reminders = &a.view.accounts.reminders;
+    for ([_][]const u8{ "Weekly", "Session" }, [_]i64{ 4000, 2000 }) |label, reset| {
+        var alarm = jobs.Alarm.init(null, "Provider", "example", label);
+        try testing.expect(alarm.timer.arm(reset, 1000));
+        try reminders.append(a.gpa, alarm);
+    }
+    const sent = a.engine.sent.items.len;
+    try testing.expect(jobs.tickAt(a, 50, 5000) == null);
+    const notice = a.noticeText() orelse return error.MissingReminder;
+    try testing.expect(std.mem.indexOf(u8, notice, "Weekly") != null);
+    try testing.expect(std.mem.indexOf(u8, notice, "Session") != null);
+    try testing.expectEqual(0, reminders.items.len);
+    a.clearNotice();
+    try testing.expect(jobs.tickAt(a, 51, 6000) == null);
+    try testing.expect(a.noticeText() == null);
+    try testing.expectEqual(sent, a.engine.sent.items.len);
+}

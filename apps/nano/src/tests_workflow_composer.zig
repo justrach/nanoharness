@@ -328,3 +328,58 @@ test "workflow composer stash cancels held sends and comparison consent" {
     try testing.expectEqual(0, runs(&a));
     try testing.expectEqualStrings("/synthetic", a.composer.text());
 }
+
+test "workflow composer late rejection survives switching chats when storage is blocked" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "blocked", .data = "ordinary file" });
+    var a: App = undefined;
+    try setup(&a, rejected);
+    defer a.deinit();
+    a.select("oak", "park");
+    const original = "  Update the trail map\nمرحبا  ";
+    a.composer.set(original);
+    workflow.sendAndAdvance(&a, visible);
+    try testing.expectEqual(1, runs(&a));
+    a.select("elm", "park");
+    a.composer.set("Leave the elm survey alone");
+    a.settings.path = try std.fmt.allocPrint(a.gpa, ".zig-cache/tmp/{s}/blocked/settings.json", .{tmp.sub_path});
+    try settle(&a);
+    try testing.expectEqualStrings("elm", a.selected orelse return error.LostFocus);
+    try testing.expectEqualStrings("Leave the elm survey alone", a.composer.text());
+    a.select("oak", "park");
+    if (workflow.empty(&a)) try testing.expect(workflow.restore(&a, 0));
+    try testing.expectEqualStrings(original, a.composer.text());
+    try testing.expectEqual(1, runs(&a));
+}
+
+test "workflow composer late acceptance skips a newly snoozed destination" {
+    var a: App = undefined;
+    try setup(&a, accepted);
+    defer a.deinit();
+    a.openChat("oak", "park");
+    a.composer.set("Inspect the oaks");
+    workflow.sendAndAdvance(&a, visible);
+    try @import("workflow_sidebar.zig").setSnooze(&a.settings, "elm", 4_102_444_800_000);
+    try settle(&a);
+    try testing.expectEqual(1, runs(&a));
+    try testing.expectEqualStrings("oak", a.selected orelse return error.LostFocus);
+    try testing.expect(a.settings.sidebar_workflow.snoozed.map.contains("elm"));
+}
+
+test "workflow composer send and advance survives delayed command discovery" {
+    var a: App = undefined;
+    try setup(&a,
+        \\{"ListCommands":[{"name":"compact","description":"Compact the survey"}],"ListSkills":[],"QueueCommand":{},"FocusChat":{}}
+    );
+    defer a.deinit();
+    a.openChat("oak", "park");
+    a.composer.set("/compact");
+    workflow.sendAndAdvance(&a, visible);
+    try testing.expectEqual(0, runs(&a));
+    try testing.expectEqualStrings("oak", a.selected orelse return error.LostFocus);
+    try settle(&a);
+    try testing.expectEqual(1, runs(&a));
+    try testing.expectEqualStrings("oak", a.pending_sends.items[0].chat);
+    try testing.expectEqualStrings("elm", a.selected orelse return error.LostFocus);
+}

@@ -307,3 +307,24 @@ test "workflow sidebar failed write keeps the old group" {
     try testing.expectError(error.FileNotFound, wf.setGroup(&s, "map", "Planning"));
     try testing.expectEqualStrings("Launch", s.sidebar_workflow.groups.map.get("map") orelse return error.LostGroup);
 }
+
+test "workflow sidebar another window changing a group preserves the latest project style" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/settings.json", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    var first: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+    defer first.deinit();
+    try wf.setGroup(&first, "map", "Launch");
+    var second: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+    defer second.deinit();
+    second.load();
+    const style: wf.Project = .{ .icon = .star, .color = .purple };
+    try wf.setProject(&first, "atlas", style);
+    try wf.setGroup(&second, "map", "Planning");
+    var reopened: Store = .{ .gpa = testing.allocator, .io = testing.io, .path = try testing.allocator.dupe(u8, path) };
+    defer reopened.deinit();
+    reopened.load();
+    try testing.expectEqualStrings("Planning", reopened.sidebar_workflow.groups.map.get("map") orelse return error.LostGroup);
+    try testing.expectEqual(style, reopened.sidebar_workflow.projects.map.get("atlas") orelse return error.LostProjectStyle);
+}
