@@ -270,9 +270,10 @@ pub fn formatForComposer(a: Allocator, info: ElementInfo, page_url: []const u8) 
 /// Appends `snippet` to an existing composer draft (separated by a blank line)
 /// without sending it.
 pub fn appendDraft(a: Allocator, existing: []const u8, snippet: []const u8) ![]u8 {
-    const cur = std.mem.trim(u8, existing, " \t\r\n");
-    if (cur.len == 0) return a.dupe(u8, snippet);
-    return std.fmt.allocPrint(a, "{s}\n\n{s}", .{ cur, snippet });
+    // The chip owns exactly its separator and snippet, including when
+    // the original prompt already ends with blank lines or indentation.
+    if (existing.len == 0) return a.dupe(u8, snippet);
+    return std.fmt.allocPrint(a, "{s}\n\n{s}", .{ existing, snippet });
 }
 
 /// Toggle one-shot click-element inspection on an embedded loopback preview tab.

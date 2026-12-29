@@ -167,6 +167,19 @@ pub const Browser = struct {
         b.inspected_source = null;
     }
 
+    /// Invalidate picks immediately, before WebKit reports a provisional
+    /// load. Reloading the same URL also replaces the inspected document.
+    fn retireInspection(b: *Browser) void {
+        b.inspecting = false;
+        b.inspect_origin = null;
+        b.clearSource();
+        if (comptime builtin.os.tag == .macos) if (b.native) |n| {
+            if (n.inspecting) n.clearInspectMode(@import("ux_rules.zig").BrowseConnect.routeUrl(n.url()) == .local_preview);
+            if (b.links.painted) n.paintSelections(&.{});
+        };
+        b.links.deinit(b.app.gpa);
+    }
+
     fn clearDesign(b: *Browser) void {
         if (b.design_path) |path| b.app.gpa.free(path);
         b.design_path = null;
@@ -232,8 +245,7 @@ pub const Browser = struct {
             b.app.redraw();
             return;
         };
-        b.clearSource();
-        b.links.deinit(b.app.gpa);
+        b.retireInspection();
         b.suggestion = null;
         @import("preview_feedback.zig").closeForNavigation(b);
         const was_local = b.isLocalPreview();
@@ -248,7 +260,6 @@ pub const Browser = struct {
         b.choosing_site = false;
         b.notice.clear();
         b.focus_address = false;
-        b.inspecting = false;
         if (b.usesEmbeddedWebView()) {
             if (comptime builtin.os.tag == .macos) if (b.native) |n| n.navigate(b.frame_url orelse b.url);
         } else {
@@ -317,7 +328,7 @@ pub const Browser = struct {
 
     pub fn reload(b: *Browser) void {
         b.design_stale = false;
-        b.clearSource();
+        b.retireInspection();
         b.loads += 1;
         if (b.mcp_app) |s| {
             s.reload();
@@ -350,11 +361,7 @@ pub const Browser = struct {
         // The host tab strip can outlive the selected chat. Don't expose its page title there.
         if (title.len > 0 and b.artifact_id == null and !b.web_preview) b.title.set(title);
         const url = n.url();
-        if (n.loading or (url.len > 0 and !std.mem.eql(u8, b.url, url))) {
-            b.clearSource();
-            b.links.deinit(b.app.gpa);
-            b.inspecting = false;
-        }
+        if (n.loading or (url.len > 0 and !std.mem.eql(u8, b.url, url))) b.retireInspection();
         if (b.saved_view == null and b.artifact_id == null and url.len > 0 and web.allowedNavigation(url) and !std.mem.eql(u8, b.url, url)) {
             if (b.app.gpa.dupe(u8, url)) |owned| {
                 b.clearDesign();
