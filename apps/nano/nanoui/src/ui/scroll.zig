@@ -257,6 +257,23 @@ pub fn arrangeScrollY(c: *Context, n: *const ctx_mod.Node, inner_main: f32, used
                     c.scroll_moved.put(c.gpa, n.id, {}) catch {};
                 }
             }
+            // The parent's measure pass already sized the editor. Resolve
+            // this before placing any rows, so there is no correction frame.
+            if (st.scroll_editor) |editor| if (c.rects.get(n.id)) |view| {
+                const field = c.node(editor);
+                if (c.rects.get(field.id)) |before| {
+                    const at = g.value_ptr.*;
+                    if (@abs(view.w - n.rect.w) < 1 and at == (c.scroll_seen.get(n.id) orelse -1)) {
+                        if (follow and field.measured.h > before.h + 1 and n.rect.h < view.h - 1 and max_scroll > at + 1) {
+                            follow = false;
+                            c.animationFrame();
+                        } else if (!follow and field.measured.h < before.h - 1 and n.rect.h > view.h + 1 and at >= max_scroll) {
+                            follow = true;
+                            c.animationFrame();
+                        }
+                    }
+                }
+            };
             if (follow) {
                 const want = if (c.scroll_cap.get(n.id)) |cap| @min(max_scroll, cap) else max_scroll;
                 if (g.value_ptr.* != want) c.animating = true;

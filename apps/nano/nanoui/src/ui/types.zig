@@ -363,6 +363,9 @@ pub const Style = struct {
     /// A scrolling box that stays at its end as its content grows, while
     /// it was at its end: logs, chats, terminals.
     follow_end: bool = false,
+    /// A sibling editor (node index in this layout). Its growth can hide
+    /// the end without scrolling the text under the reader.
+    scroll_editor: ?u32 = null,
     /// A scrolling box that keeps one box inside it where the reader saw
     /// it through this layout, whatever above it changed height (text
     /// re-broken at a new width): its offset moves by as much, within its

@@ -463,3 +463,227 @@ test "resolved question leaves the transcript without removing a live question" 
     try testing.expect(!h.t.containsText("Synthetic answered question"));
     try testing.expect(h.t.containsText("Synthetic live question"));
 }
+
+const reading_line = "The last market opens on Sunday.";
+const reading_draft = "First line\nSecond line\nThird line\nFourth line";
+const reading_prefix = blk: {
+    var start: []const u8 = "";
+    for (0..40) |_| start = start ++ "An earlier stop on the route.\n\n";
+    break :blk start ++ reading_line ++
+        "\n\nBring a basket.\n\nTake the coastal road.\n\nLook for the blue awning.";
+};
+
+fn readingReply(h: *Harness, streaming: bool, text: []const u8) !void {
+    const json = try std.json.Stringify.valueAlloc(testing.allocator, .{
+        .reset = .{.{
+            .id = "answer",
+            .role = "assistant",
+            .status = if (streaming) @as([]const u8, "streaming") else "complete",
+            .parts = .{.{ .id = "p", .kind = "text", .text = text }},
+        }},
+    }, .{});
+    defer testing.allocator.free(json);
+    try applyFrame(&h.a.transcript, json);
+}
+
+fn readingJump(t: *ui.Tester) !?ui.Rect {
+    var found: ?ui.Rect = null;
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.role != .button or !item.enabled or !std.mem.eql(u8, item.label, "Scroll to bottom")) continue;
+        if (found != null) return error.DuplicateJump;
+        found = t.ctx.node(item.node_index).rect;
+    }
+    return found;
+}
+
+fn readingPull(h: *Harness, box: u64, y: f32) !void {
+    const t = &h.t;
+    const viewport = t.ctx.rects.get(box) orelse return error.MissingViewport;
+    const x = viewport.x + viewport.w / 2;
+    const mid = viewport.y + viewport.h / 2;
+    for (0..10) |_| {
+        for ([_]ui.ScrollPhase{ .began, .changed, .ended, .momentum, .none }, [_]f32{ -11, -83, 0, -36, -120 }) |phase, dy| {
+            t.ctx.input.precise = phase != .none;
+            t.ctx.input.scroll_phase = phase;
+            t.ctx.scroll_holding = phase == .began or phase == .changed;
+            if (dy == 0) t.frame() else t.scroll(x, mid, dy);
+            try testing.expectApproxEqAbs(y, try textTop(h, reading_line), 0.1);
+            try testing.expectEqual(@as(f32, 0), t.ctx.overscroll.get(box) orelse 0);
+            try testing.expect(t.ctx.scroll_follow.get(box) orelse false);
+            try testing.expect((try readingJump(t)) == null);
+        }
+    }
+}
+
+test "reading flow growing a draft holds the reading line until a pull or jump in live and completed panes" {
+    for ([_]bool{ false, true }) |streaming| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.offscreen = false;
+        h.a.settings.set(.transcript_compact_mode, false);
+        if (!streaming) h.a.splitOpening(.horizontal, "b");
+        try readingReply(&h, streaming, reading_prefix);
+        h.t.settle(1);
+        const box = h.a.view.jump_box;
+        const viewport = h.t.ctx.rects.get(box) orelse return error.MissingViewport;
+        const x = viewport.x + viewport.w / 2;
+        const mid = viewport.y + viewport.h / 2;
+        h.t.scroll(x, mid, -10000);
+        h.t.advance(1);
+        const y = try textTop(&h, reading_line);
+        const end = h.t.ctx.scroll_max.get(box).?;
+        try testing.expect(end > 500 and h.t.ctx.scroll_follow.get(box).?);
+        try testing.expect(y > viewport.y and y < viewport.y + viewport.h);
+        const peer_y = if (!streaming) try textTop(&h, "Synthetic question") else 0;
+        h.a.composer.set(reading_draft);
+        for (0..24) |_| {
+            h.t.frame();
+            try testing.expectApproxEqAbs(y, try textTop(&h, reading_line), 0.1);
+            if (!streaming) try testing.expectApproxEqAbs(peer_y, try textTop(&h, "Synthetic question"), 0.1);
+        }
+        const grown = h.t.ctx.scroll_max.get(box).?;
+        try testing.expect(grown > end + 30);
+        const jump = (try readingJump(&h.t)) orelse return error.MissingJump;
+        const pill = h.a.view.composer_anchor orelse return error.MissingComposer;
+        try testing.expectApproxEqAbs(pill.x + pill.w / 2, jump.x + jump.w / 2, 0.5);
+        try testing.expect(jump.y + jump.h <= pill.y - 4);
+        if (streaming) {
+            h.t.click(jump.x + jump.w / 2, jump.y + jump.h / 2);
+        } else h.t.scroll(x, mid, -10000);
+        h.t.advance(1);
+        const at_end = try textTop(&h, reading_line);
+        try testing.expectApproxEqAbs(y - (grown - end), at_end, 0.5);
+        try readingPull(&h, box, at_end);
+        if (streaming) {
+            const addition = "\n\nThe entrance is on the left.";
+            const update = try std.json.Stringify.valueAlloc(testing.allocator, .{
+                .append = .{.{ .entry = "answer", .part = "p", .text = addition, .len = reading_prefix.len + addition.len }},
+            }, .{});
+            defer testing.allocator.free(update);
+            try applyFrame(&h.a.transcript, update);
+            h.t.advance(1);
+            const next = try textTop(&h, reading_line);
+            try testing.expect(next < at_end - 10);
+            try readingPull(&h, box, next);
+            try readingReply(&h, false, reading_prefix ++ addition);
+            h.t.advance(3);
+            try readingPull(&h, box, try textTop(&h, reading_line));
+        }
+        try testing.expectEqualStrings(reading_draft, h.a.composer.text());
+    }
+}
+
+test "reading flow clearing a draft follows new lines only for a reader who stayed at the end" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var h: Harness = undefined;
+        try h.initAtScale(scale);
+        defer h.deinit();
+        h.a.offscreen = false;
+        h.a.settings.set(.transcript_compact_mode, false);
+        try readingReply(&h, true, reading_prefix);
+        h.t.settle(1);
+        const box = h.a.view.jump_box;
+        const view = h.t.ctx.rects.get(box).?;
+        const x = view.x + view.w / 2;
+        const y = view.y + view.h / 2;
+        h.t.scroll(x, y, -10000);
+        h.t.advance(1);
+        const start = try textTop(&h, reading_line);
+
+        for ([_]bool{ false, true }) |read_back| {
+            if (read_back) {
+                h.t.scroll(x, y, 64);
+                h.t.advance(0.3);
+            }
+            const top = try textTop(&h, reading_line);
+            try testing.expectApproxEqAbs(start + @as(f32, if (read_back) 64 else 0), top, 0.5);
+            for (0..2) |_| {
+                h.a.composer.set("الأحد\nSunday\n日曜日\n🌷");
+                h.t.advance(0.3);
+                try testing.expectApproxEqAbs(top, try textTop(&h, reading_line), 0.1);
+                try testing.expect((try readingJump(&h.t)) != null);
+                h.a.composer.clear();
+                h.t.advance(0.3);
+                try testing.expectApproxEqAbs(top, try textTop(&h, reading_line), 0.1);
+                try testing.expectEqual(!read_back, h.t.ctx.scroll_follow.get(box).?);
+                try testing.expectEqual(read_back, (try readingJump(&h.t)) != null);
+            }
+        }
+        const addition = "\n\nTake the first bus.";
+        const update = try std.json.Stringify.valueAlloc(testing.allocator, .{
+            .append = .{.{ .entry = "answer", .part = "p", .text = addition, .len = reading_prefix.len + addition.len }},
+        }, .{});
+        defer testing.allocator.free(update);
+        try applyFrame(&h.a.transcript, update);
+        h.t.advance(1);
+        try testing.expectApproxEqAbs(start + 64, try textTop(&h, reading_line), 0.5);
+        try testing.expect(!h.t.ctx.scroll_follow.get(box).?);
+    }
+}
+
+test "reading flow rapid numbered replies keep the same trajectory under repeated end pulls" {
+    // A model may print many lines between display updates. Compare the same
+    // synthetic burst with and without input, including the first and last
+    // frames of each glide and a fresh pull after the answer settles.
+    var reference: [240]f32 = undefined;
+    for ([_]bool{ false, true }) |pull| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.a.offscreen = false;
+        const t = &h.t;
+        t.dt = 1.0 / 120.0;
+        try readingReply(&h, true, reading_prefix);
+        t.settle(1);
+        const c = &t.ctx;
+        const box = h.a.view.jump_box;
+        const view = c.rects.get(box).?;
+        const x = view.x + view.w / 2;
+        const y = view.y + view.h / 2;
+        t.scroll(x, y, -10000);
+        t.advance(1);
+        var list: std.ArrayList(u8) = .empty;
+        defer list.deinit(testing.allocator);
+        try list.appendSlice(testing.allocator, reading_prefix);
+        const start = c.scroll.get(box).?;
+        var pos = start;
+        for (&reference, 0..) |*expected, tick| {
+            if (tick < 180 and tick % 9 == 0) {
+                const old = list.items.len;
+                for (1..4) |j| {
+                    try list.print(testing.allocator, "\n\n{d}. Pass the blue tent and look for the last stall selling winter flowers.", .{tick / 3 + j});
+                }
+                const update = try std.json.Stringify.valueAlloc(testing.allocator, .{
+                    .append = .{.{ .entry = "answer", .part = "p", .text = list.items[old..], .len = list.items.len }},
+                }, .{});
+                defer testing.allocator.free(update);
+                try applyFrame(&h.a.transcript, update);
+            }
+            if (pull and tick % 2 == 0) {
+                const phase = ([_]ui.ScrollPhase{ .began, .changed, .changed, .momentum, .none })[(tick / 2) % 5];
+                c.input.precise = phase != .none;
+                c.input.scroll_phase = phase;
+                c.scroll_holding = phase == .began or phase == .changed;
+                t.scroll(x, y, -96);
+            } else t.frame();
+            const next = c.scroll.get(box).?;
+            errdefer std.debug.print("burst tick {d} pulling={} at {d} from {d}\n", .{ tick, pull, next, pos });
+            try testing.expect(next >= pos - 0.1);
+            try testing.expect(c.scroll_follow.get(box).?);
+            try testing.expectEqual(@as(f32, 0), c.overscroll.get(box) orelse 0);
+            if (pull) try testing.expectApproxEqAbs(expected.*, next, 0.1) else expected.* = next;
+            pos = next;
+        }
+        try testing.expect(pos > start + view.h);
+        try testing.expectApproxEqAbs(c.scroll_max.get(box).?, pos, 0.5);
+        try readingReply(&h, false, list.items);
+        t.advance(3);
+        const bottom = c.scroll.get(box).?;
+        for (0..10) |_| {
+            t.scroll(x, y, -160);
+            try testing.expectEqual(bottom, c.scroll.get(box).?);
+            try testing.expect((try readingJump(t)) == null);
+        }
+    }
+}

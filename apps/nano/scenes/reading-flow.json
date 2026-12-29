@@ -1,0 +1,29 @@
+{
+  "width": 1050, "height": 680, "dark": false, "surface": "opaque",
+  "workspaceScope": "local", "harness": "graff", "model": "auto",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "harnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+  "spaces": [{"id": "s", "deviceId": "local", "path": "/work/Seaside"}],
+  "selectedSpace": "s",
+  "chats": [{"id": "a", "deviceId": "local", "title": "Market walk", "spaceId": "s", "harness": "graff", "model": "auto"}],
+  "replies": {
+    "ListModels": {"models": [{"id": "auto", "label": "Auto"}]},
+    "FocusChat": {}, "MarkChatSeen": {}, "WatchDocMessages": {}, "WatchQueue": {}, "WatchToolProgress": {},
+    "ListProjectActions": [], "Mutate": {}
+  },
+  "open": "a",
+  "transcripts": {
+    "a": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Plan a market walk for Sunday."}]},
+      {"id": "a", "role": "assistant", "status": "complete", "parts": [{"id": "answer", "kind": "text", "text": "## Walk from the harbour to the market\n\nStart at the clock tower by the old ferry landing.\n\nFollow the path past the boat shed.\n\nTake the steps up to the lighthouse.\n\nStop by the bakery for a loaf of rye bread.\n\nContinue past the garden wall.\n\nKeep the water on your right.\n\nCross the wooden bridge.\n\nTurn toward the row of sycamore trees.\n\nA short detour leads to the beach.\n\nLook for the sign by the salt marsh.\n\nThe final stop is just across the street.\n\n## Sunday market\n\nThe market opens at nine.\n\nBring a basket.\n\nTake the coastal road.\n\nLook for the blue awning."}]}
+    ]
+  },
+  "steps": [
+    {"scroll": [630, 300, -5000]}, {"expect": "Sunday market"}, {"snap": "bottom"},
+    {"composer": "Add a stop for coffee.\nKeep the walk short.\nFinish by noon.\nInclude a route back."},
+    {"expect": "Sunday market"}, {"snap": "draft"},
+    {"scroll": [630, 300, 150]}, {"snap": "away"},
+    {"scroll": [630, 300, -5000]}, {"expect": "Sunday market"}, {"snap": "caught-up"},
+    {"scroll": [630, 300, -100]}, {"scroll": [630, 300, -150]}, {"expect": "Sunday market"}, {"snap": "held"}
+  ]
+}

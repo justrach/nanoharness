@@ -53,12 +53,35 @@ pub fn compactComputerUse(a: *const App, width: f32) bool {
 
 pub fn close(a: *App) void {
     a.view.agents.computer_use = .normal;
+    a.view.settings_restore_editor = a.view.settings_open;
     a.view.settings_open = false;
     a.view.settings_search_focus = false;
     a.view.settings_search.clear();
     a.view.settings_reveal = null;
     a.view.focus_composer = true;
     a.redraw();
+}
+
+/// The editor keeps its own selection and undo stack while Settings replaces
+/// the workspace. Remember only its ID per window, even when the pointer takes
+/// focus on the way through the account menu. Check the rebuilt tree before
+/// overriding the normal composer fallback: a draft may have been cancelled.
+pub fn restoreEditor(c: *ui.Context, a: *App) void {
+    if (a.view.settings_open) return;
+    if (a.view.settings_restore_editor) {
+        a.view.settings_restore_editor = false;
+        const editor = a.view.settings_editor;
+        a.view.settings_editor = 0;
+        if (editor != 0 and editor != c.focus and (c.focus == 0 or c.focus == a.view.composer_id) and
+            std.mem.indexOfScalar(u64, c.focusable_ids.items, editor) != null)
+        {
+            c.focus = editor;
+            a.view.focus_composer = false;
+            c.changed = true;
+            return;
+        }
+    }
+    if (c.focused_text) |field| a.view.settings_editor = field.id;
 }
 
 fn show(a: *App, s: Section) void {

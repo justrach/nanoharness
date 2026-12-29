@@ -390,8 +390,10 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
     const right = caption.trailing + trailingReserve(a);
     const in_row = (if (split) |s| s.axis == .horizontal and !s.zoomed else true) and strip.layoutExpanded(a) == null;
     var aligned: [tabs.max_panes + 2]f32 = undefined;
+    // Columns align to the workspace body, which can start one compact
+    // rail beyond the sidebar slide even when the sidebar is at zero.
     const columns = in_row and a.view.chrome.width <= c.size.w - a.view.chrome.x + 0.5 and
-        chrome.columns(widths[0..n], a.view.chrome.leading, left, 8 + right, &aligned);
+        chrome.columns(widths[0..n], a.view.chrome.x - a.view.sidebar_width, left, 8 + right, &aligned);
     return .{
         .workspace = a.tabs.active,
         .panes = strip.chatCount(a),
@@ -423,7 +425,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, planned: Layout, pane_widt
         if (target == .chat) widths[ix] = pane_widths[target.chat] orelse widths[ix];
     }
     var aligned: [tabs.max_panes + 2]f32 = undefined;
-    if (columns) _ = chrome.columns(widths[0..n], a.view.chrome.leading, left, 8 + lane.right, &aligned);
+    if (columns) _ = chrome.columns(widths[0..n], a.view.chrome.x - a.view.sidebar_width, left, 8 + lane.right, &aligned);
     const other_tabs: usize = if (a.tabs.items.items.len > 1) a.tabs.items.items.len - 1 else 0;
     const avail_bar = @max(0, c.size.w - a.view.sidebar_width - left - lane.right - 8 - 32);
     const max_other_budget = if (columns)
@@ -1874,10 +1876,13 @@ pub fn topRowLane(c: *ui.Context, a: *const App, left: f32, n: usize) TopRowLane
     const dev_room: f32 = if (!settings_open and showDevicePicker(a)) chrome.device_room else 0;
     const right_extra = trailingReserve(a);
     const x = if (a.view.full_screen) chrome.fsTabsX(a.view.sidebar_width) else if (zen) zenTabStartX(a) else a.view.sidebar_width + left;
+    // The compact rail sits below the title bar. A split may reclaim that
+    // space for its panes, but the window's tab row has it in either case.
+    const rail = @max(0, a.view.chrome.x - a.view.chrome.leading - a.view.sidebar_width);
     const available = if (a.view.full_screen or zen)
         @max(0, c.size.w - x - dev_room - caption.trailing - right_extra - 12)
     else
-        @max(0, a.view.chrome.width - a.view.chrome.tab_reserve - left - dev_room - caption.trailing - right_extra - 4);
+        @max(0, a.view.chrome.width + rail - a.view.chrome.tab_reserve - left - dev_room - caption.trailing - right_extra - 4);
     const show_add = !settings_open and (!zen or n > 1);
     return .{ .x = x, .available = available, .add_room = if (show_add) 27 else 0 };
 }

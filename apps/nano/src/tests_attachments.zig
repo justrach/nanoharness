@@ -527,3 +527,63 @@ test "composer attachment remove button stays opaque on hover in light and dark 
         try testing.expectEqual(@as(usize, 0), attachments.count(&a));
     }
 }
+
+fn removalIndex(t: *ui.Tester, name: []const u8) !u32 {
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.role == .button and item.enabled and std.mem.eql(u8, item.label, name)) return item.node_index;
+    }
+    return error.MissingNamedRemoval;
+}
+
+test "reading flow attachment removal appears on tile hover or Tab without moving either filename" {
+    for ([_]bool{ false, true }) |dark| {
+        var a: App = undefined;
+        try connected(&a,
+            \\{"UploadChunk":{},"UploadCommit":{"path":"/synthetic/uploads/notes.md"}}
+        );
+        defer a.deinit();
+        a.dark = dark;
+        @import("theme.zig").registerFonts();
+        try attachments.stage(&a, "notes.md", "First");
+        try pump(&a);
+        try attachments.stage(&a, "draft.txt", "Second");
+        try pump(&a);
+
+        var t: ui.Tester = undefined;
+        try t.init(a.gpa, .init(&a, themedAttachmentView), .{ .width = 320, .height = 180, .dark = dark });
+        defer t.deinit();
+        t.moveTo(290, 160);
+        t.settle(0.2);
+        const first = t.findText("notes.md") orelse return error.FirstFilenameMissing;
+        const second = t.findText("draft.txt") orelse return error.SecondFilenameMissing;
+        const first_label = "Remove notes.md";
+        const second_label = "Remove draft.txt";
+        const idle = t.ctx.node(try removalIndex(&t, first_label)).*;
+        try testing.expect(idle.style.opacity < 0.01);
+        const r = idle.rect;
+        // Hover over the middle of the thumbnail, away from the X itself.
+        t.moveTo(first.x + first.w / 2, first.y - 24);
+        t.settle(0.2);
+        const hot = t.ctx.node(try removalIndex(&t, first_label)).*;
+        try testing.expect(hot.style.opacity > 0.99);
+        try testing.expectEqual(r, hot.rect);
+        try testing.expectEqual(first, t.findText("notes.md").?);
+        try testing.expectEqual(second, t.findText("draft.txt").?);
+        try testing.expect(t.ctx.node(try removalIndex(&t, second_label)).style.opacity < 0.01);
+
+        t.moveTo(290, 160);
+        t.settle(0.2);
+        try testing.expect(t.ctx.node(try removalIndex(&t, first_label)).style.opacity < 0.01);
+        t.key(.tab);
+        t.settle(0.2);
+        const focused = t.ctx.node(try removalIndex(&t, first_label));
+        try testing.expectEqual(focused.id, t.ctx.focus);
+        try testing.expect(focused.style.opacity > 0.99);
+        try testing.expectEqual(r, focused.rect);
+        t.key(.enter);
+        t.settle(0.2);
+        try testing.expectEqual(@as(usize, 1), attachments.count(&a));
+        try testing.expect(!t.hasText("notes.md"));
+        try testing.expect(t.hasText("draft.txt"));
+    }
+}

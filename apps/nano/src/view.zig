@@ -276,7 +276,9 @@ pub fn view(a: *App, c: *ui.Context) void {
         const github_host = strip.hasHost(a) and @import("app_github_repository.zig").surface(a);
         const preferred_host = if (github_host) @max(chrome.right_pane_default, a.settings.rightPaneWidth()) else a.settings.rightPaneWidth();
         const across = if (layout) |s| s.axis == .horizontal and !s.zoomed else true;
-        a.view.chrome = workspaceFrame(a, c.size.w, c.size.h, a.view.sidebar_width, side_width, across, github_host, preferred_host);
+        const rail = sidebar.railWidth(a, c.size.w, c.size.h, a.view.sidebar_width, if (across) strip.chatCount(a) else 1);
+        a.view.chrome = workspaceFrame(a, c.size.w - rail, c.size.h, a.view.sidebar_width, side_width, across, github_host, preferred_host);
+        a.view.chrome.x += rail;
         transcript_view.slide_chat_width = if (a.view.sidebar_tween) |tw|
             (if (strip.layoutExpanded(a) != null) null else workspaceFrame(a, c.size.w, c.size.h, @max(tw.from, tw.to), side_width, across, github_host, preferred_host).chat_width)
         else
@@ -328,7 +330,7 @@ pub fn view(a: *App, c: *ui.Context) void {
             defer card.end();
             settings_view.page(c, a, k);
         } else {
-            const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
+            const workspace = ui.div(c).row().pt(if (fs) a.view.chrome.y - chrome.fs_pane_header_h else a.view.chrome.y).pl(rail + a.view.chrome.leading).pr(inset).pb(inset).hFull().wFull();
             defer workspace.end();
             const expanded = strip.layoutExpanded(a);
             if (expanded == null or expanded.? == .chat) {
@@ -362,6 +364,7 @@ pub fn view(a: *App, c: *ui.Context) void {
                 @import("view_files.zig").explorer(c, a, k);
             }
         }
+        sidebar.compactRail(c, a, k, rail);
     }
     if (!fs) {
         strip.draw(c, a, k, strip_layout, &pane_widths);
@@ -411,6 +414,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     pasted_text.draw(c, a, popup);
     @import("app_browser.zig").syncNative(a, c);
     settleSelectionPostTree(a, c);
+    if (shown == null) settings_view.restoreEditor(c, a);
     // After the overlays: a click that opens a menu has opened it.
     if (handsKeysBack(.{
         .released = c.input.released,
@@ -675,8 +679,8 @@ fn focused(c: *ui.Context, a: *App, k: theme.Colors) void {
         @import("view_chat_header.zig").draw(c, a, k, a.selected.?, transcript_view.paneWidth(c, a), true);
         if (a.settings.hierarchyProfile().shows_action_toolbar) @import("view_actions.zig").toolbar(c, a, k);
         @import("view_bots.zig").strip(c, a, k, @min(transcript_view.paneWidth(c, a), transcript_view.column_w));
-        transcript_view.transcript(c, a, k);
-        @import("view_composer.zig").docked(c, a, k);
+        const scroll = transcript_view.transcript(c, a, k);
+        @import("view_composer.zig").dockedForTranscript(c, a, k, scroll);
         @import("view_actions.zig").dock(c, a, k);
     }
 }
@@ -1301,9 +1305,7 @@ fn keys(c: *ui.Context, a: *App) void {
     if (!a.view.write_open and !a.view.settings_open and a.picker == .none and c.shortcut(@import("view_write.zig").toggle)) @import("view_write.zig").open(a);
     // ⌘F (`open_sidebar_search`): the sidebar, then its search, focused.
     if (!a.view.settings_open and a.picker == .none and c.shortcut(@import("shortcuts.zig").search_sessions)) {
-        if (!a.view.sidebar_open) toggleSidebar(c, a, false);
-        const search = @import("view_sidebar_search.zig");
-        if (!a.view.search.open) search.toggle(a) else a.view.search.focus = true;
+        showSessionSearch(c, a);
     }
     if (a.selected != null and boundShortcut(c, a, "toggleFiles")) @import("app_files.zig").toggle(a);
     if (a.selected != null and boundShortcut(c, a, "toggleChanges")) @import("app_panels.zig").toggleHost(a);
@@ -1415,10 +1417,7 @@ fn keys(c: *ui.Context, a: *App) void {
             .dismiss_dialog => {
                 if (a.view.custom_theme_open) @import("view_custom_theme_studio.zig").close(a) else if (a.view.theme_import != null) _ = @import("view_settings_theme_import.zig").escape(c, a) else if (a.view.dialogs.rename != null or a.view.dialogs.delete != null) @import("view_chat_menu.zig").dismiss(a) else if (a.actions.editor != null) @import("app_actions.zig").closeEditor(a) else if (a.actions.command_review != null) @import("app_actions.zig").dismissCommand(a);
             },
-            .close_settings => {
-                a.view.settings_open = false;
-                a.view.focus_composer = true;
-            },
+            .close_settings => settings_view.close(a),
             .interrupt_agent => a.interrupt(),
             else => closeTransientPopovers(a),
         }
@@ -1500,6 +1499,12 @@ fn sessionNavigationKeys(c: *ui.Context, a: *App) bool {
         return true;
     };
     return false;
+}
+
+pub fn showSessionSearch(c: *ui.Context, a: *App) void {
+    if (!a.view.sidebar_open) toggleSidebar(c, a, false);
+    const search = @import("view_sidebar_search.zig");
+    if (!a.view.search.open) search.toggle(a) else a.view.search.focus = true;
 }
 
 /// Mouse and keyboard share search cleanup and return hidden controls' focus

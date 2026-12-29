@@ -10,6 +10,7 @@ const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const kit = @import("view_kit.zig");
 const flow = @import("app_github_repository.zig");
+const pins = @import("review_pins.zig");
 const browser = @import("app_browser.zig");
 const icons = @import("icons.zig");
 const behavior = @import("control_behavior.zig");
@@ -215,8 +216,24 @@ fn detailHeader(c: *ui.Context, a: *App, k: theme.Colors, width: f32, ready: boo
         var bar = ui.div(c).wFull().px(inset).pt(12).gap(8);
         bar = if (width < compact_width) bar.column().itemsStart() else bar.row().itemsCenter();
         defer bar.end();
-        if (kit.actionButton(c, k, if (s.list_kind == .pulls) "Pull requests" else "Issues", .{ .kind = .quiet, .icon = .@"arrow-left", .key = "github-detail-back" })) return flow.back(a);
-        if (width >= compact_width) ui.spacer(c);
+        {
+            var nav = ui.div(c).row().gap(8).itemsCenter();
+            nav = if (width < compact_width) nav.wFull() else nav.grow().w(0);
+            defer nav.end();
+            if (kit.actionButton(c, k, if (s.list_kind == .pulls) "Pull requests" else "Issues", .{ .kind = .quiet, .icon = .@"arrow-left", .key = "github-detail-back" })) return flow.back(a);
+            if (pins.current(a)) |pin| {
+                ui.spacer(c);
+                const on = pins.pinned(a, pin);
+                ui.key(c, "github-pin-review");
+                if (kit.iconButton(c, k, .pin, .{
+                    .size = 32,
+                    .on = on,
+                    .color = if (on) k.accent else k.muted,
+                    .label = if (on) "Unpin review" else "Pin review",
+                    .tip = .{ .text = if (on) "Unpin review" else "Pin review to sidebar for this session" },
+                })) pins.toggle(a, pin);
+            }
+        }
         if (kit.actionButton(c, k, "Open on GitHub", .{ .trailing = .@"arrow-up-right", .enabled = s.repository() != null and s.number != null })) {
             const url = flow.itemUrl(c.alloc(), s.repository().?, s.number.?, pull) catch return;
             browser.openOnGitHub(a, url);

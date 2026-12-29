@@ -646,3 +646,135 @@ test "PR wake stops on unwatch, terminal state, or replacement even if the origi
         try expectWakeCount(&h, 0);
     }
 }
+
+// Exercise the sidebar's public controls through nanoui's accessibility tree.
+// A footer badge in the active chat cannot stand in for a pinned shortcut.
+const ReadingButton = enum { new, search, settings, pin, unpin, review };
+
+fn readingButton(h: *Harness, action: ReadingButton) ?ui.Rect {
+    for (h.t.ctx.a11y_items.items) |item| {
+        if (item.role != .button) continue;
+        const r = h.t.ctx.node(item.node_index).rect;
+        if (r.w <= 0 or r.h <= 0 or r.x < 0 or r.y < 0 or r.y + r.h > h.t.ctx.size.h + 0.5) continue;
+        const match = switch (action) {
+            .new => std.mem.eql(u8, item.label, "New chat"),
+            .search => std.mem.eql(u8, item.label, "Search") or std.mem.eql(u8, item.label, "Search sessions"),
+            .settings => std.mem.eql(u8, item.label, "Settings"),
+            .pin => std.mem.eql(u8, item.label, "Pin review"),
+            .unpin => std.mem.eql(u8, item.label, "Unpin review"),
+            .review => std.mem.indexOf(u8, item.label, "#90") != null,
+        };
+        if (!match) continue;
+        switch (action) {
+            .new, .search, .settings => if (r.y < 38 or r.x + r.w > 64) continue,
+            .review => if (r.y < 38 or r.x + r.w > (if (h.a.view.sidebar_open) @import("view_sidebar.zig").widthOf(&h.a) else @as(f32, 64)) + 0.5) continue,
+            .pin, .unpin => {},
+        }
+        return r;
+    }
+    return null;
+}
+
+fn readingClick(h: *Harness, action: ReadingButton) !void {
+    const r = readingButton(h, action) orelse return error.MissingReadingButton;
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.settle(0.5);
+}
+
+fn readingCollapse(h: *Harness) !void {
+    h.t.moveTo(510, 300);
+    try testing.expect(h.a.view.sidebar_open);
+    _ = h.t.shortcut(.{ .key = 'b', .cmd = true });
+    h.t.settle(0.6);
+    try testing.expect(!h.a.view.sidebar_open);
+}
+
+test "reading flow rail keeps chat, search and settings reachable and yields on narrow windows" {
+    var h: Harness = undefined;
+    try h.init("own", null);
+    defer h.deinit();
+    h.a.view.sidebar_open = true;
+    h.t.settle(0.5);
+    try readingCollapse(&h);
+    const new_chat = readingButton(&h, .new) orelse return error.MissingRailNewChat;
+    const search = readingButton(&h, .search) orelse return error.MissingRailSearch;
+    const settings = readingButton(&h, .settings) orelse return error.MissingRailSettings;
+    try testing.expect(new_chat.y + new_chat.h <= search.y and search.y + search.h <= settings.y);
+    for ([_]ui.Rect{ new_chat, search, settings }) |r| {
+        try testing.expect(r.w >= 24 and r.h >= 24);
+        try testing.expectApproxEqAbs(new_chat.x + new_chat.w / 2, r.x + r.w / 2, 1);
+    }
+    h.snap("reading-rail");
+    h.t.resize(390, 640);
+    h.t.settle(0.6);
+    try testing.expect(readingButton(&h, .new) == null);
+    try testing.expect(readingButton(&h, .search) == null);
+    try testing.expect(readingButton(&h, .settings) == null);
+    h.t.resize(1200, 780);
+    h.t.settle(0.6);
+    try readingClick(&h, .search);
+    try testing.expect(h.a.view.sidebar_open and h.a.view.search.open);
+    try testing.expectEqualStrings("own", h.a.selected orelse return error.MissingChat);
+}
+
+test "reading flow pinned review returns to its chat from sidebar or rail and unpins for this session" {
+    const saved = browser.open_external_url;
+    browser.open_external_url = Capture.open;
+    defer browser.open_external_url = saved;
+    for ([_]bool{ false, true }) |collapse| {
+        var h: Harness = undefined;
+        try h.init("own", .open);
+        defer h.deinit();
+        h.a.view.sidebar_open = true;
+        h.a.settings.set(.open_github_links_in_harness, true);
+        h.t.settle(0.5);
+        Capture.count = 0;
+        try h.t.clickText("#90");
+        h.t.settle(0.5);
+        try expectOwnReview(&h);
+        try readingClick(&h, .pin);
+        try testing.expect(readingButton(&h, .unpin) != null);
+        h.snap("reading-pinned-review");
+        @import("app_panels.zig").closeTab(&h.a, 0);
+        h.a.openChat("main", null);
+        h.t.settle(0.5);
+        try testing.expectEqualStrings("main", h.a.selected orelse return error.MissingChat);
+        try testing.expect(!h.a.panels.host_open);
+        if (collapse) try readingCollapse(&h);
+        h.snap(if (collapse) "reading-pin-rail" else "reading-pin-sidebar");
+        try readingClick(&h, .review);
+        try expectOwnReview(&h);
+        try readingClick(&h, .unpin);
+        try testing.expect(readingButton(&h, .pin) != null);
+        try testing.expect(readingButton(&h, .review) == null);
+        try expectOwnReview(&h);
+    }
+}
+
+test "reading flow review pins distinguish the same number in different chats and repositories" {
+    const pins = @import("review_pins.zig");
+    var h: Harness = undefined;
+    try h.init("own", .open);
+    defer h.deinit();
+    var first: pins.Pin = .{ .chat = "own", .owner = "Acme", .repo = "FieldNotes", .number = 90, .section = .activity };
+    var second = first;
+    second.chat = "main";
+    var third = first;
+    third.repo = "weather";
+    pins.toggle(&h.a, first);
+    first.owner = "acme";
+    first.repo = "fieldnotes";
+    first.section = .code;
+    try testing.expect(pins.pinned(&h.a, first));
+    try testing.expect(!pins.pinned(&h.a, second));
+    try testing.expect(!pins.pinned(&h.a, third));
+    pins.toggle(&h.a, second);
+    pins.toggle(&h.a, third);
+    try testing.expectEqual(@as(usize, 3), pins.list(&h.a).len);
+    try testing.expectEqual(.activity, pins.list(&h.a)[0].section);
+    pins.toggle(&h.a, first);
+    h.t.settle(0.2);
+    try testing.expect(!pins.pinned(&h.a, first));
+    try testing.expect(pins.pinned(&h.a, second));
+    try testing.expect(pins.pinned(&h.a, third));
+}

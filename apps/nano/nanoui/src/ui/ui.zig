@@ -25,6 +25,7 @@ pub const Curve = motion_legacy.Curve;
 pub const spring = motion_legacy.spring;
 pub const springFrom = motion_legacy.springFrom;
 pub const tween = motion_legacy.tween;
+pub const tweenWithStep = motion_legacy.tweenWithStep;
 pub const jump = motion_legacy.jump;
 pub const Interaction = ctx_mod.Interaction;
 pub const FrameStats = ctx_mod.FrameStats;

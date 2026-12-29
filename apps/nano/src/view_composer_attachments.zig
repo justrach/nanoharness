@@ -58,13 +58,16 @@ pub fn strip(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
                 }
             }
             kit.ellipsisText(c, item.name, .{ .size = 10, .line_height = 12, .color = k.muted }, 56);
-            const remove = ui.div(c).row().absolute().offset(36, 0).size(20, 20).center().roundedFull().bg(k.composer).hover(removeHoverBg(k));
+            // Keep a stable Tab stop and hit target as the pointer crosses
+            // from the picture or filename onto its opaque remove badge.
+            const label = c.print("Remove {s}", .{item.name});
+            const remove = ui.div(c).row().absolute().offset(36, 0).size(20, 20).center().roundedFull().bg(k.composer).hover(removeHoverBg(k)).control();
             defer remove.end();
+            const clicked = control.activate(c, remove, k, label, true, false);
+            const visible = tile.hovered() or c.focus == remove.id();
+            _ = tip.on(remove.opacity(if (visible) 1 else 0), k, .{ .text = label });
             icons.icon(c, .close, 10, k.muted, 0);
-            if (remove.clicked()) {
-                item.remove();
-                c.changed = true;
-            }
+            if (clicked) item.remove();
         }
     }
 }

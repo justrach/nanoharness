@@ -250,6 +250,8 @@ pub const View = struct {
     account_h: ?f32 = null,
     /// The Settings page is open, in the sidebar's place; its search.
     settings_open: bool = false,
+    settings_editor: u64 = 0,
+    settings_restore_editor: bool = false,
     preview_after_settings: bool = false,
     settings_search: nanoui.ui.TextBuffer = .{},
     settings_search_focus: bool = false,

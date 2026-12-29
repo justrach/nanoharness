@@ -187,3 +187,87 @@ test "zen settings shows esc hints and closes on Escape or Back to chats" {
     h.t.settle(0.2);
     try testing.expect(!h.a.view.settings_open);
 }
+
+fn startReviewDraft(h: *Harness) !void {
+    const panels = @import("app_panels.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    const ar = arena.allocator();
+    const files = try @import("diff.zig").parse(ar,
+        \\diff --git a/notes.md b/notes.md
+        \\--- a/notes.md
+        \\+++ b/notes.md
+        \\@@ -1 +1 @@
+        \\-First
+        \\+Second
+        \\
+    );
+    h.a.panels.diff = .{
+        .checkout_id = "sample-checkout",
+        .checksum = "sample-revision",
+        .files = files,
+        .additions = 1,
+        .deletions = 1,
+        .arena = arena,
+    };
+    panels.addDiffsTab(&h.a);
+    h.t.settle(0.2);
+    try h.t.clickText("+ Comment");
+    h.t.settle(0.2);
+    h.t.typeText("Review.");
+    h.t.key(.left);
+    try testing.expectEqualStrings("Review.", h.a.panels.comment_draft.?.text.text());
+    try testing.expectEqual(h.a.panels.comment_draft.?.text.last_id, h.t.ctx.focus);
+}
+
+fn visitSettings(h: *Harness) !void {
+    h.press(@import("shortcuts.zig").open_settings);
+    try testing.expect(h.a.view.settings_open);
+    try testing.expect(h.t.hasText("Search settings"));
+    h.t.typeText("theme");
+    try testing.expectEqualStrings("theme", h.a.view.settings_search.text());
+}
+
+test "reading flow Settings returns to the inline review caret on Escape and Back" {
+    for ([_]bool{ false, true }) |back| {
+        var h: Harness = undefined;
+        try h.init(back);
+        defer h.deinit();
+        try startReviewDraft(&h);
+        try visitSettings(&h);
+        if (back) {
+            try h.t.clickText("Back");
+        } else {
+            h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
+        }
+        h.t.settle(0.2);
+        try testing.expect(!h.a.view.settings_open);
+        try testing.expectEqual(h.a.panels.comment_draft.?.text.last_id, h.t.ctx.focus);
+        h.t.typeText(" this");
+        try testing.expectEqualStrings("Review this.", h.a.panels.comment_draft.?.text.text());
+        try testing.expectEqualStrings("", h.a.composer.text());
+    }
+}
+
+test "reading flow Settings respects a composer caret alongside a review and drops a stale focus target" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try startReviewDraft(&h);
+    try visitSettings(&h);
+    @import("app_panels.zig").cancelCommentDraft(&h.a);
+    h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    h.t.typeText("Ask.");
+    try h.t.clickText("+ Comment");
+    h.t.settle(0.2);
+    h.t.typeText("Review.");
+    const r = h.t.ctx.rects.get(h.a.view.composer_id) orelse return error.ComposerHidden;
+    h.t.click(r.x + r.w - 20, r.y + r.h / 2);
+    h.t.key(.left);
+    try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
+    try visitSettings(&h);
+    h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
+    h.t.typeText(" again");
+    try testing.expectEqualStrings("Ask again.", h.a.composer.text());
+    try testing.expectEqualStrings("Review.", h.a.panels.comment_draft.?.text.text());
+}

@@ -111,7 +111,8 @@ pub fn paneHeight(c: *ui.Context, a: *const App) ?f32 {
 
 /// The open chat's transcript, and over its left edge the prompt rail
 /// (`render_rail`, view_rail.zig): the column it is in is the rail's.
-pub fn transcript(c: *ui.Context, a: *App, k: theme.Colors) void {
+/// Returns the quiet scroll box that can hold its place for draft edits.
+pub fn transcript(c: *ui.Context, a: *App, k: theme.Colors) ?u32 {
     const rail = @import("view_rail.zig");
     rail.step(c, &a.view.rail);
     const just_stuck = a.view.stick_end;
@@ -125,6 +126,7 @@ pub fn transcript(c: *ui.Context, a: *App, k: theme.Colors) void {
     a.view.jump_box = drawn.box;
     a.view.jump_distance = drawn.from_end;
     a.view.jump_following = drawn.following;
+    return drawn.scroll_node;
 }
 
 /// A scroll offset left over from a taller transcript can park the reader
@@ -157,6 +159,7 @@ fn recoverBlank(c: *ui.Context, a: *App, drawn: Drawn) void {
 /// What a transcript drew: its scroll box, and its prompts' rows as last
 /// laid out.
 pub const Drawn = struct {
+    scroll_node: ?u32 = null,
     box: u64 = 0,
     /// The current turn owns positioning; historical blank recovery must
     /// not replace its deliberate top anchor with bottom-follow.
@@ -218,9 +221,22 @@ const glide_seconds: f32 = 0.1;
 pub const TranscriptLayout = struct {
     wrap: @import("motion_rules.zig").WrapCol = .{},
     stream_sig: u64 = 0,
+    /// Don't interrupt a live follow glide when a draft wraps mid-token.
+    last_append: f64 = 0,
     /// Start the next glide from the end pinned by a rewrap.
     repin: bool = false,
     gliding: bool = false,
+    last_late_frame: u64 = 0,
+
+    fn glideStep(self: *TranscriptLayout, frame: u64, dt: f32) f32 {
+        // A single missed paint should not spend a whole glide at once.
+        // On consecutive slow frames use real time to avoid falling behind.
+        const limit = glide_seconds / 3;
+        if (dt <= limit) return dt;
+        const consecutive = self.last_late_frame +% 1 == frame;
+        self.last_late_frame = frame;
+        return if (consecutive) dt else limit;
+    }
 };
 
 /// Place a sent prompt at the top. A reader at the end follows it once the
@@ -642,6 +658,12 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
             break :blk value;
         } else 0;
         const appended = streaming and sig != layout.stream_sig;
+        if (appended) layout.last_append = c.time;
+        drawn.scroll_node = if (t == &a.transcript and !just_stuck and !tweening and !resizing and
+            !rail_gliding and !layout.gliding and (!streaming or c.time - layout.last_append >= glide_seconds))
+            scroll
+        else
+            null;
         if (anchor) |x| if (x.resume_follow) {
             const at = c.scroll.get(drawn.box) orelse 0;
             const end = c.scroll_max.get(drawn.box) orelse at;
@@ -691,7 +713,8 @@ fn rows(c: *ui.Context, a: *App, k: theme.Colors, t: *const tr.Transcript, w: f3
                 // A separate spring kick on every arriving line makes the
                 // whole page pulse. Spread the distance over 100 ms, starting
                 // each new target at the current displayed position.
-                const cap = ui.tween(c, drawn.box, glide_salt, max_s, glide_seconds, .linear);
+                const step = layout.glideStep(c.frame, c.dt);
+                const cap = ui.tweenWithStep(c, drawn.box, glide_salt, max_s, glide_seconds, .linear, step);
                 layout.gliding = cap < max_s;
                 c.scroll_cap.put(c.gpa, drawn.box, @max(0, cap)) catch {};
             } else {

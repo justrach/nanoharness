@@ -88,6 +88,9 @@ Layout and scrolling:
 - `Style.scroll_anchor` / `ScrollAnchor` and `scroll.holdAnchor`: hold a
   named box or the first visible content through reflow. `Style.scroll_tail`
   keeps the last block reachable at the top when the viewport grows.
+  `Style.scroll_editor` keeps a reader in place as a sibling editor grows.
+- `tweenWithStep` allows transcript follow to limit one late frame without
+  changing the clock for other animations.
 - Overlay scrollbars: the thumb is its own hit target, hover strips
   (`Context.overlay_strips`, `pointerOverOverlayStrip`), the thumb stays while
   dragged and its fade restarts on release, a smooth fade at display refresh;
