@@ -13,7 +13,7 @@ Each bit in a plan identifies one task. Bits zero through N−1 are the independ
 | SW-7 | Specify a native count, use a longer command name or mention the command in prose | Preserve the original prompt. | UI tree + wire | `completion swarm preserves the explicit native agent count and unrelated text` |
 | SW-8 | Click the menu entry and toggle fullscreen | Setup remains visible at both sizes. | Scene | `apps/nano/scenes/swarm.json` |
 
-Run `scripts/heavy-build.sh cargo test -p harness-engine --lib swarm::tests` from the repository root. From `apps/nano`, run `../../scripts/heavy-build.sh zig build test -Dtest-filter="completion swarm"` and `../../scripts/heavy-build.sh zig build snap -- scenes/swarm.json <out-dir>`. Repeat the scene with dark set to false for the light scheme.
+Run `scripts/heavy-build.sh cargo test -p harness-engine --lib swarm::` from the repository root. From `apps/nano`, run `../../scripts/heavy-build.sh zig build test -Dtest-filter="completion swarm"` and `../../scripts/heavy-build.sh zig build snap -- scenes/swarm.json <out-dir>`. Repeat the scene with dark set to false for the light scheme.
 
 | ID | Action | Expected | Layer | Test |
 |---|---|---|---|---|

@@ -10,6 +10,7 @@ are shown only in an existing chat.
 | --- | --- |
 | `/model` | Choose agent, model and reasoning |
 | `/new` | Start a new session |
+| `/swarm` | Ask several agents to review a local project and combine their answers |
 | `/resume` | Resume a CodeGraff session |
 | `/settings` | Open CodeGraff settings |
 | `/help` | Show keyboard shortcuts |
@@ -50,6 +51,29 @@ Typing an unselected inline `/word` does not execute a local action.
 This does not imply that every command in a provider's terminal UI can execute
 through its SDK. Provider-only operations without a corresponding protocol or
 Harness action are not advertised as executable commands.
+
+## Review a project with a swarm
+
+Open a local folder and enter a goal in the composer, for example
+`/swarm Check the checkout flow for missing error states. Cite file names and lines.`
+You can also use `/harness:swarm`. In a Graff chat, `/swarm -n 3 …` still goes
+directly to Graff's own swarm command.
+
+1. Check the folder and choose two to four reviewers from Antigravity, Codex,
+   Graff and Claude. Choose Graff or Codex to combine their answers.
+2. Select **Start swarm**. Each reviewer gets the goal in a separate chat
+   with read-only access requested. Up to two run at a time. Each run uses
+   the selected agent's account, including retries and the combined answer.
+3. Use **Open swarm** by the composer to return to the monitor. **Pause queue**
+   holds new starts while active reviewers finish. **Stop** affects one agent.
+   **Retry** starts a fresh chat and keeps the original in the sidebar.
+4. Once all reviews finish, the final agent receives the goal and each
+   reviewer's final text, up to 12,000 characters per answer. Choose
+   **View answer** to open the result. **New swarm** keeps the existing chats.
+
+One swarm can run per local profile. If the engine restarts, check the
+interrupted chats before retrying or resuming the queue. CodeGraff does
+not automatically rerun interrupted reviews or merge edits.
 
 ## Skills in the pickers
 
