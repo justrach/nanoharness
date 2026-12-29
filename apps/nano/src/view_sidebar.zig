@@ -840,7 +840,9 @@ const RowLookup = struct {
     }
 
     fn markOf(l: *const RowLookup, a: *const App, ch: workspace.Chat, now: i64) session_state.State {
-        return session_state.of(ch, l.sessionOf(a, ch.id), a.sessions.outcomes.evidence(ch.id), @import("app_question.zig").needsInput(a, ch.id), a.optimistic.isStopping(ch.id), now);
+        if (@import("app_question.zig").needsInput(a, ch.id)) return .needs_you;
+        const session = l.sessionOf(a, ch.id) orelse return .idle;
+        return session_state.of(ch, session, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), now);
     }
 };
 
@@ -929,8 +931,9 @@ const ChatItem = struct {
     /// It has a question for you.
     needs: bool = false,
     row_h: f32 = 30,
+    /// A row belongs to either a named task or the automatic grouping.
     group_key: []const u8 = "",
-    task: ?[]const u8 = null,
+    task: bool = false,
     asleep: bool = false,
 };
 
@@ -958,6 +961,10 @@ fn prepareItems(
     const out = try gpa.alloc(ChatItem, a.chats.items.len);
     const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
     const last_activity = a.settings.lastActivity();
+    const activity_window = last_activity.windowMs();
+    const workflow = &a.settings.sidebar_workflow;
+    const has_snoozes = workflow.snoozed.map.count() != 0;
+    const has_tasks = workflow.groups.map.count() != 0;
     const l = Look.of(a);
     const show_updated = a.settings.get(.sidebar_show_updated);
     const zen = a.settings.uiMode() == .zen;
@@ -982,15 +989,15 @@ fn prepareItems(
             continue;
         };
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
-        if (!ch.archived and a.settings.sidebar_workflow.snoozed.map.contains(ch.id)) {
+        if (has_snoozes and !ch.archived and workflow.snoozed.map.contains(ch.id)) {
             out[idx] = .{ .asleep = true, .row_h = row_h };
             continue;
         }
-        const is_pinned = !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
+        const is_pinned = pins.len != 0 and !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
         const sess = if (!ch.archived) lk.sessionOf(a, ch.id) else null;
-        const mark = session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
+        const mark = if (sess == null) session_state.State.idle else session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
         if (!ch.archived) {
-            if (last_activity.windowMs()) |ms| if (ch.timeMs() > 0) {
+            if (activity_window) |ms| if (ch.timeMs() > 0) {
                 deadline(next_change, by.now, (ch.timeMs() +| ms) +| 1);
             };
             // A working run turns stale when it goes quiet; a question never expires.
@@ -1004,9 +1011,9 @@ fn prepareItems(
                 continue;
             }
         }
-        if (!ch.archived and !is_pinned) {
-            if (a.settings.sidebar_workflow.groups.map.get(ch.id)) |task| {
-                out[idx] = .{ .task = task, .row_h = row_h };
+        if (has_tasks and !ch.archived and !is_pinned) {
+            if (workflow.groups.map.get(ch.id)) |task| {
+                out[idx] = .{ .task = true, .group_key = task, .row_h = row_h };
                 continue;
             }
         }
@@ -1162,7 +1169,8 @@ const Prepared = struct {
         var asleep = Task{ .name = "Snoozed" };
         for (a.chats.items, items, 0..) |ch, item, i| {
             if (item.asleep) try asleep.add(gpa, i, item.row_h);
-            if (item.task) |name| {
+            if (item.task) {
+                const name = item.group_key;
                 const entry = try tasks.getOrPut(gpa, name);
                 if (!entry.found_existing) entry.value_ptr.* = .{ .name = name };
                 try entry.value_ptr.add(gpa, i, item.row_h);
