@@ -798,10 +798,13 @@ fn emptySessions(c: *ui.Context, a: *const App, k: theme.Colors, state: EmptySta
 }
 
 const RowLookup = struct {
-    spaces: std.StringHashMapUnmanaged(workspace.Space) = .empty,
+    // The same list revision owns the keys and records. Borrow both, so
+    // sparse hash buckets only need room for pointers to the records.
+    spaces: std.StringHashMapUnmanaged(*const workspace.Space) = .empty,
     use_spaces: bool = false,
-    sessions: std.StringHashMapUnmanaged(workspace.Session) = .empty,
+    sessions: std.StringHashMapUnmanaged(*const workspace.Session) = .empty,
     use_sessions: bool = false,
+    has_questions: bool = false,
     chats: std.StringHashMapUnmanaged(usize) = .empty,
     use_chats: bool = false,
 
@@ -809,12 +812,15 @@ const RowLookup = struct {
         var out: RowLookup = .{};
         if (a.spaces.items.len > 4) if (out.spaces.ensureTotalCapacity(gpa, @intCast(a.spaces.items.len))) |_| {
             out.use_spaces = true;
-            for (a.spaces.items) |sp| out.spaces.putAssumeCapacity(sp.id, sp);
+            for (a.spaces.items) |*sp| out.spaces.putAssumeCapacity(sp.id, sp);
         } else |_| {};
         if (a.sessions.items.len > 4) if (out.sessions.ensureTotalCapacity(gpa, @intCast(a.sessions.items.len))) |_| {
             out.use_sessions = true;
-            for (a.sessions.items) |s| out.sessions.putAssumeCapacity(s.chat_id, s);
         } else |_| {};
+        for (a.sessions.items) |*s| {
+            if (out.use_sessions) out.sessions.putAssumeCapacity(s.chat_id, s);
+            if (s.status == .awaiting_input) out.has_questions = true;
+        }
         if (a.chats.items.len > 4 and (a.settings.pins.items.len > 0 or a.settings.sidebar_workflow.snoozed.map.count() > 0)) if (out.chats.ensureTotalCapacity(gpa, @intCast(a.chats.items.len))) |_| {
             out.use_chats = true;
             for (a.chats.items, 0..) |ch, i| out.chats.putAssumeCapacity(ch.id, i);
@@ -822,14 +828,18 @@ const RowLookup = struct {
         return out;
     }
 
+    fn hasSpace(l: *const RowLookup, a: *const App, id: []const u8) bool {
+        return if (l.use_spaces) l.spaces.contains(id) else a.findSpace(id) != null;
+    }
+
     fn findSpace(l: *const RowLookup, a: *const App, id: ?[]const u8) ?workspace.Space {
         const want = id orelse return null;
-        if (l.use_spaces) return l.spaces.get(want);
+        if (l.use_spaces) return (l.spaces.get(want) orelse return null).*;
         return a.findSpace(want);
     }
 
     fn sessionOf(l: *const RowLookup, a: *const App, id: []const u8) ?workspace.Session {
-        if (l.use_sessions) return l.sessions.get(id);
+        if (l.use_sessions) return (l.sessions.get(id) orelse return null).*;
         return workspace.sessionOf(a.sessions.items, id);
     }
 
@@ -849,7 +859,7 @@ const RowLookup = struct {
 fn listedWith(a: *const App, chat: workspace.Chat, lk: *const RowLookup, filter_space: ?[]const u8) bool {
     if (chat.parent_chat_id != null) return false;
     if (a.bots.ofChat(chat.id) != null) return false;
-    if (chat.space_id) |sid| if (lk.findSpace(a, sid) == null) return false;
+    if (chat.space_id) |sid| if (!lk.hasSpace(a, sid)) return false;
     if (filter_space) |f| if (chat.space_id == null or !std.mem.eql(u8, chat.space_id.?, f)) return false;
     return true;
 }
@@ -875,7 +885,7 @@ pub fn visiblePins(a: *App, gpa: std.mem.Allocator) []const []const u8 {
 fn visiblePinsWith(a: *const App, gpa: std.mem.Allocator, lk: *const RowLookup, now: i64) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     if (a.settings.pins.items.len == 0) return out.items;
-    const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
+    const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.hasSpace(a, f)) f else null) else null;
     const last_activity = a.settings.lastActivity();
     for (a.settings.pins.items) |id| if (lk.chatIndex(a, id)) |i| {
         const ch = a.chats.items[i];
@@ -959,9 +969,12 @@ fn prepareItems(
     next_change: *i64,
 ) ![]const ChatItem {
     const out = try gpa.alloc(ChatItem, a.chats.items.len);
-    const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.findSpace(a, f) != null) f else null) else null;
+    const filter_space: ?[]const u8 = if (a.view.filter) |f| (if (lk.hasSpace(a, f)) f else null) else null;
     const last_activity = a.settings.lastActivity();
     const activity_window = last_activity.windowMs();
+    // In a flat list with no date filter only questions affect order.
+    // Visible rows still compute their full status in sessionRowWith.
+    const needs_session = grouped or activity_window != null or lk.has_questions;
     const workflow = &a.settings.sidebar_workflow;
     const has_snoozes = workflow.snoozed.map.count() != 0;
     const has_tasks = workflow.groups.map.count() != 0;
@@ -980,7 +993,7 @@ fn prepareItems(
             out[idx] = .{};
             continue;
         }
-        if (ch.space_id) |sid| if (lk.findSpace(a, sid) == null) {
+        if (ch.space_id) |sid| if (!lk.hasSpace(a, sid)) {
             out[idx] = .{};
             continue;
         };
@@ -994,7 +1007,7 @@ fn prepareItems(
             continue;
         }
         const is_pinned = pins.len != 0 and !ch.archived and (if (pins.len > 4) pin_set.contains(ch.id) else pinned(pins, ch.id) != null);
-        const sess = if (!ch.archived) lk.sessionOf(a, ch.id) else null;
+        const sess = if (needs_session and !ch.archived) lk.sessionOf(a, ch.id) else null;
         const mark = if (sess == null) session_state.State.idle else session_state.of(ch, sess, a.sessions.outcomes.evidence(ch.id), false, a.optimistic.isStopping(ch.id), by.now);
         if (!ch.archived) {
             if (activity_window) |ms| if (ch.timeMs() > 0) {
