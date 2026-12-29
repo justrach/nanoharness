@@ -846,6 +846,45 @@ mod tests {
                 .into(),
         }
     }
+
+    #[test]
+    fn swarm_exhausted_retries_preserve_the_pending_verifier_after_recovery() {
+        use serde_json::{from_value, to_value};
+
+        let mut r = example();
+        r.max_runs = Some(4);
+        r.tasks[0].model = Some("demo-review".into());
+        r.tasks[0].reasoning = Some(ReasoningLevel::High);
+        r.tasks[1].model = Some("demo-audit".into());
+        r.tasks[2].model = Some("codegraff/demo-verifier".into());
+        r.tasks[0].phase = Phase::Failed;
+        r.tasks[1].phase = Phase::Stopped;
+        r.validate().unwrap();
+
+        // The last spare run belongs to the first retry. Synthesis is still queued.
+        let previous = r.tasks[0].chat_id.clone();
+        r.control(Action::Retry {
+            id: r.id.clone(),
+            chat_id: previous.clone(),
+        })
+        .unwrap();
+        assert_ne!(r.tasks[0].chat_id, previous);
+        assert_eq!(r.reserved(), 4);
+        let mut restored: Review = from_value(to_value(&r).unwrap()).unwrap();
+        restored.recover().unwrap();
+        assert_eq!(restored.tasks[0].model.as_deref(), Some("demo-review"));
+        assert_eq!(restored.tasks[0].reasoning, Some(ReasoningLevel::High));
+        assert_eq!(restored.tasks[2].phase, Phase::Queued);
+
+        let before = to_value(&restored).unwrap();
+        let next = Action::Retry {
+            id: restored.id.clone(),
+            chat_id: restored.tasks[1].chat_id.clone(),
+        };
+        assert!(restored.control(next).is_err());
+        assert_eq!(to_value(&restored).unwrap(), before);
+    }
+
     #[test]
     fn swarm_recovery_rejects_ambiguous_worker_controls() {
         let mut review = example();

@@ -66,5 +66,18 @@ The `launch` action accepts two to six reviewer slots. Each has a separate chat,
 | SW-19 | Launch five reviewers and a verifier on one pinned model. Restore and retry with a spare run. | Six unique chat IDs. Preserve the exact route, reasoning and run limit through serialization, recovery and retry. Reject blank pins and limits below six before saving a swarm. | Engine and JSON RPC | `swarm_launch_reuses_pinned_models_with_independent_attempts_and_limits` |
 | SW-20 | Reserve 1,500,000 microcredits for six runs including retries. Try a non-CodeGraff route for one reviewer or the verifier. | Reject mixed routes. A synthetic Graff request receives its assigned model, reasoning and a 250,000 microcredit slice. | Engine and harness | `swarm_credit_slices_count_reserved_runs_and_exclude_mixed_routes` |
 | SW-21 | Convert the private budget option into Graff process arguments | Pass exactly `--credit-budget 0.250000`. Consume the private option once and retain unrelated options. | Adapter | `swarm_budget_converts_reserved_micros_into_one_private_launch_argument` |
+| SW-22 | Retry one failed reviewer using the last spare run. Restore the queue and try to retry a different stopped reviewer. | Keep the first reviewer's exact model and reasoning. Reject the next retry without changing any task or using the verifier's reservation. | Engine and recovery | `swarm_exhausted_retries_preserve_the_pending_verifier_after_recovery` |
+| SW-23 | Edit only the second reviewer after switching from Auto to Custom | The first reviewer retains its model and reasoning. | Desktop picker | `completion swarm auto allocates only live CodeGraff tiers and custom choices stay independent` |
 
 For interactive checks, start in Auto and inspect the available team. Select Same model, choose a model and set the count to five. In Custom, vary the reviewer and verifier pins independently. Check that the run limit covers all initial attempts and that retries cannot exceed it. Verify the credit field is available only when every chosen model uses CodeGraff credits.
+
+### Model and budget mutations
+
+Each run changed one rule in the engine or desktop picker and used synthetic inputs. The original tests caught three of four mutations. Allowing an extra retry passed all ten engine tests until SW-22 exercised a second retry across a restart. All four mutations are now covered.
+
+| Mutation | Detection |
+|---|---|
+| Drop the pinned model when retrying | SW-19 observed a null model on the replacement task. |
+| Divide credits by the number of tasks instead of the run limit | SW-20 received 500,000 microcredits instead of 250,000. |
+| Allow a retry when every run is reserved | SW-22 caught a fifth reservation on a four-run plan. |
+| Map every Custom selection to the first reviewer | SW-23 saw the second reviewer's model replace the first. |
