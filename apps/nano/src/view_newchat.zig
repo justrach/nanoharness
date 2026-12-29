@@ -9,6 +9,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const composer = @import("view_composer.zig");
+const draft_menu = @import("view_workflow_composer.zig");
 const transcript_view = @import("view_transcript.zig");
 const App = @import("app.zig").App;
 
@@ -262,7 +263,8 @@ fn computeFooterLayout(c: *ui.Context, a: *const App, w: f32, model_w: f32) Foot
         chips[n] = .{ .chrome = chrome, .text = @min(@ceil(c.text.width(text, chip_st)), limit), .rank = rank };
         n += 1;
     };
-    rules.footerChipWidths(rules.footerRoom(w, model_w, note_w), chips[0..n], fitted[0..n]);
+    const draft_space = if (draft_menu.inFooter(a, w)) draft_menu.footer_size + rules.footerRowGap(w) else 0;
+    rules.footerChipWidths(@max(0, rules.footerRoom(w, model_w, note_w) - draft_space), chips[0..n], fitted[0..n]);
     var slots: [control_count]rules.FooterSlot = @splat(.{});
     n = 0;
     for (labels, &slots) |label, *slot| if (label != null) {
@@ -347,6 +349,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
             };
         }
         if (lay.note) |text| kit.ellipsisText(c, text, note_st, lay.note_max);
+        if (draft_menu.inFooter(a, w)) draft_menu.footerButton(c, a, k);
     }
 
     if (lay.need_target_row) {

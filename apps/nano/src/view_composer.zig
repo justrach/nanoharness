@@ -145,6 +145,13 @@ pub fn docked(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer f.end();
         if (a.selected == null) {
             @import("view_newchat.zig").footer(c, a, k, w);
+        } else if (draft_menu.inFooter(a, w)) {
+            _ = f.w(w).h(footer_view.height).itemsCenter();
+            const room = w - draft_menu.footer_size;
+            const shortcut = @import("view_cua_chip.zig").sessionShortcut(a, room);
+            footer_view.footer(c, a, k, if (shortcut) |s| room - s.width(c) else room);
+            if (shortcut) |s| s.draw(c, a, k);
+            draft_menu.footerButton(c, a, k);
         } else if (computer != null and !stacked) {
             _ = f.h(footer_view.height).itemsCenter();
             footer_view.footer(c, a, k, w - computer.?.width);

@@ -397,3 +397,42 @@ test "workflow composer late acceptance leaves Settings open" {
     try testing.expect(a.view.settings_open);
     try testing.expectEqualStrings("oak", a.selected orelse return error.LostFocus);
 }
+
+test "workflow composer compact footer keeps Drafts reachable without shortening the writing area" {
+    theme.registerFonts();
+    for ([_]bool{ false, true }) |existing| {
+        var a: App = undefined;
+        try setup(&a, accepted);
+        defer a.deinit();
+        if (existing) a.openChat("oak", "park") else a.select(null, "park");
+        a.view.sidebar_open = false;
+        a.dictation.probed.store(1, .release);
+        a.composer.set("Count the acorns");
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{
+            .width = 390,
+            .height = 684,
+            .dark = false,
+            .theme = theme.ui(false),
+        });
+        defer t.deinit();
+        t.settle(1);
+        const pill = a.view.composer_anchor orelse return error.NoComposer;
+        try testing.expectApproxEqAbs(@as(f32, 49), pill.h, 0.01);
+        var button: ?ui.Rect = null;
+        for (t.ctx.a11y_items.items) |item| {
+            if (item.role != .button or !std.mem.eql(u8, item.label, "Drafts")) continue;
+            try testing.expect(button == null and item.enabled and !item.hidden);
+            button = t.ctx.node(item.node_index).rect;
+        }
+        const r = button orelse return error.NoDraftsButton;
+        try testing.expect(r.y >= pill.y + pill.h and r.x + r.w <= pill.x + pill.w + 0.01);
+        t.click(r.x + r.w / 2, r.y + r.h / 2);
+        t.settle(0.3);
+        try t.clickText("Stash prompt");
+        t.settle(0.3);
+        try testing.expect(workflow.empty(&a));
+        try testing.expectEqual(1, workflow.count(&a));
+        try testing.expectEqual(0, runs(&a));
+    }
+}

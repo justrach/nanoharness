@@ -5,17 +5,33 @@ const kit = @import("view_kit.zig");
 const flow = @import("workflow_composer.zig");
 const App = @import("app.zig").App;
 
+// A 306pt composer (336 with dictation) can still fit the original
+// 200pt writing area. Keep Drafts in the footer throughout that range
+// so adding a newline or deleting it never moves the trigger.
+pub fn inFooter(a: *const App, w: f32) bool {
+    return flow.available(a) and w >= 306 and w < 400;
+}
+
+pub const footer_size: f32 = 24;
+
 pub fn width(a: *App, w: f32) f32 {
-    if (!flow.available(a) or w < 102) return 0;
+    if (!flow.available(a) or w < 102 or inFooter(a, w)) return 0;
     return if (w < 400) 28 else 64;
 }
 
 pub fn button(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
-    const size = width(a, w);
+    draw(c, a, k, width(a, w), 28);
+}
+
+pub fn footerButton(c: *ui.Context, a: *App, k: theme.Colors) void {
+    draw(c, a, k, footer_size, footer_size);
+}
+
+fn draw(c: *ui.Context, a: *App, k: theme.Colors, size: f32, height: f32) void {
     if (size == 0) return;
     ui.key(c, "composer-drafts");
     const open = a.prompt_stash.menu != null;
-    const base = ui.div(c).row().size(size, 28).gap(4).center().rounded(7);
+    const base = ui.div(c).row().size(size, height).gap(4).center().rounded(7);
     const b = @import("view_tooltip.zig").on(base, k, .{ .text = "Drafts and send options" });
     defer b.end();
     if (open or b.hovered()) _ = b.bg(k.selected);
