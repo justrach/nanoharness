@@ -54,3 +54,17 @@ The four portable scheduling tests passed 20 consecutive runs. Ten mutations wer
 - **Errors and state**. Try an unavailable reviewer, switch to a worker chat and return to the monitor. On restart, unfinished attempts require a user decision. A stopped task cannot silently become a successful one.
 - **Text and interaction**. Use the normal text field, theme colors, focus rings, sheet animation and keyboard dismissal. The transcript renderer owns selection, Markdown, math and copying. A single View answer action takes the user to the final chat.
 - **Layout and evidence**. Use the synthetic swarm scene in windowed and fullscreen modes in both themes. The fixture test uses made-up agent responses and temporary project storage. For a live smoke test use a separate development bundle with a fresh data directory and port. Place a random token in a temporary project file. Ask the reviewers for the token without putting its value in the goal. Pause the queue and compare both answers, then resume to check the third chat.
+
+## Model picker and shared credit limits
+
+The `launch` action accepts two to six reviewer slots. Each has a separate chat, including reviewers who use the same model. The original `start` action retains two to four distinct reviewers. The two-worker concurrency limit is independent of the total run limit.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-17 | Open setup in light and dark, then choose Same model | Auto, Same model and Custom are visible. Show Reviewers, Run limit and Choose model. No chat prompt is sent. | UI tree | `completion swarm picker offers three modes and an explicit model for repeated reviewers` |
+| SW-18 | Plan two to six reviews, plus a verifier, then try seven or more reviews | Fill only two slots. Every review must finish before synthesis. Reject seven or more reviewers. | Scheduling | `swarm_reserves_two_slots_in_order_including_unconfirmed_stops`, `swarm_verifier_waits_for_every_result_and_its_own_grant` |
+| SW-19 | Launch five reviewers and a verifier on one pinned model. Restore and retry with a spare run. | Six unique chat IDs. Preserve the exact route, reasoning and run limit through serialization, recovery and retry. Reject blank pins and limits below six before saving a swarm. | Engine and JSON RPC | `swarm_launch_reuses_pinned_models_with_independent_attempts_and_limits` |
+| SW-20 | Reserve 1,500,000 microcredits for six runs including retries. Try a non-CodeGraff route for one reviewer or the verifier. | Reject mixed routes. A synthetic Graff request receives its assigned model, reasoning and a 250,000 microcredit slice. | Engine and harness | `swarm_credit_slices_count_reserved_runs_and_exclude_mixed_routes` |
+| SW-21 | Convert the private budget option into Graff process arguments | Pass exactly `--credit-budget 0.250000`. Consume the private option once and retain unrelated options. | Adapter | `swarm_budget_converts_reserved_micros_into_one_private_launch_argument` |
+
+For interactive checks, start in Auto and inspect the available team. Select Same model, choose a model and set the count to five. In Custom, vary the reviewer and verifier pins independently. Check that the run limit covers all initial attempts and that retries cannot exceed it. Verify the credit field is available only when every chosen model uses CodeGraff credits.

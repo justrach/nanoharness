@@ -1053,3 +1053,21 @@ test "completion swarm refreshes once when a tracked worker goes idle before the
     }
     try testing.expectEqual(@as(usize, 1), polls);
 }
+
+test "completion swarm picker offers three modes and an explicit model for repeated reviewers" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.initTheme(dark);
+        defer h.deinit();
+        const text = "/swarm Compare synthetic colors";
+        h.draft(text, text.len);
+        h.a.send();
+        h.draw();
+        try expectSwarmSetup(&h);
+        for ([_][]const u8{ "Auto", "Same model", "Custom" }) |mode| try testing.expect(h.t.hasText(mode));
+        try h.t.clickText("Same model");
+        h.draw();
+        for ([_][]const u8{ "Reviewers", "Run limit", "Choose model" }) |label| try testing.expect(h.t.hasText(label));
+        try expectNothingSent(&h);
+    }
+}

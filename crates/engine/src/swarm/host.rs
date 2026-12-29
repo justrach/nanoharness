@@ -841,4 +841,174 @@ mod tests {
         assert!(row.parent_chat_id.is_none());
         core.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn swarm_launch_reuses_pinned_models_with_independent_attempts_and_limits() {
+        use serde_json::{from_value, json, to_value};
+
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Arc::new(HarnessRegistry::new());
+        reg.register(Arc::new(Synthetic(HarnessId::Graff)));
+        let core = crate::EngineCore::assemble(dir.path(), reg, HarnessId::Graff, None).unwrap();
+        core.workspace
+            .create_space(
+                "s",
+                &core.device_id,
+                dir.path().to_str().unwrap(),
+                None,
+                false,
+            )
+            .unwrap();
+        let host = &core.swarms;
+        // Isolate the RPC and its persisted reservations from model dispatch.
+        host.0.driver.call_once(|| {});
+        let model = "codegraff/deepseek-v4-pro";
+        let pin = json!({"agent":"graff","model":model,"reasoning":"high"});
+        let request = json!({
+            "op":"launch","goal":"Compare synthetic colors","spaceId":"s",
+            "reviewers":vec![pin.clone(); 5],"verifier":pin,"maxRuns":6
+        });
+        let mut limited = request.clone();
+        limited["maxRuns"] = json!(5);
+        let mut blank = request.clone();
+        blank["reviewers"][3]["model"] = json!("   ");
+        let mut invalid_verifier = request.clone();
+        invalid_verifier["verifier"]["model"] = json!("");
+        for invalid in [limited, blank, invalid_verifier] {
+            if let Ok(action) = from_value::<Action>(invalid) {
+                assert!(host.handle(Some(action)).await.is_err());
+            }
+            assert!(host.handle(None).await.unwrap().is_none());
+        }
+        let action = from_value::<Action>(request.clone()).expect("model-aware launch action");
+        let review = host.handle(Some(action)).await.unwrap().unwrap();
+        let saved = to_value(&review).unwrap();
+        assert_eq!(saved["maxRuns"], 6);
+        let tasks = saved["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 6);
+        let mut ids = std::collections::HashSet::new();
+        for task in tasks {
+            assert!(ids.insert(task["chatId"].as_str().unwrap()));
+            assert_eq!(task["agent"], "graff");
+            assert_eq!(task["model"], model);
+            assert_eq!(task["reasoning"], "high");
+        }
+        assert_eq!(review.starts(), [0, 1]);
+        host.handle(Some(Action::Clear { id: review.id }))
+            .await
+            .unwrap();
+
+        let mut extra = request;
+        extra["maxRuns"] = json!(7);
+        let extra = host
+            .handle(Some(from_value::<Action>(extra).unwrap()))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut recovered: Review = from_value(to_value(extra).unwrap()).unwrap();
+        recovered.tasks[0].phase = Phase::Running;
+        recovered.recover().unwrap();
+        let previous = recovered.tasks[0].chat_id.clone();
+        recovered
+            .control(Action::Retry {
+                id: recovered.id.clone(),
+                chat_id: previous.clone(),
+            })
+            .unwrap();
+        let retried = to_value(&recovered).unwrap();
+        assert_eq!(retried["maxRuns"], 7);
+        assert_eq!(retried["tasks"][0]["attempt"], 2);
+        assert_ne!(retried["tasks"][0]["chatId"], previous);
+        assert_eq!(retried["tasks"][0]["model"], model);
+        assert_eq!(retried["tasks"][0]["reasoning"], "high");
+        assert!(recovered.starts().is_empty());
+        core.shutdown().await;
+    }
+
+    struct BudgetProbe(tokio::sync::mpsc::UnboundedSender<RunRequest>);
+    #[async_trait::async_trait]
+    impl Harness for BudgetProbe {
+        fn id(&self) -> HarnessId {
+            HarnessId::Graff
+        }
+        fn display_name(&self) -> &str {
+            "Synthetic"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[ReasoningLevel::High]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            r: RunRequest,
+            _ctrl: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
+            HarnessError,
+        > {
+            self.0.send(r).unwrap();
+            Ok(Box::pin(futures::stream::empty()))
+        }
+    }
+    #[tokio::test]
+    async fn swarm_credit_slices_count_reserved_runs_and_exclude_mixed_routes() {
+        use serde_json::{from_value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Arc::new(HarnessRegistry::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        reg.register(Arc::new(BudgetProbe(tx)));
+        let core = crate::EngineCore::assemble(dir.path(), reg, HarnessId::Graff, None).unwrap();
+        core.workspace
+            .create_space(
+                "s",
+                &core.device_id,
+                dir.path().to_str().unwrap(),
+                None,
+                false,
+            )
+            .unwrap();
+        let host = &core.swarms;
+        host.0.driver.call_once(|| {});
+        let model = "codegraff/deepseek-v4-pro";
+        let pin = json!({"agent":"graff","model":model,"reasoning":"high"});
+        // Two reviewers and a verifier leave three reserved retry slots.
+        let request = json!({
+            "op":"launch","goal":"Compare synthetic colors","spaceId":"s",
+            "reviewers":[pin,pin],"verifier":pin,"maxRuns":6,"creditBudgetMicros":1500000
+        });
+        for route in ["/reviewers/1/model", "/verifier/model"] {
+            let mut mixed = request.clone();
+            *mixed.pointer_mut(route).unwrap() = json!("openai/synthetic-model");
+            if let Ok(action) = from_value::<Action>(mixed) {
+                assert!(host.handle(Some(action)).await.is_err());
+            }
+            assert!(host.handle(None).await.unwrap().is_none());
+        }
+        let review = host
+            .handle(Some(from_value::<Action>(request).unwrap()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&review).unwrap()["creditBudgetMicros"],
+            1500000
+        );
+        host.0.launch(&review, 0).await.unwrap();
+        let run = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.model.as_deref(), Some(model));
+        assert_eq!(run.reasoning, Some(ReasoningLevel::High));
+        assert_eq!(run.model_options["swarmCreditMicros"], 250000);
+        core.shutdown().await;
+    }
 }
