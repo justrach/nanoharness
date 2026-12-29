@@ -83,28 +83,45 @@ pub fn tick(a: *App, now: f64) ?f64 {
 pub fn tickAt(a: *App, now: f64, now_ms: i64) ?f64 {
     const p = &a.view.accounts;
     var next: ?i64 = null;
-    var i: usize = 0;
-    while (i < p.reminders.items.len) {
-        const alarm = &p.reminders.items[i];
+    // There is one foreground notice. Collect every window missed during
+    // sleep before publishing it, keeping whole labels and room for a count.
+    var names: [136]u8 = undefined;
+    var len: usize = 0;
+    var due: usize = 0;
+    var extra: usize = 0;
+    var keep: usize = 0;
+    for (p.reminders.items) |*alarm| {
         if (alarm.timer.takeDue(now_ms)) {
-            var buf: [200]u8 = undefined;
-            const message = std.fmt.bufPrintSentinel(&buf, "{s} reached its scheduled reset time.", .{alarm.name()}, 0) catch unreachable;
-            a.setCalmNotice(message);
-            if (!@import("builtin").is_test and !a.offscreen) {
-                const native = @import("native_notification.zig");
-                if (@import("sound.zig").bannerAllowed(a.settings.get(.notifications_enabled), a.settings.get(.notifications_background_only), native.focused()))
-                    _ = native.post("Usage reminder", message, null);
-            }
-            _ = p.reminders.orderedRemove(i);
-            a.redraw();
+            due += 1;
+            const separator: []const u8 = if (len == 0) "" else ", ";
+            const added = std.fmt.bufPrint(names[len..], "{s}{s}", .{ separator, alarm.name() }) catch {
+                extra += 1;
+                continue;
+            };
+            len += added.len;
             continue;
         }
-        const at = alarm.timer.at orelse {
-            _ = p.reminders.orderedRemove(i);
-            continue;
-        };
+        const at = alarm.timer.at orelse continue;
         next = @min(next orelse at, at);
-        i += 1;
+        p.reminders.items[keep] = alarm.*;
+        keep += 1;
+    }
+    p.reminders.shrinkRetainingCapacity(keep);
+    if (due > 0) {
+        var buf: [200]u8 = undefined;
+        const message = if (extra > 0)
+            std.fmt.bufPrintSentinel(&buf, "{s} and {d} more reached their reset times.", .{ names[0..len], extra }, 0) catch unreachable
+        else if (due > 1)
+            std.fmt.bufPrintSentinel(&buf, "{s} reached their scheduled reset times.", .{names[0..len]}, 0) catch unreachable
+        else
+            std.fmt.bufPrintSentinel(&buf, "{s} reached its scheduled reset time.", .{names[0..len]}, 0) catch unreachable;
+        a.setCalmNotice(message);
+        if (!@import("builtin").is_test and !a.offscreen) {
+            const native = @import("native_notification.zig");
+            if (@import("sound.zig").bannerAllowed(a.settings.get(.notifications_enabled), a.settings.get(.notifications_background_only), native.focused()))
+                _ = native.post("Usage reminder", message, null);
+        }
+        a.redraw();
     }
     const deadline = next orelse return null;
     return now + @as(f64, @floatFromInt(@min(deadline -| now_ms, 60_000))) / 1000;
