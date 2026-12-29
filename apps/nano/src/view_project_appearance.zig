@@ -39,7 +39,11 @@ const colors = std.enums.values(wf.Color);
 const columns = choices.len;
 const first_color = 1 + columns;
 const reset = first_color + colors.len;
-pub const width: f32 = @floatFromInt(10 + 2 * 8 + columns * 32 + (columns - 1) * 4);
+const cell = 36;
+const spacing = 6;
+// Header, two captions and rows, bottom inset and the optional reset action.
+pub const max_height = 2 * (surface.padding + 1) + 32 + 5 + 2 * (28 + cell) + 6 + 5 + 32;
+pub const width: f32 = @floatFromInt(10 + 2 * 8 + columns * cell + (columns - 1) * spacing);
 pub const title = "Project appearance";
 
 /// Back, two aligned rows of choices, then Reset when a style is saved.
@@ -62,6 +66,7 @@ pub fn keys(c: *ui.Context, cur: *mk.MenuCursor) void {
         _ = cur.keys(c);
         return;
     }
+    cur.reveal = true;
     cur.aim.keyed();
 }
 
@@ -82,16 +87,15 @@ fn save(a: *App, id: []const u8, value: ?wf.Project) void {
 
 fn choice(c: *ui.Context, k: theme.Colors, name: []const u8, selected: bool) ui.Div {
     ui.key(c, name);
-    const box = tip.on(ui.div(c).size(32, 32).center().rounded(surface.inner_radius).control(), k, .{ .text = name });
+    const box = tip.on(ui.div(c).size(cell, cell).center().rounded(surface.inner_radius).control(), k, .{ .text = name });
     c.addA11y(box.index, .button, name, "", selected, true);
-    if (selected) _ = box.border(k.muted).borderW(1);
     return box;
 }
 
 fn caption(c: *ui.Context, k: theme.Colors, name: []const u8) void {
-    const line = ui.div(c).row().wFull().h(24).px(8).itemsCenter();
+    const line = ui.div(c).row().wFull().h(28).px(8).pt(4).itemsCenter();
     defer line.end();
-    ui.text(c, name, .{ .size = 12, .color = k.muted });
+    ui.text(c, name, .{ .size = 12, .weight = .medium, .color = k.muted });
 }
 
 /// The project menu changes pages in place, so no pointer crossing is needed.
@@ -108,21 +112,25 @@ pub fn picker(c: *ui.Context, a: *App, k: theme.Colors, id: []const u8, cur: *mk
         ui.text(c, title, .{ .size = 13, .weight = .medium, .color = k.text });
         if (cur.row(back, k.selected, false).picked) return true;
     }
+    surface.separator(c, k, width);
     caption(c, k, "Icon");
     {
-        const row = ui.div(c).row().px(8).gap(4);
+        const row = ui.div(c).row().px(8).gap(spacing);
         defer row.end();
         for (choices) |icon| {
             const name = c.print("Use {s} icon", .{@tagName(icon)});
-            const box = choice(c, k, name, saved != null and icon == style.icon);
+            const selected = saved != null and icon == style.icon;
+            const box = choice(c, k, name, selected);
             defer box.end();
-            icons.icon(c, icon, 16, if (saved != null) tint(k, style.color) else k.text, 0);
+            const ink = tint(k, style.color);
+            if (selected) _ = box.bg(ink.alpha(0.12)).border(ink.alpha(0.55)).borderW(1);
+            icons.icon(c, icon, 18, if (selected) ink else k.text, 0);
             if (cur.row(box, k.selected, false).picked) save(a, id, .{ .icon = icon, .color = style.color });
         }
     }
     caption(c, k, "Color");
     {
-        const row = ui.div(c).row().px(8).gap(4);
+        const row = ui.div(c).row().px(8).gap(spacing);
         defer row.end();
         for (colors) |color| {
             const name = c.print("Use {s}", .{@tagName(color)});
@@ -130,12 +138,16 @@ pub fn picker(c: *ui.Context, a: *App, k: theme.Colors, id: []const u8, cur: *mk
             const box = choice(c, k, name, selected);
             defer box.end();
             const ink = tint(k, color);
-            const swatch = ui.div(c).size(16, 16).center().rounded(8).bg(ink);
+            const ring = ui.div(c).size(26, 26).center().roundedFull();
+            defer ring.end();
+            if (selected) _ = ring.border(ink).borderW(1);
+            const swatch = ui.div(c).size(20, 20).center().roundedFull().bg(ink);
             defer swatch.end();
-            if (selected) icons.icon(c, .check, 11, k.onColor(ink), 0);
+            if (selected) icons.icon(c, .check, 13, k.onColor(ink), 0);
             if (cur.row(box, k.selected, false).picked) save(a, id, .{ .icon = style.icon, .color = color });
         }
     }
+    ui.div(c).h(6).end();
     if (saved != null) {
         surface.separator(c, k, width);
         ui.key(c, "project-appearance-reset");

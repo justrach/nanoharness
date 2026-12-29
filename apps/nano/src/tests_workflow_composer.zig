@@ -419,6 +419,52 @@ test "workflow composer late acceptance leaves Settings open" {
     try testing.expectEqualStrings("oak", a.selected orelse return error.LostFocus);
 }
 
+test "workflow composer Drafts popup clears the entire writing surface" {
+    theme.registerFonts();
+    for ([_]f32{ 1300, 390 }) |width| {
+        for ([_][]const u8{ "", "One line\nTwo lines\nThree lines" }) |draft| {
+            var a: App = undefined;
+            try setup(&a, accepted);
+            defer a.deinit();
+            a.openChat("oak", "park");
+            a.view.sidebar_open = false;
+            a.composer.set("Saved prompt");
+            try testing.expect(workflow.stash(&a));
+            a.composer.set(draft);
+            var t: ui.Tester = undefined;
+            try t.init(testing.allocator, .init(&a, @import("view.zig").view), .{
+                .width = width,
+                .height = 684,
+                .dark = false,
+                .theme = theme.ui(false),
+            });
+            defer t.deinit();
+            t.settle(1);
+            const pill = a.view.composer_anchor orelse return error.NoComposer;
+            if (draft.len > 0) try testing.expect(pill.h > 49);
+            for (t.ctx.a11y_items.items) |item| {
+                if (item.role != .button or !std.mem.eql(u8, item.label, "Drafts")) continue;
+                const b = t.ctx.node(item.node_index).rect;
+                t.click(b.x + b.w / 2, b.y + b.h / 2);
+                break;
+            } else return error.NoDraftsButton;
+            t.settle(0.3);
+            try testing.expect(t.hasText("Saved prompt"));
+            for (t.ctx.a11y_items.items) |item| {
+                if (!std.mem.eql(u8, item.label, "Stash prompt")) continue;
+                var i = item.node_index;
+                while (i != 0 and !t.ctx.node(i).style.fixed) i = t.ctx.node(i).parent;
+                try testing.expect(i != 0);
+                const box = t.ctx.node(i).rect;
+                try testing.expect(box.x >= 8 and box.x + box.w <= width - 8);
+                try testing.expect(box.y >= 8 and box.y + box.h <= pill.y - 4);
+                break;
+            } else return error.NoDraftsMenu;
+            try testing.expectEqualStrings(draft, a.composer.text());
+        }
+    }
+}
+
 test "workflow composer compact footer keeps Drafts reachable without shortening the writing area" {
     theme.registerFonts();
     for ([_]bool{ false, true }) |existing| {

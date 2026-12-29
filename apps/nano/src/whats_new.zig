@@ -6,6 +6,7 @@ const Colors = @import("theme.zig").Colors;
 const App = @import("app.zig").App;
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
+const dialogs = @import("dialog_surface.zig");
 
 const release = "0.2.309";
 const marker = "whatsNewSeen";
@@ -65,22 +66,19 @@ pub fn invite(c: *ui.Context, a: *App, k: Colors) void {
 pub fn overlay(c: *ui.Context, a: *App, k: Colors) void {
     if (!a.view.whats_new_open) return;
     ui.key(c, "whats-new");
-    const scrim = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(8).bg(.{ .a = if (k.dark) 0.4 else 0.28 }).center();
+    const scrim = ui.div(c).fixed().offset(0, 0).size(c.size.w, c.size.h).layer(8).bg(dialogs.shade(k)).center();
     defer scrim.end();
-    const reveal = ui.motion.springFrame(c, .fast, .{
-        .initial = .{ .opacity = 0, .y = 5 },
-        .target = .{ .opacity = 1, .y = 0 },
-    });
-    const w = @min(536, @max(0, c.size.w - 32));
-    const sheet = kit.shadowLg(ui.div(c).column().w(w).rounded(16).bg(k.overlay).border(k.border).borderW(1)).motion(reveal);
+    const w = @min(552, @max(0, c.size.w - 2 * dialogs.gutter));
+    const inset: f32 = if (w < 400) 16 else 24;
+    const sheet = dialogs.reveal(c, kit.shadowLg(ui.div(c).column().w(w).rounded(16).bg(k.overlay).border(k.ink(if (k.dark) 0.16 else 0.12)).borderW(1)));
     defer sheet.end();
     _ = sheet.interaction();
     if (scrim.clicked() and !sheet.hovered()) return close(a);
     {
-        const header = ui.div(c).row().wFull().h(56).pl(24).pr(12).gap(10).itemsCenter();
+        const header = ui.div(c).row().wFull().h(56).pl(inset).pr(inset - 8).gap(10).itemsCenter();
         defer header.end();
-        ui.text(c, "What's New", .{ .size = 15, .weight = .semibold, .color = k.text });
-        ui.text(c, release, .{ .size = 12, .color = k.muted });
+        ui.text(c, "What's New", .{ .size = 16, .weight = .semibold, .color = k.text });
+        ui.text(c, release, kit.tabular(.{ .size = 12, .color = k.muted }));
         ui.spacer(c);
         const focus = &a.view.whats_new_focus;
         focus.begin(c);
@@ -90,9 +88,9 @@ pub fn overlay(c: *ui.Context, a: *App, k: Colors) void {
         icons.icon(c, .close, 15, k.muted, 0);
         if (@import("control_behavior.zig").activate(c, button, k, "Close What's New", true, false)) close(a);
     }
-    const scroll = ui.div(c).column().wFull().maxH(@max(0, c.size.h - 96)).scrollY();
+    const scroll = ui.div(c).column().wFull().maxH(@max(0, c.size.h - 56 - 2 * dialogs.gutter)).scrollY();
     defer scroll.end();
-    const body = ui.div(c).column().wFull().px(if (w < 400) 16 else 24).pb(24).gap(16);
+    const body = ui.div(c).column().wFull().px(inset).pb(inset).gap(16);
     defer body.end();
     if (w >= 390) {
         const examples = ui.div(c).row().wFull().gap(8);
@@ -104,15 +102,15 @@ pub fn overlay(c: *ui.Context, a: *App, k: Colors) void {
         const intro = ui.div(c).column().wFull().gap(9);
         defer intro.end();
         ui.text(c, "Compare models side by side", .{ .size = 21, .line_height = 27, .weight = .semibold, .color = k.text, .wrap = true });
-        step(c, k, "1", "Start a chat in a Git project and choose New worktree.");
-        step(c, k, "2", "Click the model name to open the full picker. Shift-click two to four models or press Shift-Return on each.");
-        step(c, k, "3", "Choose Compare, check the run count, then send your prompt once.");
+        step(c, k, "1", "In a Git project, start a chat and choose New worktree.");
+        step(c, k, "2", "Open the model picker. Shift-click two to four models, or press Shift-Return on each.");
+        step(c, k, "3", "Choose Compare, check the run count and send your prompt.");
         ui.text(c, "Each model gets its own chat and worktree. Runs are billed separately.", .{ .size = 12, .line_height = 18, .color = k.muted, .wrap = true });
     }
     kit.hairline(c, k);
-    feature(c, k, .@"git-branch", "Continue with another agent", "Right-click a local chat and choose Continue with… to edit the context before sending it.");
-    feature(c, k, .tag, "Trace a Graff request", "Expand a row in Usage → Requests. Look under the time for the app version and agent that started Graff on tagged calls.");
-    feature(c, k, .@"pull-request", "Watch a pull request", "Choose Watch PR in the linked chat. If you confirm, failed checks, reviews or conflicts can trigger a follow-up that uses credits.");
+    feature(c, k, .@"git-branch", "Continue with another agent", "Right-click a local chat, choose Continue with… and edit the context before sending.");
+    feature(c, k, .tag, "Trace a Graff request", "In Usage → Requests, expand a tagged call to see the app version and agent under the time.");
+    feature(c, k, .@"pull-request", "Watch a pull request", "Choose Watch PR in the linked chat. Once confirmed, failed checks, reviews or conflicts can start a follow-up that uses credits.");
 }
 
 // One brief, two treatments. Keep the example distinct from the live controls.

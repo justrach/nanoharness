@@ -328,3 +328,184 @@ test "workflow sidebar another window changing a group preserves the latest proj
     try testing.expectEqualStrings("Planning", reopened.sidebar_workflow.groups.map.get("map") orelse return error.LostGroup);
     try testing.expectEqual(style, reopened.sidebar_workflow.projects.map.get("atlas") orelse return error.LostProjectStyle);
 }
+
+fn openTaskDialog(h: *Harness) !void {
+    menu.open(&h.a, "map", .{ .x = 370, .y = 100 });
+    h.t.settle(0.3);
+    try h.t.clickText("Task group");
+    h.t.settle(0.3);
+    try h.t.clickText("New task group…");
+    h.t.settle(0.3);
+    try testing.expect(h.t.hasText("New task group"));
+}
+
+fn dialogPanel(t: *ui.Tester, title: []const u8) !ui.Rect {
+    for (t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, title)) continue;
+        var parent = node.parent;
+        while (parent != std.math.maxInt(u32)) {
+            const box = t.ctx.node(parent);
+            if (box.style.radius > 0 and box.style.border != null) return box.rect;
+            parent = box.parent;
+        }
+    }
+    return error.MissingPanel;
+}
+
+fn dialogControl(t: *ui.Tester, label: []const u8) !ui.Rect {
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.hidden or !item.enabled or item.role != .button or !std.mem.eql(u8, item.label, label)) continue;
+        const r = t.ctx.node(item.node_index).rect;
+        try testing.expect(r.w >= 32 and r.h >= 32);
+        return r;
+    }
+    return error.MissingButton;
+}
+
+fn expectNameFocus(t: *ui.Tester) !void {
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.hidden or item.role != .text_field or item.id != t.ctx.focus) continue;
+        try testing.expect(item.enabled and item.label.len != 0);
+        const field = t.ctx.node(item.node_index);
+        try testing.expect(field.rect.w > 0 and field.rect.h > 0);
+        const edge = field.style.border orelse t.ctx.node(field.parent).style.border orelse return error.MissingFocusEdge;
+        try testing.expect(edge.a > 0);
+        return;
+    }
+    return error.UnfocusedNameField;
+}
+
+test "desktop dialog task group fits a narrow window and both actions remain reachable" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    try openTaskDialog(&h);
+    h.t.typeText("Orchard");
+    h.t.resize(320, 520);
+    h.t.settle(0.6);
+    const panel = try dialogPanel(&h.t, "New task group");
+    try testing.expect(panel.x >= 12 and panel.x + panel.w <= 308);
+    const cancel = try dialogControl(&h.t, "Cancel");
+    const add = try dialogControl(&h.t, "Add to group");
+    try testing.expect(cancel.x >= panel.x and cancel.x + cancel.w <= add.x and add.x + add.w <= panel.x + panel.w);
+    try testing.expect(cancel.y >= panel.y and cancel.y + cancel.h <= panel.y + panel.h);
+    try testing.expect(add.y >= panel.y and add.y + add.h <= panel.y + panel.h);
+    try h.t.clickText("Cancel");
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.dialogs.rename == null and h.a.settings.sidebar_workflow.groups.map.count() == 0);
+}
+
+test "desktop dialog task error wraps above the actions and Return saves the corrected name" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    try openTaskDialog(&h);
+    const note = "The group could not be saved. Choose a different name and try again.";
+    h.a.view.dialogs.task_error = note;
+    h.t.resize(320, 520);
+    h.t.settle(0.6);
+    const warning = h.t.findText(note) orelse return error.MissingErrorMessage;
+    const button = try dialogControl(&h.t, "Cancel");
+    try testing.expect(warning.x >= 12 and warning.x + warning.w <= 308);
+    try testing.expect(warning.h > 20 and warning.y + warning.h <= button.y);
+    try expectNameFocus(&h.t);
+    h.t.typeText("Orchard");
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(0.3);
+    try testing.expectEqualStrings("Orchard", h.a.settings.sidebar_workflow.groups.map.get("map") orelse return error.GroupNotSaved);
+    try testing.expect(h.a.view.dialogs.rename == null);
+}
+
+test "desktop dialog project rename gives the focused field a name and Escape cancels" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    menu.renameSpace(&h.a, h.a.findSpace("p1") orelse return error.ProjectMissing);
+    h.t.settle(0.6);
+    try testing.expect(h.t.hasText("Rename project"));
+    try expectNameFocus(&h.t);
+    _ = try dialogControl(&h.t, "Rename");
+    try testing.expect(h.t.shortcut(.{ .key = ui.Shortcut.escape }));
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.dialogs.rename == null);
+}
+
+fn focusDialogAction(t: *ui.Tester, label: []const u8) !u64 {
+    for (t.ctx.a11y_items.items) |item| {
+        if (item.hidden or !item.enabled or item.role != .button or !std.mem.eql(u8, item.label, label)) continue;
+        const id = item.id;
+        t.ctx.focus = id;
+        t.ctx.keyboard_modality = true;
+        t.settle(0.2);
+        try testing.expectEqual(id, t.ctx.focus);
+        return id;
+    }
+    return error.MissingButton;
+}
+
+test "desktop dialog a focused primary action has a contrasting keyboard edge" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    try openTaskDialog(&h);
+    const id = try focusDialogAction(&h.t, "Add to group");
+    for (h.t.ctx.nodes.items) |n| {
+        if (n.id != id) continue;
+        const edge = n.style.border orelse return error.MissingEdge;
+        const fill = n.style.background orelse return error.MissingFill;
+        try testing.expect(theme.contrast(edge, fill) >= 3);
+        return;
+    }
+    return error.MissingButton;
+}
+
+test "desktop dialog Return respects the focused close choice" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    h.a.view.close_choice = true;
+    h.t.settle(0.3);
+    _ = try focusDialogAction(&h.t, "Archive it");
+    try testing.expect(h.t.shortcut(.{ .key = ui.Shortcut.enter }));
+    h.t.settle(0.2);
+    try testing.expect(!h.a.view.close_choice);
+    try testing.expect(h.a.settings.get(.archive_sessions_on_close));
+}
+
+test "desktop dialog editing a rejected group name clears validation without saving" {
+    var h: Harness = undefined;
+    try h.init("{}");
+    defer h.deinit();
+    try openTaskDialog(&h);
+    try h.t.clickText("Add to group");
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.dialogs.task_error != null);
+    h.t.typeText("Orchard");
+    h.t.settle(0.3);
+    try testing.expect(h.a.view.dialogs.task_error == null);
+    try testing.expect(h.a.view.dialogs.rename != null and !h.a.settings.sidebar_workflow.groups.map.contains("map"));
+}
+
+test "desktop dialog a short project picker reveals Reset for keyboard navigation" {
+    const S = ui.Shortcut;
+    var h: Harness = undefined;
+    try h.init(
+        \\{"projects":{"p1":{"icon":"star","color":"blue"}}}
+    );
+    defer h.deinit();
+    @import("view_sidebar_menus.zig").openProjects(&h.a);
+    h.t.settle(0.3);
+    try testing.expect(h.t.shortcut(.{ .key = S.down }));
+    try testing.expect(h.t.shortcut(.{ .key = S.f(10), .shift = true }));
+    h.t.settle(0.3);
+    try h.t.clickText("Project appearance");
+    h.t.settle(0.3);
+    h.t.resize(420, 190);
+    h.t.settle(0.3);
+    for (0..2) |_| {
+        try testing.expect(h.t.shortcut(.{ .key = S.down }));
+        h.t.settle(0.3);
+    }
+    const r = try dialogControl(&h.t, "Reset appearance");
+    try testing.expect(r.y >= 8 and r.y + r.h <= 182);
+}

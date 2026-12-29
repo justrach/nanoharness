@@ -421,17 +421,18 @@ fn spaceMenu(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
     }
     const w: f32 = identity.width;
-    const h = m.ctx_h orelse if (m.appearance_open) @as(f32, 196) else 114;
+    const h = m.ctx_h orelse if (m.appearance_open) identity.max_height else 114;
     const x = rules.snapToWindow(at.x, w, c.size.w, 8);
     const y = rules.snapToWindow(at.y, h, c.size.h, 8);
     // No gap between its rows (`.flex_col()` only).
-    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .layer = 7, .gap = 0 });
+    const card = menu_surface.panel(c, k, .{ .x = x, .y = y, .w = w, .layer = 7, .gap = 0, .max_h = c.size.h - 16, .scroll_y = c.size.h < identity.max_height + 16 });
     defer card.end();
     kit.rememberHeight(c, card, &m.ctx_h);
     const chat_menu = @import("view_chat_menu.zig");
     const cur = &m.ctx_cursor;
     cur.begin(.space);
     defer cur.end();
+    cur.scroll = c.node(card.index).id;
     if (m.appearance_open) {
         if (identity.picker(c, a, k, space.id, cur)) m.appearancePage(false);
         return;

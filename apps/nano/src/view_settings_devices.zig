@@ -13,13 +13,11 @@ const kit = @import("view_kit.zig");
 const account = @import("app_account.zig");
 const workspace = @import("workspace.zig");
 const rpc = @import("rpc.zig");
-const dialogs = @import("view_chat_menu.zig");
+const dialogs = @import("dialog_surface.zig");
 const updates_panel = @import("view_settings_devices_updates.zig");
 const pairing_panel = @import("view_settings_control_pairing.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
-
-const phi: f32 = 1.618;
 
 /// What the page keeps between frames.
 pub const Page = struct {
@@ -544,21 +542,9 @@ pub fn dialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer back.end();
     const card = dialogs.dialog(c, k);
     defer card.end();
-    ui.text(c, "Rename device", .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
-    _ = c.leaf(.{ .height = .{ .px = 12 } }, .none, null);
-    var submit = false;
-    {
-        const f = ui.div(c).row().wFull().px(13).py(9).rounded(8).border(k.ink(0.08)).borderW(1).bg(k.ink(0.04));
-        defer f.end();
-        const at = c.nodes.items.len;
-        const r = ui.textField(c, &p.name, .{ .placeholder = "Device name", .width = .fill, .bare = true, .size = 14 });
-        if (p.focus_name) {
-            c.focus = c.node(@intCast(at)).id;
-            c.changed = true;
-            p.focus_name = false;
-        }
-        submit = r.submitted;
-    }
+    dialogs.heading(c, k, "Rename device");
+    dialogs.gap(c, 16);
+    const submit = dialogs.field(c, k, &p.name, &p.focus_name, "Device name", false);
     switch (dialogs.buttons(c, k, "Rename", false)) {
         .none => if (submit) submitRename(a),
         .cancel => p.renaming = false,
