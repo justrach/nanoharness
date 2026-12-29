@@ -1,0 +1,56 @@
+# Desktop agent swarms
+
+Each bit in a plan identifies one task. Bits zero through N−1 are the independent workers, and bit N is the verifier. An engine turn may reserve at most two slots, counting running and stopping workers once each. The synthetic UI exercise uses no model credentials.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-1 | Try every combination of eight admission flags and three unknown values | Only an approved, ready, unowned task with a slot and budget on a reconciled, unpaused, uncancelled run can start. Unknown flags require reconciliation. | Rule | `swarm_admission_preserves_every_reason_and_priority` |
+| SW-2 | Offer two to four workers, stop one and acknowledge a result. Also try out-of-range counts. | Reserve the first eligible tasks up to two slots. A requested stop retains its slot. Reject invalid sizes. | Plan | `swarm_reserves_two_slots_in_order_including_unconfirmed_stops` |
+| SW-3 | Cancel a missing worker, retry after approval, then approve verification | An incomplete or cancelled dependency blocks verification. Start the verifier once, after approval and all results. | Plan | `swarm_verifier_waits_for_every_result_and_its_own_grant` |
+| SW-4 | Recover with a running child, pause, exhaust the budget and resume | No dispatch before reconciliation, while paused or without budget. On resume, skip owned and cancelled children. | Plan | `swarm_resume_reconciles_before_dispatch_and_obeys_pause_and_budget` |
+| SW-5 | Accept the slash suggestion by keyboard under both themes | Show the workers and the start action. Opening the setup cannot start a model. | UI tree | `completion swarm menu opens setup without dispatch in both themes` |
+| SW-6 | Submit a synthetic goal | Show the goal and the three agent names. Require explicit confirmation before sending a worker action or chat prompt. | UI tree + wire | `completion swarm with a goal asks before starting workers` |
+| SW-7 | Specify a native count, use a longer command name or mention the command in prose | Preserve the original prompt. | UI tree + wire | `completion swarm preserves the explicit native agent count and unrelated text` |
+| SW-8 | Click the menu entry and toggle fullscreen | Setup remains visible at both sizes. | Scene | `apps/nano/scenes/swarm.json` |
+
+Run `scripts/heavy-build.sh cargo test -p harness-engine --lib swarm::` from the repository root. From `apps/nano`, run `../../scripts/heavy-build.sh zig build test -Dtest-filter="completion swarm"` and `../../scripts/heavy-build.sh zig build snap -- scenes/swarm.json <out-dir>`. Repeat the scene with dark set to false for the light scheme.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-9 | Stop a worker, simulate shutdown, retry the attempt and reuse its old control | The queue waits for resume. Old controls cannot stop or restart the replacement. | Recovery | `swarm_recovery_rejects_stale_actions_and_retries_under_new_identity` |
+| SW-10 | Start synthetic reviewers and a verifier with the device on full access | Reject duplicate teams, missing folders and second launch. Create three restricted chats without app MCP access. Only completed trailing answers reach the verifier. | Engine integration | `swarm_local_chats_forward_only_completed_replies` |
+
+The initial integration run reproduced the live handoff problem. The synthetic verifier received progress-only prose from before an intermediate step. The fix takes the final text after work, following the desktop answer boundary. The test separately checks that both completed reports arrive.
+
+## Mutation and edge cases
+
+The four portable scheduling tests passed 20 consecutive runs. Ten mutations were tried, ten were killed, and none survived. Each run changed one condition in the working tree, compiled the rule and its tests with the generated Fire table using `scripts/heavy-build.sh rustc --test --edition 2024`, then restored the file. The isolated test build excluded the host and adapter code. The full engine checks cover those separately.
+
+| Mutation | Killed by |
+|---|---|
+| Permit a third concurrent launch | SW-2 and SW-4 |
+| Release a stopping worker’s slot immediately | SW-2 |
+| Start the verifier before every review completes | SW-2 and SW-3 |
+| Ignore pause | SW-4 |
+| Ignore recovery reconciliation | SW-4 |
+| Ignore exhausted budget | SW-4 |
+| Ignore missing approval | SW-3 |
+| Ignore cancellation | SW-3 and SW-4 |
+| Invert the admission decision | SW-2, SW-3 and SW-4 |
+| Accept five reviewers | SW-2 |
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-11 | Send a goal beginning with a Markdown bullet | The swarm setup requests confirmation before any prompt is sent. | UI tree and wire | `completion swarm a bulleted goal still requires confirmation` |
+| SW-12 | Retry an independent reviewer while another has failed | The monitor keeps checking the runnable task even with the sheet closed. | UI and RPC | `completion swarm keeps polling a retried worker despite another failure` |
+| SW-13 | Restore a saved review with two workers sharing a chat ID | Reject the ambiguous target before a control can affect the wrong worker. | Recovery | `swarm_recovery_rejects_ambiguous_worker_controls` |
+| SW-14 | Begin a review inside an existing project chat and leave the monitor | Worker chats stay in the same project and remain accessible from the sidebar. | Engine and workspace | `swarm_chats_remain_visible_after_leaving_the_monitor` |
+| SW-15 | Two synthetic reviewers report complete turns with Tokio time paused | The driver reserves the verifier within one fifth of the old 350 ms poll interval after the second report. | Engine and sessions | `swarm_local_chats_forward_only_completed_replies` |
+| SW-16 | While a poll is fresh, an unrelated session is idle and then a tracked running reviewer goes idle | Only the tracked transition issues a refresh immediately. Repainting while it is in flight does not send another request. | UI and RPC | `completion swarm refreshes once when a tracked worker goes idle before the poll deadline` |
+
+## Desktop interaction checks
+
+- **Controls and status**. Confirm the goal, project and team before starting. Each row opens its own chat. The synthesis agent gets no launch until all reviews have complete text. Pause affects queued work only. Stop holds a slot while the session is active. Retry creates a new chat. Dismissing the monitor keeps the project chats.
+- **Errors and state**. Try an unavailable reviewer, switch to a worker chat and return to the monitor. On restart, unfinished attempts require a user decision. A stopped task cannot silently become a successful one.
+- **Text and interaction**. Use the normal text field, theme colors, focus rings, sheet animation and keyboard dismissal. The transcript renderer owns selection, Markdown, math and copying. A single View answer action takes the user to the final chat.
+- **Layout and evidence**. Use the synthetic swarm scene in windowed and fullscreen modes in both themes. The fixture test uses made-up agent responses and temporary project storage. For a live smoke test use a separate development bundle with a fresh data directory and port. Place a random token in a temporary project file. Ask the reviewers for the token without putting its value in the goal. Pause the queue and compare both answers, then resume to check the third chat.

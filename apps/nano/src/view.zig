@@ -409,6 +409,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("view_updates.zig").forceRestartDialog(c, a, k);
     @import("view_project_setup.zig").overlay(c, a, popup);
     @import("view_open_chooser.zig").overlay(c, a, popup);
+    @import("swarm.zig").overlay(c, a, popup);
     @import("whats_new.zig").overlay(c, a, popup);
     @import("view_image_zoom.zig").draw(c, a, k);
     pasted_text.draw(c, a, popup);
@@ -440,7 +441,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 /// no focus of its own, so it isn't one.
 pub fn menuKeepsKeys(a: *const App) bool {
     const v = &a.view;
-    return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.whats_new_open or v.project_setup.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
+    return pasted_text.visible(a) or @import("view_image_zoom.zig").visible(a) or v.setup != null or v.whats_new_open or v.project_setup.open or a.swarm.open or v.open_chooser.open or v.strip.menu != null or v.more_menu or v.filter_menu or v.space_menu or v.checkout_menu or v.ref_menu or v.chat_menu.open or v.link_menu.open or
         v.updates_popover or v.star_menu or v.account_menu or v.theme_menu != null or v.account_usage.open or a.panels.scope_menu or a.artifact_viewer.switcher_open or v.agent_work.pinned or v.context.pinned or v.menus.ctx_at != null or v.palette.open or v.tab_overview.open or v.custom_theme_open or v.theme_import != null or v.dialogs.rename != null or v.dialogs.delete != null or v.search.focus or a.picker != .none or a.prompt_stash.menu != null or a.actions.menu or a.actions.editor != null or a.actions.command_review != null;
 }
 
@@ -1098,6 +1099,7 @@ fn keys(c: *ui.Context, a: *App) void {
     // First-run setup covers the window and has every key.
     if (@import("view_setup.zig").keys(c, a)) return;
     if (@import("view_project_setup.zig").keys(c, a)) return;
+    if (@import("swarm.zig").keys(c, a)) return;
     if (@import("view_open_chooser.zig").keys(c, a)) return;
     // ⌘K command palette & ⇧⌘\ visual tab overview (fixed, as the GPUI/browse
     // bindings); open, they take navigation, split, close and Escape before anything else.

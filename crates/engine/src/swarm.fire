@@ -1,0 +1,25 @@
+-- Admission policy for tasks that CodeGraff owns.
+-- The host validates grants, accounts for slots and commits launches.
+-- 0 wait for dependencies, 1 ask for permission, 2 wait for capacity,
+-- 3 start, 4 cancelled, 5 reconcile, 6 paused, 7 budget exhausted, 8 owned.
+def choose(ready: bool, grant: bool, slot: bool, cancel: bool, synced: bool, paused: bool, budget: bool, owned: bool) : u64
+  ensures result <= 8
+  ensures (result = 3) = (ready && grant && slot && !cancel && synced && !paused && budget && !owned)
+  ensures !cancel || result = 4
+  ensures !owned || !(result = 3)
+:= if cancel then 4
+   else if !synced then 5
+   else if owned then 8
+   else if paused then 6
+   else if !budget then 7
+   else if !ready then 0
+   else if !grant then 1
+   else if !slot then 2
+   else 3
+
+def main(mask: u64) : u64
+  ensures result <= 8
+  ensures mask < 256 || result = 5
+:= if mask >= 256 then 5 else
+   choose(mask % 2 = 1, mask / 2 % 2 = 1, mask / 4 % 2 = 1, mask / 8 % 2 = 1,
+          mask / 16 % 2 = 1, mask / 32 % 2 = 1, mask / 64 % 2 = 1, mask / 128 % 2 = 1)

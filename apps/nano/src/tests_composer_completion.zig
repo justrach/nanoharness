@@ -931,3 +931,125 @@ test "completion /terminal toggles the terminal dock like the palette and Cmd J,
     try testing.expect(!h.a.actions.dock_open);
     try testing.expectEqual(host_before, h.a.panels.host_open);
 }
+
+fn expectSwarmSetup(h: *Harness) !void {
+    try expectNothingSent(h);
+    for (h.a.engine.sent.items) |frame| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        try testing.expect(!std.mem.eql(u8, "SwarmAction", parsed.value.object.get("method").?.string));
+    }
+    try testing.expect(h.t.hasText("Start swarm"));
+    for ([_][]const u8{ "Antigravity", "Codex", "Graff" }) |agent| try testing.expect(h.t.containsText(agent));
+}
+
+test "completion swarm menu opens setup without dispatch in both themes" {
+    for ([_]bool{ false, true }) |dark| {
+        var h: Harness = undefined;
+        try h.initTheme(dark);
+        defer h.deinit();
+        h.draft("/swa", 4);
+        try testing.expect(h.t.hasText("/swarm"));
+        _ = h.t.shortcut(.{ .key = ui.Shortcut.tab });
+        h.draw();
+        try expectSwarmSetup(&h);
+    }
+}
+
+test "completion swarm with a goal asks before starting workers" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const text = "/swarm Compare synthetic colors";
+    h.draft(text, text.len);
+    h.a.send();
+    h.draw();
+    try expectSwarmSetup(&h);
+    try testing.expect(h.t.containsText("Compare synthetic colors"));
+}
+
+test "completion swarm preserves the explicit native agent count and unrelated text" {
+    for ([_][]const u8{ "/swarm -n 3 Compare synthetic colors", "/swarming synthetic colors", "Discuss /swarm in a guide" }) |text| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        h.draft(text, text.len);
+        h.a.send();
+        h.draw();
+        try expectTextOnWire(&h, text);
+        try testing.expect(!h.t.hasText("Start swarm"));
+    }
+}
+
+test "completion swarm a bulleted goal still requires confirmation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const text = "/swarm - Compare colors\n- Check contrast";
+    h.draft(text, text.len);
+    h.a.send();
+    h.draw();
+    try expectSwarmSetup(&h);
+}
+
+test "completion swarm keeps polling a retried worker despite another failure" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const swarm = @import("swarm.zig");
+    const Review = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Review, testing.allocator,
+        \\{"id":"review","cwd":"/synthetic","goal":"Compare","paused":false,"tasks":[
+        \\{"agent":"antigravity","chatId":"a","phase":"failed","attempt":1},
+        \\{"agent":"codex","chatId":"b","phase":"queued","attempt":2},
+        \\{"agent":"graff","chatId":"c","phase":"queued","attempt":1}]}
+    , .{});
+    // Exercise the live refresh condition with the synthetic RPC sink. The
+    // sheet is closed, so no native window or drawing pass is required.
+    h.a.offscreen = false;
+    defer h.a.offscreen = true;
+    swarm.overlay(&h.t.ctx, &h.a, @import("theme.zig").colors(true));
+    try testing.expect(h.a.swarm.poll_id != null);
+}
+
+test "completion swarm refreshes once when a tracked worker goes idle before the poll deadline" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const swarm = @import("swarm.zig");
+    const Review = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Review, testing.allocator,
+        \\{"id":"review","cwd":"/synthetic","goal":"Compare","paused":false,"tasks":[
+        \\{"agent":"antigravity","chatId":"a","phase":"running","attempt":1},
+        \\{"agent":"codex","chatId":"b","phase":"complete","attempt":1},
+        \\{"agent":"graff","chatId":"c","phase":"queued","attempt":1}]}
+    , .{});
+    var unrelated = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"unrelated","status":"idle","updatedAt":"2026-12-01T00:00:00Z"},
+        \\ {"chatId":"a","status":"working","updatedAt":"2026-12-01T00:00:00Z"}]
+    , .{});
+    defer unrelated.deinit();
+    var completed = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"chatId":"a","status":"idle","updatedAt":"2026-12-01T00:00:01Z"}]
+    , .{});
+    defer completed.deinit();
+    const k = @import("theme.zig").colors(true);
+    h.a.offscreen = false;
+    defer h.a.offscreen = true;
+    try h.a.sessions.replace(unrelated.value);
+    h.a.swarm.asked = h.a.nowMs();
+    swarm.overlay(&h.t.ctx, &h.a, k);
+    try testing.expect(h.a.swarm.poll_id == null);
+
+    try h.a.sessions.replace(completed.value);
+    h.a.swarm.asked = h.a.nowMs();
+    swarm.overlay(&h.t.ctx, &h.a, k);
+    const refresh = h.a.swarm.poll_id orelse return error.MissingImmediateSwarmRefresh;
+    swarm.overlay(&h.t.ctx, &h.a, k);
+    try testing.expectEqual(refresh, h.a.swarm.poll_id.?);
+    var polls: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"method\":\"SwarmState\"") != null) polls += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), polls);
+}

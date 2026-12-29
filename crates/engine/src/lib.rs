@@ -91,6 +91,7 @@ pub mod sessions;
 pub mod simulators;
 pub mod source_control;
 pub mod spaces;
+mod swarm;
 pub mod terminals;
 pub mod titles;
 mod transcript_history;
@@ -195,6 +196,7 @@ pub struct EngineConfig {
 /// The assembled engine core — also constructible without the IPC server for tests
 /// and the in-process (headed) mode.
 pub struct EngineCore {
+    swarms: swarm::Supervisor,
     pub sessions: SessionsEngine,
     pub doc_host: DocHost,
     pub workspace: WorkspaceHost,
@@ -448,7 +450,15 @@ impl EngineCore {
             repos::home_dir(),
         )));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
+        let swarms = swarm::Supervisor::open(
+            profile.store_root(),
+            sessions.clone(),
+            doc_host.clone(),
+            workspace.clone(),
+            registry.clone(),
+        );
         Ok(Self {
+            swarms,
             sessions,
             doc_host,
             workspace,
@@ -664,6 +674,7 @@ impl EngineCore {
             self.agent_accounts.clone(),
             self.workspace_scope,
         )
+        .with_swarms(self.swarms.clone())
         .arriving(arrival)
         .with_auth(self.auth())
         .with_simulators(self.simulators.clone())
@@ -779,6 +790,7 @@ impl EngineCore {
         // recovered work while the engine is being torn down.
         self.workspace_files.executor().close();
         self.doc_host.pause_all_queues();
+        self.swarms.shutdown().await;
         // Runs first: recording what this shutdown cuts short (so the next
         // boot resumes it) must not wait behind anything else. A caller with
         // a deadline (the app quitting, a service stop) can be cut off later.

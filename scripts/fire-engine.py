@@ -37,6 +37,8 @@ def generate(driver, tmp):
     schedule = compile_rule(driver, tmp, 'schedule', 'nanoharness_schedule', 2)
     executor = compile_rule(driver, tmp, 'executor', 'nanoharness_executor', 2)
 
+    swarm = compile_rule(driver, tmp, 'swarm', 'nanoharness_swarm', 1)
+
     def flags(rule, phases, width):
         return [[rule(phase, *((i >> bit) & 1 for bit in range(width)))
                  for i in range(1 << width)] for phase in range(phases)]
@@ -59,8 +61,9 @@ def generate(driver, tmp):
     body += table('CLI', [[cli(s, t) for t in range(16)] for s in range(16)])
     body += table('SCHEDULE', [[schedule(s, mask) for mask in range(128)] for s in range(5)])
     body += table('EXECUTOR', [[executor(s, mask) for mask in range(8)] for s in range(2)])
+    body += table('SWARM', [[swarm(mask) for mask in range(256)]])
     digest = hashlib.sha256()
-    for name in ('main.fire', 'replay.fire', 'turn.fire', 'cli.fire', 'schedule.fire', 'executor.fire'):
+    for name in ('main.fire', 'replay.fire', 'turn.fire', 'cli.fire', 'schedule.fire', 'executor.fire', 'swarm.fire'):
         digest.update((SRC / name).read_text().encode())
     digest.update(body.encode())
     return f'// {digest.hexdigest()}\n{body}'
@@ -75,6 +78,6 @@ if __name__ == '__main__':
     if args.check:
         if OUTPUT.read_text() != generated:
             raise SystemExit('Stale Fire program; run python3 scripts/fire-engine.py')
-        print('Fire: 64 lifecycle, 6 replay, 512 turn, 256 CLI, 640 scheduler and 16 executor cases match.')
+        print('Fire: 64 lifecycle, 6 replay, 512 turn, 256 CLI, 640 scheduler, 16 executor and 256 swarm cases match.')
     else:
         OUTPUT.write_text(generated)

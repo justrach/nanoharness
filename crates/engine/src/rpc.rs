@@ -1264,6 +1264,7 @@ enum MutateParams {
 }
 
 pub struct EngineRpc {
+    swarms: Option<crate::swarm::Supervisor>,
     sessions: SessionsEngine,
     doc_host: DocHost,
     workspace: WorkspaceHost,
@@ -1322,6 +1323,7 @@ impl EngineRpc {
             version: Some(env!("CARGO_PKG_VERSION").into()),
         };
         Self {
+            swarms: None,
             sessions,
             doc_host,
             workspace,
@@ -1359,6 +1361,11 @@ impl EngineRpc {
 
     pub fn with_simulators(mut self, simulators: crate::simulators::Simulators) -> Self {
         self.simulators = Some(simulators);
+        self
+    }
+
+    pub(crate) fn with_swarms(mut self, swarms: crate::swarm::Supervisor) -> Self {
+        self.swarms = Some(swarms);
         self
     }
 
@@ -2894,7 +2901,9 @@ impl EngineRpc {
         if pairing_admin
             || matches!(
                 method,
-                methods::APPROVE_REMOTE_ACTION
+                "SwarmAction"
+                    | "SwarmState"
+                    | methods::APPROVE_REMOTE_ACTION
                     | methods::DENY_REMOTE_ACTION
                     | methods::SET_REMOTE_CONTROL
             )
@@ -5853,6 +5862,22 @@ impl EngineRpc {
                 .await
                 .map_err(|e| RpcError::Failed(e.log_and_describe(methods::MCP_APP_CALL_TOOL)))?;
                 RpcReply::value(&result)
+            }
+            "SwarmState" | "SwarmAction" => {
+                let host = self
+                    .swarms
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("Swarm service unavailable".into()))?;
+                let action = if method == "SwarmAction" {
+                    Some(parse_params::<crate::swarm::Action>(params)?)
+                } else {
+                    None
+                };
+                let state = host
+                    .handle(action)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&state)
             }
             methods::BOTS_STATE => {
                 let state = self

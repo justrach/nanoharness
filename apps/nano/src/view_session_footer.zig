@@ -79,6 +79,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     if (w >= 200) acct_view.maybeProbe(c, a);
     const show_acct = acct_view.hasRing(a) and w >= 200;
     const show_agent_work = w >= 200;
+    const show_swarm = w >= 260 and a.swarm.current != null;
     const av = @import("app_artifact_viewer.zig");
     const art_items = av.items(a, c.alloc());
     const show_pill = viewer.pillShown(art_items.len, w);
@@ -96,7 +97,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     const follow_space: f32 = if (keep_follow) follow_w + item_gap else 0;
     const trailing_base: f32 = ctx_w + acct_w + (if (show_acct and has_ctx) item_gap else 0);
     const pill_space: f32 = if (show_pill) pill_w + (if (trailing_base > 0) item_gap else 0) else 0;
-    const trailing_total: f32 = trailing_base + pill_space;
+    const trailing_total: f32 = trailing_base + pill_space + (if (show_swarm) @as(f32, 36) else 0);
     const mid_gap: f32 = if (trailing_total > 0) item_gap else 0;
     const leading_budget = w - pad_x * 2 - follow_space - trailing_total - mid_gap;
     // A worktree's actions come before a long model name, where there is
@@ -115,7 +116,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         model_w = composer_view.chipWithMax(c, a, k, chip_budget);
     }
     {
-        const rings_w: f32 = (if (show_acct) @as(f32, 128) else if (has_ctx) ctx_w else 0) + agent_w + pill_space;
+        const rings_w: f32 = (if (show_acct) @as(f32, 128) else if (has_ctx) ctx_w else 0) + agent_w + pill_space + (if (show_swarm) @as(f32, 36) else 0);
         const slot = ui.div(c).row().grow().w(0).hFull().itemsCenter().clip();
         defer slot.end();
         const slot_w = if (c.rects.get(c.node(slot.index).id)) |sr| sr.w else @max(0, w - pad_x * 2 - model_w - rings_w);
@@ -131,6 +132,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         defer trailing.end();
         if (show_acct) acct_view.indicator(c, a, k);
         if (show_pill) artifactPill(c, a, k, pill_text, pill_w, pill_style);
+        if (show_swarm) @import("swarm.zig").indicator(c, a, k);
         if (show_agent_work) @import("view_agent_work.zig").indicator(c, a, k);
         if (has_ctx) ctx_view.indicatorCompact(c, a, k, compact_ctx);
     }

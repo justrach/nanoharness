@@ -1,0 +1,30 @@
+{
+  "width": 1024, "height": 700, "dark": true, "scale": 2, "surface": "opaque",
+  "devices": [{"id": "d", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "d", "path": "/work/fieldnotes"}],
+  "chats": [{"id": "a", "deviceId": "d", "title": "Cedar layout audit", "archived": false, "spaceId": "s", "cwd": "/work/fieldnotes", "config": {"harness": "mock"}}],
+  "harnesses": [
+    {"id": "graff", "name": "Graff", "enabled": true},
+    {"id": "codex", "name": "Codex", "enabled": true},
+    {"id": "antigravity", "name": "Antigravity", "enabled": true}
+  ],
+  "replies": {"ListCommands": [], "ListSkills": [], "FocusChat": {}, "Mutate": {}},
+  "open": "a",
+  "transcripts": {"a": [
+    {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Compare spacing in the card grid."}]},
+    {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "The grid uses a 12 px step between cards."}]}
+  ]},
+  "steps": [
+    {"clickPrefix": "Ask a follow-up"},
+    {"type": "/swa"},
+    {"expect": "/swarm"},
+    {"snap": "menu"},
+    {"click": "/swarm"},
+    {"expect": "Start swarm"},
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.5},
+    {"expect": "Start swarm"},
+    {"snap": "fullscreen"}
+  ]
+}
