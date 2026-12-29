@@ -28,6 +28,22 @@ pub fn read(arena: std.mem.Allocator, s: *const Store) Snapshot {
     return parse(arena, s) catch .{};
 }
 
+/// Other windows share one serialized preference. Start each edit from
+/// the current file, while leaving frame-time lookups on the cached copy.
+fn latest(arena: std.mem.Allocator, s: *const Store) !Snapshot {
+    const path = s.path orelse return parse(arena, s);
+    const body = std.Io.Dir.cwd().readFileAlloc(s.io, path, arena, .limited(8 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return parse(arena, s),
+        else => return err,
+    };
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{});
+    if (doc != .object) return error.InvalidSettings;
+    const raw = doc.object.get(key) orelse return .{};
+    if (raw == .null) return .{};
+    if (raw != .string) return error.InvalidSettings;
+    return std.json.parseFromSliceLeaky(Snapshot, arena, raw.string, .{});
+}
+
 fn save(arena: std.mem.Allocator, s: *Store, next: Snapshot) !void {
     const raw = try std.json.Stringify.valueAlloc(arena, next, .{});
     try s.setTextChecked(key, raw);
@@ -39,7 +55,7 @@ fn set(s: *Store, comptime field: []const u8, id: []const u8, value: anytype) !v
     var arena = std.heap.ArenaAllocator.init(s.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    var next = try parse(alloc, s);
+    var next = try latest(alloc, s);
     const map = &@field(next, field).map;
     const old = map.get(id);
     if (value) |v| {
@@ -69,8 +85,13 @@ pub fn wakeAll(s: *Store, ids: []const []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(s.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    var next = try parse(alloc, s);
-    for (ids) |id| _ = next.snoozed.map.swapRemove(id);
+    var next = try latest(alloc, s);
+    for (ids) |id| {
+        // Another window may have extended the deadline since this frame.
+        if (next.snoozed.map.get(id) == s.sidebar_workflow.snoozed.map.get(id)) {
+            _ = next.snoozed.map.swapRemove(id);
+        }
+    }
     try save(alloc, s, next);
 }
 
