@@ -24,6 +24,7 @@ All fixtures use made-up projects and chats. The restart test reopens temporary 
 | WC-18 | Chooses Send and advance for a slash command before its catalog arrives | One command goes to Oak, then acceptance moves to Elm | App | `workflow composer send and advance survives delayed command discovery` |
 | WC-19 | Opens Settings before the engine answers | Acceptance leaves Settings open and preserves the original chat selection | App | `workflow composer late acceptance leaves Settings open` |
 | WC-20 | Opens Drafts at compact width in a new or existing chat | A single accessible icon in the footer opens the stash menu while the composer keeps its 49-point height | UI tree | `workflow composer compact footer keeps Drafts reachable without shortening the writing area` |
+| WC-21 | Sends from Elm, advances to Oak and shrinks the window to 390 points | The Oak reply is visible. The footer menu stashes and restores a new prompt in that chat | Scene | `scenes/workflow-advance.json` |
 
 ## Breaker results
 
