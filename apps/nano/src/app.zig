@@ -1727,6 +1727,7 @@ pub const App = struct {
     pub fn forgetChat(a: *App, id: []const u8) void {
         const open = if (a.selected) |now| std.mem.eql(u8, now, id) else false;
         a.tabs.forget(id);
+        _ = a.side_chat.unlisted.remove(id);
         a.question_drafts.forgetFrame(a.gpa, id);
         if (open) a.showWhatIsLeft(false) else a.rememberTabs();
     }
@@ -2174,6 +2175,12 @@ pub const App = struct {
             .item => |v| {
                 const previous_session = a.antigravitySession();
                 a.chats.replace(v) catch return;
+                // Once listed, a side chat follows normal deletion rules,
+                // even if its first message is still waiting for an echo.
+                for (a.chats.items) |chat| {
+                    if (a.side_chat.unlisted.count() == 0) break;
+                    _ = a.side_chat.unlisted.remove(chat.id);
+                }
                 // Cached models can skip discovery. The live handshake also
                 // learns whether this version of agy supports Steer.
                 const session = a.antigravitySession();

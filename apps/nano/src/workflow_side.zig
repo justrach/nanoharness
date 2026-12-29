@@ -45,10 +45,14 @@ pub const State = struct {
     pending: ?Request = null,
     draft_parent: ?[]u8 = null,
     parents: std.StringHashMapUnmanaged([]u8) = .empty,
+    /// Borrows keys from parents. Only a local Send enters this set. An
+    /// echoed prompt can retire before WatchChats lists its conversation.
+    unlisted: std.StringHashMapUnmanaged(void) = .empty,
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         if (s.pending) |r| r.deinit(gpa);
         s.leave(gpa);
+        s.unlisted.deinit(gpa);
         var it = s.parents.iterator();
         while (it.next()) |pair| {
             gpa.free(pair.key_ptr.*);
@@ -65,19 +69,22 @@ pub const State = struct {
     pub fn restore(s: *State, gpa: Allocator, chat: []const u8, source: []const u8) !void {
         const id = try gpa.dupe(u8, source);
         errdefer gpa.free(id);
-        try s.link(gpa, chat, id);
+        _ = try s.link(gpa, chat, id);
     }
 
-    fn link(s: *State, gpa: Allocator, chat: []const u8, id: []u8) !void {
+    fn link(s: *State, gpa: Allocator, chat: []const u8, id: []u8) ![]const u8 {
         const key = try gpa.dupe(u8, chat);
         errdefer gpa.free(key);
         try s.parents.putNoClobber(gpa, key, id);
+        return key;
     }
 
     /// Transfer the draft's link to a newly created chat, before select().
     pub fn sent(s: *State, gpa: Allocator, chat: []const u8) !void {
         const id = s.draft_parent orelse return;
-        try s.link(gpa, chat, id);
+        try s.unlisted.ensureUnusedCapacity(gpa, 1);
+        const key = try s.link(gpa, chat, id);
+        s.unlisted.putAssumeCapacityNoClobber(key, {});
         s.draft_parent = null;
     }
 };
