@@ -241,3 +241,35 @@ test "workflow side restores the parent of a sent chat without storing prompts" 
     try testing.expectEqualStrings(id, restored.selected orelse return error.MissingSide);
     try testing.expectEqualStrings("b", side.parent(&restored) orelse return error.MissingLink);
 }
+
+test "workflow side does not revive a deleted chat while the first send is pending" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try start(&h);
+    h.a.tabs_ready = true;
+    h.a.chats_synced = true;
+    h.a.engine.hold = true;
+    h.a.w_chats = .{ .retry_at = h.a.now };
+    h.t.settle(1);
+    const watch = h.a.w_chats.id orelse return error.MissingChatWatch;
+    h.t.typeText("When does it expire?");
+    h.a.send();
+    const id = try testing.allocator.dupe(u8, h.a.selected orelse return error.MissingSide);
+    defer testing.allocator.free(id);
+    h.a.focusPane(0);
+    const listed = try std.json.Stringify.valueAlloc(testing.allocator, .{ .id = watch, .item = .{
+        .{ .id = "b", .title = "Beta" }, .{ .id = id, .title = "The index" },
+    } }, .{});
+    defer testing.allocator.free(listed);
+    try h.a.engine.mux.dispatch(listed);
+    try testing.expect(h.a.findChat(id) != null);
+    const removed = try std.json.Stringify.valueAlloc(testing.allocator, .{ .id = watch, .item = .{.{ .id = "b", .title = "Beta" }} }, .{});
+    defer testing.allocator.free(removed);
+    try h.a.engine.mux.dispatch(removed);
+    try testing.expect(h.a.findChat(id) == null);
+    try testing.expectEqual(@as(usize, 1), h.a.pending_sends.items.len);
+    h.a.focusPane(1);
+    try testing.expect(h.a.selected == null);
+    try testing.expect(side.parent(&h.a) == null);
+}

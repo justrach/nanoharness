@@ -12,6 +12,7 @@
 | SC-8 | Restores the saved split in a new window after sending the side question | The side chat still knows its parent, and the layout contains no draft or selection text | State | `workflow side restores the parent of a sent chat without storing prompts` |
 | SC-9 | Gets a side answer before the list includes the new chat, types a follow-up and switches panes twice | The side chat, parent link and both drafts survive after the optimistic message retires | UI tree, state | `workflow side keeps a follow-up after the reply beats chat list sync` |
 | SC-10 | Chooses a side action and switches chats before the next frame | No side pane opens and both chats keep their own drafts | State, refusal | `workflow side ignores a queued action if the user has switched chats` |
+| SC-11 | Receives a list with the new side chat and then a list without it before the first prompt echoes | Switching back to the pane cannot revive the deleted chat or its parent action | State, refusal | `workflow side does not revive a deleted chat while the first send is pending` |
 
 From `apps/nano` run the following with the synthetic engine and offscreen renderer.
 

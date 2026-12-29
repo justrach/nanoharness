@@ -248,6 +248,7 @@ pub fn reap(a: *App) void {
         };
         const t = if (a.selected != null and std.mem.eql(u8, a.selected.?, p.chat)) &a.transcript else if (a.peer(p.chat)) |peer| &peer.transcript else null;
         if (p.finished and (p.rejected or p.withdrawn or (t != null and echoed(p, t.?)))) {
+            if (p.first_in_chat and (p.rejected or p.withdrawn)) _ = a.side_chat.unlisted.remove(p.chat);
             // Restore failed sends only at this boundary, including immediate
             // errors delivered before send() has cleared the composer.
             if (p.rejected and !p.remote and !p.withdrawn and !advancing) {
