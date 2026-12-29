@@ -190,6 +190,7 @@ pub const Batch = struct {
         picks.* = .{};
         @import("app_attachments.zig").clear(a);
         @import("app_quotes.zig").clear(a);
+        @import("workflow_preview.zig").sent(a, null);
         a.composer.clear();
         b.showChats();
         a.view.stick_end = true;

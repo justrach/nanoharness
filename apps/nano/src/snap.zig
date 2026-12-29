@@ -19,6 +19,7 @@
 //!      "openGitHub": true, "openGitHubRepository": true, // with "replies"
 //!      "steps": [{"press": "cmd+d"}, {"key": "tab"}, {"composer": "hey"}, {"type": "x"},
 //!                {"click": "visible text"}, {"clickAt": [x, y]},
+//!                {"selectText": "One exact line"}, // drag across a transcript line
 //!                {"inspectPick": {"selector": "#save"}}, // after Inspect, in place of WebKit
 //!                {"clickPicture": [min_w, min_h]}, // the last raster picture at least that big
 //!                {"openURL": "harness://open/folder?path=%2F…"},
@@ -692,7 +693,22 @@ fn settle(t: *ui.Tester, a: *App, transcripts: ?json.ObjectMap, context_usage: ?
 /// - `{"restoreAppTabs": true}`: the app tabs the `settings` saved come back
 ///   as at launch, and the person shows the first one.
 fn workspaceStep(t: *ui.Tester, a: *App, o: json.ObjectMap) !bool {
-    if (str(o, "clickPrefix")) |s| {
+    if (str(o, "selectText")) |s| {
+        // Use the real drag gesture, at the rendered font metrics. A quoted
+        // passage may also occur in the draft above the transcript.
+        for (t.ctx.nodes.items) |node| {
+            if (node.content != .text or !std.mem.eql(u8, node.content.text.str, s)) continue;
+            const r = node.rect;
+            if (a.view.composer_anchor) |p| {
+                if (r.x >= p.x and r.x + r.w <= p.x + p.w + 1 and r.y >= p.y and r.y + r.h <= p.y + p.h + 1) continue;
+            }
+            const style = node.content.text.style;
+            const y = r.y + t.ctx.text.lineHeight(style) / 2;
+            t.drag(r.x, y, r.x + t.ctx.text.width(s, style), y);
+            return true;
+        }
+        return error.NoSuchText;
+    } else if (str(o, "clickPrefix")) |s| {
         const r = textWithPrefix(t, s) orelse return error.NoSuchText;
         t.click(r.x + r.w / 2, r.y + r.h / 2);
     } else if (o.get("sessionsNow")) |v| {

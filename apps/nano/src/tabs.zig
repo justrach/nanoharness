@@ -69,12 +69,14 @@ pub const Draft = struct {
     ref: ?[]u8 = null,
     /// Accepted command/skill identity, never inferred from visible draft text.
     completion: ?[]u8 = null,
+    /// A side question belongs only to this draft, never a fresh sibling.
+    side_parent: ?[]u8 = null,
 
     pub fn deinit(d: *Draft, gpa: Allocator) void {
         gpa.free(d.text);
         gpa.free(d.harness);
         if (d.before_handoff) |*p| p.deinit(gpa);
-        inline for (.{ "model", "reasoning", "orchestrator", "service_tier", "space", "device", "ref", "completion" }) |f| if (@field(d, f)) |x| gpa.free(x);
+        inline for (.{ "model", "reasoning", "orchestrator", "service_tier", "space", "device", "ref", "completion", "side_parent" }) |f| if (@field(d, f)) |x| gpa.free(x);
     }
 
     /// An independent owned copy, including the exact unsent prompt.
@@ -88,6 +90,7 @@ pub const Draft = struct {
         out.checkout_local = d.checkout_local;
         if (d.ref) |ref| out.ref = try gpa.dupe(u8, ref);
         if (d.completion) |v| out.completion = try gpa.dupe(u8, v);
+        if (d.side_parent) |v| out.side_parent = try gpa.dupe(u8, v);
         return out;
     }
 

@@ -1,0 +1,40 @@
+{
+  "width": 1300, "height": 840, "scale": 2, "dark": false,
+  "surface": "opaque", "workspaceScope": "local",
+  "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "devices": [{"id":"fixture","name":"Studio","platform":"macos"}],
+  "spaces": [{"id":"park","deviceId":"fixture","path":"/synthetic/park","gitDetected":true}],
+  "chats": [
+    {"id":"oak","spaceId":"park","deviceId":"fixture","title":"Oak survey","archived":false},
+    {"id":"elm","spaceId":"park","deviceId":"fixture","title":"Elm survey","archived":false}
+  ],
+  "replies": {"FocusChat":{},"QueueCommand":{},"Mutate":{}, "WatchDocMessages":[], "ListProjectActions":{"actions":[]}, "ListCommands":[], "ListSkills":[]},
+  "open": "oak",
+  "transcripts": {
+    "oak": [{"id": "u", "role": "user", "parts": [{"id": "q", "kind": "text", "text": "Which plots still need an oak count?"}]}, {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "a", "kind": "text", "text": "The north orchard is the last one. I’ve marked the three plots that still need a visit."}]}],
+    "elm": [{"id": "u", "role": "user", "parts": [{"id": "q", "kind": "text", "text": "Which plots still need an elm count?"}]}, {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "a", "kind": "text", "text": "The north orchard is the last one. I’ve marked the three plots that still need a visit."}]}]
+  },
+  "steps": [
+    {"composer":"Count the acorns"},
+    {"snap":"composer"},
+    {"click":"Drafts"},
+    {"expect":"Stash prompt"},
+    {"expect":"Send and advance"},
+    {"click":"Stash prompt"},
+    {"composer":"Check the canopy"},
+    {"click":"Drafts"},
+    {"click":"Stash prompt"},
+    {"click":"Drafts"},
+    {"expect":"Check the canopy"},
+    {"expect":"Count the acorns"},
+    {"snap":"saved-prompts"},
+    {"click":"Count the acorns"},
+    {"expect":"Count the acorns"},
+    {"expectNot":"Check the canopy"},
+    {"snap":"restored"},
+    {"press":"ctrl+cmd+f"},
+    {"click":"Drafts"},
+    {"expect":"Check the canopy"},
+    {"snap":"saved-prompts-fullscreen"}
+  ]
+}

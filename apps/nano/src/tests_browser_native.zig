@@ -955,6 +955,29 @@ test "preview source: the native DOM inspector rejects saved views and captures 
     try testing.expectEqualStrings("/synthetic/fieldnotes/src/Hero.tsx", source.object.get("file").?.string);
     try testing.expectEqual(@as(i64, 3), source.object.get("line").?.integer);
     try testing.expectEqual(@as(i64, 5), source.object.get("column").?.integer);
+
+    // The one-shot handler is gone. The selected document can still update
+    // its outlines without exposing note text or another message handler.
+    native.paintSelections(&.{
+        .{ .number = 1, .selector = "#cta", .highlighted = true },
+        .{ .number = 2, .selector = "[data-label=\"Example's quotes\"]", .highlighted = false },
+    });
+    const check_mark =
+        \\(() => {
+        \\  const layer = document.getElementById('__cg-inspect-marks');
+        \\  const [first, second] = layer.shadowRoot.children;
+        \\  const target = document.getElementById('cta').getBoundingClientRect();
+        \\  const actual = first.getBoundingClientRect();
+        \\  if (first.textContent === '1' && second.hidden && first.style.outlineWidth === '3px'
+        \\      && actual.left === target.left && actual.width === target.width) document.title = 'Outlined';
+        \\})();
+    ;
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(check_mark), @as(?*anyopaque, null) });
+    try waitForTitle(native, "Outlined");
+    native.paintSelections(&.{});
+    const check_removed = "if (!document.getElementById('__cg-inspect-marks')) document.title = 'Cleared';";
+    objc.msg(void, native.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(check_removed), @as(?*anyopaque, null) });
+    try waitForTitle(native, "Cleared");
 }
 
 test "native preview annotations keep marks when hidden, capture the marked viewport, and append them to the draft" {

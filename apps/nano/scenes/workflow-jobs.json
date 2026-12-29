@@ -1,0 +1,37 @@
+{
+  "width": 1220,
+  "height": 960,
+  "surface": "opaque",
+  "dark": false,
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "openSettings": "agents",
+  "replies": {
+    "ListHarnesses": [{"id":"graff","name":"graff","installed":true,"enabled":true}],
+    "ListAgentAccounts": {"accounts":[],"warnings":[]},
+    "BrowseLinkStatus": {"paired":false,"browseRunning":true},
+    "CodegraffUsage": null,
+    "CodegraffJobs": {"jobs":[]},
+    "ListGraffLogins": [
+      {"id":"chatgpt-new","name":"ChatGPT","signedIn":true,"planUsage":true,"usageWindows":[
+        {"label":"Session","usedFraction":1.0,"resetsAt":"2099-12-15T18:00:00Z"},
+        {"label":"Weekly","usedFraction":1.0,"resetsAt":null}
+      ]}
+    ],
+    "FocusChat": {},
+    "Mutate": {}
+  },
+  "steps": [
+    {"expect":"Session"},
+    {"expect":"Weekly"},
+    {"expectExact":"Remind me"},
+    {"expectNotExact":"Cancel reminder"},
+    {"click":"Remind me"},
+    {"expectExact":"Cancel reminder"},
+    {"expectNotExact":"Remind me"},
+    {"snap":"reset-armed"},
+    {"click":"Cancel reminder"},
+    {"expectExact":"Remind me"},
+    {"expectNotExact":"Cancel reminder"},
+    {"snap":"reset-cancelled"}
+  ]
+}

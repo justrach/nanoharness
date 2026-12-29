@@ -71,6 +71,7 @@ pub const Pending = struct {
     preview_generation: ?u64 = null,
     preview_sequence: u64 = 0,
     first_in_chat: bool = false,
+    advance: ?@import("workflow_composer.zig").Advance = null,
     finished: bool = false,
     rejected: bool = false,
     /// A remote Run command is presentation only: it owns no local retry/draft.
@@ -112,6 +113,7 @@ pub const Pending = struct {
     fn destroy(p: *Pending) void {
         const gpa = p.app.gpa;
         if (p.comparison) |batch| batch.destroy();
+        if (p.advance) |x| x.deinit(gpa);
         gpa.free(p.chat);
         gpa.free(p.message);
         p.part.text.deinit(gpa);
@@ -236,11 +238,20 @@ pub fn reap(a: *App) void {
     var i: usize = 0;
     while (i < a.pending_sends.items.len) {
         const p = a.pending_sends.items[i];
+        // Advance only after the run reply, even if a document echo arrived
+        // first. This boundary also follows immediate request failures.
+        const advancing = p.advance != null;
+        if (p.finished) if (p.advance) |x| {
+            p.advance = null;
+            defer x.deinit(a.gpa);
+            if (!p.remote and !p.withdrawn) x.finish(a, !p.rejected);
+        };
         const t = if (a.selected != null and std.mem.eql(u8, a.selected.?, p.chat)) &a.transcript else if (a.peer(p.chat)) |peer| &peer.transcript else null;
         if (p.finished and (p.rejected or p.withdrawn or (t != null and echoed(p, t.?)))) {
+            if (p.first_in_chat and (p.rejected or p.withdrawn)) _ = a.side_chat.unlisted.remove(p.chat);
             // Restore failed sends only at this boundary, including immediate
             // errors delivered before send() has cleared the composer.
-            if (p.rejected and !p.remote and !p.withdrawn) {
+            if (p.rejected and !p.remote and !p.withdrawn and !advancing) {
                 if (a.selected != null and std.mem.eql(u8, a.selected.?, p.chat)) {
                     if (a.wizard != null or a.queue_edit != null) {
                         // A borrowed composer is an answer/leased queue row,

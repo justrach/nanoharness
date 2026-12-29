@@ -1,0 +1,36 @@
+{
+  "width": 1440, "height": 860, "scale": 2, "surface": "opaque",
+  "uiMode": "developer", "dark": false,
+  "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "devices": [{"id": "local", "name": "Studio"}],
+  "spaces": [{"id": "index", "deviceId": "local", "path": "/synthetic/indexer"}],
+  "chats": [
+    {"id": "review", "deviceId": "local", "spaceId": "index", "title": "Review the import", "archived": false, "config": {"harness": "graff"}}
+  ],
+  "sessions": [{"chatId": "review", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"}],
+  "open": "review",
+  "transcripts": {
+    "review": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "How can we speed up the import?"}]},
+      {"id": "r", "role": "assistant", "status": "streaming", "parts": [{"id": "t", "kind": "text", "text": "Reuse the index.\n\nI’m checking the remaining steps."}]}
+    ]
+  },
+  "steps": [
+    {"composer": "Keep the release notes short."},
+    {"selectText": "Reuse the index."},
+    {"expect": "Add to chat"},
+    {"snap": "selection"},
+    {"expect": "Ask in side chat"},
+    {"click": "Ask in side chat"},
+    {"type": "When does it expire?"},
+    {"expect": "When does it expire?"},
+    {"expect": "Keep the release notes short."},
+    {"snap": "window"},
+    {"press": "ctrl+cmd+f"},
+    {"focusPane": 0},
+    {"expect": "Keep the release notes short."},
+    {"focusPane": 1},
+    {"expect": "When does it expire?"},
+    {"snap": "fullscreen"}
+  ]
+}

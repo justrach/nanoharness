@@ -1,0 +1,27 @@
+{
+  "width": 1060, "height": 780, "surface": "opaque", "dark": true,
+  "uiMode": "developer", "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "settings": {
+    "nanoSidebarWorkflow": "{\"projects\":{\"p1\":{\"icon\":\"star\",\"color\":\"purple\"},\"p2\":{\"icon\":\"terminal\",\"color\":\"blue\"}}}"
+  },
+  "devices": [{"id":"studio","name":"Studio"}],
+  "spaces": [
+    {"id":"p1","deviceId":"studio","path":"/synthetic/Atlas"},
+    {"id":"p2","deviceId":"studio","path":"/synthetic/Maps"}
+  ],
+  "chats": [
+    {"id":"guide","title":"Field guide","spaceId":"p1","deviceId":"studio","archived":false},
+    {"id":"map","title":"Route map","spaceId":"p2","deviceId":"studio","archived":false}
+  ],
+  "replies": {"FocusChat":{},"WatchDocMessages":[],"ListProjectActions":{"actions":[]}},
+  "open":"guide",
+  "transcripts": {
+    "guide": [{"id": "u", "role": "user", "status": "complete", "parts": [{"id": "u", "kind": "text", "text": "Where does the trail start?"}]}, {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "r", "kind": "text", "text": "The trail starts at Orchard Gate, just past the visitor center."}]}],
+    "map": [{"id": "u", "role": "user", "status": "complete", "parts": [{"id": "u", "kind": "text", "text": "Check the return route."}]}, {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "r", "kind": "text", "text": "The shorter loop returns to Orchard Gate along the river."}]}]
+  },
+  "steps": [
+    {"expect":"Field guide"},{"expect":"Route map"},{"snap":"projects"},
+    {"splitWith":"map"},{"expect":"Field guide"},{"expect":"Route map"},{"snap":"narrow"},
+    {"press":"ctrl+cmd+f"},{"snap":"fullscreen"}
+  ]
+}

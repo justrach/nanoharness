@@ -1,0 +1,27 @@
+{
+  "width": 1180, "height": 800, "surface": "opaque", "dark": false,
+  "uiMode": "developer", "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "settings": {
+    "nanoSidebarWorkflow": "{\"groups\":{\"map\":\"Launch\",\"guide\":\"Launch\"},\"snoozed\":{\"index\":4102444800000},\"projects\":{\"p1\":{\"icon\":\"star\",\"color\":\"purple\"},\"p2\":{\"icon\":\"terminal\",\"color\":\"blue\"}}}"
+  },
+  "devices": [{"id":"studio","name":"Studio"},{"id":"mobile","name":"Laptop"}],
+  "spaces": [
+    {"id":"p1","deviceId":"studio","path":"/synthetic/Atlas"},
+    {"id":"p2","deviceId":"mobile","path":"/synthetic/Maps"}
+  ],
+  "chats": [
+    {"id":"guide","title":"Field guide","spaceId":"p1","deviceId":"studio","archived":false},
+    {"id":"map","title":"Route map","spaceId":"p2","deviceId":"mobile","archived":false},
+    {"id":"index","title":"Trail index","spaceId":"p1","deviceId":"studio","archived":false},
+    {"id":"draft","title":"Notes","spaceId":"p1","deviceId":"studio","archived":false}
+  ],
+  "sessions": [{"chatId":"map","status":"awaitingInput"}],
+  "replies": {},
+  "steps": [
+    {"expect":"Launch"},{"expect":"Field guide"},{"expect":"Route map"},
+    {"expect":"Snoozed"},{"expectNot":"Trail index"},{"snap":"open"},
+    {"click":"Launch"},{"expectNot":"Route map"},{"expectNot":"Field guide"},
+    {"expect":"Needs you"},{"expect":"Notes"},{"snap":"collapsed"},
+    {"press":"ctrl+cmd+f"},{"snap":"fullscreen"}
+  ]
+}

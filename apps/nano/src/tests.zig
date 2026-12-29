@@ -1,5 +1,11 @@
 //! Every test: `zig build test`.
 test {
+    _ = @import("tests_workflow_sidebar.zig");
+    _ = @import("tests_workflow_side.zig");
+    _ = @import("tests_workflow_scroll.zig");
+    _ = @import("tests_workflow_preview.zig");
+    _ = @import("tests_workflow_jobs.zig");
+    _ = @import("tests_workflow_composer.zig");
     _ = @import("tests_ui_agent_work.zig");
     _ = @import("io_deadline.zig");
     _ = @import("ws.zig");

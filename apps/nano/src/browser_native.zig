@@ -286,6 +286,19 @@ pub const Native = struct {
         return true;
     }
 
+    /// Only marker IDs, selectors and hover state go back to this document.
+    /// The draft and its private notes stay in the app.
+    pub fn paintSelections(s: *Native, marks: []const @import("workflow_preview.zig").Marker) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        if (s.profile == .artifact or s.saved_view != null or ux.routeUrl(s.url()) != .local_preview) return;
+        const json = std.json.Stringify.valueAlloc(s.gpa, marks, .{}) catch return;
+        defer s.gpa.free(json);
+        const script = std.fmt.allocPrint(s.gpa, "window.__cgInspectMarks?.paint({s});", .{json}) catch return;
+        defer s.gpa.free(script);
+        objc.msg(void, s.view, "evaluateJavaScript:completionHandler:", .{ objc.nsString(script), @as(?*anyopaque, null) });
+    }
+
     pub fn clearInspectMode(s: *Native, run_disable_js: bool) void {
         const pool = objc.Pool.push();
         defer pool.pop();

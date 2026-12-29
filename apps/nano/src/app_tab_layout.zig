@@ -33,11 +33,13 @@ const SavedViewport = struct {
     inset: f32 = 0,
     fallback: f32 = 0,
 };
+const SavedSide = struct { chat: []const u8, parent: []const u8 };
 const SavedLayout = struct {
     version: u16 = version,
     active: usize = 0,
     tabs: []const SavedTab = &.{},
     viewports: []const SavedViewport = &.{},
+    side_chats: []const SavedSide = &.{},
 };
 
 /// Publishes the current top-level tabs and every split under them.
@@ -100,10 +102,19 @@ pub fn rememberInMemory(a: *App) bool {
             .fallback = @max(0, position.fallback),
         }) catch return false;
     }
+    // Save the ids of open side chats only. The selection, drafts and
+    // answers belong to the composers and never enter the layout.
+    var sides: std.ArrayList(SavedSide) = .empty;
+    var links = a.side_chat.parents.iterator();
+    while (links.next()) |entry| {
+        if (a.tabs.find(entry.key_ptr.*) == null) continue;
+        sides.append(alloc, .{ .chat = entry.key_ptr.*, .parent = entry.value_ptr.* }) catch return false;
+    }
     const body = std.json.Stringify.valueAlloc(alloc, SavedLayout{
         .active = a.tabs.active,
         .tabs = saved.items,
         .viewports = viewports.items,
+        .side_chats = sides.items,
     }, .{}) catch return false;
     return a.settings.updateTabLayout(body);
 }
@@ -157,6 +168,11 @@ pub fn restore(a: *App, keep_boot: bool) bool {
     previous.deinit();
     a.tabs.clearShown();
     a.tabs_ready = true;
+    for (saved.side_chats) |link| {
+        if (!seen.contains(link.chat) or a.findChat(link.parent) == null or
+            std.mem.eql(u8, link.chat, link.parent) or a.side_chat.parents.contains(link.chat)) continue;
+        a.side_chat.restore(a.gpa, link.chat, link.parent) catch continue;
+    }
     var restored: std.StringHashMapUnmanaged(void) = .empty;
     defer restored.deinit(a.gpa);
     for (saved.viewports) |position| {

@@ -4,6 +4,7 @@ const ui = @import("nanoui").ui;
 const App = @import("app.zig").App;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
+const project_style = @import("view_project_appearance.zig");
 const kit = @import("view_kit.zig");
 const status_view = @import("view_status.zig");
 const chrome = @import("panel_chrome.zig");
@@ -839,6 +840,9 @@ const Lead = struct {
     /// A workspace tab's marks; null draws the chat's own mark, whose
     /// tooltip names the chat that supplies the state.
     marks: ?WorkspaceAgentMarks = null,
+    /// A split header's permanently visible identity, including compact
+    /// headers where the project picker only appears on hover.
+    project: ?@import("workflow_sidebar.zig").Project = null,
     count: ?usize = null,
     /// How many chats the tab stands for, each a tab of its own once it is
     /// on screen (`strip.tabsIn`): drawn after the title (`foldedCount`).
@@ -933,7 +937,11 @@ fn tabLead(c: *ui.Context, a: *const App, k: theme.Colors, l: Lead, p: tab_parts
         const name = if ((l.marks != null or l.chat == null) and !folded_wait) l.title else source_title;
         const hit = markTip(c, k, ui.div(c).absolute().offset(0, 0).size(marks_end - origin.x, origin.h), l.state.state, name, l.place);
         defer hit.end();
-        if (l.chat) |ch| {
+        if (l.project) |style| {
+            const glyph = ui.div(c).absolute().offset(front.x - origin.x, front.y - origin.y).size(front.w, front.h).center();
+            defer glyph.end();
+            project_style.draw(c, k, style, front.w);
+        } else if (l.chat) |ch| {
             const marks = l.marks orelse blk: {
                 var own: WorkspaceAgentMarks = .{};
                 own.append(chatAgentMark(a, ch));
@@ -1420,6 +1428,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             .fallback = fallback,
             .tint = vis.icon,
             .marks = if (show_fan) workspaceAgentMarks(a, ws, chat) else null,
+            .project = if (pane_header and project != null) project_style.get(a, project.?.space_id) else null,
             .ground = if (pane_header) panel_chrome.zenPageBg(k) else tabGround(a.view.full_screen, k, false, tabFill(k, vis, on, hot)),
         };
         const parts = leadParts(c, lead, .{ .width = width, .height = chrome.tab_height, .pad_l = inset, .agents = 1 });
@@ -1570,7 +1579,7 @@ fn slotBox(c: *ui.Context, a: *App, k: theme.Colors, target: strip.Panel, ix: us
             if (f.changeable and a.view.strip.menu == .folder and !a.view.strip.footer_folder and strip.same(a.view.strip.target, target)) {
                 if (pick_rect) |r| a.view.strip.anchor = r;
             }
-            if (!condensed) icons.icon(c, .folder, 10, k.muted, 0);
+            if (!condensed) project_style.glyph(c, k, if (pane_header) null else project_style.get(a, f.space_id), 10, .folder, k.muted);
             kit.ellipsisText(c, f.name, chip_st, @max(0, pick_w - pick_chrome));
             if (f.changeable) {
                 icons.icon(c, .@"alt-arrow-down", 9, k.muted, 0);
@@ -2073,7 +2082,7 @@ fn single(c: *ui.Context, a: *App, k: theme.Colors, left: f32) void {
         if (lone_caption) {
             ui.div(c).size(caption_dot_w, caption_dot_w).rounded(caption_dot_w / 2).bg(k.accent.alpha(0.92)).end();
             if (state.state == .idle) {
-                icons.icon(c, if (ch != null) .folder else .@"chat-round-line", 14, k.muted, 0);
+                project_style.glyph(c, k, if (ch) |chat_row| project_style.get(a, chat_row.space_id) else null, 14, if (ch != null) .folder else .@"chat-round-line", k.muted);
             } else {
                 stateMark(c, k, mark_key, state, label, 14, null, vis.icon, chord);
             }

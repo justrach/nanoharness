@@ -13,6 +13,8 @@ pub fn validateCurrent(a: *App) void {
     if (!a.chats_synced) return;
     const id = a.tabs.current() orelse return;
     if (a.findChat(id) != null) return; // archived references are valid
+    // A new side chat can have a reply before its first list entry.
+    if (a.side_chat.unlisted.contains(id)) return;
     a.retireSlice(a.tabs.items.items[a.tabs.active].?);
     a.tabs.items.items[a.tabs.active] = null;
     if (a.tabs.drafts.items[a.tabs.active]) |*draft| draft.deinit(a.gpa);

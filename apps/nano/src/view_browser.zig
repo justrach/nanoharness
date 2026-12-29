@@ -58,6 +58,50 @@ pub fn drawLauncher(c: *ui.Context, a: *App, k: theme.Colors, icon_only: bool, h
     if (c.a11y_items.items.len > ix) c.a11y_items.items[ix].hint = hint;
 }
 
+/// Resolve against the current watch snapshot on every frame, including the
+/// activation frame. A service disappearing never leaves a stored URL behind.
+fn suggestions(c: *ui.Context, b: *Browser) []const previews.Service {
+    if (b.suggestion == null or b.address.text().len == 0) return &.{};
+    const a = b.app;
+    var matches: std.ArrayList(previews.Service) = .empty;
+    for (a.previews.local_sites) |i| {
+        const svc = a.previews.services[i];
+        if (previews.available(a, svc) and @import("workflow_preview.zig").matchesService(svc, b.address.text()))
+            matches.append(c.alloc(), svc) catch break;
+    }
+    return matches.items;
+}
+
+fn openAddress(c: *ui.Context, b: *Browser) void {
+    const list = suggestions(c, b);
+    b.navigate(if (list.len > 0) list[@min(b.suggestion.?, list.len - 1)].url else b.address.text());
+}
+
+fn drawSuggestions(c: *ui.Context, k: theme.Colors, b: *Browser) void {
+    const list = suggestions(c, b);
+    if (list.len == 0) return;
+    const width = if (b.app.view.chrome.host_width > 0) b.app.view.chrome.host_width else 420;
+    ui.key(c, "local-address-options");
+    const menu = ui.div(c).column().wFull().px(4).py(4);
+    defer menu.end();
+    const cursor = @min(b.suggestion.?, list.len - 1);
+    const first = cursor -| 4;
+    for (list[first..@min(first + 5, list.len)], first..) |svc, i| {
+        ui.key(c, svc.url);
+        const row = ui.div(c).row().wFull().h(kit.hit_target).itemsCenter().px(8).gap(8).rounded(6).hover(k.hover).control();
+        defer row.end();
+        if (i == cursor) _ = row.bg(k.ink(0.07));
+        ui.div(c).size(6, 6).roundedFull().bg(k.success).end();
+        kit.ellipsisText(c, svc.name, .{ .size = 13, .weight = .medium, .color = k.text }, @min(216, width * 0.52));
+        ui.spacer(c);
+        ui.text(c, c.print(":{d}", .{svc.port}), .{ .size = 12, .tabular = true, .color = k.muted });
+        if (activate(c, row, k, c.print("Open {s} at {s}", .{ svc.name, svc.url }), true, i == cursor)) {
+            b.navigate(svc.url);
+            break;
+        }
+    }
+}
+
 fn addressField(c: *ui.Context, b: *Browser, size: f32) void {
     ui.key(c, c.print("browser-address-{x}", .{@intFromPtr(b)}));
     const at = c.nodes.items.len;
@@ -69,9 +113,21 @@ fn addressField(c: *ui.Context, b: *Browser, size: f32) void {
         b.focus_address = false;
     }
     b.editing = c.focus == id;
+    if (b.web_preview or b.isLocalPreview()) {
+        if (r.changed) b.suggestion = 0;
+        if (b.suggestion != null and (c.input.key == .escape or c.shortcut(.{ .key = ui.Shortcut.escape }))) b.suggestion = null;
+        if (b.editing and b.suggestion != null) {
+            const count = suggestions(c, b).len;
+            if (count > 0) {
+                const i = @min(b.suggestion.?, count - 1);
+                if (c.input.key == .down or c.shortcut(.{ .key = ui.Shortcut.down })) b.suggestion = (i + 1) % count;
+                if (c.input.key == .up or c.shortcut(.{ .key = ui.Shortcut.up })) b.suggestion = (i + count - 1) % count;
+            }
+        }
+    }
     if (r.submitted) {
         const starting = b.web_preview and (b.url.len == 0 or b.choosing_site);
-        b.navigate(b.address.text());
+        openAddress(c, b);
         if (starting) b.focus_address = true;
     }
 }
@@ -92,28 +148,32 @@ fn startPage(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             icons.icon(c, .globe, 15, k.muted, 0);
             addressField(c, b, 13);
         }
-        if (kit.actionButton(c, k, "Open", .{ .kind = .primary, .enabled = b.address.text().len > 0, .key = "preview-open" })) b.navigate(b.address.text());
+        if (kit.actionButton(c, k, "Open", .{ .kind = .primary, .enabled = b.address.text().len > 0, .key = "preview-open" })) openAddress(c, b);
     }
     if (b.notice.text().len > 0) ui.text(c, b.notice.text(), .{ .size = 12, .wrap = true, .color = k.danger });
-    var found = false;
-    for (a.previews.services) |svc| {
-        if (!previews.available(a, svc)) continue;
-        if (!found) {
-            ui.div(c).h(6).end();
-            ui.text(c, "Running in this project", .{ .size = 12, .weight = .medium, .color = k.muted });
-            found = true;
+    if (b.address.text().len > 0) {
+        drawSuggestions(c, k, b);
+    } else {
+        var found = false;
+        for (a.previews.services) |svc| {
+            if (!previews.available(a, svc)) continue;
+            if (!found) {
+                ui.div(c).h(6).end();
+                ui.text(c, "Running in this project", .{ .size = 12, .weight = .medium, .color = k.muted });
+                found = true;
+            }
+            ui.key(c, svc.url);
+            const row = ui.div(c).row().wFull().h(44).itemsCenter().px(12).gap(10).rounded(8).bg(k.ink(0.04)).hover(k.ink(0.09)).control();
+            defer row.end();
+            ui.div(c).size(7, 7).roundedFull().bg(k.success).end();
+            kit.ellipsisText(c, svc.name, .{ .size = 13, .weight = .medium, .color = k.text }, width * 0.35);
+            ui.spacer(c);
+            kit.ellipsisText(c, svc.url["http://".len..], .{ .size = 12, .color = k.muted }, width * 0.40);
+            icons.icon(c, .@"arrow-right", 14, k.muted, 0);
+            if (activate(c, row, k, c.print("Open {s} at {s}", .{ svc.name, svc.url }), true, false)) b.navigate(svc.url);
         }
-        ui.key(c, svc.url);
-        const row = ui.div(c).row().wFull().h(44).itemsCenter().px(12).gap(10).rounded(8).bg(k.ink(0.04)).hover(k.ink(0.09)).control();
-        defer row.end();
-        ui.div(c).size(7, 7).roundedFull().bg(k.success).end();
-        kit.ellipsisText(c, svc.name, .{ .size = 13, .weight = .medium, .color = k.text }, width * 0.35);
-        ui.spacer(c);
-        kit.ellipsisText(c, svc.url["http://".len..], .{ .size = 12, .color = k.muted }, width * 0.40);
-        icons.icon(c, .@"arrow-right", 14, k.muted, 0);
-        if (activate(c, row, k, c.print("Open {s} at {s}", .{ svc.name, svc.url }), true, false)) b.navigate(svc.url);
+        if (!found) ui.text(c, "Ask CodeGraff to start your site and it will appear here.", .{ .size = 13, .wrap = true, .color = k.muted });
     }
-    if (!found) ui.text(c, "Ask CodeGraff to start your site and it will appear here.", .{ .size = 13, .wrap = true, .color = k.muted });
     if (b.choosing_site and kit.actionButton(c, k, "Back to page", .{ .kind = .quiet, .icon = .@"arrow-left" })) {
         b.choosing_site = false;
         b.address.set(b.url);
@@ -154,6 +214,7 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
     defer if (preview) |box| box.end();
     if (b.web_preview or preview != null) {
         drawPreviewBar(c, a, k, b);
+        drawSuggestions(c, k, b);
     } else {
         const bar = ui.div(c).row().wFull().h(38).px(8).gap(4).itemsCenter().border(k.border).borderW(1);
         defer bar.end();
@@ -426,6 +487,7 @@ fn drawPreviewBar(c: *ui.Context, a: *App, k: theme.Colors, b: *Browser) void {
             b.choosing_site = true;
             b.focus_address = true;
             b.address.clear();
+            b.suggestion = null;
             b.notice.clear();
             a.redraw();
         }

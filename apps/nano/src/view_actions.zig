@@ -9,6 +9,7 @@ const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const actions = @import("app_actions.zig");
+const jobs = @import("workflow_jobs.zig");
 const question = @import("view_question.zig");
 const App = @import("app.zig").App;
 
@@ -461,7 +462,7 @@ fn sendTyped(c: *ui.Context, a: *App, r: *actions.Run, text: []const u8) void {
 }
 
 fn handoffNotice(a: *const App) bool {
-    return actions.visibleHandoff(a) != null or (!a.actions.dock_open and actions.agentNoticeRun(a) != null);
+    return actions.visibleHandoff(a) != null or (!a.actions.dock_open and actions.processNoticeRun(a) != null);
 }
 
 fn terminalStatus(c: *ui.Context, k: theme.Colors, run: *const actions.Run, room: f32) void {
@@ -492,12 +493,16 @@ fn agentNotice(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (w >= 360) ui.text(c, "Waiting for approval", kit.style(c, 12, 16, .{ .color = k.text }));
         ui.spacer(c);
         if (kit.actionButton(c, k, "Review terminal request", .{ .kind = .quiet })) actions.reviewHandoff(a);
-    } else if (actions.agentNoticeRun(a)) |i| {
+    } else if (actions.processNoticeRun(a)) |i| {
         const run = &a.actions.runs.items[i];
-        const done = run.exited != null;
-        ui.key(c, run.agent.?.id);
+        const done = run.exited != null or run.stopped;
+        ui.key(c, if (run.agent) |agent| agent.id else run.terminal);
         if (w >= 260) icons.icon(c, .terminal, 15, k.muted, 0);
         if (done or w >= 330) terminalStatus(c, k, run, w - 254);
+        if (w > 375 and jobs.canStop(run, a.selected, a.engine.state == .connected)) {
+            const tail = jobs.outputTail(&run.log, @intFromFloat(@min(128, (w - 330) / 8)));
+            if (tail.len > 0) kit.ellipsisText(c, tail, kit.style(c, 12, 16, .{ .mono = true, .color = k.muted }), w - 330);
+        }
         ui.spacer(c);
         if (done) {
             if (kit.actionButton(c, k, "View output", .{ .kind = .quiet, .trailing = if (w >= 290) .@"alt-arrow-up" else null })) actions.showRun(a, i);
@@ -509,7 +514,7 @@ fn agentNotice(c: *ui.Context, a: *App, k: theme.Colors) void {
                 run.agent.?.notice_dismissed = true;
                 a.redraw();
             }
-        } else if (kit.actionButton(c, k, "Open agent terminal", .{ .kind = .quiet })) actions.showRun(a, i);
+        } else if (kit.actionButton(c, k, if (run.agent != null) "Open agent terminal" else "Open terminal", .{ .kind = .quiet })) actions.showRun(a, i);
     }
 }
 
@@ -569,13 +574,23 @@ fn runTabs(c: *ui.Context, a: *App, k: theme.Colors) ?usize {
                 icons.icon(c, icon, 14, color, 0);
                 kit.ellipsisText(c, r.name, kit.style(c, 12, 16, .{ .color = ink, .weight = if (on) .medium else .regular }), 146);
             }
-            if (r.opening == null and kit.iconButton(c, k, .close, .{
+            if (r.opening == null and r.stopping == null and kit.iconButton(c, k, .close, .{
                 .size = kit.hit_target,
                 .icon = 12,
                 .label = c.print("Close {s}", .{r.name}),
             })) close = i;
         }
         if (active_tab) |id| c.state(TabReveal, "reveal-run").show(c, c.node(list).id, id);
+    }
+    const active = &x.runs.items[x.dock_active];
+    if (jobs.canStop(active, a.selected, a.engine.state == .connected)) {
+        if (kit.actionButton(c, k, "Stop process", .{
+            .key = c.print("stop-terminal-{s}", .{active.terminal}),
+            .kind = .danger,
+            .tip = "Stop this terminal’s process and keep its output",
+        })) actions.stopProcess(a, x.dock_active);
+    } else if (active.agent == null and (active.stopping != null or active.stopped)) {
+        ui.text(c, if (active.stopped) "Stopped" else "Stopping", kit.style(c, 12, 16, .{ .color = k.muted }));
     }
     if (kit.iconButton(c, k, .@"alt-arrow-down", .{
         .size = kit.hit_target,
@@ -614,7 +629,7 @@ pub fn dock(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
         terminalStatus(c, k, r, @import("view_transcript.zig").paneWidth(c, a) - 288);
     }
-    if (r.interactive() and r.exited == null) terminalKeys(c, a, k, r);
+    if (r.interactive() and r.exited == null and r.stopping == null and !r.stopped) terminalKeys(c, a, k, r);
     ui.key(c, c.print("terminal-output-{d}", .{x.dock_active}));
     ui.scroll(c, .{ .grow = 1, .width = .fill, .padding = .{ .left = 14, .right = 14, .top = 4, .bottom = 10 }, .follow_end = true });
     defer ui.end(c);

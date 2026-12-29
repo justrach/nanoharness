@@ -24,6 +24,7 @@ pub fn leave(a: *App) void {
     a.view.model_picker.comparison.clear(a.gpa);
     @import("composer_completion.zig").park(a, live(a));
     put(a, a.selected orelse canvas_key, live(a));
+    a.side_chat.leave(a.gpa);
     a.prompt_nav.retire(a);
     @import("app_question.zig").suspendQuestion(a);
     a.draft_stash.clearRetainingCapacity();
@@ -81,6 +82,7 @@ pub fn canvas(a: *App) !Draft {
     d.orchestrator = try dupe(a, a.new_orchestrator);
     d.service_tier = try dupe(a, a.new_service_tier);
     if (a.before_handoff) |p| d.before_handoff = try p.clone(a.gpa);
+    d.side_parent = try dupe(a, a.side_chat.draft_parent);
     d.space = try dupe(a, a.space);
     d.device = try dupe(a, a.new_device);
     d.no_project = a.new_no_project;
@@ -94,6 +96,8 @@ pub fn adopt(a: *App, d: Draft) void {
     a.view.model_picker.comparison.clear(a.gpa);
     if (a.selected == null) a.composer.set(d.text) else put(a, canvas_key, d.text);
     a.gpa.free(d.text);
+    a.side_chat.leave(a.gpa);
+    a.side_chat.draft_parent = d.side_parent;
     a.retireSlice(a.new_harness);
     a.new_harness = d.harness;
     if (a.before_handoff) |*p| p.deinit(a.gpa);

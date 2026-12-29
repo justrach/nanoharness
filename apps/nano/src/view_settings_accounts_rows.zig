@@ -11,6 +11,8 @@ const icons = @import("icons.zig");
 const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const accounts = @import("accounts.zig");
+const App = @import("app.zig").App;
+const jobs = @import("workflow_jobs.zig");
 
 /// Text at `size` on GPUI's line height, rounded as GPUI rounds it to the
 /// device pixel (2x): 11.5-point lines are 18.5 tall, not 18.61, and a
@@ -320,7 +322,70 @@ pub fn skeleton(c: *ui.Context, k: theme.Colors, first: bool, dim: bool) void {
 
 /// One usage window (`render_usage_meter`): label, a 5-point bar (accent,
 /// amber at 80%, red at 95%), "NN% used", the quiet reset time.
-pub fn meter(c: *ui.Context, k: theme.Colors, w: accounts.Window, width: f32, now_ms: i64) void {
+pub fn meter(c: *ui.Context, app: *App, k: theme.Colors, w: accounts.Window, width: f32, now_ms: i64, provider: []const u8, account_id: []const u8) void {
+    const p = &app.view.accounts;
+    var alarm = jobs.Alarm.init(p.target, provider, account_id, w.label);
+    const future = alarm.timer.arm(w.resets_ms, now_ms);
+    const active: ?usize = for (p.reminders.items, 0..) |*entry, i| {
+        if (entry.key == alarm.key and entry.timer.at == alarm.timer.at) break i;
+    } else null;
+    const control_width = if (future) wordW(c, "Cancel reminder", false) + 8 else 0;
+    const stacked = future and width < 390;
+    const group = ui.div(c).column();
+    defer group.end();
+    {
+        var row = ui.div(c).gap(8);
+        row = if (stacked) row.column() else row.row().itemsCenter();
+        defer row.end();
+        usageMeter(c, k, w, if (stacked) width else width - control_width, now_ms);
+        if (active) |i| {
+            p.reminders.items[i].shown = true;
+            cancelReminder(c, app, k, i);
+        } else if (future) {
+            const name = c.print("Remind me when {s} resets while CodeGraff is open", .{alarm.name()});
+            const control = tip.on(ui.div(c).row(), k, .{ .text = "Remind me at reset while CodeGraff is open" });
+            defer control.end();
+            if (word(c, k, "Remind me", name, false, false)) {
+                alarm.shown = true;
+                p.reminders.append(app.gpa, alarm) catch return @import("view_settings_accounts.zig").setNotice(app, "Couldn’t save the reminder. Not enough memory.");
+                c.frameIn(0);
+                app.redraw();
+            }
+        }
+    }
+    if (active != null) ui.text(c, "Keep CodeGraff open to receive the reminder.", st(c, 12, .{ .color = k.muted }));
+}
+
+fn cancelReminder(c: *ui.Context, app: *App, k: theme.Colors, i: usize) void {
+    const reminders = &app.view.accounts.reminders;
+    const alarm = &reminders.items[i];
+    ui.key(c, c.print("cancel-reset-{x}-{d}", .{ alarm.key, alarm.timer.at.? }));
+    if (word(c, k, "Cancel reminder", c.print("Cancel reminder for {s}", .{alarm.name()}), false, false)) {
+        alarm.timer.cancel();
+        _ = reminders.orderedRemove(i);
+        app.redraw();
+    }
+}
+
+/// Keep cancellation reachable after switching devices, signing out or
+/// refreshing a provider whose advertised reset has changed.
+pub fn otherReminders(c: *ui.Context, app: *App, k: theme.Colors, now: i64) void {
+    for (app.view.accounts.reminders.items, 0..) |*alarm, i| {
+        if (alarm.shown) continue;
+        const at = alarm.timer.at orelse continue;
+        var buf: [48]u8 = undefined;
+        const reset = accounts.formatReset(&buf, at, now, accounts.localOffset(at)) orelse "";
+        const row = ui.div(c).row().wFull().h(38).itemsCenter();
+        defer row.end();
+        kit.ellipsisText(c, c.print("{s} · {s}", .{ alarm.name(), reset }), st(c, 12, .{ .color = k.muted, .tabular = true }), set.inner_w - 140);
+        ui.spacer(c);
+        const count = app.view.accounts.reminders.items.len;
+        cancelReminder(c, app, k, i);
+        if (app.view.accounts.reminders.items.len != count) break;
+    }
+}
+
+fn usageMeter(c: *ui.Context, k: theme.Colors, w: accounts.Window, width: f32, now_ms: i64) void {
     const fraction = std.math.clamp(w.used_fraction, 0, 1);
     const level = accounts.usageLevel(fraction);
     const fill = switch (level) {
@@ -361,7 +426,7 @@ pub const RowAction = enum { none, switch_to, forget };
 /// One account's row (`render_account_row`): avatar, address and meters (or
 /// the quiet fallback), the In use and plan chips, and, unless it's in use,
 /// a quiet Forget and Switch in words (`accounts.accountControls`).
-pub fn accountRow(c: *ui.Context, k: theme.Colors, account: accounts.Account, first: bool, busy: bool, now_ms: i64) RowAction {
+pub fn accountRow(c: *ui.Context, app: *App, k: theme.Colors, provider: []const u8, account: accounts.Account, first: bool, busy: bool, now_ms: i64) RowAction {
     var out: RowAction = .none;
     if (!first) line(c, k);
     const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsStretch();
@@ -390,7 +455,7 @@ pub fn accountRow(c: *ui.Context, k: theme.Colors, account: accounts.Account, fi
             defer ms.end();
             for (account.usage, 0..) |w, i| {
                 ui.key(c, c.print("meter-{d}", .{i}));
-                meter(c, k, w, col_w, now_ms);
+                meter(c, app, k, w, col_w, now_ms, provider, account.id);
             }
         }
     }

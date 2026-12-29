@@ -6,6 +6,7 @@ const strip = @import("view_tab_strip.zig");
 const theme = @import("theme.zig");
 const kit = @import("view_kit.zig");
 const icons = @import("icons.zig");
+const project_style = @import("view_project_appearance.zig");
 const menu_surface = @import("menu_surface.zig");
 const rules = @import("rules.zig");
 const mk = @import("view_menu_kit.zig");
@@ -80,7 +81,7 @@ fn historyMenu(c: *ui.Context, a: *App, k: theme.Colors, cursor_node: *?u32) voi
     }
     for (matches) |ix| {
         const it = items.items[ix];
-        if (rowImpl(c, a, k, .@"chat-round-line", it.title, it.current, "", it.state, cursor_node)) strip.queue(a, it.action);
+        if (rowImpl(c, a, k, .@"chat-round-line", it.title, it.current, "", it.state, null, cursor_node)) strip.queue(a, it.action);
     }
     if (state.query.text().len == 0) {
         separator(c, k);
@@ -258,16 +259,16 @@ pub fn draw(c: *ui.Context, a: *App, k: theme.Colors) void {
 }
 
 fn row(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, selected, "", .{}, cursor_node);
+    return rowImpl(c, a, k, glyph, label, selected, "", .{}, null, cursor_node);
 }
 
 /// A row with its shortcut's badge at the right end.
 fn rowHint(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, badge: []const u8, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, false, badge, .{}, cursor_node);
+    return rowImpl(c, a, k, glyph, label, false, badge, .{}, null, cursor_node);
 }
 
 fn folderRow(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, cursor_node: *?u32) bool {
-    return rowImpl(c, a, k, glyph, label, selected, "", .{}, cursor_node);
+    return rowImpl(c, a, k, glyph, label, selected, "", .{}, null, cursor_node);
 }
 
 /// The user's binding for `key`, as a badge in this frame's memory.
@@ -283,7 +284,7 @@ fn chord(c: *ui.Context, s: ui.Shortcut) []const u8 {
 }
 
 /// `state`: a chat row's, drawn in its icon's place as a tab draws it.
-fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, badge: []const u8, state: status_view.Loudest, cursor_node: ?*?u32) bool {
+fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: []const u8, selected: bool, badge: []const u8, state: status_view.Loudest, appearance: ?@import("workflow_sidebar.zig").Project, cursor_node: ?*?u32) bool {
     const index = a.view.strip.rows;
     a.view.strip.rows += 1;
     var box = ui.div(c).row().wFull().h(32).px(8).gap(10).itemsCenter().rounded(menu_surface.inner_radius).control();
@@ -304,7 +305,9 @@ fn rowImpl(c: *ui.Context, a: *App, k: theme.Colors, glyph: icons.Name, label: [
         if (a.view.strip.cursor == index) box = box.bg(k.selected);
     }
     defer box.end();
-    if (!status_view.glyph(c, k, state.state, .{ .box = 16, .dot = 7, .surface = .tab, .chat = state.chat })) icons.icon(c, glyph, 16, k.muted, 0);
+    if (!status_view.glyph(c, k, state.state, .{ .box = 16, .dot = 7, .surface = .tab, .chat = state.chat })) {
+        project_style.glyph(c, k, appearance, 16, glyph, k.muted);
+    }
     // The tick and the gaps round it come out of the label's room.
     const room: f32 = if (a.view.strip.footer_folder) 216 else 170;
     kit.ellipsisText(c, label, .{ .size = 13, .color = k.text }, if (selected) room - 20 else room);
@@ -374,12 +377,12 @@ fn folderMenu(c: *ui.Context, a: *App, k: theme.Colors, opened_at: ui.Rect) void
         if (result.submitted) state.activate = true;
     }
     ui.div(c).h(4).wFull().end();
-    const current = strip.folder(a, target);
+    const current = if (strip.folder(a, target)) |f| f.space_id else null;
     if (state.select_current) {
         state.select_current = false;
         state.cursor = if (footer and a.new_no_project) matches.len + 1 else 0;
-        for (matches, 0..) |space, ix| if (current) |folder| {
-            if (std.mem.eql(u8, folder.name, a.spaces.items[space].name)) {
+        for (matches, 0..) |space, ix| if (current) |id| {
+            if (std.mem.eql(u8, id, a.spaces.items[space].id)) {
                 state.cursor = ix;
                 break;
             }
@@ -408,8 +411,9 @@ fn folderMenu(c: *ui.Context, a: *App, k: theme.Colors, opened_at: ui.Rect) void
         state.reveal = false;
         for (matches) |ix| {
             const space = a.spaces.items[ix];
-            const selected = if (current) |folder| std.mem.eql(u8, folder.name, space.name) else false;
-            if (folderRow(c, a, k, if (selected) .check else .folder, space.name, false, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = ix } });
+            const selected = if (current) |id| std.mem.eql(u8, id, space.id) else false;
+            const custom = project_style.get(a, space.id);
+            if (rowImpl(c, a, k, if (selected) .check else .folder, space.name, selected and custom != null, "", .{}, custom, &cursor_node)) strip.queue(a, .{ .folder = .{ .panel = target, .index = ix } });
         }
     }
     separator(c, k);

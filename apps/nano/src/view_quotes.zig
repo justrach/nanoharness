@@ -12,8 +12,12 @@ const kit = @import("view_kit.zig");
 const selection_owner = @import("selection_owner.zig");
 
 const none = std.math.maxInt(u32);
-const action_label = "Add to chat";
-const action_h: f32 = 28;
+const side = @import("workflow_side.zig");
+const actions = [_]struct { label: []const u8, icon: icons.Name, side_action: ?side.Action }{
+    .{ .label = "Add to chat", .icon = .@"chat-round-line", .side_action = null },
+    .{ .label = "Ask in side chat", .icon = .@"split-columns", .side_action = .ask },
+    .{ .label = "Add to parent draft", .icon = .@"arrow-left", .side_action = .bring_back },
+};
 const action_gap: f32 = 4;
 /// How long a chip's passage is kept where it was put, while the rows
 /// around it are laid out and folded work opens.
@@ -198,7 +202,20 @@ fn action(c: *ui.Context, a: *App, k: theme.Colors, rows: *const Rows, box: u64)
     const bottom = view.y + view.h + moved;
     if (hi.y + hi.h <= top or lo.y >= bottom) return;
     const st = kit.style(c, 12, 16, .{ .weight = .medium, .color = k.text });
-    const w = @ceil(c.text.width(action_label, st)) + 8 + 14 + 6 + 10 + 2;
+    const buttons = actions[0..if (side.parent(a) != null) @as(usize, 3) else 2];
+    var widths: [actions.len]f32 = undefined;
+    var total: f32 = 0;
+    var widest: f32 = 0;
+    for (buttons, 0..) |button, i| {
+        widths[i] = @ceil(c.text.width(button.label, st)) + 8 + 14 + 6 + 8;
+        total += widths[i];
+        widest = @max(widest, widths[i]);
+    }
+    // Narrow panes stack the actions instead of dropping one or drawing
+    // into the neighbouring pane. Four points of inset surround the targets.
+    const stack = total + 8 > parent.w;
+    const w = @min(parent.w, (if (stack) widest else total) + 8);
+    const action_h: f32 = (if (stack) @as(f32, @floatFromInt(buttons.len)) else 1) * 32 + 8;
     // Under its end, over its start where there is no room, and within the
     // viewport when both are out of it.
     const under = hi.y + hi.h + action_gap;
@@ -209,23 +226,38 @@ fn action(c: *ui.Context, a: *App, k: theme.Colors, rows: *const Rows, box: u64)
         over
     else
         std.math.clamp(under, top + 4, @max(top + 4, bottom - action_h - 4));
-    const right = if (y == over) lo.x + w else hi.x;
-    const x = std.math.clamp(right - w, parent.x, @max(parent.x, parent.x + parent.w - w));
-    ui.key(c, "add-to-chat");
+    const left = if (y == over) lo.x else hi.x - widths[0] - 4;
+    const x = std.math.clamp(left, parent.x, @max(parent.x, parent.x + parent.w - w));
+    ui.key(c, "selection-actions");
     const fill = if (k.frosted) theme.colors(k.dark).pill() else k.pill();
-    const b = kit.shadowLg(ui.div(c).row().absolute().offset(x - parent.x, y - parent.y).size(w, action_h).pl(8).pr(10).gap(6).itemsCenter().rounded(8).border(k.border).borderW(1).control()).bg(fill);
-    const clicked = @import("control_behavior.zig").activate(c, b, k, action_label, true, false);
-    // Its press is not a press on the text under it: the selection stays.
-    if (c.input.pressed and c.hot == c.node(b.index).id) {
-        c.selection.pressed = false;
-        c.selection.dragging = false;
-        c.selection.moved = false;
+    const pop = kit.shadowLg(ui.div(c).absolute().offset(x - parent.x, y - parent.y).size(w, action_h).p(4).rounded(10).border(k.border).borderW(1)).bg(fill);
+    _ = if (stack) pop.column() else pop.row();
+    defer pop.end();
+    var clicked: ?usize = null;
+    for (buttons, 0..) |button, i| {
+        ui.key(c, button.label);
+        const width = if (stack) w - 8 else widths[i];
+        const b = ui.div(c).row().size(width, 32).px(8).gap(6).itemsCenter().rounded(kit.nestedRadius(10, 4)).control();
+        defer b.end();
+        if (@import("control_behavior.zig").activate(c, b, k, button.label, true, false)) clicked = i;
+        const hot = c.hot == c.node(b.index).id;
+        if (hot) _ = b.bg(k.hover);
+        if (c.input.pressed and hot) {
+            // Pressing an action must not start a new selection underneath.
+            c.selection.pressed = false;
+            c.selection.dragging = false;
+            c.selection.moved = false;
+        }
+        icons.icon(c, button.icon, 14, if (hot) k.text else k.muted, 0);
+        kit.ellipsisText(c, button.label, st, width - 36);
     }
-    icons.icon(c, .@"chat-round-line", 14, if (c.hot == c.node(b.index).id) k.text else k.muted, 0);
-    ui.text(c, action_label, st);
-    b.end();
-    if (!clicked) return;
-    quotes.add(a, pick.text, pick.source) catch {
+    const button = buttons[clicked orelse return];
+    if (button.side_action) |which| {
+        side.queue(a, which, pick.text) catch {
+            a.setNotice("Couldn't keep the selection. Try selecting a shorter passage.");
+            return;
+        };
+    } else quotes.add(a, pick.text, pick.source) catch {
         a.setNotice("Couldn't add the selection to the chat.");
     };
     c.selection.clear();
@@ -397,6 +429,32 @@ fn highlight(c: *ui.Context, a: *App, box: u64, lo: Passage.Place, hi: Passage.P
     state.snapshot = 0;
     selection_owner.pin(c).* = .{};
     c.changed = true;
+}
+
+/// A related, unfocused pane remains read-only. Show its unsent draft
+/// where the composer would be, using the pane's normal click to resume.
+pub fn draftPreview(c: *ui.Context, a: *const App, k: theme.Colors, ix: usize, chat: ?[]const u8, w: f32) bool {
+    const text = if (chat) |id| blk: {
+        const linked = if (side.parent(a)) |p| std.mem.eql(u8, id, p) else false;
+        if (!linked and !a.side_chat.parents.contains(id)) return false;
+        break :blk a.drafts.get(id) orelse return false;
+    } else blk: {
+        const split = a.tabs.layout() orelse return false;
+        const draft = split.drafts.items[ix] orelse return false;
+        if (draft.side_parent == null) return false;
+        break :blk draft.text;
+    };
+    if (text.len == 0 or w < 100) return false;
+    if (chat == null) ui.div(c).grow().end();
+    const area = ui.div(c).column().wFull().itemsCenter().px(16).py(12);
+    defer area.end();
+    const width = @min(w - 32, @import("view_transcript.zig").column_w);
+    const card = ui.div(c).column().w(width).gap(4).px(14).py(10).rounded(12).bg(k.composer).border(k.border).borderW(1);
+    defer card.end();
+    ui.text(c, if (chat == null) "Side chat draft" else "Draft", kit.style(c, 11, 14, .{ .weight = .medium, .color = k.muted }));
+    const preview = @import("view_rail.zig").truncatePreview(c.alloc(), text, 240);
+    kit.ellipsisText(c, preview, kit.style(c, 13, 18, .{ .color = k.text }), width - 28);
+    return true;
 }
 
 // ---- The composer's chips

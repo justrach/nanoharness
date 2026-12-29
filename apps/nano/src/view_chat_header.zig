@@ -9,6 +9,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
+const project_style = @import("view_project_appearance.zig");
 const kit = @import("view_kit.zig");
 const tip = @import("view_tooltip.zig");
 const workspace = @import("workspace.zig");
@@ -154,7 +155,7 @@ fn drawRow(c: *ui.Context, a: *App, k: theme.Colors, chat_id: []const u8, pane_w
                 if (proj_tip) |pt| chip = tip.on(chip, k, .{ .text = pt, .look = .tab });
                 {
                     defer chip.end();
-                    icons.icon(c, proj_icon, 12, k.muted, 0);
+                    project_style.glyph(c, k, project_style.get(a, chat.space_id), 12, proj_icon, k.muted);
                     kit.ellipsisText(c, pn, .{ .size = 12, .line_height = 15, .weight = theme.ui_medium_weight, .color = k.text.alpha(0.88) }, lay.project_max);
                 }
                 if (!named_above) ui.text(c, "/", .{ .size = 12, .line_height = 15, .color = k.muted.alpha(0.45) });

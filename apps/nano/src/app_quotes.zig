@@ -232,7 +232,7 @@ pub fn displayText(gpa: Allocator, prompt_text: []const u8, refs: []const reques
     return try out.toOwnedSlice(gpa);
 }
 
-fn blockquote(gpa: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+pub fn blockquote(gpa: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     var lines = std.mem.splitScalar(u8, text, '\n');
     var first = true;
     while (lines.next()) |raw| {

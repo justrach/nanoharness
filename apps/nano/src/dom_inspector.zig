@@ -89,7 +89,7 @@ pub const enable_js =
     \\    } catch (_) {}
     \\    return '';
     \\  };
-++ "\n" ++ sources.source_js ++ "\n" ++
+++ "\n" ++ sources.source_js ++ "\n" ++ @embedFile("inspect_marks.js") ++ "\n" ++
     \\  const onMove = (ev) => {
     \\    const el = document.elementFromPoint(ev.clientX, ev.clientY);
     \\    if (!el || el === box || el === tip) return;
@@ -118,6 +118,7 @@ pub const enable_js =
     \\    const el = ev.target?.nodeType === 1 ? ev.target : document.elementFromPoint(ev.clientX, ev.clientY);
     \\    stop();
     \\    if (!el) { post({ cancelled: true }); return; }
+    \\    window.__cgInspectMarks.picked(el);
     \\    const cs = getComputedStyle(el);
     \\    const r = el.getBoundingClientRect();
     \\    post({
@@ -237,29 +238,43 @@ pub fn formatForComposer(a: Allocator, info: ElementInfo, page_url: []const u8) 
     if (info.viewport) |vp| try w.print("\n- Viewport: {d}×{d} CSS px", .{ vp.width, vp.height });
     if (info.text.len > 0) try w.print("\n- Text: \"{s}\"", .{info.text});
 
-    // Layout line
-    try w.writeAll("\n- Layout:");
-    if (info.display.len > 0) try w.print(" `display: {s}`", .{info.display});
-    if (info.position.len > 0 and !std.mem.eql(u8, info.position, "static")) try w.print(", `position: {s}`", .{info.position});
-    if (info.padding.len > 0 and !std.mem.eql(u8, info.padding, "0px")) try w.print(", `padding: {s}`", .{info.padding});
-    if (info.margin.len > 0 and !std.mem.eql(u8, info.margin, "0px")) try w.print(", `margin: {s}`", .{info.margin});
-    if (info.gap.len > 0 and !std.mem.eql(u8, info.gap, "normal") and !std.mem.eql(u8, info.gap, "0px")) try w.print(", `gap: {s}`", .{info.gap});
-    if (info.border_radius.len > 0 and !std.mem.eql(u8, info.border_radius, "0px")) try w.print(", `border-radius: {s}`", .{info.border_radius});
-
-    // Typography & color line
-    try w.writeAll("\n- Style:");
-    if (info.font_size.len > 0) try w.print(" `{s}/{s} w{s} {s}`", .{ info.font_size, info.line_height, info.font_weight, info.font_family });
-    if (info.color.len > 0) try w.print(", `color: {s}`", .{info.color});
-    if (info.background_color.len > 0 and !std.mem.eql(u8, info.background_color, "rgba(0, 0, 0, 0)")) try w.print(", `bg: {s}`", .{info.background_color});
+    // Missing computed styles (for example on a newly mounted node)
+    // should not leave an empty heading or a leading comma in the prompt.
+    const Property = struct { name: []const u8, value: []const u8, skip: []const u8 = "0px" };
+    var layout = false;
+    for ([_]Property{
+        .{ .name = "display", .value = info.display },
+        .{ .name = "position", .value = info.position, .skip = "static" },
+        .{ .name = "padding", .value = info.padding },
+        .{ .name = "margin", .value = info.margin },
+        .{ .name = "gap", .value = if (std.mem.eql(u8, info.gap, "normal")) "" else info.gap },
+        .{ .name = "border-radius", .value = info.border_radius },
+    }) |prop| {
+        if (prop.value.len == 0 or std.mem.eql(u8, prop.value, prop.skip)) continue;
+        try w.print("{s} `{s}: {s}`", .{ if (layout) "," else "\n- Layout:", prop.name, prop.value });
+        layout = true;
+    }
+    var styled = info.font_size.len > 0;
+    if (styled) try w.print("\n- Style: `{s}/{s} w{s} {s}`", .{ info.font_size, info.line_height, info.font_weight, info.font_family });
+    for ([_]Property{
+        .{ .name = "color", .value = info.color },
+        .{ .name = "bg", .value = info.background_color, .skip = "rgba(0, 0, 0, 0)" },
+    }) |prop| {
+        if (prop.value.len == 0 or std.mem.eql(u8, prop.value, prop.skip)) continue;
+        try w.print("{s} `{s}: {s}`", .{ if (styled) "," else "\n- Style:", prop.name, prop.value });
+        styled = true;
+    }
+    try w.writeByte('\n');
     return aw.toOwnedSlice();
 }
 
 /// Appends `snippet` to an existing composer draft (separated by a blank line)
 /// without sending it.
 pub fn appendDraft(a: Allocator, existing: []const u8, snippet: []const u8) ![]u8 {
-    const cur = std.mem.trim(u8, existing, " \t\r\n");
-    if (cur.len == 0) return a.dupe(u8, snippet);
-    return std.fmt.allocPrint(a, "{s}\n\n{s}", .{ cur, snippet });
+    // The chip owns exactly its separator and snippet, including when
+    // the original prompt already ends with blank lines or indentation.
+    if (existing.len == 0) return a.dupe(u8, snippet);
+    return std.fmt.allocPrint(a, "{s}\n\n{s}", .{ existing, snippet });
 }
 
 /// Toggle one-shot click-element inspection on an embedded loopback preview tab.
@@ -316,7 +331,7 @@ pub fn workspace(b: *const Browser) ?Workspace {
     return .{ .root = root, .origin = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, device), root) };
 }
 
-fn current(b: *const Browser) bool {
+pub fn current(b: *const Browser) bool {
     const a = b.app;
     return b.isLocalPreview() and !b.choosing_site and a.panels.host_open and
         std.mem.eql(u8, b.parent, a.selected orelse return false) and
@@ -368,8 +383,9 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
     var note = formatForComposer(alloc, info, b.url) catch return;
     if (location) |loc| {
         const label = loc.label(alloc) catch return;
-        note = std.fmt.allocPrint(alloc, "{s}\n- Source: `{s}`", .{ note, label }) catch return;
+        note = std.fmt.allocPrint(alloc, "{s}- Source: `{s}`\n", .{ note, label }) catch return;
     }
+    note = std.fmt.allocPrint(alloc, "{s}- Element {d}", .{ note, if (b.links.submitted == null) b.links.next else 1 }) catch return;
     const joined = appendDraft(alloc, a.composer.text(), note) catch return;
     if (!@import("text_buffer.zig").reserveInline(&a.composer, joined.len -| a.composer.text().len))
         return a.setNotice("The draft is too long. Shorten it and inspect again.");
@@ -378,8 +394,12 @@ pub fn onPicked(a: *App, b: *Browser, payload: []const u8) void {
         owned.path = a.gpa.dupe(u8, loc.path) catch return;
         b.inspected_source = owned;
     }
+    b.links.add(a.gpa, info.selector, note, joined.len - note.len) catch {
+        b.clearSource();
+        return a.setNotice("Couldn't link the element to your draft. Inspect it again.");
+    };
     a.composer.set(joined);
-    a.composer.want_caret = joined.len;
+    a.composer.want_caret = b.links.promptEnd();
     a.view.focus_composer = true;
     a.setCalmNotice(if (location != null) "Element and source added to draft." else "Element added to draft. No project source was available.");
 }
@@ -389,7 +409,8 @@ fn cleanField(a: Allocator, obj: std.json.ObjectMap, key: []const u8, cap: usize
     if (v != .string) return "";
     const trimmed = std.mem.trim(u8, v.string, " \t\r\n");
     if (trimmed.len == 0) return "";
-    const take = @min(trimmed.len, cap);
+    var take = @min(trimmed.len, cap);
+    while (take < trimmed.len and take > 0 and trimmed[take] & 0xc0 == 0x80) take -= 1;
     const out = a.alloc(u8, take) catch return "";
     var n: usize = 0;
     for (trimmed[0..take]) |ch| {
