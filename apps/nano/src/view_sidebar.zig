@@ -50,6 +50,87 @@ pub fn cardInnerW(a: *const App) f32 {
 
 pub const titlebar_h: f32 = 38;
 
+const rail_width = 52;
+
+/// The collapsed commands use the last strip of the outgoing sidebar.
+/// Keep the fullscreen edge peek and yield space before squeezing a split.
+pub fn railWidth(a: *const App, w: f32, h: f32, sidebar_w: f32, columns: usize) f32 {
+    if (a.view.full_screen or a.view.settings_open or w < 960 or h < 320) return 0;
+    if (w - rail_width < @as(f32, @floatFromInt(columns)) * 640) return 0;
+    return @max(0, rail_width - sidebar_w);
+}
+
+pub fn compactRail(c: *ui.Context, a: *App, k: theme.Colors, room: f32) void {
+    if (room <= 0) return;
+    ui.key(c, "compact-sidebar");
+    const strip = ui.div(c).absolute().w(room).hFull().clip();
+    defer strip.end();
+    const rail = ui.div(c).absolute().column().w(rail_width).hFull().pt(48).pb(10).gap(4).itemsCenter()
+        .opacity(room / rail_width);
+    defer rail.end();
+    const sc = @import("shortcuts.zig");
+    ui.key(c, "rail-new-chat");
+    if (kit.iconButton(c, k, .plus, .{
+        .size = 36,
+        .icon = 18,
+        .radius = 8,
+        .label = "New chat",
+        .tip = .{ .text = tip.withKey(c, &a.settings, "New chat", "newSession"), .beside = true },
+    })) a.newTab();
+    ui.key(c, "rail-search");
+    if (kit.iconButton(c, k, .magnifer, .{
+        .size = 36,
+        .icon = 17,
+        .radius = 8,
+        .label = "Search sessions",
+        .tip = .{ .text = tip.withChord(c, "Search sessions", sc.search_sessions), .beside = true },
+    })) @import("view.zig").showSessionSearch(c, a);
+    reviewShortcuts(c, a, k, true);
+    ui.spacer(c);
+    ui.key(c, "rail-settings");
+    if (kit.iconButton(c, k, .@"settings-minimalistic", .{
+        .size = 36,
+        .icon = 17,
+        .radius = 8,
+        .label = "Settings",
+        .tip = .{ .text = tip.withChord(c, "Settings", sc.open_settings), .beside = true },
+    })) @import("view_settings.zig").open(a);
+}
+
+fn reviewShortcuts(c: *ui.Context, a: *App, k: theme.Colors, compact_mode: bool) void {
+    const pins = @import("review_pins.zig");
+    if (pins.list(a).len == 0) return;
+    ui.key(c, "pinned-reviews");
+    const list = ui.div(c).column().wFull().px(8).gap(2).maxH(c.size.h * 0.22).scrollY().hideScrollBar();
+    defer list.end();
+    for (pins.list(a)) |pin| {
+        const chat = a.findChat(pin.chat) orelse continue;
+        const label = c.print("{s}/{s} #{d}", .{ pin.owner, pin.repo, pin.number });
+        const detail = c.print("{s} · {s}", .{ label, chatLabel(chat) });
+        ui.key(c, c.print("review-{s}-{s}", .{ pin.chat, label }));
+        const active = pins.active(a, pin);
+        const row = tip.on(ui.div(c).row().wFull().h(if (compact_mode) 36 else 30).itemsCenter().rounded(7)
+            .hover(k.hover).control(), k, .{ .text = detail, .beside = true });
+        defer row.end();
+        if (active) _ = row.bg(k.selected);
+        const ink = if (active or row.hovered()) k.text else k.muted;
+        if (compact_mode) {
+            _ = row.center();
+            const number = c.print("#{d}", .{pin.number});
+            const style: ui.TextStyle = .{ .size = 11, .weight = .medium, .color = ink };
+            if (c.text.width(number, style) <= rail_width - 20)
+                ui.text(c, number, style)
+            else
+                icons.icon(c, .@"pull-request", 16, ink, 0);
+        } else {
+            _ = row.px(8).gap(8);
+            icons.icon(c, .pin, 14, ink, 0);
+            kit.ellipsisText(c, label, .{ .size = 13, .color = k.text }, cardInnerW(a) - 54);
+        }
+        if (controls.activate(c, row, k, detail, true, active)) pins.open(a, pin);
+    }
+}
+
 pub fn sidebar(c: *ui.Context, a: *App, app_k: theme.Colors) void {
     const k = if (a.view.full_screen) @import("view_fullscreen_chrome.zig").sidebarColors(a, app_k) else app_k;
     const zen = a.settings.uiMode() == .zen;
@@ -72,6 +153,7 @@ pub fn sidebar(c: *ui.Context, a: *App, app_k: theme.Colors) void {
         search.controls(c, a, k);
         var archived_count = a.view.cached_archived_count;
         if (!search.results(c, a, k)) {
+            reviewShortcuts(c, a, k, false);
             openWorkspaces(c, a, k);
             archived_count = lists(c, a, k);
         }
@@ -85,6 +167,7 @@ pub fn sidebar(c: *ui.Context, a: *App, app_k: theme.Colors) void {
     // while it filters (view_sidebar_search.zig).
     search.controls(c, a, k);
     if (!search.results(c, a, k)) {
+        reviewShortcuts(c, a, k, false);
         openWorkspaces(c, a, k);
         _ = lists(c, a, k);
     }
