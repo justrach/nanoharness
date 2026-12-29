@@ -27,3 +27,9 @@ Repeat for `workflow-project.json` with its own output directory. Check the pict
 
 The scene settings represent this desktop's view of chats from multiple connected devices.
 Both approval cards and questions use the existing `needs_you` session state.
+
+## Breaker results
+
+Three mutations tried, three killed, none survived. S1 caught changing the wake condition from `>=` to `>`. S4 caught accepting a newline in a group name. S13 caught skipping project appearance resets. Each test passed in the unmodified run and failed in the shared mutation run.
+
+The unmodified run also reproduced S17. Saving a group change from the second window erased the project style saved from the first.

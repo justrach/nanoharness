@@ -15,3 +15,9 @@ Use the terminal sessions the app already tracks. An agent handoff keeps its cha
 | WJ-9 | Wakes the foreground app after sleeping through both resets | The visible notice identifies both windows. Neither fires again or retries a request | app clock | `workflow jobs waking after two resets reports both to the foreground user` |
 
 From `apps/nano` run `../../scripts/heavy-build.sh zig build test -Dtest-filter="workflow jobs"` and `../../scripts/heavy-build.sh zig build snap -- scenes/workflow-jobs.json /tmp/workflow-jobs`. The terminal, provider responses and reminder clocks are synthetic. The scene uses a far-future provider timestamp so rendering does not depend on a particular day.
+
+## Breaker results
+
+Two mutations tried, two killed, none survived. WJ-1 caught removal of the local-host check. WJ-4 caught deferring a reminder past the exact reset time. Each test passed in the unmodified run and failed in the shared mutation run.
+
+The unmodified run also reproduced WJ-9. The second reminder replaced the first in the foreground notice after sleep.
