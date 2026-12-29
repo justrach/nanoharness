@@ -1335,13 +1335,10 @@ fn keys(c: *ui.Context, a: *App) void {
         a.view.strip.menu = null;
         a.redraw();
     }
-    // The first ⌘W's question: Escape dismisses it, Enter confirms close without archiving.
+    // The first ⌘W question handles Return after its focused controls.
     if (a.view.close_choice and c.shortcut(.{ .key = S.escape })) {
         a.view.close_choice = false;
         a.redraw();
-    }
-    if (a.view.close_choice and c.shortcut(.{ .key = S.enter })) {
-        a.chooseCloseArchiving(false);
     }
     if (c.shortcut(@import("shortcuts.zig").close_pane)) a.closeByShortcut();
     if (boundShortcut(c, a, "splitTerminal")) strip.splitChoosingFolder(a, .horizontal);
@@ -1543,7 +1540,7 @@ pub fn closeBadges(c: *ui.Context, a: *App) [2][]const u8 {
 fn closeChoice(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (!a.view.close_choice) return;
     const ac = @import("archive_close.zig");
-    const menu = @import("view_chat_menu.zig");
+    const menu = @import("dialog_surface.zig");
     const b = closeBadges(c, a);
     const back = menu.scrim(c, k);
     defer back.end();
@@ -1551,9 +1548,8 @@ fn closeChoice(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer card.end();
     {
         ui.key(c, "archive-choice-dismiss");
-        // 4 inside the card's edges. The offset counts from inside its 21
-        // of padding, so that comes off both ways.
-        const x = ui.div(c).row().absolute().offset(360 - 21 - 4 - 32, 4 - 21).size(32, 32).center().rounded(8).hover(k.ink(0.08)).control();
+        const pad = menu.inset(c) + 1;
+        const x = ui.div(c).row().absolute().offset(menu.width(c) - pad - 8 - 32, 8 - pad).size(32, 32).center().rounded(8).hover(k.ink(0.08)).control();
         defer x.end();
         icons.icon(c, .close, 12, k.muted, 0);
         if (@import("control_behavior.zig").activate(c, x, k, "Cancel", true, false)) {
@@ -1563,7 +1559,7 @@ fn closeChoice(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     _ = c.leaf(.{ .height = .{ .px = 12 } }, .none, null);
     const title = c.alloc().alloc(u8, 96) catch return;
-    ui.text(c, ac.choiceTitle(title, b[0]), .{ .size = 15, .line_height = kit.measured(15 * 1.618), .weight = .semibold, .wrap = true, .color = k.text });
+    menu.heading(c, k, ac.choiceTitle(title, b[0]));
     _ = c.leaf(.{ .height = .{ .px = 6 } }, .none, null);
     const body = c.alloc().alloc(u8, 480) catch return;
     ui.text(c, ac.choiceBody(body, b[1]), .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });
@@ -1571,20 +1567,11 @@ fn closeChoice(c: *ui.Context, a: *App, k: theme.Colors) void {
     const r = ui.div(c).row().wFull().gap(8).justifyEnd();
     defer r.end();
     var pick: ?bool = null;
-    {
-        ui.key(c, "archive-choice-archive");
-        const g = ui.div(c).row().px(12).py(6).rounded(8).hover(k.ink(0.06));
-        defer g.end();
-        ui.text(c, "Archive it", .{ .size = 13, .line_height = kit.measured(13 * 1.618), .color = if (g.hovered()) k.text else k.muted });
-        if (g.clicked()) pick = true;
-    }
-    {
-        ui.key(c, "archive-choice-close");
-        const p = ui.div(c).row().px(12).py(6).rounded(8).bg(k.solid);
-        defer p.end();
-        ui.text(c, "Just close it", .{ .size = 13, .line_height = kit.measured(13 * 1.618), .weight = .medium, .color = k.on_solid });
-        if (p.clicked()) pick = false;
-    }
+    ui.key(c, "archive-choice-archive");
+    if (menu.action(c, k, "Archive it", .quiet, true)) pick = true;
+    ui.key(c, "archive-choice-close");
+    if (menu.action(c, k, "Just close it", .primary, true)) pick = false;
+    if (pick == null and c.shortcut(.{ .key = ui.Shortcut.enter })) pick = false;
     if (pick) |archive| a.chooseCloseArchiving(archive);
 }
 

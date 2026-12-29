@@ -972,7 +972,7 @@ pub fn parseShortcut(combo: []const u8) ?ui.Shortcut {
     var it = std.mem.splitScalar(u8, if (plus) combo[0 .. combo.len - 2] else combo, '+');
     while (it.next()) |part| {
         if (std.mem.eql(u8, part, "cmd")) s.cmd = true else if (std.mem.eql(u8, part, "shift")) s.shift = true else if (std.mem.eql(u8, part, "alt")) s.alt = true else if (std.mem.eql(u8, part, "ctrl")) s.ctrl = true else {
-            const names = .{ .{ "enter", S.enter }, .{ "escape", S.escape }, .{ "tab", S.tab }, .{ "up", S.up }, .{ "down", S.down }, .{ "left", S.left }, .{ "right", S.right } };
+            const names = .{ .{ "enter", S.enter }, .{ "escape", S.escape }, .{ "tab", S.tab }, .{ "up", S.up }, .{ "down", S.down }, .{ "left", S.left }, .{ "right", S.right }, .{ "f10", S.f(10) } };
             s.key = inline for (names) |x| {
                 if (std.mem.eql(u8, part, x[0])) break x[1];
             } else blk: {
@@ -1023,6 +1023,7 @@ test "shortcuts as the scenes write them" {
     try std.testing.expectEqual(S{ .key = S.left, .cmd = true, .alt = true }, parseShortcut("alt+cmd+left").?);
     try std.testing.expectEqual(S{ .key = '=', .cmd = true, .ctrl = true }, parseShortcut("ctrl+cmd+=").?);
     try std.testing.expectEqual(S{ .key = '+', .cmd = true }, parseShortcut("cmd++").?);
+    try std.testing.expectEqual(S{ .key = S.f(10), .shift = true }, parseShortcut("shift+f10").?);
     try std.testing.expect(parseShortcut("cmd+") == null);
     try std.testing.expect(parseShortcut("cmd+nope") == null);
 }

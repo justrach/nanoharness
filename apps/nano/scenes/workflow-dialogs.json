@@ -1,0 +1,40 @@
+{
+  "width": 1160, "height": 780, "surface": "opaque", "dark": true,
+  "uiMode": "developer", "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "settings": {
+    "nanoSidebarWorkflow": "{\"projects\":{\"p1\":{\"icon\":\"star\",\"color\":\"purple\"},\"p2\":{\"icon\":\"terminal\",\"color\":\"blue\"}},\"groups\":{\"map\":\"Wayfinding\",\"guide\":\"Onboarding\"}}"
+  },
+  "devices": [{"id":"studio","name":"Studio"}],
+  "spaces": [
+    {"id":"p1","deviceId":"studio","path":"/synthetic/Atlas"},
+    {"id":"p2","deviceId":"studio","path":"/synthetic/Maps"}
+  ],
+  "chats": [
+    {"id":"guide","title":"Field guide","spaceId":"p1","deviceId":"studio","archived":false},
+    {"id":"map","title":"Route map","spaceId":"p2","deviceId":"studio","archived":false}
+  ],
+  "replies": {"FocusChat":{},"WatchDocMessages":[],"ListProjectActions":{"actions":[]}},
+  "open":"guide",
+  "transcripts": {
+    "guide": [
+      {"id":"u","role":"user","status":"complete","parts":[{"id":"u","kind":"text","text":"Where does the trail start?"}]},
+      {"id":"r","role":"assistant","status":"complete","parts":[{"id":"r","kind":"text","text":"The trail starts at Orchard Gate, just past the visitor center."}]}
+    ]
+  },
+  "steps": [
+    {"click":"All projects"},{"press":"down"},{"press":"shift+f10"},{"click":"Project appearance"},
+    {"expect":"Reset appearance"},{"hover":[800,430]},{"snap":"appearance"},
+    {"press":"escape"},{"press":"escape"},{"press":"escape"},
+    {"fullScreen":true},{"press":"cmd+b"},{"wait":0.4},
+    {"click":"All projects"},{"press":"down"},{"press":"shift+f10"},{"click":"Project appearance"},
+    {"hover":[800,430]},{"expect":"Reset appearance"},{"snap":"appearance-fullscreen"},{"fullScreen":false},
+    {"press":"escape"},{"press":"escape"},{"press":"escape"},
+    {"hover":[194,171]},{"clickAt":[194,171]},{"click":"Snooze"},{"expect":"1 hour"},{"hover":[800,430]},
+    {"snap":"snooze"},{"fullScreen":true},{"snap":"snooze-fullscreen"},{"fullScreen":false},{"press":"escape"},
+    {"hover":[194,171]},{"clickAt":[194,171]},{"click":"Task group"},{"expect":"Remove from group"},{"hover":[800,430]},
+    {"snap":"groups"},{"fullScreen":true},{"snap":"groups-fullscreen"},{"fullScreen":false},
+    {"click":"New task group…"},{"expect":"Add to group"},{"snap":"empty"},
+    {"type":"Launch"},{"snap":"new"},{"fullScreen":true},{"snap":"new-fullscreen"},{"fullScreen":false},
+    {"resize":[320,520]},{"wait":0.5},{"snap":"narrow"},{"press":"escape"},{"expectNot":"Add to group"}
+  ]
+}

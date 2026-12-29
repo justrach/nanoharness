@@ -21,14 +21,12 @@ const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
 const st = @import("view_settings_accounts_rows.zig").st;
-const phi: f32 = 1.618;
+const dialogs = @import("dialog_surface.zig");
 
 /// How often a browser sign-in is asked after.
 const poll_s: f64 = 1.5;
 /// How long Copy says "Copied".
 const copied_s: f64 = 1.5;
-/// The dialog card's inside: 360 less 20 a side and its edge.
-const inner: f32 = 360 - 2 * 21;
 
 pub const Stage = enum {
     /// `StartAgentLogin` in flight.
@@ -340,31 +338,15 @@ fn ignore(_: *App, _: u64, _: rpc.Reply) void {}
 // The dialog.
 
 fn body(c: *ui.Context, k: theme.Colors, text: []const u8) void {
-    const b = ui.div(c).column().w(inner);
+    const b = ui.div(c).column().w(dialogs.innerWidth(c));
     defer b.end();
     ui.text(c, text, .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });
 }
 
 fn redLine(c: *ui.Context, k: theme.Colors, text: []const u8) void {
-    const b = ui.div(c).column().w(inner);
+    const b = ui.div(c).column().w(dialogs.innerWidth(c));
     defer b.end();
     ui.text(c, text, st(c, 12, .{ .wrap = true, .color = k.danger_muted.alpha(0.9) }));
-}
-
-/// `btn_ghost`: quiet words, a wash under the pointer.
-fn ghostButton(c: *ui.Context, k: theme.Colors, label: []const u8, py: f32) bool {
-    const b = ui.div(c).row().px(12).py(py).rounded(8).hover(k.ink(0.06));
-    defer b.end();
-    ui.text(c, label, st(c, 13, .{ .color = if (b.hovered()) k.text else k.muted }));
-    return b.clicked();
-}
-
-fn primaryButton(c: *ui.Context, k: theme.Colors, label: []const u8, dim: bool) bool {
-    var b = ui.div(c).row().px(12).py(6).rounded(8).bg(k.solid);
-    if (dim) b = b.opacity(0.5);
-    defer b.end();
-    ui.text(c, label, st(c, 13, .{ .weight = .medium, .color = k.on_solid }));
-    return b.clicked();
 }
 
 /// "Reopen the …": a quiet link that opens the page again.
@@ -372,7 +354,7 @@ fn urlLink(c: *ui.Context, k: theme.Colors, label: []const u8, url: []const u8) 
     set.space(c, 6);
     const l = ui.div(c).row();
     defer l.end();
-    kit.ellipsisText(c, label, st(c, 12, .{ .color = if (l.hovered()) k.text else k.muted }), inner);
+    kit.ellipsisText(c, label, st(c, 12, .{ .color = if (l.hovered()) k.text else k.muted }), dialogs.innerWidth(c));
     if (l.clicked()) _ = nanoui.shell.openUrl(url);
 }
 
@@ -383,16 +365,16 @@ fn urlField(c: *ui.Context, a: *App, k: theme.Colors, url: []const u8) void {
     ui.text(c, "Or copy this link into any browser", st(c, 12, .{ .color = k.muted }));
     set.space(c, 6);
     const label: []const u8 = if (s.copied_until != null) "Copied" else "Copy";
-    const r = ui.div(c).row().w(inner).pl(11).pr(5).py(5).gap(8).itemsCenter().rounded(8).border(k.border).borderW(1).bg(k.ink(0.03));
+    const r = ui.div(c).row().w(dialogs.innerWidth(c)).pl(11).pr(5).py(5).gap(8).itemsCenter().rounded(8).border(k.border).borderW(1).bg(k.ink(0.03));
     defer r.end();
-    const copy_w = 24 + @ceil(c.text.width(label, .{ .size = 13 }));
+    const copy_w = 28 + @ceil(c.text.width(label, .{ .size = 13, .weight = .medium }));
     {
         // `flex_1().truncate()`: the rest of the row, whatever Copy takes.
         const t = ui.div(c).row().grow().w(0).clip();
         defer t.end();
-        kit.ellipsisText(c, url, st(c, 12, .{ .mono = true, .color = k.text }), inner - 2 - 10 - 4 - 8 - copy_w);
+        kit.ellipsisText(c, url, st(c, 12, .{ .mono = true, .color = k.text }), dialogs.innerWidth(c) - 2 - 10 - 4 - 8 - copy_w);
     }
-    if (ghostButton(c, k, label, 3)) {
+    if (dialogs.action(c, k, label, .quiet, true)) {
         c.clipboard.write(c.clipboard.ctx, url);
         s.copied_until = c.time + copied_s;
     }
@@ -401,13 +383,12 @@ fn urlField(c: *ui.Context, a: *App, k: theme.Colors, url: []const u8) void {
 /// The dialog over the page, while a sign-in is under way.
 pub fn dialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     const f = flowPtr(a) orelse return;
-    const dialogs = @import("view_chat_menu.zig");
     const back = dialogs.scrim(c, k);
     defer back.end();
     const card = dialogs.dialog(c, k);
     defer card.end();
     var tb: [64]u8 = undefined;
-    ui.text(c, c.print("{s}", .{accounts.loginTitle(&tb, f.harness, f.provider, f.reauthenticate)}), .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
+    dialogs.heading(c, k, c.print("{s}", .{accounts.loginTitle(&tb, f.harness, f.provider, f.reauthenticate)}));
     if (a.view.accounts.target) |t| body(c, k, c.print("Signing in on {s}", .{deviceName(a, t)}));
     switch (f.stage) {
         .starting => {
@@ -418,7 +399,7 @@ pub fn dialog(c: *ui.Context, a: *App, k: theme.Colors) void {
             for (0..2) |i| {
                 const t: f32 = @floatCast(@mod(c.time / 2.4 - @as(f64, @floatFromInt(i)) * 0.08, 1.0));
                 const wave = (1 - @cos(2 * std.math.pi * t)) / 2;
-                ui.div(c).w(inner).h(28).rounded(6).bg(k.ink(0.04)).opacity(0.35 + 0.4 * wave).end();
+                ui.div(c).w(dialogs.innerWidth(c)).h(28).rounded(6).bg(k.ink(0.04)).opacity(0.35 + 0.4 * wave).end();
             }
         },
         .paste => pasteBody(c, a, k, f),
@@ -446,22 +427,7 @@ fn pasteBody(c: *ui.Context, a: *App, k: theme.Colors, f: *Flow) void {
     urlLink(c, k, "Reopen the authorization page", start.url);
     urlField(c, a, k, start.url);
     set.space(c, 12);
-    var submitted = false;
-    {
-        // `dialog_field`: its input's own 22.75-point line; 2 of the 9
-        // above and below are the bare field's.
-        const fr = ui.div(c).row().wFull().px(13).py(7).rounded(8).border(k.ink(0.08)).borderW(1).bg(k.ink(0.04));
-        defer fr.end();
-        const at = c.nodes.items.len;
-        const opts: ui.TextFieldOptions = .{ .placeholder = "Paste the authorization code", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .line_height = kit.measured(22.75) };
-        const r = ui.textField(c, &s.code, opts);
-        if (s.focus_code) {
-            c.focus = c.node(@intCast(at)).id;
-            c.changed = true;
-            s.focus_code = false;
-        }
-        submitted = r.submitted;
-    }
+    const submitted = dialogs.field(c, k, &s.code, &s.focus_code, "Paste the authorization code", f.err != null);
     if (f.err) |e| {
         set.space(c, 8);
         redLine(c, k, e);
@@ -469,9 +435,9 @@ fn pasteBody(c: *ui.Context, a: *App, k: theme.Colors, f: *Flow) void {
     set.space(c, 16);
     const b = ui.div(c).row().wFull().gap(8).justifyEnd();
     defer b.end();
-    if (ghostButton(c, k, "Cancel", 6)) return cancel(a);
+    if (dialogs.action(c, k, "Cancel", .quiet, true)) return cancel(a);
     const label: []const u8 = if (f.submitting) "Verifying…" else if (relayed) "Finish sign-in" else "Add account";
-    if (primaryButton(c, k, label, f.submitting) or submitted) submit(a);
+    if (dialogs.action(c, k, label, .primary, !f.submitting) or submitted) submit(a);
 }
 
 fn browserBody(c: *ui.Context, a: *App, k: theme.Colors, f: *Flow) void {
@@ -516,5 +482,5 @@ fn browserBody(c: *ui.Context, a: *App, k: theme.Colors, f: *Flow) void {
     set.space(c, 16);
     const b = ui.div(c).row().wFull().justifyEnd();
     defer b.end();
-    if (ghostButton(c, k, if (f.err != null) "Close" else "Cancel", 6)) cancel(a);
+    if (dialogs.action(c, k, if (f.err != null) "Close" else "Cancel", .quiet, true)) cancel(a);
 }

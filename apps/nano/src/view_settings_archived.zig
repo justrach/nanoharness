@@ -10,7 +10,7 @@ const kit = @import("view_kit.zig");
 const rpc = @import("rpc.zig");
 const rules = @import("rules.zig");
 const set = @import("view_settings.zig");
-const dialogs = @import("view_chat_menu.zig");
+const dialogs = @import("dialog_surface.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
 
@@ -270,7 +270,7 @@ pub fn dialog(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer back.end();
     const card = dialogs.dialog(c, k);
     defer card.end();
-    ui.text(c, "Delete all archived sessions?", .{ .size = 15, .line_height = kit.measured(15 * phi), .weight = .semibold, .color = k.text });
+    dialogs.heading(c, k, "Delete all archived sessions?");
     _ = c.leaf(.{ .height = .{ .px = 6 } }, .none, null);
     // Drawn after this returns: the words live as long as the frame.
     ui.text(c, deleteAllBody(c.alloc().alloc(u8, 128) catch &.{}, ids.len), .{ .size = 13, .line_height = 19, .wrap = true, .color = k.muted });

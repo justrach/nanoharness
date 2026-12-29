@@ -95,13 +95,15 @@ pub fn wakeAll(s: *Store, ids: []const []const u8) !void {
     try save(alloc, s, next);
 }
 
+pub fn groupName(raw: []const u8) ?[]const u8 {
+    const trimmed = std.mem.trim(u8, raw, " \t");
+    if (trimmed.len == 0 or !std.unicode.utf8ValidateSlice(trimmed)) return null;
+    for (trimmed) |b| if (std.ascii.isControl(b)) return null;
+    return trimmed;
+}
+
 pub fn setGroup(s: *Store, id: []const u8, group: ?[]const u8) !void {
-    const name: ?[]const u8 = if (group) |raw| blk: {
-        const trimmed = std.mem.trim(u8, raw, " \t");
-        if (trimmed.len == 0 or !std.unicode.utf8ValidateSlice(trimmed)) return error.InvalidGroupName;
-        for (trimmed) |b| if (std.ascii.isControl(b)) return error.InvalidGroupName;
-        break :blk trimmed;
-    } else null;
+    const name = if (group) |raw| groupName(raw) orelse return error.InvalidGroupName else null;
     try set(s, "groups", id, name);
 }
 
