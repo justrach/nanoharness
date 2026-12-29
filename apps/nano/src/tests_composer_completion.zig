@@ -1071,3 +1071,76 @@ test "completion swarm picker offers three modes and an explicit model for repea
         try expectNothingSent(&h);
     }
 }
+
+fn openSwarmRoutePicker(h: *Harness) !void {
+    const spaces = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"sample","deviceId":"local","path":"/synthetic/completion"}]
+    , .{});
+    defer spaces.deinit();
+    try h.a.spaces.replace(spaces.value);
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"completion-chat","deviceId":"local","spaceId":"sample","title":"Sample","config":{"harness":"mock"},"cwd":"/synthetic/completion","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    try replies(h,
+        \\{"ListCommands":[],"ListSkills":[],"ListModels":[
+        \\ {"id":"openrouter/atlas","label":"Synthetic Atlas"},
+        \\ {"id":"chatgpt-new/atlas","label":"Synthetic Atlas"}],
+        \\ "FocusChat":{},"Mutate":{},"SwarmAction":null}
+    );
+    h.a.view.model_picker.loaded_favorites = true;
+    h.a.view.model_picker.toggleFavorite(testing.allocator, "graff", "chatgpt-new/atlas");
+    const goal = "/swarm Check synthetic colors";
+    h.draft(goal, goal.len);
+    h.a.send();
+    h.draw();
+    try h.t.clickText("Choose model");
+    h.draw();
+    try testing.expect(h.t.hasText("Synthetic Atlas"));
+}
+
+test "completion swarm shows a starred route first even with identical model labels" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openSwarmRoutePicker(&h);
+    const plan = h.t.findText("ChatGPT plan") orelse return error.MissingPlan;
+    const router = h.t.findText("OpenRouter") orelse return error.MissingRouter;
+    try testing.expect(plan.y < router.y);
+}
+
+test "completion swarm searches a friendly provider name and launches the same exact pin for all roles" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openSwarmRoutePicker(&h);
+    h.a.swarm.search.set("chatgpt PLAN");
+    h.draw();
+    try testing.expect(h.t.hasText("ChatGPT plan"));
+    try testing.expect(!h.t.hasText("OpenRouter"));
+    try h.t.clickText("Synthetic Atlas");
+    h.draw();
+    try testing.expectEqualStrings("chatgpt-new/atlas", h.a.swarm.draft.shared.pin().model);
+    try h.t.clickText("Start swarm");
+    h.draw();
+    var calls: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        if (!std.mem.eql(u8, parsed.value.object.get("method").?.string, "SwarmAction")) continue;
+        calls += 1;
+        const params = parsed.value.object.get("params").?.object;
+        try testing.expectEqualStrings("launch", params.get("op").?.string);
+        const reviewers = params.get("reviewers").?.array.items;
+        try testing.expect(reviewers.len >= 2);
+        for (reviewers) |r| {
+            try testing.expectEqualStrings("graff", r.object.get("agent").?.string);
+            try testing.expectEqualStrings("chatgpt-new/atlas", r.object.get("model").?.string);
+        }
+        const verifier = params.get("verifier").?.object;
+        try testing.expectEqualStrings("graff", verifier.get("agent").?.string);
+        try testing.expectEqualStrings("chatgpt-new/atlas", verifier.get("model").?.string);
+    }
+    try testing.expectEqual(@as(usize, 1), calls);
+}
