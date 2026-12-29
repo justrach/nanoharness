@@ -25,7 +25,16 @@ pub const Entry = struct {
 const Selection = struct { start: usize, end: usize, display: []u8, link: []u8 };
 const FollowUp = @import("app_queue.zig").FollowUp;
 /// A send that waits for the catalog: the draft it was asked for, and how.
-const HeldSend = struct { text: []u8, explicit: ?FollowUp };
+const HeldSend = struct {
+    text: []u8,
+    explicit: ?FollowUp,
+    advance: ?@import("workflow_composer.zig").Intent = null,
+
+    pub fn deinit(held: HeldSend, gpa: Allocator) void {
+        gpa.free(held.text);
+        if (held.advance) |intent| intent.deinit(gpa);
+    }
+};
 const LongEdit = struct {
     before: []u8,
     after: []u8,
@@ -89,7 +98,7 @@ pub const State = struct {
         for (s.undo_refs.items) |v| gpa.free(v);
         s.undo_refs.deinit(gpa);
         if (s.long_edit) |*x| x.deinit(gpa);
-        if (s.held_send) |held| gpa.free(held.text);
+        if (s.held_send) |held| held.deinit(gpa);
         s.plain_ok.deinit(gpa);
         if (s.arena) |*ar| ar.deinit();
         if (s.scope) |v| gpa.free(v);
@@ -166,7 +175,7 @@ fn ensure(a: *App) void {
         if (s.scope) |old| a.gpa.free(old);
         s.scope = key;
         s.clearSelections(a.gpa);
-        if (s.held_send) |held| a.gpa.free(held.text);
+        if (s.held_send) |held| held.deinit(a.gpa);
         s.held_send = null;
         clearLoadingNotice(a);
         s.plain_ok.clearRetainingCapacity();
@@ -529,7 +538,7 @@ fn bareCommand(text: []const u8) ?rules.Range {
 /// acceptance the menu would have taken, so it gets the same reference. While
 /// the catalog is still loading the send waits for it. Sent as plain text, the
 /// agent would answer `/compact` as a prompt instead of running it.
-pub fn sendGate(a: *App, explicit: ?FollowUp) Gate {
+pub fn sendGate(a: *App, explicit: ?FollowUp, advance: ?@import("workflow_composer.zig").Intent) Gate {
     const s = &a.completion;
     if (a.wizard != null or a.queue_edit != null) return .proceed;
     const text = a.composer.text();
@@ -549,10 +558,15 @@ pub fn sendGate(a: *App, explicit: ?FollowUp) Gate {
     if (!s.commands_done or !s.skills_done) {
         // Nothing asked for, so nothing would answer: don't wait forever.
         if ((!s.commands_done and s.commands_request == null) or (!s.skills_done and s.skills_request == null)) return .proceed;
-        if (s.held_send) |old| a.gpa.free(old.text);
+        if (s.held_send) |old| old.deinit(a.gpa);
         s.held_send = null;
         const copy_ = a.gpa.dupe(u8, text) catch return .proceed;
-        s.held_send = .{ .text = copy_, .explicit = explicit };
+        const owned = if (advance) |intent| intent.clone(a.gpa) catch {
+            a.gpa.free(copy_);
+            a.setNotice("Not enough memory to hold the command. Nothing was sent.");
+            return .held;
+        } else null;
+        s.held_send = .{ .text = copy_, .explicit = explicit, .advance = owned };
         // Otherwise nothing shows the send is pending, and the draft that
         // stays in the composer looks like a send that never happened.
         var buf: [200]u8 = undefined;
@@ -608,8 +622,12 @@ fn releaseHeld(a: *App) void {
     const held = s.held_send orelse return;
     s.held_send = null;
     clearLoadingNotice(a);
-    defer a.gpa.free(held.text);
-    if (std.mem.eql(u8, held.text, a.composer.text())) a.sendFollowUp(held.explicit);
+    defer held.deinit(a.gpa);
+    if (!std.mem.eql(u8, held.text, a.composer.text())) return;
+    if (held.advance) |intent| {
+        if (intent.generation != a.prompt_stash.generation or !@import("workflow_composer.zig").canAdvance(a)) return;
+    }
+    a.sendPrompt(held.explicit, held.advance);
 }
 
 /// Root send/queue/steer hook. Null means untouched ordinary prompt text.

@@ -28,7 +28,7 @@ pub fn button(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
     if (open) return;
     flow.reload(a) catch {
         a.setNotice("Couldn’t read saved prompts from local storage.");
-        return a.redraw();
+        if (flow.recovered(a) == 0) return a.redraw();
     };
     a.view.focus_composer = false;
     c.focus = 0;
@@ -66,7 +66,7 @@ pub fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
             return;
         }
     }
-    var n: usize = 0;
+    var n = flow.recovered(a);
     for (a.prompt_stash.rows()) |s| if (s.here(a)) {
         n += 1;
     };
@@ -99,14 +99,19 @@ pub fn menu(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer heading.end();
         ui.text(c, if (a.selected != null) "Saved in this chat" else "Saved for this project", .{ .size = 11, .weight = .medium, .color = k.muted });
     }
-    for (a.prompt_stash.rows()) |s| {
-        if (!s.here(a)) continue;
-        ui.key(c, s.id);
-        const title = c.alloc().dupe(u8, s.title()) catch return;
-        if (row(c, a, k, if (s.paths.len > 0) .paperclip else .document, title, w, true)) {
-            const id = c.alloc().dupe(u8, s.id) catch return;
-            _ = flow.restoreSelected(a, 0, id);
-            return;
-        }
+    for (a.prompt_stash.recovery.items) |r| {
+        if (r.value.here(a) and savedRow(c, a, k, w, r.value, true)) return;
     }
+    for (a.prompt_stash.rows()) |s| {
+        if (s.here(a) and savedRow(c, a, k, w, s, false)) return;
+    }
+}
+
+fn savedRow(c: *ui.Context, a: *App, k: theme.Colors, w: f32, s: flow.Saved, recovery: bool) bool {
+    ui.key(c, s.id);
+    const title = if (recovery) c.print("Unsaved · {s}", .{s.title()}) else c.alloc().dupe(u8, s.title()) catch return false;
+    if (!row(c, a, k, if (s.paths.len > 0) .paperclip else .document, title, w, true)) return false;
+    const id = c.alloc().dupe(u8, s.id) catch return true;
+    _ = flow.restoreSelected(a, 0, id);
+    return true;
 }
