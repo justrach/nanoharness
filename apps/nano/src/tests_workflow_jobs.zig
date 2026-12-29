@@ -80,6 +80,7 @@ test "workflow jobs idle chat shows output and stops only its agent terminal" {
     a.actions.runs.items[1].log.feed("Starting\nListening on port 4321\n");
     h.t.settle(0.2);
     try testing.expect(h.t.containsText("Listening on port 4321"));
+    h.snap("process-preview");
     a.openChat("b", null);
     h.t.settle(0.2);
     try testing.expect(!h.t.containsText("Listening on port 4321"));
@@ -90,6 +91,7 @@ test "workflow jobs idle chat shows output and stops only its agent terminal" {
     h.t.settle(0.2);
     try testing.expect(h.t.hasText("Listening on port 4321"));
     try testing.expectEqual(@as(usize, 1), a.actions.dock_active);
+    h.snap("process-dock");
     try h.t.clickText("Stop process");
     h.t.settle(0.2);
     var closes: usize = 0;

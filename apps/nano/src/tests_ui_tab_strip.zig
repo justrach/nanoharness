@@ -110,7 +110,7 @@ pub const Harness = struct {
         };
         return error.MissingTitlebarButton;
     }
-    fn snap(h: *Harness, name: []const u8) void {
+    pub fn snap(h: *Harness, name: []const u8) void {
         const dir = std.c.getenv("NANO_SNAP_DIR") orelse return;
         var buf: [1024]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, "{s}/{s}.png", .{ std.mem.span(dir), name }) catch return;

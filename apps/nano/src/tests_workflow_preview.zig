@@ -214,11 +214,13 @@ test "workflow preview address offers only matching live local services from any
     h.a.previews.applySnapshot(h.a.gpa, sites.value);
     try query(&h, b, "vi");
     try testing.expect(h.t.hasText("Vite") and !h.t.hasText("Virtual") and !h.t.hasText("Docs"));
+    h.snap("service-name");
     try h.t.clickText("Vite");
     h.t.settle(1);
     try testing.expectEqualStrings("http://trails.localhost:7331/", b.url);
     try query(&h, b, ":30");
     try testing.expect(h.t.hasText("Docs") and !h.t.hasText("Vite"));
+    h.snap("service-port");
     h.a.previews.clearData();
     h.t.settle(1);
     try testing.expect(!h.t.hasText("Docs"));
