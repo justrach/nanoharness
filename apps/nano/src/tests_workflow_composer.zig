@@ -383,3 +383,17 @@ test "workflow composer send and advance survives delayed command discovery" {
     try testing.expectEqualStrings("oak", a.pending_sends.items[0].chat);
     try testing.expectEqualStrings("elm", a.selected orelse return error.LostFocus);
 }
+
+test "workflow composer late acceptance leaves Settings open" {
+    var a: App = undefined;
+    try setup(&a, accepted);
+    defer a.deinit();
+    a.openChat("oak", "park");
+    a.composer.set("Inspect the oaks");
+    workflow.sendAndAdvance(&a, visible);
+    @import("view_settings.zig").open(&a);
+    try settle(&a);
+    try testing.expectEqual(1, runs(&a));
+    try testing.expect(a.view.settings_open);
+    try testing.expectEqualStrings("oak", a.selected orelse return error.LostFocus);
+}
