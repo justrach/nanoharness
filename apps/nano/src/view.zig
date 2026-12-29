@@ -411,6 +411,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     pasted_text.draw(c, a, popup);
     @import("app_browser.zig").syncNative(a, c);
     settleSelectionPostTree(a, c);
+    if (shown == null) settings_view.restoreEditor(c, a);
     // After the overlays: a click that opens a menu has opened it.
     if (handsKeysBack(.{
         .released = c.input.released,
@@ -1415,10 +1416,7 @@ fn keys(c: *ui.Context, a: *App) void {
             .dismiss_dialog => {
                 if (a.view.custom_theme_open) @import("view_custom_theme_studio.zig").close(a) else if (a.view.theme_import != null) _ = @import("view_settings_theme_import.zig").escape(c, a) else if (a.view.dialogs.rename != null or a.view.dialogs.delete != null) @import("view_chat_menu.zig").dismiss(a) else if (a.actions.editor != null) @import("app_actions.zig").closeEditor(a) else if (a.actions.command_review != null) @import("app_actions.zig").dismissCommand(a);
             },
-            .close_settings => {
-                a.view.settings_open = false;
-                a.view.focus_composer = true;
-            },
+            .close_settings => settings_view.close(a),
             .interrupt_agent => a.interrupt(),
             else => closeTransientPopovers(a),
         }

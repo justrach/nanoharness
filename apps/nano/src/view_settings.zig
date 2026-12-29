@@ -61,6 +61,33 @@ pub fn close(a: *App) void {
     a.redraw();
 }
 
+/// The editor keeps its own selection and undo stack while Settings replaces
+/// the workspace. Remember only its ID per window, even when the pointer takes
+/// focus on the way through the account menu. Check the rebuilt tree before
+/// overriding the normal composer fallback: a draft may have been cancelled.
+pub fn restoreEditor(c: *ui.Context, a: *App) void {
+    const Origin = struct { editor: u64 = 0, in_settings: bool = false };
+    ui.key(c, "settings-return-editor");
+    const origin = c.state(Origin, "workspace");
+    if (a.view.settings_open) {
+        origin.in_settings = true;
+        return;
+    }
+    if (origin.in_settings) {
+        const editor = origin.editor;
+        origin.* = .{};
+        if (editor != 0 and editor != c.focus and (c.focus == 0 or c.focus == a.view.composer_id) and
+            std.mem.indexOfScalar(u64, c.focusable_ids.items, editor) != null)
+        {
+            c.focus = editor;
+            a.view.focus_composer = false;
+            c.changed = true;
+            return;
+        }
+    }
+    if (c.focused_text) |field| origin.editor = field.id;
+}
+
 fn show(a: *App, s: Section) void {
     if (s == .devices and a.settings.section != .devices) a.view.devices.review();
     a.view.agents.computer_use = .normal;
