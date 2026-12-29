@@ -174,6 +174,45 @@ test "workflow side keeps a sent side chat while its creation syncs" {
     try expectNoSend(h.a.engine.sent.items[sent..]);
 }
 
+test "workflow side keeps a follow-up after the reply beats chat list sync" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try start(&h);
+    h.a.chats_synced = true;
+    h.t.typeText("When does it expire?");
+    h.a.send();
+    const id = try testing.allocator.dupe(u8, h.a.selected orelse return error.MissingSide);
+    defer testing.allocator.free(id);
+    try echoAndAnswer(&h, answer);
+    // The optimistic row has retired. WatchChats still has only the parent.
+    try testing.expectEqual(@as(usize, 0), h.a.pending_sends.items.len);
+    try testing.expect(h.a.findChat(id) == null);
+    h.a.composer.set("Keep this follow-up.");
+    h.a.focusPane(0);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    h.a.focusPane(1);
+    try testing.expectEqualStrings(id, h.a.selected orelse return error.LostAcknowledgedSideChat);
+    try testing.expectEqualStrings("Keep this follow-up.", h.a.composer.text());
+    try testing.expectEqualStrings("b", side.parent(&h.a) orelse return error.MissingParentLink);
+}
+
+test "workflow side ignores a queued action if the user has switched chats" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.composer.set("Draft for Alpha");
+    try side.queue(&h.a, .ask, passage);
+    h.a.openChat("b", null);
+    h.a.composer.set(draft);
+    side.settle(&h.a);
+    try testing.expectEqualStrings("b", h.a.selected orelse return error.WrongChat);
+    try testing.expectEqualStrings(draft, h.a.composer.text());
+    try testing.expectEqualStrings("Draft for Alpha", h.a.drafts.get("a") orelse return error.LostDraft);
+    try testing.expect(h.a.tabs.layout() == null);
+    try expectNoSend(h.a.engine.sent.items);
+}
+
 test "workflow side restores the parent of a sent chat without storing prompts" {
     const layout = @import("app_tab_layout.zig");
     var h: Harness = undefined;

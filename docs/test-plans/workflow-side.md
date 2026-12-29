@@ -10,6 +10,8 @@
 | SC-6 | Opens a side chat, types a question, switches panes and enters fullscreen | The original draft and side question remain visible | Scene | `scenes/workflow-side.json` |
 | SC-7 | Sends from the side pane, switches to the parent and back before the new chat appears in the synced list | The pending side chat keeps its identity, follow-up text and parent action, without another send | UI tree, state | `workflow side keeps a sent side chat while its creation syncs` |
 | SC-8 | Restores the saved split in a new window after sending the side question | The side chat still knows its parent, and the layout contains no draft or selection text | State | `workflow side restores the parent of a sent chat without storing prompts` |
+| SC-9 | Gets a side answer before the list includes the new chat, types a follow-up and switches panes twice | The side chat, parent link and both drafts survive after the optimistic message retires | UI tree, state | `workflow side keeps a follow-up after the reply beats chat list sync` |
+| SC-10 | Chooses a side action and switches chats before the next frame | No side pane opens and both chats keep their own drafts | State, refusal | `workflow side ignores a queued action if the user has switched chats` |
 
 From `apps/nano` run the following with the synthetic engine and offscreen renderer.
 
