@@ -98,6 +98,24 @@ for line in sys.stdin:
         opts = [option, tier_option] if mode == 'ultrafast' else [option]
         result = {'configOptions':opts}
     elif method == 'session/prompt':
+        if mode.startswith('swarm-'):
+            text = request['params']['prompt'][0]['text']
+            session = 'fixture'
+            answer = 'task result'
+            if text == '/plan':
+                answer = 'plan mode on — read-only: the agent explores and proposes; writes/edits/mutating bash are denied. /plan again to execute.\n'
+                if mode == 'swarm-silent': answer = ''
+                if mode == 'swarm-off': answer = 'plan mode off — tools may modify things again (normal gating applies)\n'
+                if mode == 'swarm-foreign': session = 'other'
+            elif mode == 'swarm-edit':
+                options = [{'kind':k,'optionId':k,'name':k} for k in ['allow_once','reject_once']]
+                print(json.dumps({'jsonrpc':'2.0','id':'edit','method':'session/request_permission',
+                    'params':{'sessionId':session,'toolCall':{'title':'Edit grid.ts'},'options':options}}),flush=True)
+                with (root / 'wire.jsonl').open('a') as log:
+                    log.write(sys.stdin.readline())
+            if answer:
+                print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,
+                    'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':answer}}}}),flush=True)
         if mode == 'slash-low':
             print(json.dumps({'method':'session/update','params':{'sessionId':'other',
                   'update':{'sessionUpdate':'config_option_update','configOptions':[]}}}),flush=True)
@@ -165,14 +183,131 @@ async fn run(root: &Path, level: ReasoningLevel) -> Vec<AgentEvent> {
 }
 
 async fn run_selected(root: &Path, request: RunRequest) -> Vec<AgentEvent> {
+    run_controlled(root, request, controls()).await
+}
+
+async fn run_controlled(
+    root: &Path,
+    request: RunRequest,
+    controls: RunControls,
+) -> Vec<AgentEvent> {
     let harness = AcpHarness::graff().with_executable(root.join("graff"));
-    let events = harness.run(request, controls()).await.unwrap();
+    let events = harness.run(request, controls).await.unwrap();
     tokio::time::timeout(
         Duration::from_secs(10),
         events.map(Result::unwrap).collect(),
     )
     .await
     .unwrap()
+}
+
+async fn swarm_case(
+    mode: &str,
+    decision: Option<&'static str>,
+) -> (Vec<AgentEvent>, Vec<serde_json::Value>) {
+    let root = tempfile::tempdir().unwrap();
+    fake_agent(root.path());
+    std::fs::write(root.path().join("mode"), mode).unwrap();
+    let mut req = request(root.path(), ReasoningLevel::High);
+    req.auto_approve = false;
+    req.sandbox = if decision.is_some() {
+        SandboxLevel::WorkspaceWrite
+    } else {
+        SandboxLevel::ReadOnly
+    };
+    let mut ctl = controls();
+    ctl.origin = Some(harness_adapters::RunOrigin {
+        chat_id: "swarm-00000000-0000-4000-8000-000000000001".into(),
+        ..Default::default()
+    });
+    if let Some(label) = decision {
+        ctl.request_input = Box::new(move |questions| {
+            assert_eq!(questions[0].header, "Approve tool");
+            let (tx, rx) = oneshot::channel();
+            tx.send(vec![UserInputAnswer {
+                question_id: questions[0].id.clone(),
+                labels: vec![label.into()],
+            }])
+            .unwrap();
+            rx
+        });
+    }
+    let events = run_controlled(root.path(), req, ctl).await;
+    (events, wire(root.path()))
+}
+
+fn prompts(log: &[serde_json::Value]) -> Vec<&str> {
+    log.iter()
+        .filter(|e| e["method"] == "session/prompt")
+        .map(|e| e["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect()
+}
+
+fn has_yolo(log: &[serde_json::Value]) -> bool {
+    let args = log
+        .iter()
+        .find_map(|e| e["argv"].as_array().filter(|a| a[0] == "acp"))
+        .unwrap();
+    args.iter().any(|s| s == "--yolo")
+}
+
+#[tokio::test]
+async fn graff_swarm_reader_confirms_plan_before_prompt() {
+    let (events, log) = swarm_case("swarm-read", None).await;
+    assert_eq!(prompts(&log), ["/plan", "hello"]);
+    assert!(!has_yolo(&log));
+    let plan = log
+        .iter()
+        .find(|e| e["method"] == "session/prompt")
+        .unwrap();
+    assert_eq!(plan["params"]["sessionId"], "fixture");
+    assert_eq!(plan["params"]["_meta"]["harness/command"], true);
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "task result");
+}
+
+#[tokio::test]
+async fn graff_swarm_reader_rejects_unconfirmed_plan() {
+    for mode in ["swarm-silent", "swarm-off", "swarm-foreign"] {
+        let (events, log) = swarm_case(mode, None).await;
+        assert_eq!(prompts(&log), ["/plan"], "{mode}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    ..
+                }
+            )),
+            "{mode}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn graff_swarm_writer_requires_the_users_decision() {
+    let root = tempfile::tempdir().unwrap();
+    fake_agent(root.path());
+    run(root.path(), ReasoningLevel::High).await;
+    let ordinary = wire(root.path());
+    assert!(has_yolo(&ordinary));
+    assert_eq!(prompts(&ordinary), ["hello"]);
+    for (label, expected) in [("No", "reject_once"), ("Yes", "allow_once")] {
+        let (_, log) = swarm_case("swarm-edit", Some(label)).await;
+        assert_eq!(prompts(&log), ["hello"]);
+        let reply = log.iter().find(|e| e["id"] == "edit").unwrap();
+        assert_eq!(reply["result"]["outcome"]["optionId"], expected);
+        assert!(
+            !has_yolo(&log),
+            "editor must ask for approval without --yolo"
+        );
+    }
 }
 
 #[tokio::test]
