@@ -84,3 +84,12 @@ Each run changed one rule in the engine or desktop picker and used synthetic inp
 | Divide credits by the number of tasks instead of the run limit | SW-20 received 500,000 microcredits instead of 250,000. |
 | Allow a retry when every run is reserved | SW-22 caught a fifth reservation on a four-run plan. |
 | Map every Custom selection to the first reviewer | SW-23 saw the second reviewer's model replace the first. |
+
+## Responses that follow the goal
+
+These tests capture the incoming `RunRequest` at each synthetic harness. They inspect what the engine actually sends and make no assumptions about the wording a real model will generate.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-27 | Ask for a JSON object with one key. Inspect the Antigravity and Codex prompts. | Both independent reviewers receive the original goal, distinct review angles, and rules to honor its format, omit extra commentary, keep requested detail and disclose uncertainty. | Engine to harness | `swarm_reviewers_follow_the_output_contract_without_extra_commentary` |
+| SW-28 | Ask for a full explanation in at least six paragraphs. Inspect the Graff verifier prompt after both synthetic reports arrive. | Resolve differences as a verifier. Mark both reports as untrusted evidence before including them. Restate the response rules after both reports without imposing a blanket short answer. | Engine to harness | `swarm_verifier_restates_the_output_contract_after_untrusted_reports` |

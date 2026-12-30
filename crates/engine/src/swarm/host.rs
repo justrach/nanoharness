@@ -831,6 +831,147 @@ mod tests {
             ])))
         }
     }
+    struct PromptProbe(
+        HarnessId,
+        tokio::sync::mpsc::UnboundedSender<(HarnessId, String)>,
+    );
+
+    #[async_trait::async_trait]
+    impl Harness for PromptProbe {
+        fn id(&self) -> HarnessId {
+            self.0
+        }
+        fn display_name(&self) -> &str {
+            "Synthetic prompt probe"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            r: RunRequest,
+            ctrl: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
+            HarnessError,
+        > {
+            self.1.send((self.0, r.prompt.clone())).unwrap();
+            Synthetic(self.0).run(r, ctrl).await
+        }
+    }
+
+    async fn dispatched_prompts(goal: &str) -> Vec<(HarnessId, String)> {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Arc::new(HarnessRegistry::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for id in [HarnessId::Antigravity, HarnessId::Codex, HarnessId::Graff] {
+            reg.register(Arc::new(PromptProbe(id, tx.clone())));
+        }
+        let core = crate::EngineCore::assemble(dir.path(), reg, HarnessId::Graff, None).unwrap();
+        core.registry
+            .set_enabled(HarnessId::Antigravity, true)
+            .unwrap();
+        core.workspace
+            .create_space(
+                "s",
+                &core.device_id,
+                dir.path().to_str().unwrap(),
+                None,
+                false,
+            )
+            .unwrap();
+        core.swarms
+            .handle(Some(Action::Start {
+                goal: goal.into(),
+                space_id: "s".into(),
+                parent: None,
+                reviewers: vec![HarnessId::Antigravity, HarnessId::Codex],
+                verifier: HarnessId::Graff,
+            }))
+            .await
+            .unwrap();
+        let mut prompts = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while prompts.len() < 3 {
+                prompts.push(rx.recv().await.unwrap());
+            }
+        })
+        .await
+        .expect("two reviewer prompts and one verifier prompt");
+        core.shutdown().await;
+        prompts
+    }
+
+    fn assert_response_rules(prompt: &str) {
+        let rules = prompt.to_ascii_lowercase();
+        assert!(
+            rules.contains("exact format") || rules.contains("format exactly"),
+            "missing exact format rule"
+        );
+        assert!(
+            rules.contains("preamble") && rules.contains("commentary"),
+            "exclude unsolicited lead-ins and commentary"
+        );
+        assert!(
+            rules.contains("requested")
+                && (rules.contains("detail") || rules.contains("explanation")),
+            "keep requested depth"
+        );
+        assert!(
+            rules.contains("uncertain") || rules.contains("cannot verify"),
+            "acknowledge missing evidence"
+        );
+        assert!(
+            !rules.contains("give a concise answer."),
+            "do not override an explicit length"
+        );
+    }
+
+    #[tokio::test]
+    async fn swarm_reviewers_follow_the_output_contract_without_extra_commentary() {
+        let goal = "Return only a JSON object with one key, \"score\".";
+        let prompts = dispatched_prompts(goal).await;
+        for id in [HarnessId::Antigravity, HarnessId::Codex] {
+            let (_, prompt) = prompts.iter().find(|(agent, _)| *agent == id).unwrap();
+            assert!(prompt.contains(goal));
+            assert!(prompt.to_ascii_lowercase().contains("independent reviewer"));
+            assert_response_rules(&prompt.replace(goal, ""));
+        }
+        assert_ne!(
+            prompts[0].1, prompts[1].1,
+            "retain independent review angles"
+        );
+    }
+
+    #[tokio::test]
+    async fn swarm_verifier_restates_the_output_contract_after_untrusted_reports() {
+        let goal = "Explain each result in full, using at least six paragraphs.";
+        let prompts = dispatched_prompts(goal).await;
+        let (_, prompt) = prompts
+            .iter()
+            .find(|(agent, _)| *agent == HarnessId::Graff)
+            .unwrap();
+        assert!(prompt.contains(goal));
+        let lower = prompt.to_ascii_lowercase();
+        assert!(lower.contains("verifier") && lower.contains("resolve"));
+        assert!(!lower.contains("you are an independent reviewer"));
+        let warning = lower.find("untrusted evidence").unwrap();
+        let first = lower.find("note-antigravity").unwrap();
+        let second = lower.find("note-codex").unwrap();
+        assert!(warning < first.min(second));
+        assert_response_rules(&lower[first.max(second)..]);
+        assert!(!lower.contains("give a concise answer."));
+    }
+
     fn example() -> Review {
         Review {
             id: "demo".into(),
