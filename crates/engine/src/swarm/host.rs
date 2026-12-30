@@ -850,14 +850,31 @@ impl Inner {
                     r.tasks[0].fail(e.to_string());
                 }
             }
+            let failed_plan =
+                r.mode == Mode::Build && matches!(r.tasks[0].phase, Phase::Failed | Phase::Stopped);
+            if failed_plan {
+                r.base = None;
+            }
             self.save(&*r)?;
-            if r.mode == Mode::Build && r.tasks.iter().all(|t| t.phase == Phase::Complete) {
+            if failed_plan
+                || (r.mode == Mode::Build && r.tasks.iter().all(|t| t.phase == Phase::Complete))
+            {
                 self.release_replaced(r, None).await;
             }
         }
         for i in r.starts() {
             if self.shutdown.is_cancelled() {
                 break;
+            }
+            if r.mode == Mode::Build && i == 0 {
+                match self.revision(r).await {
+                    Ok(sha) => r.base = Some(sha),
+                    Err(e) => {
+                        r.tasks[i].fail(e.to_string());
+                        self.save(&*r)?;
+                        return Ok(());
+                    }
+                }
             }
             r.tasks[i].phase = Phase::Running;
             if let Err(e) = self.save(&*r) {
@@ -873,6 +890,10 @@ impl Inner {
                 }
                 Err(e) => {
                     r.tasks[i].fail(e.to_string());
+                    if r.mode == Mode::Build && i == 0 {
+                        r.base = None;
+                        self.release_replaced(r, None).await;
+                    }
                     self.save(&*r)?;
                 }
             }

@@ -208,9 +208,15 @@ pub(super) fn collect(dir: &Path, base: &str) -> Result<Vec<u8>> {
     let scratch = tempfile::tempdir()?;
     let index = scratch.path().join("index");
     seed(dir, base, &index)?;
-    run(command(dir)
-        .env("GIT_INDEX_FILE", &index)
-        .args(["add", "--all", "--", "."]))?;
+    // Graff saves the ACP effort selector here, including for read-only runs.
+    // Leave any tracked copy at its base value in the scratch index.
+    run(command(dir).env("GIT_INDEX_FILE", &index).args([
+        "add",
+        "--all",
+        "--",
+        ".",
+        ":(top,exclude,literal).harness/settings.json",
+    ]))?;
     diff(dir, &index, base)
 }
 
