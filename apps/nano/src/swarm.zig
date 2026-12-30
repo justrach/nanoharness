@@ -12,6 +12,7 @@ const agents = team.agents;
 const activate = @import("control_behavior.zig").activate;
 const mp = @import("model_picker.zig");
 const Model = @import("workspace.zig").Model;
+const Purpose = enum { build, review };
 const Phase = enum { queued, running, waiting, stopping, stopped, failed, complete };
 const Task = struct {
     agent: []const u8,
@@ -21,6 +22,8 @@ const Task = struct {
     phase: Phase,
     attempt: u8,
     message: ?[]const u8 = null,
+    assignment: ?[]const u8 = null,
+    edit: bool = false,
     fn active(t: Task) bool {
         return t.phase == .running or t.phase == .waiting or t.phase == .stopping;
     }
@@ -31,8 +34,18 @@ const Review = struct {
     goal: []const u8,
     tasks: []const Task,
     paused: bool,
+    // Older engines and already-running swarms only supported review.
+    mode: Purpose = .review,
+    patch: ?[]const u8 = null,
+    applied: bool = false,
     maxRuns: ?usize = null,
     creditBudgetMicros: ?u64 = null,
+    fn proposal(r: Review) ?[]const u8 {
+        const patch = r.patch orelse return null;
+        if (r.mode != .build or r.applied or patch.len == 0 or r.tasks.len < 4) return null;
+        for (r.tasks) |t| if (t.phase != .complete) return null;
+        return patch;
+    }
     fn live(r: Review) bool {
         for (r.tasks) |t| if (t.active()) return true;
         return false;
@@ -40,8 +53,10 @@ const Review = struct {
     fn needsRefresh(r: Review) bool {
         if (r.live()) return true;
         if (r.paused) return false;
-        // An unsuccessful peer blocks only the final synthesis. Another
-        // reviewer may still be queued, including a freshly retried one.
+        // A failed plan blocks the whole team. Once the lead has planned,
+        // one unsuccessful peer blocks only the final synthesis.
+        if (r.mode == .build and r.tasks.len > 0 and r.tasks[0].phase != .complete)
+            return r.tasks[0].phase == .queued;
         for (r.tasks, 0..) |t, i| {
             if (t.phase == .queued and (i + 1 < r.tasks.len or !blocked(r))) return true;
         }
@@ -59,6 +74,9 @@ pub const State = struct {
     goal: ui.TextBuffer = .{},
     failure: ui.TextBuffer = .{},
     draft: team.Draft = .{},
+    purpose: Purpose = .build,
+    preview: bool = false,
+    confirming_discard: bool = false,
     search: ui.TextBuffer = .{},
     budget: ui.TextBuffer = .{},
     picking: ?usize = null,
@@ -106,6 +124,8 @@ pub fn show(a: *App, goal: []const u8) void {
 }
 fn close(a: *App) void {
     a.swarm.picking = null;
+    a.swarm.preview = false;
+    a.swarm.confirming_discard = false;
     a.swarm.open = false;
     a.view.focus_composer = true;
     a.redraw();
@@ -113,8 +133,10 @@ fn close(a: *App) void {
 pub fn keys(c: *ui.Context, a: *App) bool {
     if (!a.swarm.open) return false;
     if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
-        if (a.swarm.picking != null) {
+        if (a.swarm.picking != null or a.swarm.preview or a.swarm.confirming_discard) {
             a.swarm.picking = null;
+            a.swarm.preview = false;
+            a.swarm.confirming_discard = false;
             a.redraw();
         } else close(a);
     }
@@ -129,8 +151,19 @@ fn update(a: *App, r: rpc.Reply) void {
                 s.failure.set("Couldn’t read the swarm status. Reopen the swarm to refresh.");
                 return;
             };
-            if (s.current) |old| old.deinit();
+            if (s.current) |old| {
+                // A refresh must never carry approval to a different proposal.
+                if (next == null or !eql(u8, old.value.id, next.?.value.id) or
+                    !eql(u8, old.value.patch orelse "", next.?.value.patch orelse ""))
+                {
+                    s.preview = false;
+                    s.confirming_discard = false;
+                }
+                if (next == null) s.purpose = .build;
+                old.deinit();
+            }
             s.current = next;
+            if (next == null or next.?.value.proposal() == null) s.preview = false;
             if (next != null) s.picking = null;
             if (s.busy or s.starting) s.failure.clear();
             if (s.starting and next != null) {
@@ -166,6 +199,8 @@ pub fn connected(a: *App) void {
     if (a.offscreen) return;
     if (a.swarm.current) |old| old.deinit();
     a.swarm.current = null;
+    a.swarm.preview = false;
+    a.swarm.confirming_discard = false;
     a.swarm.poll_id = null;
     a.swarm.busy = false;
     a.swarm.starting = false;
@@ -227,16 +262,25 @@ pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer card.end();
     _ = card.interaction();
     if (scrim.clicked() and !card.hovered()) return close(a);
+    const proposal = if (s.current) |review| review.value.proposal() else null;
+    const preview = s.preview and proposal != null;
     {
         const head = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer head.end();
-        if (s.picking != null) {
+        if (preview) {
+            if (kit.actionButton(c, k, "Back to swarm", .{ .kind = .quiet, .icon = .@"arrow-left", .icon_only = true })) s.preview = false;
+        } else if (s.picking != null) {
             if (kit.actionButton(c, k, "Back to team", .{ .kind = .quiet, .icon = .@"arrow-left", .icon_only = true })) s.picking = null;
         } else icons.icon(c, .@"file-tree", 17, k.muted, 0);
-        ui.text(c, if (s.picking) |index| if (s.draft.mode == .same) "Choose model" else roleName(c, index) else if (s.current != null) "Swarm" else "New swarm", .{ .size = 16, .weight = .semibold, .color = k.text });
+        const title = if (preview) "Proposed changes" else if (s.picking) |index| if (s.draft.mode == .same) "Choose model" else roleName(c, s.purpose, index) else if (s.current) |run| if (run.value.mode == .build) "Swarm build" else "Swarm review" else "New swarm";
+        ui.text(c, title, .{ .size = 16, .weight = .semibold, .color = k.text });
         ui.spacer(c);
+        if (preview) {
+            if (kit.copyButton(c, k, &a.view.copy_feedback, .{ .size = 28, .icon = 14, .tip = .{ .text = "Copy patch" } })) c.clipboard.write(c.clipboard.ctx, proposal.?);
+        } else if (s.current == null and s.picking == null and width >= 350) purposePicker(c, s, k);
         if (kit.actionButton(c, k, "Close swarm", .{ .kind = .quiet, .icon = .close, .icon_only = true })) return close(a);
     }
+    if (preview) return previewChanges(c, a, k, s.current.?.value, proposal.?);
     if (s.current == null and s.picking == null) return setup(c, a, k, width);
     ui.key(c, if (s.picking != null) "model-list" else "monitor");
     const body = ui.div(c).column().wFull().maxH(@max(80, c.size.h - 112)).scrollY().gap(12);
@@ -274,6 +318,14 @@ fn modelsFor(a: *App, index: usize) []const Model {
     const cat = catalog(a, index) orelse return &.{};
     if (cat.failed or cat.loading or !cat.loaded) return &.{};
     return cat.models.items;
+}
+
+fn purposePicker(c: *ui.Context, s: *State, k: theme.Colors) void {
+    const groups = @import("control_group.zig");
+    if (groups.choices(c, k, "Swarm task", &.{ "Build", "Review" }, @backingInt(s.purpose), !s.busy, .radio_button)) |choice| {
+        s.purpose = @fromBackingInt(@intCast(choice));
+        s.failure.clear();
+    }
 }
 
 fn modes(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -405,7 +457,8 @@ fn stepper(c: *ui.Context, k: theme.Colors, title: []const u8, n: usize, min: us
     return if (plus) n + 1 else if (minus) n - 1 else n;
 }
 
-fn roleName(c: *ui.Context, index: usize) []const u8 {
+fn roleName(c: *ui.Context, purpose: Purpose, index: usize) []const u8 {
+    if (purpose == .build) return if (index == team.final) "Lead" else c.print("Worker {d}", .{index + 1});
     return if (index == team.final) "Final answer" else c.print("Reviewer {d}", .{index + 1});
 }
 
@@ -416,14 +469,15 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, width: f32, index: usize) 
     const same = s.draft.mode == .same;
     const model = if (choice.len > 0) choice.find(modelsFor(a, choice.agent)) else null;
     const levels: []const []const u8 = if (model) |m| @import("app_agent.zig").levelsForModel(a, pick.agent, m) else &.{};
-    const role = if (same) "All agents" else roleName(c, index);
+    const role = if (same) "All agents" else roleName(c, s.purpose, index);
     ui.key(c, role);
     const row = ui.div(c).row().wFull().itemsCenter().gap(4);
     defer row.end();
     if (!same) {
         const title = ui.div(c).w(if (width < 400) 42 else 88);
         defer title.end();
-        ui.text(c, if (width >= 400) role else if (index == team.final) "Final" else c.print("#{d}", .{index + 1}), .{ .size = 12, .color = k.muted });
+        const compact = if (index != team.final) c.print("#{d}", .{index + 1}) else if (s.purpose == .build) "Lead" else "Final";
+        ui.text(c, if (width >= 400) role else compact, .{ .size = 12, .color = k.muted });
     }
     const title = if (model) |m| m.label else if (choice.len > 0) "Re-select model" else "Choose model";
     const has_effort = levels.len > 0;
@@ -486,9 +540,11 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, width: f32, index: usize) 
 fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
     const s = &a.swarm;
     const draft = &s.draft;
+    if (width < 350) purposePicker(c, s, k);
+    const build = s.purpose == .build;
     // Scroll the assignments, keeping the run count and Start in reach.
     ui.key(c, "team");
-    const body = ui.div(c).column().wFull().maxH(@max(80, c.size.h - 158)).scrollY().pr(8).gap(12);
+    const body = ui.div(c).column().wFull().maxH(@max(80, c.size.h - (if (width < 350) @as(f32, 198) else 158))).scrollY().pr(8).gap(12);
     const project = if (a.selected) |id| if (a.findChat(id)) |chat| a.findSpace(chat.space_id) else null else a.newChatSpace();
     if (project) |p| {
         const cwd = if (a.selected) |id| if (a.findChat(id)) |chat| chat.cwd orelse p.path else p.path else p.path;
@@ -498,7 +554,7 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
         const field = ui.div(c).row().wFull().px(10).py(10).rounded(8).border(k.border).borderW(1);
         defer field.end();
         ui.key(c, "swarm-goal");
-        _ = ui.textField(c, &s.goal, .{ .placeholder = "What should the agents review?", .placeholder_color = k.faint, .size = 14, .width = .fill, .bare = true });
+        _ = ui.textField(c, &s.goal, .{ .placeholder = if (build) "What should the team build?" else "What should the agents review?", .placeholder_color = k.faint, .size = 14, .width = .fill, .bare = true });
     }
     modes(c, a, k);
     const goal = std.mem.trim(u8, s.goal.text(), " \r\n\t");
@@ -515,7 +571,7 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
     {
         const group = ui.div(c).column().wFull().gap(3);
         defer group.end();
-        const revised = stepper(c, k, "Reviewers", count, 2, 6, !s.busy);
+        const revised = stepper(c, k, if (build) "Workers" else "Reviewers", count, 2, 6, !s.busy);
         if (count != revised) {
             count = revised;
             if (auto) draft.auto_count = count else draft.count = count;
@@ -547,7 +603,7 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
         picks[i] = draft.slot(if (i == count) team.final else i).pin();
         credits = credits and team.creditRoute(picks[i]);
     }
-    const total = count + 1;
+    const total = count + 1 + @as(usize, @intFromBool(build));
     const limit = stepper(c, k, "Run limit", @min(total + draft.extra, team.max_runs), total, team.max_runs, !s.busy);
     draft.extra = limit - total;
     const amount = std.mem.trim(u8, s.budget.text(), " \t");
@@ -572,21 +628,28 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
             ui.text(c, if (!credits) "Use only CodeGraff models with Graff, or clear the budget." else "Enter a positive amount with up to two decimals.", .{ .size = 12, .color = k.danger, .wrap = true });
         } else label(c, k, c.print("Split across {d} runs including retries. Graff stops new requests at the estimate. In-flight requests can cost more.", .{limit}));
     }
-    label(c, k, c.print("{d} reviews + 1 final answer · {d} {s} available\nTwo run at a time. Each chat requests read-only access and uses the chosen agent’s account.", .{ count, draft.extra, if (draft.extra == 1) @as([]const u8, "retry") else "retries" }));
+    if (build) {
+        label(c, k, "The lead assigns tasks and checks the result. Up to two workers run at once. Edits stay in separate copies of a clean Git project until you apply them.");
+    } else {
+        label(c, k, "Up to two agents review at once with read-only access. One final answer brings the findings together.");
+    }
     showError(c, a, k);
     body.end();
     const foot = ui.div(c).row().itemsCenter().wFull();
     defer foot.end();
     ui.text(c, c.print("{d} runs", .{total}), .{ .size = 13, .weight = .medium, .color = k.text });
+    if (width >= 350) label(c, k, c.print(" · {d} {s} available", .{ draft.extra, if (draft.extra == 1) @as([]const u8, "retry") else "retries" }));
     ui.spacer(c);
     if (kit.actionButton(c, k, if (s.starting) "Starting…" else "Start swarm", .{ .kind = .primary, .enabled = project != null and goal.len > 0 and ready and a.engine.up() and !s.busy })) {
         s.starting = true;
-        act(a, .{ .op = "launch", .spaceId = project.?.id, .parent = a.selected, .goal = goal, .reviewers = picks[0..count], .verifier = picks[count], .maxRuns = limit, .creditBudgetMicros = budget });
+        act(a, .{ .op = "launch", .mode = @tagName(s.purpose), .spaceId = project.?.id, .parent = a.selected, .goal = goal, .reviewers = picks[0..count], .verifier = picks[count], .maxRuns = limit, .creditBudgetMicros = budget });
     }
 }
 
 fn monitor(c: *ui.Context, a: *App, k: theme.Colors, r: Review, width: f32) void {
     const enabled = a.engine.up() and !a.swarm.busy;
+    const build = r.mode == .build;
+    if (r.tasks.len == 0) return label(c, k, "No tasks found. Reopen the swarm to refresh.");
     kit.ellipsisText(c, r.cwd, .{ .size = 12, .color = k.muted }, width - 42);
     kit.ellipsisText(c, r.goal, .{ .size = 14, .weight = .medium, .color = k.text }, width - 42);
     var reserved: usize = 0;
@@ -598,14 +661,15 @@ fn monitor(c: *ui.Context, a: *App, k: theme.Colors, r: Review, width: f32) void
     }
     for (r.tasks, 0..) |task, i| {
         const last = i + 1 == r.tasks.len;
+        const planning = build and i == 0;
         const agent_name = for (agents) |agent| {
             if (eql(u8, agent.id, task.agent)) break agent.label;
         } else task.agent;
-        const name = if (last) agent_name else c.print("{s} {d}", .{ agent_name, i + 1 });
-        if (last) {
-            kit.hairline(c, k);
-            label(c, k, "Combined answer");
-        }
+        const name = if (!build)
+            (if (last) agent_name else c.print("{s} {d}", .{ agent_name, i + 1 }))
+        else if (planning) "Plan" else if (last) "Verify" else if (task.assignment == null) c.print("Worker {d}", .{i}) else c.print("{d} · {s}", .{ i, if (task.edit) @as([]const u8, "Edit") else "Read-only" });
+        if (last or (build and i == 1)) kit.hairline(c, k);
+        if (last and !build) label(c, k, "Combined answer");
         ui.key(c, task.chatId);
         const block = ui.div(c).column().wFull().gap(3);
         defer block.end();
@@ -620,7 +684,7 @@ fn monitor(c: *ui.Context, a: *App, k: theme.Colors, r: Review, width: f32) void
             };
             const status: []const u8 = switch (task.phase) {
                 .complete => "Complete",
-                .queued => if (r.paused) "Paused" else if (last and blocked(r)) "Blocked" else if (last) "Waiting for replies" else "Queued",
+                .queued => if (r.paused) "Paused" else if (last and blocked(r)) "Blocked" else if (build and !planning and r.tasks[0].phase != .complete) (if (blocked(r)) "Blocked" else "Awaiting plan") else if (last) "Waiting for replies" else "Queued",
                 .running => "Running",
                 .waiting => "Needs input",
                 .failed => "Failed",
@@ -642,22 +706,89 @@ fn monitor(c: *ui.Context, a: *App, k: theme.Colors, r: Review, width: f32) void
                 return;
             }
         }
-        if (task.model) |m| kit.ellipsisText(c, if (task.reasoning) |level| c.print("{s} · {s}", .{ m, mp.levelLabel(level, false) }) else m, .{ .size = 12, .color = k.muted }, width - 42);
+        if (task.assignment) |assignment| ui.text(c, assignment, .{ .size = 13, .line_height = 18, .color = k.text, .wrap = true });
+        if (task.model) |m| {
+            const model = if (task.reasoning) |level| c.print("{s} · {s}", .{ m, mp.levelLabel(level, false) }) else m;
+            kit.ellipsisText(c, if (build) c.print("{s} · {s}", .{ agent_name, model }) else model, .{ .size = 12, .color = k.muted }, width - 42);
+        }
         if (task.message) |message| label(c, k, message);
     }
-    if (blocked(r) and !can_retry) label(c, k, "Run limit reached. Start a new swarm to try again.") else if (blocked(r) and r.pending()) label(c, k, "Retry the missing reviews to continue.");
+    if (blocked(r) and !can_retry) label(c, k, "Run limit reached. Start a new swarm to try again.") else if (blocked(r) and r.pending()) label(c, k, "Retry the missing tasks to continue.");
+    if (r.applied) label(c, k, "Changes applied to your project.");
+    const proposed = r.proposal() != null;
+    if (proposed and a.swarm.confirming_discard) {
+        label(c, k, "Discard the proposed changes? Your project will stay untouched.");
+        const row = ui.div(c).row().wFull().itemsCenter();
+        defer row.end();
+        if (kit.actionButton(c, k, "Cancel", .{ .kind = .quiet })) a.swarm.confirming_discard = false;
+        ui.spacer(c);
+        if (kit.actionButton(c, k, "Discard changes", .{ .kind = .danger, .enabled = enabled })) act(a, .{ .op = "clear", .id = r.id });
+        return;
+    }
     const foot = ui.div(c).row().itemsCenter().wFull();
     defer foot.end();
     if (r.pending()) {
         if (kit.actionButton(c, k, if (r.paused) "Resume queue" else "Pause queue", .{ .enabled = enabled })) act(a, .{ .op = "pause", .id = r.id, .paused = !r.paused });
     }
+    if (proposed) {
+        if (kit.actionButton(c, k, "Discard changes…", .{ .kind = .quiet, .icon = .@"trash-bin-minimalistic", .icon_only = true, .enabled = enabled })) a.swarm.confirming_discard = true;
+        ui.spacer(c);
+    }
     if (!r.pending() and !r.live() and !blocked(r)) {
-        if (kit.actionButton(c, k, "View answer", .{ .kind = .primary, .enabled = a.findChat(r.tasks[r.tasks.len - 1].chatId) != null })) {
+        if (kit.actionButton(c, k, "View answer", .{ .kind = if (proposed) .quiet else .primary, .icon = if (proposed and width < 340) .@"arrow-up-right" else null, .icon_only = proposed and width < 340, .enabled = a.findChat(r.tasks[r.tasks.len - 1].chatId) != null })) {
             close(a);
             a.openChatInTab(r.tasks[r.tasks.len - 1].chatId);
             return;
         }
     }
+    if (proposed) {
+        if (kit.actionButton(c, k, "Review changes", .{ .kind = .primary })) a.swarm.preview = true;
+    } else {
+        ui.spacer(c);
+        if (!r.live() and kit.actionButton(c, k, if (r.pending()) "Discard queue" else "New swarm", .{ .kind = .secondary, .enabled = enabled, .tip = "Dismiss this swarm" })) act(a, .{ .op = "clear", .id = r.id });
+    }
+}
+
+/// Keep the entire proposal reachable while bounding layout cost for patches
+/// with many short lines. The engine owns the patch and applies it by run ID.
+fn previewChanges(c: *ui.Context, a: *App, k: theme.Colors, r: Review, patch: []const u8) void {
+    const s = &a.swarm;
+    ui.key(c, r.id);
+    const panel = ui.div(c).column().wFull().gap(12);
+    defer panel.end();
+    label(c, k, r.cwd);
+    const lines_per_page = 160;
+    const text = std.mem.trimEnd(u8, patch, "\n");
+    const pages = std.mem.countScalar(u8, text, '\n') / lines_per_page + 1;
+    const page = &c.state(struct { index: usize = 0 }, "patch-page").index;
+    page.* = @min(page.*, pages - 1);
+    if (pages > 1) {
+        const nav = ui.div(c).row().wFull().itemsCenter();
+        defer nav.end();
+        if (kit.actionButton(c, k, "Previous page", .{ .kind = .quiet, .icon = .@"arrow-left", .icon_only = true, .enabled = page.* > 0 })) page.* -= 1;
+        ui.spacer(c);
+        label(c, k, c.print("Page {d} of {d}", .{ page.* + 1, pages }));
+        ui.spacer(c);
+        if (kit.actionButton(c, k, "Next page", .{ .kind = .quiet, .icon = .@"arrow-right", .icon_only = true, .enabled = page.* + 1 < pages })) page.* += 1;
+    }
+    {
+        ui.key(c, c.print("patch-{d}", .{page.*}));
+        const body = ui.div(c).column().wFull().maxH(@max(80, c.size.h - 280)).scrollY().p(8).rounded(8).border(k.border).borderW(1);
+        defer body.end();
+        c.node(body.index).style.selectable = true;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        for (0..page.* * lines_per_page) |_| _ = lines.next();
+        for (0..lines_per_page) |_| {
+            const line = lines.next() orelse break;
+            const wash = @import("view_markdown.zig").diffLineWash(k, line);
+            const row = ui.div(c).wFull().px(4).bg(wash orelse .transparent);
+            defer row.end();
+            ui.text(c, if (line.len == 0) " " else line, .{ .size = 12, .line_height = 18, .mono = true, .color = k.text, .wrap = true });
+        }
+    }
+    showError(c, a, k);
+    const foot = ui.div(c).row().itemsCenter().wFull();
+    defer foot.end();
     ui.spacer(c);
-    if (!r.live() and kit.actionButton(c, k, if (r.pending()) "Discard queue" else "New swarm", .{ .kind = .secondary, .enabled = enabled, .tip = "Keep the chats and dismiss this swarm" })) act(a, .{ .op = "clear", .id = r.id });
+    if (kit.actionButton(c, k, if (s.busy) "Applying…" else "Apply changes", .{ .kind = .primary, .enabled = a.engine.up() and !s.busy })) act(a, .{ .op = "apply", .id = r.id });
 }
