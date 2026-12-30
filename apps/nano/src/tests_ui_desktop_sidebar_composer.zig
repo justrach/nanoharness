@@ -1298,7 +1298,7 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     }
 }
 
-test "top-right unified updates pill opens the 340pt popover and dispatches Update & Update all" {
+test "top-right unified updates control opens the 340pt popover and dispatches Update & Update all" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -1320,14 +1320,29 @@ test "top-right unified updates pill opens the 340pt popover and dispatches Upda
     h.t.settle(1);
     h.t.frame();
 
-    // No Home bottom island anymore; unified updates pill sits in top-right titlebar.
+    // No Home bottom island anymore; unified updates control sits in top-right titlebar.
     try testing.expect(!h.t.hasText("3 agent updates \u{00b7} Synthetic Mac Studio"));
     const btn_rect = h.a.view.updates_anchor orelse return error.MissingTopbarUpdatesButton;
     try testing.expect(btn_rect.y < 38);
     try testing.expect(btn_rect.x > 700);
+    const update_width = @import("view_updates.zig").topbarUpdatesWidth(&h.a);
+    try testing.expect(update_width <= 52);
+    try testing.expectApproxEqAbs(update_width, btn_rect.w, 0.5);
+    try testing.expect(h.t.hasText("3"));
+    var update_buttons: usize = 0;
+    for (h.t.ctx.a11y_items.items) |item| {
+        const updates_button = std.mem.eql(u8, item.label, "3 updates");
+        if (!updates_button and !std.mem.eql(u8, item.label, "Web preview")) continue;
+        if (updates_button) update_buttons += 1;
+        const node = h.t.ctx.node(item.node_index);
+        try testing.expect(item.role == .button and item.enabled);
+        if (node.style.background) |bg| try testing.expectEqual(@as(f32, 0), bg.a);
+        try testing.expect(node.style.border == null);
+    }
+    try testing.expectEqual(@as(usize, 1), update_buttons);
     h.snap("desktop-updates-button");
 
-    // Click top-right pill to open the 340pt anchored popover.
+    // Click the top-right control to open the 340pt anchored popover.
     h.t.click(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2);
     h.t.settle(1);
     try testing.expect(h.a.view.updates_popover);

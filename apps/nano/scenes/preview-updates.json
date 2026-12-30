@@ -1,0 +1,25 @@
+{
+  "width": 980,
+  "height": 600,
+  "dark": false,
+  "scale": 1,
+  "surface": "opaque",
+  "uiMode": "zen",
+  "devices": [{"id":"d","name":"Studio","online":true}],
+  "spaces": [{"id":"s","deviceId":"d","path":"/work/fieldnotes"}],
+  "chats": [{"id":"a","deviceId":"d","title":"Card navigation","archived":false,"spaceId":"s","cwd":"/work/fieldnotes","config":{"harness":"graff"}}],
+  "open": "a",
+  "agentUpdates": [
+    {"harness":"claude-code","installedVersion":"2.1.319","latestVersion":"2.1.322","phase":"available","canApply":true},
+    {"harness":"pi","installedVersion":"1.5.0","latestVersion":"1.5.2","phase":"available","canApply":true},
+    {"harness":"antigravity","installedVersion":"1.0.2","latestVersion":"1.4.15","phase":"available","canApply":true}
+  ],
+  "steps": [
+    {"wait":0.4},
+    {"expect":"Web preview"},
+    {"snap":"window"},
+    {"press":"ctrl+cmd+f"},
+    {"wait":0.4},
+    {"snap":"fullscreen"}
+  ]
+}

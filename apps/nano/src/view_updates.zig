@@ -1495,12 +1495,12 @@ pub fn topbarUpdatesCount(a: *const App) usize {
     return count;
 }
 
+// Keep the neighboring controls fixed while individual updates finish.
+// The detailed agent marks and versions belong in the popover.
+const updates_width: f32 = 50;
+
 pub fn topbarUpdatesWidth(a: *const App) f32 {
-    const n = topbarUpdatesCount(a);
-    if (n == 0) return 0;
-    const tiles: usize = @min(n, 3);
-    const stack_w: f32 = 20 + @as(f32, @floatFromInt(tiles - 1)) * 15;
-    return 5 + stack_w + 6 + 16 + 8;
+    return if (topbarUpdatesCount(a) == 0) 0 else updates_width;
 }
 
 pub const TrailingMetrics = struct { avail: u32, last_slot: u32 };
@@ -1556,8 +1556,6 @@ pub fn topbarUpdatesButton(c: *ui.Context, a: *App, k: theme.Colors) void {
         return;
     }
 
-    const tiles: usize = @min(rows.len, 3);
-    const stack_w: f32 = 20 + @as(f32, @floatFromInt(tiles - 1)) * 15;
     var any_busy = false;
     var all_updated = true;
     for (rows) |r| {
@@ -1566,31 +1564,14 @@ pub fn topbarUpdatesButton(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     ui.key(c, "updates-button");
-    const bg = if (a.view.updates_popover) k.hover else k.ink(if (k.dark) 0.085 else 0.055);
-    const btn = tip.on(
-        ui.div(c).row().h(28).pl(5).pr(8).gap(6).itemsCenter().roundedFull()
-            .bg(bg).border(k.border).borderW(1).hover(k.hover).control(),
-        k,
-        .{ .text = if (rows.len == 1) "1 update" else c.print("{d} updates", .{rows.len}), .delay = tip.delayFor(.title_bar) },
-    );
-    const clicked = btn.clicked();
+    const label = if (rows.len == 1) "1 update" else c.print("{d} updates", .{rows.len});
+    const button = ui.div(c).row().size(updates_width, 28).center().gap(4).rounded(7);
+    const surface = if (a.view.updates_popover) button.bg(k.hover) else button.hover(k.hover);
+    const btn = tip.on(kit.pressFeedback(surface.control()), k, .{ .text = label, .delay = tip.delayFor(.title_bar) });
+    const clicked = @import("control_behavior.zig").activate(c, btn, k, label, true, a.view.updates_popover);
     if (c.rects.get(c.node(btn.index).id)) |r| a.view.updates_anchor = r;
     {
         defer btn.end();
-        {
-            const stack = ui.div(c).row().size(stack_w, 20).itemsCenter();
-            defer stack.end();
-            var idx = tiles;
-            while (idx > 0) {
-                idx -= 1;
-                const mark = icons.harnessMark(rows[idx].mark_id);
-                const plate = ui.div(c).row().absolute().offset(@as(f32, @floatFromInt(idx)) * 15, 0)
-                    .size(20, 20).center().roundedFull().bg(ui.Color.white)
-                    .border(k.shell).borderW(1.5);
-                defer plate.end();
-                icons.icon(c, mark.name, 11, mark.brand orelse ui.Color.hex(0x18181b), 0);
-            }
-        }
         {
             const glyph = ui.div(c).row().size(16, 16).center();
             defer glyph.end();
@@ -1599,9 +1580,11 @@ pub fn topbarUpdatesButton(c: *ui.Context, a: *App, k: theme.Colors) void {
             } else if (all_updated) {
                 icons.icon(c, .check, 14, k.success, 0);
             } else {
-                icons.icon(c, .@"download-minimalistic", 14, k.text.alpha(0.88), 0);
+                icons.icon(c, .@"download-minimalistic", 14, k.muted, 0);
             }
         }
+        const count = if (rows.len > 99) "99+" else c.print("{d}", .{rows.len});
+        ui.text(c, count, .{ .size = 12, .weight = .medium, .tabular = true, .color = k.muted });
     }
     if (clicked) {
         const was_open = a.view.updates_popover;
