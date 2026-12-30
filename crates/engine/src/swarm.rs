@@ -1,4 +1,5 @@
 //! Fire admits a task. The engine owns reservations, permissions and attempts.
+mod checkout;
 mod host;
 pub(crate) use host::{Action, Supervisor};
 
