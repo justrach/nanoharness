@@ -152,8 +152,11 @@ test "keep awake targets the selected device and ignores a late save after switc
     try calls(&h, "SetKeepAwake", 1, "remote", false);
     h.a.engine.hold = false;
     page.setTarget(&h.a, null);
-    h.t.settle(0.2);
+    // Pump the local reply before delivering the old one. A single settled
+    // frame can leave the new read queued, masking stale state on the next.
+    h.t.advance(0.1);
     try calls(&h, "GetKeepAwake", 3, null, null);
+    try testing.expect(h.a.view.agents.awake.call == null);
     try testing.expect(control(&h) == null);
     try release(&h);
     try testing.expect(control(&h) == null);
@@ -169,5 +172,89 @@ test "keep awake and sleep searches find Agents" {
         try testing.expectEqualStrings(label, results[0].title orelse return error.MissingDirectResult);
         try testing.expect(catalog.matches(.harnesses, query));
         try testing.expect(!catalog.matchesComputerUse(query));
+    }
+}
+
+test "keep awake reloads on reopening and reconnecting and cannot save while disconnected" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, "{\"$seq\":[" ++ on ++ "," ++ off ++ "," ++ on ++ "]}", off);
+    try check(&h, true, true);
+    settings.close(&h.a);
+    h.t.settle(0.2);
+    settings.open(&h.a);
+    h.t.advance(0.1);
+    try calls(&h, "GetKeepAwake", 2, null, null);
+    try check(&h, false, true);
+    h.a.engine.state = .disconnected;
+    h.t.settle(0.2);
+    try check(&h, false, false);
+    try click(&h);
+    h.a.engine.state = .connected;
+    h.a.engine_start.connection_generation += 1;
+    h.t.advance(0.1);
+    try calls(&h, "GetKeepAwake", 3, null, null);
+    try check(&h, true, true);
+    try calls(&h, "SetKeepAwake", 0, null, null);
+}
+
+test "keep awake names the failed read and retries from the keyboard" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    const reason = "Permission denied · رفض الإذن";
+    try open(&h, "{\"$seq\":[{\"$err\":\"" ++ reason ++ "\"}," ++ on ++ "]}", off);
+    try calls(&h, "GetKeepAwake", 1, null, null);
+    try testing.expect(control(&h) == null);
+    try testing.expect(h.t.containsText("load the keep-awake setting") and h.t.containsText(reason));
+    const retry = for (h.t.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Retry loading keep awake")) break item;
+    } else return error.MissingKeepAwakeRetry;
+    try testing.expect(retry.enabled);
+    h.t.ctx.focus = retry.id;
+    h.t.key(.enter);
+    h.t.advance(0.1);
+    try calls(&h, "GetKeepAwake", 2, null, null);
+    try calls(&h, "SetKeepAwake", 0, null, null);
+    try check(&h, true, true);
+    try testing.expect(!h.t.containsText(reason));
+}
+
+test "keep awake preserves the confirmed switch after a malformed save reply" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try open(&h, off, "{\"$seq\":[{\"supported\":true,\"enabled\":\"yes\"}," ++ on ++ "]}");
+    try check(&h, false, true);
+    h.t.ctx.focus = control(&h).?.id;
+    h.t.key(.enter);
+    h.t.advance(0.1);
+    try calls(&h, "SetKeepAwake", 1, null, true);
+    try check(&h, false, true);
+    try testing.expect(h.t.containsText("save the keep-awake setting") and h.t.containsText("Unexpected reply"));
+    try click(&h);
+    try calls(&h, "SetKeepAwake", 2, null, true);
+    try check(&h, true, true);
+    try testing.expect(!h.t.containsText("Unexpected reply"));
+}
+
+test "keep awake wraps the title beside the switch in a narrow settings pane" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, on, off);
+    for ([_]f32{ 760, 500 }, [_]f32{ 400, 224 }) |width, sidebar| {
+        h.a.settings.setNumber("sidebarWidth", sidebar);
+        h.t.resize(width, 880);
+        h.t.advance(0.1);
+        try check(&h, true, true);
+        const row = h.t.ctx.node(control(&h).?.node_index).rect;
+        const title = for (h.t.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, label)) break node;
+        } else return error.MissingKeepAwakeTitle;
+        try testing.expect(title.content.text.style.wrap and title.rect.h > 24);
+        try testing.expect(title.rect.x >= row.x and title.rect.x + title.rect.w <= row.x + row.w - 40);
+        try testing.expect(row.x + row.w <= width);
     }
 }
