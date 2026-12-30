@@ -92,9 +92,10 @@ pub const Layout = struct {
 const HeaderBand = struct { x: f32, width: f32, switcher_x: f32 = 0 };
 const switcher_size: f32 = 32;
 
-fn inlineBand(frame: chrome.Frame, widths: []const f32, left: f32, right: f32) ?HeaderBand {
+fn inlineBand(frame: chrome.Frame, sidebar_width: f32, widths: []const f32, left: f32, right: f32) ?HeaderBand {
     if (widths.len < 2) return null;
-    const start = left - frame.leading;
+    // The compact rail ends below this row. Its width is already in frame.x.
+    const start = @max(0, sidebar_width + left - frame.x);
     const end = right + switcher_size + 8;
     // The two outside headers also need a usable destination row when
     // drafting. The pane body minimum alone can truncate both labels.
@@ -130,18 +131,21 @@ pub fn trailingModeButtonsWidth(a: *const App) f32 {
     return 0;
 }
 
+/// Each 24pt button and its 6pt gap take only space the sidebar has released.
+/// The toggle itself stays anchored to the trailing edge.
+pub fn captionToolsWidth(a: *const App) f32 {
+    return std.math.clamp(a.settings.sidebarWidth() - a.view.sidebar_width, 0, 60);
+}
+
 pub fn utilityWidth(a: *const App) f32 {
     const caption_controls = usesWindowedChatCaption(a);
-    const collapsed = a.view.sidebar_width <= 1;
     const widths = [_]f32{
         if (@import("view_sandbox_strip.zig").toolbarVisible(a)) @import("view_sandbox_strip.zig").toolbar_width else 0,
         if (@import("builtin").os.tag == .macos) @import("view_browser.zig").switchPreviewWidth(a) else if (@import("app_previews.zig").topbarVisible(a)) @import("app_previews.zig").topbar_width else 0,
         @import("view_updates.zig").topbarUpdatesWidth(a),
         trailingModeButtonsWidth(a),
         if (showSidePanelToggle(a)) 28 else 0,
-        if (caption_controls and collapsed) 24 else 0,
-        if (caption_controls and collapsed) 24 else 0,
-        if (caption_controls) 24 else 0,
+        if (caption_controls) 24 + captionToolsWidth(a) else 0,
     };
     var total: f32 = 0;
     for (widths) |w| if (w > 0) {
@@ -404,7 +408,7 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
         .right = right,
         .columns = columns,
         .pane_row = paneRowShown(a),
-        .inline_headers = if (!a.view.full_screen and paneRowShown(a)) inlineBand(a.view.chrome, widths[0..n], left, right) else null,
+        .inline_headers = if (!a.view.full_screen and paneRowShown(a)) inlineBand(a.view.chrome, a.view.sidebar_width, widths[0..n], left, right) else null,
     };
 }
 

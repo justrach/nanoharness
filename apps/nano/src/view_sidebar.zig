@@ -50,7 +50,7 @@ pub fn cardInnerW(a: *const App) f32 {
 
 pub const titlebar_h: f32 = 38;
 
-const rail_width = 52;
+pub const rail_width = 52;
 
 /// The collapsed commands use the last strip of the outgoing sidebar.
 /// Keep the fullscreen edge peek and yield space before squeezing a split.
@@ -61,12 +61,14 @@ pub fn railWidth(a: *const App, w: f32, h: f32, sidebar_w: f32, columns: usize) 
 }
 
 pub fn compactRail(c: *ui.Context, a: *App, k: theme.Colors, room: f32) void {
-    if (room <= 0) return;
+    // Keep hit targets at their resting x coordinate from the first frame
+    // their centers are exposed. Don't build a second hidden navigation tree.
+    if (room <= rail_width / 2) return;
     ui.key(c, "compact-sidebar");
     const strip = ui.div(c).absolute().w(room).hFull().clip();
     defer strip.end();
-    const rail = ui.div(c).absolute().column().w(rail_width).hFull().pt(48).pb(10).gap(4).itemsCenter()
-        .opacity(room / rail_width);
+    const rail = ui.div(c).absolute().offset(room - rail_width, 0).column().w(rail_width).hFull().pt(48).pb(10).gap(4).itemsCenter()
+        .opacity(2 * room / rail_width - 1);
     defer rail.end();
     const sc = @import("shortcuts.zig");
     ui.key(c, "rail-new-chat");
