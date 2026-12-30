@@ -1847,7 +1847,11 @@ impl AcpHarness {
         origin: Option<&crate::RunOrigin>,
         preview: bool,
     ) -> Result<(Option<ScratchDir>, Child, crate::StderrTail), HarnessError> {
-        let (exe, args) = self.resolve_program(block_on_install).await?;
+        let (exe, mut args) = self.resolve_program(block_on_install).await?;
+        if graff_swarm(self.id(), origin) {
+            // --yolo bypasses even the restricted run's ACP permission bridge.
+            args.retain(|arg| arg != "--yolo");
+        }
         let mut cmd = Command::new(&exe);
         crate::apply_run_environment(&mut cmd, origin);
         graff_client::apply(&mut cmd, self.spec.id, false);
@@ -2642,7 +2646,9 @@ impl Harness for AcpHarness {
         }
         let launch_cwd = request.cwd.clone();
         let observe_commands = self.observe_commands(PathBuf::from(&launch_cwd));
-        let preview_enabled = !self.supports_steering_for(&request);
+        // Swarm permissions and the read-only acknowledgement use ACP v1.
+        let preview_enabled = !graff_swarm(self.id(), controls.origin.as_ref())
+            && !self.supports_steering_for(&request);
         let (scratch, mut child, stderr_tail) = self
             .spawn_agent_for_protocol(
                 Some(&launch_cwd),
@@ -4458,6 +4464,65 @@ async fn request_draining_for_session(
     })
 }
 
+fn graff_swarm(harness: HarnessId, origin: Option<&crate::RunOrigin>) -> bool {
+    harness == HarnessId::Graff && origin.is_some_and(|o| o.chat_id.starts_with("swarm-"))
+}
+
+/// Graff exposes its read-only gate as a local command, not a config option.
+/// The ordered reply keeps the command's output out of the task transcript.
+/// Never send the task if /plan toggled *off* or went unrecognized.
+async fn confirm_graff_plan(
+    client: &RpcClient,
+    incoming: &mut mpsc::Receiver<Incoming>,
+    session_id: &str,
+) -> Result<(), HarnessError> {
+    let command = client.request_ordered(
+        "session/prompt",
+        json!({
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "/plan"}],
+            "_meta": {"harness/command": true},
+        }),
+    )?;
+    let mut answer = String::new();
+    while let Some(frame) = incoming.recv().await {
+        match frame {
+            Incoming::Notification { method, params }
+                if method == "session/update"
+                    && params["sessionId"] == session_id
+                    && params["update"]["sessionUpdate"] == "agent_message_chunk" =>
+            {
+                let content = &params["update"]["content"];
+                let Some(chunk) = content["text"].as_str() else {
+                    break;
+                };
+                if content["type"] != "text" || answer.len() + chunk.len() > 1024 {
+                    break;
+                }
+                answer.push_str(chunk);
+            }
+            Incoming::OrderedResponse { id, outcome } if id == command => {
+                if outcome?["stopReason"] == "end_turn"
+                    && answer.trim().starts_with("plan mode on — read-only:")
+                    && answer.trim().lines().count() == 1
+                {
+                    return Ok(());
+                }
+                break;
+            }
+            Incoming::Request { id, .. } => {
+                client.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+                break;
+            }
+            Incoming::Eof => break,
+            _ => {}
+        }
+    }
+    Err(HarnessError::Protocol(
+        "Graff did not confirm read-only mode. The swarm task was not sent.".into(),
+    ))
+}
+
 fn prompt_like_request(
     client: RpcClient,
     method: &'static str,
@@ -4978,6 +5043,11 @@ async fn run_session(session: Session) {
                     sets.push(mode_set);
                 }
             }
+        }
+        if graff_swarm(harness, origin.as_ref())
+            && request.sandbox == harness_proto::SandboxLevel::ReadOnly
+        {
+            confirm_graff_plan(&client, &mut incoming, &session_id).await?;
         }
         // Graff reports the checkout it runs the session in; the engine
         // re-homes the chat there so later runs, resumes and panels follow.
