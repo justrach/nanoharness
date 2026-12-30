@@ -81,10 +81,7 @@ impl FlintWorker for FullBudgetWorker {
 fn backend(
     factory: fn() -> Result<FullBudgetWorker, String>,
 ) -> FlintBackend<CharTokenizer, FullBudgetWorker> {
-    let hardware = assess_hardware(FlintHardware {
-        macos_arm64: true,
-        total_ram_bytes: 128 * GIB,
-    });
+    let hardware = assess_hardware(FlintHardware::new(true, 128 * GIB));
     assert_eq!(hardware.max_context, 131_072);
     let context = validate_context_for_assessment(&hardware, hardware.max_context).unwrap();
     FlintBackend::new(CharTokenizer, Box::new(factory), context, vec![255], 256)

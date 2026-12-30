@@ -192,7 +192,7 @@ pub fn screenAccessFor(c: *ui.Context, a: *App, k: theme.Colors, granted: bool) 
     set.space(c, 4);
 }
 
-/// Managed local NanoAttention server (Flint INT4 & Inkling 2 Mini) with unified-memory guard (macOS only).
+/// Managed local NanoAttention server (Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, Muse-Glimmer-1.5-30B INT4/INT8, and Muse-Spark-Open-816B-A42B) with unified-memory guard (macOS only).
 pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (comptime @import("builtin").os.tag != .macos) return;
     const flint = @import("native_flint.zig");
@@ -207,7 +207,9 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     const ready = p.flint == .ready;
     const running = ready and st.state == .running;
     const model = flint.effectiveModel(st, p.flint_model);
-    const ctx = flint.effectiveContext(st, p.flint_context);
+    const ram_ok = flint.ramSupportedFor(st, model);
+    const max_ctx = flint.maxContextFor(st, model);
+    const ctx = flint.effectiveContextFor(st, model, p.flint_context);
     const has_custom = p.flint_custom_dir.items.len > 0;
     const can_start = ready and flint.canStartFor(st, model, ctx, has_custom);
     const can_toggle = ready and !p.flint_busy and (running or can_start);
@@ -229,7 +231,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             var sb = ui.div(c).row().px(8).py(2).roundedFull().itemsCenter().gap(5);
             if (running) {
                 sb = sb.bg(k.success.alpha(0.12));
-            } else if (ready and (!st.ram_supported or !st.platform_supported)) {
+            } else if (ready and (!ram_ok or !st.platform_supported)) {
                 sb = sb.bg(k.warning.alpha(0.12));
             } else {
                 sb = sb.border(k.border).borderW(1);
@@ -238,7 +240,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             if (running) kit.dot(c, 5, k.success);
             ui.text(c, pill_label, set.st(c, 10.5, .{ .color = if (running)
                 k.success_muted.alpha(0.95)
-            else if (ready and (!st.ram_supported or !st.platform_supported))
+            else if (ready and (!ram_ok or !st.platform_supported))
                 k.warning.alpha(0.95)
             else
                 k.muted }));
@@ -262,9 +264,9 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         ui.text(c, summary, set.st(c, 12, .{ .weight = .medium, .wrap = true, .color = k.text }));
         if (st.platform_supported and st.total_ram_gb > 0) {
             const frac = flint.ramFractionFor(st, model, ctx);
-            const bar_color = if (!st.ram_supported or frac >= 0.88)
+            const bar_color = if (!ram_ok or frac >= 0.88)
                 k.danger
-            else if (st.ram_tier == .tight or frac >= 0.68)
+            else if (flint.ramTierFor(st, model) == .tight or frac >= 0.68)
                 k.warning
             else
                 k.success;
@@ -290,14 +292,44 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         const mod_row = ui.div(c).row().wFull().gap(10).itemsCenter();
         defer mod_row.end();
         ui.text(c, "Model", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
-        var opts: [flint.ModelKind.all.len]groups.Option = undefined;
-        for (flint.ModelKind.all, 0..) |kind, i| opts[i] = .{ .label = kind.label() };
-        const at = std.mem.indexOfScalar(flint.ModelKind, &flint.ModelKind.all, model) orelse 0;
+        var opts: [flint.ModelKind.family_tabs.len]groups.Option = undefined;
+        for (flint.ModelKind.family_tabs, 0..) |kind, i| opts[i] = .{ .label = kind.familyLabel() };
+        const family_model: flint.ModelKind = if (model == .glimmer_int8) .glimmer else model;
+        const at = std.mem.indexOfScalar(flint.ModelKind, &flint.ModelKind.family_tabs, family_model) orelse 0;
         const can_switch = !running and !p.flint_busy;
         if (groups.pick(c, k, "NanoAttention model", &opts, at, can_switch, .radio_button, .settings)) |i| {
-            const kind = flint.ModelKind.all[i];
+            const kind = flint.ModelKind.family_tabs[i];
+            if (kind != family_model) {
+                p.flint_model = kind;
+                if (p.flint_context) |chosen_ctx| {
+                    if (chosen_ctx > flint.maxContextFor(st, kind)) p.flint_context = null;
+                }
+                p.flint_custom_dir.clearRetainingCapacity();
+                p.flint_err.clearRetainingCapacity();
+                a.redraw();
+            }
+        }
+    }
+
+    // Precision selector for Muse-Glimmer-1.5-30B (INT4 vs INT8).
+    if (ready and st.platform_supported and (model == .glimmer or model == .glimmer_int8)) {
+        set.space(c, 8);
+        const prec_row = ui.div(c).row().wFull().gap(10).itemsCenter();
+        defer prec_row.end();
+        ui.text(c, "Precision", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
+        const prec_opts = [_]groups.Option{
+            .{ .label = "INT4 · 18 GB" },
+            .{ .label = "INT8 · 39 GB" },
+        };
+        const prec_at: usize = if (model == .glimmer_int8) 1 else 0;
+        const can_switch_prec = !running and !p.flint_busy;
+        if (groups.pick(c, k, "NanoAttention glimmer precision", &prec_opts, prec_at, can_switch_prec, .radio_button, .settings)) |i| {
+            const kind: flint.ModelKind = if (i == 1) .glimmer_int8 else .glimmer;
             if (kind != model) {
                 p.flint_model = kind;
+                if (p.flint_context) |chosen_ctx| {
+                    if (chosen_ctx > flint.maxContextFor(st, kind)) p.flint_context = null;
+                }
                 p.flint_custom_dir.clearRetainingCapacity();
                 p.flint_err.clearRetainingCapacity();
                 a.redraw();
@@ -306,14 +338,14 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     // RAM-gated context window selector.
-    if (ready and st.platform_supported and st.ram_supported) {
+    if (ready and st.platform_supported and ram_ok) {
         set.space(c, 10);
         const ctx_row = ui.div(c).row().wFull().gap(6).itemsCenter();
         defer ctx_row.end();
         ui.text(c, "Context", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
         set.space(c, 2);
         for (flint.context_presets) |preset| {
-            const allowed = preset <= st.max_context;
+            const allowed = preset <= max_ctx;
             const selected = ctx == preset;
             const interactive = allowed and !running and !p.flint_busy;
             ui.key(c, c.print("native-flint-ctx-{d}", .{preset}));
@@ -356,7 +388,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         kit.dot(c, 6, if (model_ckpt_ok or has_custom) k.success else k.ink(0.22));
         const label_w = @max(w - 14, 120);
         const dir_text = if (shown_dir.len > 0) blk: {
-            if (!has_custom and model == .qwen4 and st.qwen4_draft_detected) {
+            if (!has_custom and ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .glimmer_int8 and st.glimmer_int8_draft_detected) or (model == .spark and st.spark_draft_detected))) {
                 break :blk c.print("Weights: {s} · DFlash2 draft detected", .{shown_dir});
             }
             break :blk c.print("Weights: {s}", .{shown_dir});
@@ -373,7 +405,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
         defer live_note.end();
-        const active_text = if (model == .qwen4 and st.qwen4_draft_detected)
+        const active_text = if ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .glimmer_int8 and st.glimmer_int8_draft_detected) or (model == .spark and st.spark_draft_detected))
             c.print("Active in Graff as {s} · DFlash2 draft · single request at a time.", .{model.modelId()})
         else
             c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()});
@@ -381,7 +413,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     } else if (download_under_way) {
         // The download's own lines below say what is happening; "Download
         // the … weights" would contradict them.
-    } else if (ready and st.platform_supported and st.ram_supported and !model_ckpt_ok and !has_custom) {
+    } else if (ready and st.platform_supported and ram_ok and !model_ckpt_ok and !has_custom) {
         set.space(c, 6);
         const hint_box = ui.div(c).column().w(w);
         defer hint_box.end();
@@ -407,12 +439,12 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     {
         const actions = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer actions.end();
-        if (ready and st.platform_supported and st.ram_supported and p.target == null and !running) {
+        if (ready and flint.canChooseWeightsFor(st, model) and p.target == null and !running) {
             ui.key(c, "native-flint-choose-folder");
             if (cardAction(c, k, "Choose weights folder…", model.dialogTitle())) page.pickFlintFolder(a);
         }
         if (download) |d| {
-            downloadActions(c, a, k, d, model_ckpt_ok);
+            downloadActions(c, a, k, model, d, model_ckpt_ok);
         } else {
             // No in-app download for this model: its page, in the browser.
             ui.key(c, "native-flint-download");
@@ -459,7 +491,7 @@ fn downloadLines(c: *ui.Context, k: theme.Colors, d: @import("native_flint.zig")
 /// The one or two things that can be done to a download in its state.
 /// Start, resume and retry are one request under the name that fits.
 /// `accepted`: the engine takes the folder as the model's weights.
-fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_flint.zig").Download, accepted: bool) void {
+fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, kind: @import("native_flint.zig").ModelKind, d: @import("native_flint.zig").Download, accepted: bool) void {
     const flint = @import("native_flint.zig");
     const Offer = enum { download, pause, @"resume", retry, verify, none };
     const offer: Offer = switch (d.state) {
@@ -478,7 +510,7 @@ fn downloadActions(c: *ui.Context, a: *App, k: theme.Colors, d: @import("native_
     switch (offer) {
         .download => {
             ui.key(c, "native-flint-download");
-            if (cardAction(c, k, flint.download_label, flint.downloadNote(buf, d))) page.downloadWeights(a, .start);
+            if (cardAction(c, k, flint.download_label, flint.downloadNoteFor(buf, kind, d))) page.downloadWeights(a, .start);
             return;
         },
         .pause => {

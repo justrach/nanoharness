@@ -117,9 +117,9 @@ The CodeGraff app supports **graff**, Claude Code, Codex, Cursor, Devin, Grok, H
   <br><sub>Installed agents appear in <strong>Settings → Agents</strong>, including Graff's context compaction threshold and one-click CLI updates.</sub>
 </p>
 
-### Native Flint, Inkling 2 Mini & Qwen4-35B-A3B
+### Native NanoAttention (Flint, Inkling 2 Mini, Qwen4, Muse-Glimmer & Muse-Spark)
 
-Run **Flint INT4** (`nanoattention/flint`), **Inkling 2 Mini** (`nanoattention/inkling-2-mini`), or **Qwen4-35B-A3B** (`nanoattention/qwen4-35b-a3b` with optional DFlash2 speculative draft) locally on Apple Silicon powered by [justrach/nanoattention](https://github.com/justrach/nanoattention) inside **Settings → Agents**. Licensed Flint weights and SHA-256 checksums are at **[codegraff.com/flint](https://codegraff.com/flint)**, Inkling 2 Mini weights are on **[Hugging Face](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**, and Qwen4-35B-A3B weights, DFlash2 draft, and SHA-256 checksums are at **[codegraff.com/qwen4](https://codegraff.com/qwen4)**.
+Run **Flint INT4** (`nanoattention/flint`), **Inkling 2 Mini** (`nanoattention/inkling-2-mini`), **Qwen4-35B-A3B** (`nanoattention/qwen4-35b-a3b`), **Muse-Glimmer-1.5-30B** INT4 & INT8 (`nanoattention/muse-glimmer-1.5-30b` and `nanoattention/muse-glimmer-1.5-30b-int8`, with DFlash2 speculative drafts), or **Muse-Spark-Open-816B-A42B** (`nanoattention/muse-spark`, RAM-gated for 256 GB / 512 GB Macs) locally on Apple Silicon powered by [justrach/nanoattention](https://github.com/justrach/nanoattention) `v0.3.95` inside **Settings → Agents**. Licensed Flint weights and SHA-256 checksums are at **[codegraff.com/flint](https://codegraff.com/flint)**, Inkling 2 Mini weights are on **[Hugging Face](https://huggingface.co/thinkingmachines/Inkling-2-Mini)**, Qwen4-35B-A3B weights and DFlash2 draft are at **[codegraff.com/qwen4](https://codegraff.com/qwen4)**, and Apache-2.0 Muse-Glimmer-1.5-30B INT4 & INT8 weights, DFlash2 assistant drafts, `LICENSE`, `NOTICE`, and `USAGE_POLICY.md` are mirrored at **[codegraff.com/glimmer](https://codegraff.com/glimmer)** (also downloadable in-app).
 
 ## Build from source
 

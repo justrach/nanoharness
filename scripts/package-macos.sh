@@ -122,16 +122,17 @@ else
   rm -rf "$CODEDB_TMP"
 fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
-# flint and nano (justrach/nanoattention) ship inside Apple Silicon macOS
-# bundles only (Contents/Resources/bin/{flint,nano}) for managed local
-# inference. v0.3.82 runs Qwen4-35B-A3B, Parakeet, Cohere Transcribe 2.0 Nano
-# (with word timestamps), and Cohere Transcribe 2.0 (2B) and still targets
-# macOS 15. Pin each archive as well as the tag; FLINT_BINARY / NANO_BINARY
-# are local development overrides.
+# flint, nano, and nano-glimmer (justrach/nanoattention v0.3.95) ship inside
+# Apple Silicon macOS bundles only (Contents/Resources/bin/{flint,nano,nano-glimmer})
+# for managed local inference. v0.3.95 targets macOS 15.0 (minos 15.0) across
+# all binaries and supports Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B,
+# Muse-Glimmer-1.5-30B (INT4 & INT8), Parakeet, and Cohere Transcribe 2.0.
+# Pin each archive as well as the tag; FLINT_BINARY / NANO_BINARY /
+# NANO_GLIMMER_BIN are local development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
-  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.82}"
-  FLINT_SHA256="08c9ba794c6845e2663d1b50e1e27a83eb837166a5138f78cf650424c8dab92d"
-  NANO_SHA256="538f432e99fbd6326f91dc5385e8c423892168e7ce7e716f96c726875fe3d4a8"
+  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.95}"
+  FLINT_SHA256="7c415ff002b07fdb11db08c5d4a9b40c53fc5abf04e2a89ec69f9b4fecb48531"
+  NANO_SHA256="dde0330855649aa5b3cfc5591240eb4a1c4a671f14282620686f0e2d7c14ec39"
   install_nanoattention_bin() {
     local name="$1"
     local override="$2"
@@ -156,6 +157,66 @@ if [[ "$ARCH" == "arm64" ]]; then
   echo "bundled flint ($APP/Contents/Resources/bin/flint)"
   install_nanoattention_bin nano "${NANO_BINARY:-}" "$NANO_SHA256"
   echo "bundled nano ($APP/Contents/Resources/bin/nano)"
+
+  # nano-glimmer (justrach/nanoattention v0.3.95, minos 15.0) runs
+  # Muse-Glimmer-1.5-30B (INT4 & INT8) with DFlash2 speculative decoding and
+  # --prefix-cache. Its metallib shaders ship beside the binary in
+  # Contents/Resources/bin/glimmer-shaders.
+  GLIMMER_RELEASES_URL="${GLIMMER_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.95}"
+  GLIMMER_SHA256="af87e09e1b4ad8756a6787629ec5521b602f740993999617018e9dc97496a0c9"
+  install_nano_glimmer() {
+    local override="${NANO_GLIMMER_BIN:-}"
+    local shaders_dst="$APP/Contents/Resources/bin/glimmer-shaders"
+    mkdir -p "$shaders_dst"
+    if [[ -n "$override" ]]; then
+      [[ -x "$override" ]] || { echo "nano-glimmer override is not executable: $override" >&2; exit 1; }
+      install -m 755 "$override" "$APP/Contents/Resources/bin/nano-glimmer"
+      local shaders_src="${NANO_GLIMMER_SHADERS:-$(dirname "$override")}"
+      for lib in mg_kernels_m3.metallib mg_kernels_m4.metallib; do
+        if [[ -f "$shaders_src/$lib" ]]; then
+          install -m 644 "$shaders_src/$lib" "$shaders_dst/$lib"
+        else
+          echo "error: missing required Glimmer shader library $lib in $shaders_src" >&2
+          exit 1
+        fi
+      done
+      return
+    fi
+    local asset="nano-glimmer-aarch64-macos.tar.gz"
+    local tmp
+    tmp="$(mktemp -d)"
+    curl -fsSL "$GLIMMER_RELEASES_URL/$asset" -o "$tmp/$asset"
+    (cd "$tmp" && printf '%s  %s\n' "$GLIMMER_SHA256" "$asset" | shasum -a 256 -c -)
+    tar -xzf "$tmp/$asset" -C "$tmp"
+    local src="$tmp/nano-glimmer-aarch64-macos/nano-glimmer"
+    [[ -f "$src" ]] || src="$tmp/nano-glimmer"
+    install -m 755 "$src" "$APP/Contents/Resources/bin/nano-glimmer"
+    for lib in mg_kernels_m3.metallib mg_kernels_m4.metallib; do
+      if [[ -f "$tmp/build/glimmer/$lib" ]]; then
+        install -m 644 "$tmp/build/glimmer/$lib" "$shaders_dst/$lib"
+      elif [[ -f "$tmp/$lib" ]]; then
+        install -m 644 "$tmp/$lib" "$shaders_dst/$lib"
+      else
+        echo "error: missing required Glimmer shader library $lib in $asset" >&2
+        rm -rf "$tmp"
+        exit 1
+      fi
+    done
+    rm -rf "$tmp"
+  }
+  install_nano_glimmer
+  echo "bundled nano-glimmer ($APP/Contents/Resources/bin/nano-glimmer)"
+
+  # Optional nano-spark runtime (Muse-Spark-Open-816B-A42B) when supplied locally.
+  if [[ -n "${NANO_SPARK_BIN:-}" ]]; then
+    [[ -x "$NANO_SPARK_BIN" ]] || { echo "nano-spark override is not executable: $NANO_SPARK_BIN" >&2; exit 1; }
+    if ! lipo -archs "$NANO_SPARK_BIN" 2>/dev/null | grep -qw "arm64"; then
+      echo "nano-spark override is not an arm64 Mach-O binary: $NANO_SPARK_BIN" >&2
+      exit 1
+    fi
+    install -m 755 "$NANO_SPARK_BIN" "$APP/Contents/Resources/bin/nano-spark"
+    echo "bundled nano-spark ($APP/Contents/Resources/bin/nano-spark)"
+  fi
 fi
 
 # Guard against host-stamped macOS deployment targets (e.g. building on a
@@ -196,6 +257,12 @@ if [[ -f "$APP/Contents/Resources/bin/flint" ]]; then
 fi
 if [[ -f "$APP/Contents/Resources/bin/nano" ]]; then
   check_macho_minos "$APP/Contents/Resources/bin/nano" "15.0"
+fi
+if [[ -f "$APP/Contents/Resources/bin/nano-glimmer" ]]; then
+  check_macho_minos "$APP/Contents/Resources/bin/nano-glimmer" "15.0"
+fi
+if [[ -f "$APP/Contents/Resources/bin/nano-spark" ]]; then
+  check_macho_minos "$APP/Contents/Resources/bin/nano-spark" "15.0"
 fi
 
 mkdir -p "$APP/Contents/Resources/licenses/fonts"
@@ -249,6 +316,16 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
     codesign --verify --strict "$APP/Contents/Resources/bin/nano" 2>/dev/null &&
       codesign -dv "$APP/Contents/Resources/bin/nano" 2>&1 | grep -q "Authority=Developer ID Application" ||
       codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano"
+  fi
+  if [[ -f "$APP/Contents/Resources/bin/nano-glimmer" ]]; then
+    codesign --verify --strict "$APP/Contents/Resources/bin/nano-glimmer" 2>/dev/null &&
+      codesign -dv "$APP/Contents/Resources/bin/nano-glimmer" 2>&1 | grep -q "Authority=Developer ID Application" ||
+      codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano-glimmer"
+  fi
+  if [[ -f "$APP/Contents/Resources/bin/nano-spark" ]]; then
+    codesign --verify --strict "$APP/Contents/Resources/bin/nano-spark" 2>/dev/null &&
+      codesign -dv "$APP/Contents/Resources/bin/nano-spark" 2>&1 | grep -q "Authority=Developer ID Application" ||
+      codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$CODESIGN_IDENTITY" "$APP/Contents/Resources/bin/nano-spark"
   fi
   # The entitlements let dictation reach the microphone, and dropped or
   # picked files from any folder stay readable, under the hardened runtime

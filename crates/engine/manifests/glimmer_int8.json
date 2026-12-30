@@ -1,0 +1,47 @@
+{
+  "model": "glimmer_int8",
+  "parts": [
+    {
+      "role": "weights",
+      "repo": "netprojects/Muse-Glimmer-1.5-30B-MLX-8bit",
+      "revision": "54dcae8677ba027b2f5ac7e573d49c1bd38d978e",
+      "folder": "muse-glimmer-1.5-30b-mlx-8bit",
+      "baseUrl": "https://codegraff.com/glimmer/files/weights-int8/",
+      "files": [
+        {"path": "LICENSE", "size": 11358, "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"},
+        {"path": "NOTICE", "size": 474, "sha256": "9ec9ab5f291726ad2be56596484cc3d2dacf58d03770fe56d40fe96f12210979"},
+        {"path": "README.md", "size": 9535, "sha256": "6c0a9f47ba4dd80a80123dc49e7e05b21647ed5c342d6d471e67580ed25cf108"},
+        {"path": "USAGE_POLICY.md", "size": 5238, "sha256": "d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af"},
+        {"path": "chat_template.jinja", "size": 17034, "sha256": "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3"},
+        {"path": "config.json", "size": 6974, "sha256": "f5bac67930ae3d0e621bc19bb93c367bc569bc191f091969b8a538551b969634"},
+        {"path": "generation_config.json", "size": 178, "sha256": "2d4f50d0d337945659503d0f6398e624cb38b7d43f9efb61272dac9851c6cff9"},
+        {"path": "model-00001-of-00007.safetensors", "size": 5260158455, "sha256": "333b7fa1fab456d3f79aa16e3d0b8701f529d4cdf9475d6194130912921bc532"},
+        {"path": "model-00002-of-00007.safetensors", "size": 5283410106, "sha256": "4f36572eed68124425dde5ca85a415965ac7e3fb65c119a843ab418330a21aec"},
+        {"path": "model-00003-of-00007.safetensors", "size": 5345020212, "sha256": "e9b5e3a66fdae3ebbb169a1ec761e82890a90774a8e94d03df91e211e0016e20"},
+        {"path": "model-00004-of-00007.safetensors", "size": 5312377490, "sha256": "f03dacf32b4ddd9b6cfede853a3a6ec0338612523684c72518ce3a14607f3411"},
+        {"path": "model-00005-of-00007.safetensors", "size": 5283410158, "sha256": "b18bf1316b5cd4efc2d6a657c625870c2a0f3b6c73795e44f5dab0fc8fee2342"},
+        {"path": "model-00006-of-00007.safetensors", "size": 5357648193, "sha256": "6aae66f6d6770a8e8b5ff05f2441e8cd3af1b8b087c8570a23db0e23827d81b4"},
+        {"path": "model-00007-of-00007.safetensors", "size": 1598957761, "sha256": "3cf6940bc0429e4ea02034345df5b38f72679c8dfe03ce144bc634d668b02d89"},
+        {"path": "model.safetensors.index.json", "size": 217755, "sha256": "f0f7fdd6445fa42b954563d5a32ba14432ba8060f80f4cc2f0866fde8f10292f"},
+        {"path": "processor_config.json", "size": 1119, "sha256": "784f0c92dc2a04ba1656d5b7f76be180d3d53a28eb20be83d1b11f8bee6849f8"},
+        {"path": "tokenizer.json", "size": 28129897, "sha256": "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d"},
+        {"path": "tokenizer_config.json", "size": 79967, "sha256": "69a5398d64dd4b539c8dda2cd66a36397950241d6846acd3e24c75ef3586137f"}
+      ]
+    },
+    {
+      "role": "draft",
+      "repo": "meta-models/Muse-Glimmer-1.5-30B-assistant",
+      "revision": "f8417c127ef82fd30337acd210ea2a89c9f9f65c",
+      "folder": "muse-glimmer-1.5-30b-assistant",
+      "baseUrl": "https://codegraff.com/glimmer/files/draft-bf16/",
+      "files": [
+        {"path": "LICENSE", "size": 11358, "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"},
+        {"path": "NOTICE", "size": 386, "sha256": "b4274bea252e45b3d184fcb7d28cd2f928622df57bb98302bf5e29e2b4c21746"},
+        {"path": "README.md", "size": 17551, "sha256": "b471febdabe52420ba5c0cc9e346cba31eff3977e51ab4f1d32906bb37f88af6"},
+        {"path": "USAGE_POLICY.md", "size": 5238, "sha256": "d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af"},
+        {"path": "config.json", "size": 1173, "sha256": "95cc5118840ab82671bce4f68b05d670b27794a1c7eedc4fdfe15e39a404f92c"},
+        {"path": "model.safetensors", "size": 5544328424, "sha256": "8efd4ed1bdafd9f0b606a58a5c6d7fe36ae56cc0b64989140a0c5f1a8cbeecfa"}
+      ]
+    }
+  ]
+}

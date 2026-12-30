@@ -214,3 +214,57 @@ test "native download cancel note says what stays on disk" {
         }
     }
 }
+
+test "native download slots and notes handle Qwen4, Glimmer INT4, and Glimmer INT8 independently" {
+    // Verify ModelKind.all matches enum declaration order so downloadFor indexes match replaceFromJson.
+    for (flint.ModelKind.all, 0..) |kind, i| {
+        try testing.expectEqual(i, @intFromEnum(kind));
+    }
+
+    const raw =
+        \\{"modelKind":"glimmer_int8","downloads":[
+        \\  {"model":"qwen4","state":"not_downloaded","bytesDone":0,"bytesTotal":32969470993,"destination":"/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit"},
+        \\  {"model":"glimmer","state":"complete","bytesDone":17799248684,"bytesTotal":17799248684,"destination":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4"},
+        \\  {"model":"glimmer_int8","state":"downloading","bytesDone":19500000000,"bytesTotal":39013826034,"currentFile":"model-00004-of-00007.safetensors","destination":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit"}
+        \\]}
+    ;
+    const parsed = try json.parseFromSlice(json.Value, testing.allocator, raw, .{});
+    defer parsed.deinit();
+    var st: flint.Status = .{};
+    defer st.deinit(testing.allocator);
+    try st.replaceFromJson(testing.allocator, parsed.value);
+
+    try testing.expect(flint.downloadFor(&st, .flint) == null);
+    try testing.expect(flint.downloadFor(&st, .inkling) == null);
+    try testing.expect(flint.downloadFor(&st, .spark) == null);
+
+    const dq = flint.downloadFor(&st, .qwen4) orelse return error.MissingQwen4;
+    const dg4 = flint.downloadFor(&st, .glimmer) orelse return error.MissingGlimmer;
+    const dg8 = flint.downloadFor(&st, .glimmer_int8) orelse return error.MissingGlimmerInt8;
+    try testing.expectEqual(flint.DownloadState.not_downloaded, dq.state);
+    try testing.expectEqual(flint.DownloadState.complete, dg4.state);
+    try testing.expectEqual(flint.DownloadState.downloading, dg8.state);
+    try testing.expectEqualStrings("model-00004-of-00007.safetensors", dg8.current_file);
+
+    var buf_q: [512]u8 = undefined;
+    const note_q = flint.downloadNoteFor(&buf_q, .qwen4, dq);
+    try testing.expect(std.mem.indexOf(u8, note_q, "4-bit weights and the DFlash2 draft") != null);
+    try testing.expect(std.mem.indexOf(u8, note_q, "32 GB of unified memory") != null);
+
+    var buf_4: [512]u8 = undefined;
+    const note_4 = flint.downloadNoteFor(&buf_4, .glimmer, dg4);
+    try testing.expect(std.mem.indexOf(u8, note_4, "4-bit weights and the INT4 DFlash2 draft") != null);
+    try testing.expect(std.mem.indexOf(u8, note_4, "about 18 GB") != null);
+    try testing.expect(std.mem.indexOf(u8, note_4, "32 GB of unified memory") != null);
+
+    var buf_8: [512]u8 = undefined;
+    const note_8 = flint.downloadNoteFor(&buf_8, .glimmer_int8, .{
+        .state = .not_downloaded,
+        .bytes_done = 0,
+        .bytes_total = 39_013_826_034,
+        .destination = "/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit",
+    });
+    try testing.expect(std.mem.indexOf(u8, note_8, "8-bit weights and the BF16 DFlash2 draft") != null);
+    try testing.expect(std.mem.indexOf(u8, note_8, "about 39 GB") != null);
+    try testing.expect(std.mem.indexOf(u8, note_8, "48 GB of unified memory") != null);
+}

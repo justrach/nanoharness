@@ -256,10 +256,14 @@ pub fn validate_manifest(manifest: &ModelManifest) -> Result<(), String> {
 /// The manifests this build ships. Only models listed here download in the
 /// app; the others keep their browser link.
 pub fn shipped_manifests() -> Vec<ModelManifest> {
-    [include_str!("../manifests/qwen4.json")]
-        .into_iter()
-        .filter_map(|raw| parse_manifest(raw).ok())
-        .collect()
+    [
+        include_str!("../manifests/qwen4.json"),
+        include_str!("../manifests/glimmer.json"),
+        include_str!("../manifests/glimmer_int8.json"),
+    ]
+    .into_iter()
+    .filter_map(|raw| parse_manifest(raw).ok())
+    .collect()
 }
 
 /// Where the real app keeps downloaded models: `~/.harness/models`, which
@@ -1457,7 +1461,13 @@ impl ModelDownloader {
                 FileAction::Skip => return Ok(()),
                 FileAction::Verify => {
                     let target = if final_sized { &final_path } else { &part_path };
-                    self.enter_phase(manifest, job, file_idx, DownloadState::Verifying, &file.path);
+                    self.enter_phase(
+                        manifest,
+                        job,
+                        file_idx,
+                        DownloadState::Verifying,
+                        &file.path,
+                    );
                     let Some(hasher) = self
                         .hash_from_disk(job, target, file.size, Sha256::new())
                         .await
@@ -1592,7 +1602,13 @@ impl ModelDownloader {
                 detail,
             })
         };
-        self.enter_phase(manifest, job, file_idx, DownloadState::Downloading, &file.path);
+        self.enter_phase(
+            manifest,
+            job,
+            file_idx,
+            DownloadState::Downloading,
+            &file.path,
+        );
         let mut from = from;
         loop {
             // The bytes already in the `.part` go through the hash first,
@@ -1688,7 +1704,13 @@ impl ModelDownloader {
                 self.set_file_bytes(manifest, job, file_idx, have, file.size);
             }
             drop(body);
-            self.enter_phase(manifest, job, file_idx, DownloadState::Verifying, &file.path);
+            self.enter_phase(
+                manifest,
+                job,
+                file_idx,
+                DownloadState::Verifying,
+                &file.path,
+            );
             out.sync_all().map_err(|e| io(e.to_string()))?;
             drop(out);
             if hex(&hasher.finalize()) != file.sha256 {

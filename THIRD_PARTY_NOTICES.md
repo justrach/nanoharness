@@ -98,6 +98,31 @@ and microphone capture are adapted from
 [nanowhisper](https://github.com/justrach/nanowhisper) (MIT, Copyright (c)
 2026 justrach); the files that carry them say so.
 
+## Local LLM inference: NanoAttention & Muse-Glimmer-1.5-30B
+
+On Apple Silicon Macs, the macOS app bundle ships prebuilt `flint`, `nano`, and
+`nano-glimmer` runtimes from [justrach/nanoattention](https://github.com/justrach/nanoattention)
+`v0.3.95` (MIT, Copyright (c) 2026 justrach; targeting macOS 15.0) for managed
+local inference under **Settings → Agents → NanoAttention**.
+
+When the user downloads **Muse-Glimmer-1.5-30B** in the app, CodeGraff fetches
+the Apache-2.0 weights and DFlash2 assistant drafts from the CodeGraff mirror
+at [codegraff.com/glimmer](https://codegraff.com/glimmer), preserving each
+upstream repository's `LICENSE`, `NOTICE`, and `USAGE_POLICY.md` in every
+downloaded folder:
+
+- **Muse-Glimmer-1.5-30B-INT4** (Meta Superintelligence Labs,
+  [`meta-models/Muse-Glimmer-1.5-30B-INT4`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4),
+  revision `a40eef960bfbb0afd41ced4ba1fc168f46d968bf`) and its INT4 DFlash2
+  assistant ([`meta-models/Muse-Glimmer-1.5-30B-INT4-assistant`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4-assistant),
+  revision `1966a87abdb368b106ae19d1382667ecf6d0b928`), Apache-2.0.
+- **Muse-Glimmer-1.5-30B-INT8** (NetProjects MLX 8-bit conversion of Meta
+  Superintelligence Labs' Muse-Glimmer-1.5-30B,
+  [`netprojects/Muse-Glimmer-1.5-30B-MLX-8bit`](https://huggingface.co/netprojects/Muse-Glimmer-1.5-30B-MLX-8bit),
+  revision `54dcae8677ba027b2f5ac7e573d49c1bd38d978e`) and its BF16 DFlash2
+  assistant ([`meta-models/Muse-Glimmer-1.5-30B-assistant`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant),
+  revision `f8417c127ef82fd30337acd210ea2a89c9f9f65c`), Apache-2.0.
+
 ## iOS Keyboard (Hex)
 
 Parts of the CodeGraff iOS keyboard extension (`apps/ios/HarnessKeyboard/` and
