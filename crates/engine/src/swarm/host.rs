@@ -1381,6 +1381,7 @@ mod tests {
 
     struct BuildProbe {
         plan: String,
+        on_run: std::sync::OnceLock<Box<dyn Fn(&Path) + Send + Sync>>,
         calls: std::sync::Mutex<Vec<RunRequest>>,
     }
 
@@ -1415,6 +1416,9 @@ mod tests {
             assert!(!r.auto_approve && ctrl.mcp_servers.is_empty());
             assert!(ctrl.origin.unwrap().ipc_token.is_none());
             let mut calls = self.calls.lock().unwrap();
+            if let Some(on_run) = self.on_run.get() {
+                on_run(Path::new(&r.cwd));
+            }
             let text = if calls.is_empty() {
                 self.plan.clone()
             } else if r.sandbox == SandboxLevel::WorkspaceWrite {
@@ -1471,6 +1475,7 @@ mod tests {
         }
         let probe = Arc::new(BuildProbe {
             plan: plan.into(),
+            on_run: Default::default(),
             calls: Default::default(),
         });
         let registry = Arc::new(HarnessRegistry::new());
@@ -1557,8 +1562,100 @@ mod tests {
         assert_eq!(r.tasks[0].phase, Phase::Failed);
         assert!(r.tasks[0].message.as_deref().is_some_and(|m| !m.is_empty()));
         assert!(r.starts().is_empty());
-        assert_eq!(probe.calls.lock().unwrap().len(), 1);
+        let calls = probe.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            !Path::new(&calls[0].cwd).exists(),
+            "invalid plan leaked its checkout"
+        );
         core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_effort_settings_stay_in_private_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        // Graff persists the selected effort before the model sees its prompt.
+        probe.on_run.get_or_init(|| {
+            Box::new(|cwd| {
+                std::fs::create_dir_all(cwd.join(".harness")).unwrap();
+                std::fs::write(cwd.join(".harness/settings.json"), r#"{"effort":"ultra"}"#)
+                    .unwrap();
+            })
+        });
+        let build = settled_build(&core).await;
+        for t in &build.tasks {
+            assert_eq!(t.phase, Phase::Complete, "{:?}", t.message);
+        }
+        let calls = probe.calls.lock().unwrap().clone();
+        let dirs: std::collections::HashSet<_> = calls.iter().map(|r| Path::new(&r.cwd)).collect();
+        assert_eq!(dirs.len(), 4);
+        for cwd in dirs {
+            assert_ne!(cwd, repo);
+            assert!(!cwd.exists(), "leaked checkout");
+        }
+        let patch = build.patch.as_deref().unwrap();
+        assert!(patch.contains("amber.txt"));
+        assert!(!patch.contains(".harness/settings.json"));
+        assert!(!repo.join(".harness").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_refuses_project_changes_during_planning() {
+        for commit in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
+            let (core, probe, repo) = build_fixture(dir.path(), plan);
+            let project = repo.clone();
+            probe.on_run.get_or_init(|| {
+                Box::new(move |_| {
+                    // A simultaneous user edit or a new HEAD while the planner reads.
+                    if project.join("notes.txt").exists() {
+                        return;
+                    }
+                    std::fs::write(project.join("notes.txt"), "keep me").unwrap();
+                    if commit {
+                        for args in [
+                            &["add", "notes.txt"][..],
+                            &[
+                                "-c",
+                                "user.name=Test",
+                                "-c",
+                                "user.email=test@example.invalid",
+                                "commit",
+                                "--no-gpg-sign",
+                                "-qm",
+                                "Additional notes",
+                            ],
+                        ] {
+                            assert!(
+                                std::process::Command::new("git")
+                                    .current_dir(&project)
+                                    .args(args)
+                                    .status()
+                                    .unwrap()
+                                    .success()
+                            );
+                        }
+                    }
+                })
+            });
+            let build = settled_build(&core).await;
+            assert_eq!(build.tasks[0].phase, Phase::Failed);
+            assert_eq!(probe.calls.lock().unwrap().len(), 1);
+            assert!(build.patch.is_none());
+            assert_eq!(
+                std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+                "keep me"
+            );
+            core.shutdown().await;
+        }
     }
 
     #[tokio::test]
@@ -1625,7 +1722,7 @@ mod tests {
         assert!(build.tasks.iter().all(|t| t.phase == Phase::Complete));
         let calls = probe.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 4);
-        for call in &calls[1..] {
+        for call in &calls {
             assert_ne!(Path::new(&call.cwd), repo);
             assert!(!Path::new(&call.cwd).exists(), "obsolete worktree");
         }

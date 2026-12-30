@@ -382,6 +382,38 @@ mod tests {
     }
 
     #[test]
+    fn swarm_checkout_omits_only_agent_effort_settings() {
+        for tracked in [false, true] {
+            let (temp, root, mut sha) = repo();
+            if tracked {
+                fs::create_dir(root.join(".harness")).unwrap();
+                fs::write(root.join(".harness/settings.json"), r#"{"effort":"low"}"#).unwrap();
+                git(&root, &["add", "-f", ".harness/settings.json"]);
+                git(&root, &["commit", "-qm", "Existing settings"]);
+                sha = base(&root).unwrap();
+            }
+            let worker = temp.path().join("worker");
+            create(&root, &sha, &worker).unwrap();
+            fs::create_dir_all(worker.join(".harness")).unwrap();
+            fs::write(
+                worker.join(".harness/settings.json"),
+                r#"{"effort":"ultra"}"#,
+            )
+            .unwrap();
+            fs::write(worker.join(".harness/example.txt"), "keep this file").unwrap();
+            fs::write(worker.join("settings.json"), "{}").unwrap();
+            let patch = String::from_utf8(collect(&worker, &sha).unwrap()).unwrap();
+            assert!(
+                !patch.contains(".harness/settings.json"),
+                "tracked={tracked}"
+            );
+            assert!(patch.contains(".harness/example.txt"));
+            assert!(patch.contains("a/settings.json b/settings.json"));
+            assert_eq!(base(&root).unwrap(), sha);
+        }
+    }
+
+    #[test]
     fn competing_assignments_never_overwrite_the_original() {
         let (temp, root, sha) = repo();
         let integration = temp.path().join("integration");
