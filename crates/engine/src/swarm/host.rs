@@ -1272,6 +1272,269 @@ mod tests {
         core.shutdown().await;
     }
 
+    struct BuildProbe {
+        plan: String,
+        calls: std::sync::Mutex<Vec<RunRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Harness for BuildProbe {
+        fn id(&self) -> HarnessId {
+            HarnessId::Graff
+        }
+        fn display_name(&self) -> &str {
+            "Synthetic builder"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[ReasoningLevel::High]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            r: RunRequest,
+            ctrl: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
+            HarnessError,
+        > {
+            assert!(!r.auto_approve && ctrl.mcp_servers.is_empty());
+            assert!(ctrl.origin.unwrap().ipc_token.is_none());
+            let mut calls = self.calls.lock().unwrap();
+            let text = if calls.is_empty() {
+                self.plan.clone()
+            } else if r.sandbox == SandboxLevel::WorkspaceWrite {
+                let file = match r.model.as_deref() {
+                    Some("codegraff/amber") => "amber.txt",
+                    Some("codegraff/blue") => "blue.txt",
+                    other => panic!("unexpected writer {other:?}"),
+                };
+                std::fs::write(Path::new(&r.cwd).join(file), "new color\n").unwrap();
+                format!("Updated {file}")
+            } else {
+                "Checked contrast".to_owned()
+            };
+            calls.push(r);
+            Ok(Box::pin(futures::stream::iter([
+                Ok(AgentEvent::TextDelta { text }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])))
+        }
+    }
+
+    fn build_fixture(root: &Path, plan: &str) -> (crate::EngineCore, Arc<BuildProbe>, PathBuf) {
+        let repo = root.join("colors");
+        std::fs::create_dir(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        std::fs::write(repo.join("amber.txt"), "old color\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "amber.txt"],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "Initial colors",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let probe = Arc::new(BuildProbe {
+            plan: plan.into(),
+            calls: Default::default(),
+        });
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(probe.clone());
+        let core = crate::EngineCore::assemble(root, registry, HarnessId::Graff, None).unwrap();
+        core.registry.set_autonomy(Autonomy::FullAccess);
+        core.workspace
+            .create_space("s", &core.device_id, repo.to_str().unwrap(), None, false)
+            .unwrap();
+        (core, probe, repo)
+    }
+
+    fn build_action(mode: &str, limit: u8) -> Action {
+        use serde_json::json;
+        let pin = |name: &str| json!({"agent":"graff","model":format!("codegraff/{name}"),"reasoning":"high"});
+        serde_json::from_value(json!({
+            "op":"launch","mode":mode,"goal":"Update the palette","spaceId":"s",
+            "reviewers":[pin("amber"),pin("blue")],"verifier":pin("lead"),"maxRuns":limit
+        }))
+        .expect("the swarm launch wire accepts an explicit mode")
+    }
+
+    #[tokio::test]
+    async fn swarm_build_reserves_the_lead_and_preserves_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _, _) = build_fixture(dir.path(), "");
+        let host = &core.swarms;
+        host.0.driver.call_once(|| {});
+        assert!(host.handle(Some(build_action("build", 3))).await.is_err());
+        assert!(host.handle(None).await.unwrap().is_none());
+        let review = host.0.prepare(build_action("review", 3)).unwrap();
+        assert_eq!(review.reserved(), 3);
+        assert_eq!(review.starts(), [0, 1]);
+        let build = host
+            .handle(Some(build_action("build", 4)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.reserved(), 4);
+        assert_eq!(build.starts(), [0]);
+        assert_eq!(build.tasks.len(), 4);
+        for (task, expected) in build.tasks.iter().zip(["lead", "amber", "blue", "lead"]) {
+            assert_eq!(
+                task.model.as_ref().unwrap(),
+                &format!("codegraff/{expected}")
+            );
+            assert_eq!(task.reasoning, Some(ReasoningLevel::High));
+        }
+        let saved = serde_json::to_value(&build).unwrap();
+        assert_eq!(saved["mode"], "build");
+        let mut restored: Review = serde_json::from_value(saved).unwrap();
+        restored.recover().unwrap();
+        assert!(restored.paused && restored.starts().is_empty());
+        let apply =
+            serde_json::from_value(serde_json::json!({"op":"apply","id":build.id})).unwrap();
+        assert!(host.handle(Some(apply)).await.is_err());
+        core.shutdown().await;
+    }
+
+    async fn settled_build(core: &crate::EngineCore) -> Review {
+        let host = &core.swarms;
+        host.handle(Some(build_action("build", 4))).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let r = host.handle(None).await.unwrap().unwrap();
+                if r.tasks.iter().all(|t| t.phase == Phase::Complete)
+                    || r.tasks.iter().any(|t| t.phase == Phase::Failed)
+                {
+                    return r;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("planner, assignments and verifier should settle")
+    }
+
+    #[tokio::test]
+    async fn swarm_build_rejects_a_partial_plan_before_any_worker_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Change amber","edit":true}]}"#;
+        let (core, probe, _) = build_fixture(dir.path(), plan);
+        let r = settled_build(&core).await;
+        assert_eq!(r.tasks[0].phase, Phase::Failed);
+        assert!(r.tasks[0].message.as_deref().is_some_and(|m| !m.is_empty()));
+        assert!(r.starts().is_empty());
+        assert_eq!(probe.calls.lock().unwrap().len(), 1);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_obeys_the_leads_read_only_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
+        let (core, probe, _) = build_fixture(dir.path(), plan);
+        let r = settled_build(&core).await;
+        assert!(r.tasks.iter().all(|t| t.phase == Phase::Complete));
+        {
+            let calls = probe.calls.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            let audit = calls
+                .iter()
+                .find(|r| r.model.as_deref() == Some("codegraff/blue"))
+                .unwrap();
+            assert!(audit.prompt.contains("Audit contrast"));
+            assert_eq!(audit.sandbox, SandboxLevel::ReadOnly);
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|r| r.sandbox == SandboxLevel::WorkspaceWrite)
+                    .count(),
+                1
+            );
+        }
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_combines_isolated_writes_only_on_explicit_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Add blue","edit":true}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        let r = settled_build(&core).await;
+        for task in &r.tasks {
+            assert_eq!(task.phase, Phase::Complete, "{:?}", task.message);
+        }
+        {
+            let calls = probe.calls.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[0].sandbox, SandboxLevel::ReadOnly);
+            assert_eq!(calls[3].sandbox, SandboxLevel::ReadOnly);
+            assert!(calls[0].prompt.contains("Update the palette"));
+            assert!(
+                calls[3].prompt.contains("Updated amber.txt")
+                    && calls[3].prompt.contains("Updated blue.txt")
+            );
+            assert_ne!(calls[1].cwd, calls[2].cwd);
+            for worker in &calls[1..3] {
+                assert_eq!(worker.sandbox, SandboxLevel::WorkspaceWrite);
+                assert_ne!(Path::new(&worker.cwd), repo);
+                let goal = if worker.model.as_deref() == Some("codegraff/amber") {
+                    "Adjust amber"
+                } else {
+                    "Add blue"
+                };
+                assert!(worker.prompt.contains(goal));
+            }
+        }
+        let saved = serde_json::to_value(&r).unwrap();
+        let patch = saved["patch"].as_str().expect("combined patch");
+        assert!(patch.contains("amber.txt") && patch.contains("blue.txt"));
+        let apply =
+            |id: &str| serde_json::from_value(serde_json::json!({"op":"apply","id":id})).unwrap();
+        let host = &core.swarms;
+        assert!(host.handle(Some(apply("stale"))).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        assert!(!repo.join("blue.txt").exists());
+        let applied = host.handle(Some(apply(&r.id))).await.unwrap().unwrap();
+        assert_eq!(serde_json::to_value(applied).unwrap()["applied"], true);
+        for file in ["amber.txt", "blue.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(repo.join(file)).unwrap(),
+                "new color\n"
+            );
+        }
+        core.shutdown().await;
+    }
+
     struct BudgetProbe(tokio::sync::mpsc::UnboundedSender<RunRequest>);
     #[async_trait::async_trait]
     impl Harness for BudgetProbe {
