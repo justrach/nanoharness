@@ -16,6 +16,16 @@ use crate::jsonrpc::RpcClient;
 use crate::process::{Command, Stdio};
 use crate::{CatalogFailure, CatalogFailureCode, HarnessError, HarnessId};
 
+pub(super) fn swarm_budget_args(options: &mut serde_json::Map<String, Value>) -> Vec<String> {
+    let Some(micros) = options.remove("swarmCreditMicros").and_then(|v| v.as_u64()) else {
+        return Vec::new();
+    };
+    vec![
+        "--credit-budget".into(),
+        format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000),
+    ]
+}
+
 pub(super) fn launch_args(model: Option<&str>) -> Vec<String> {
     match model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(model) => vec!["--model".into(), normalize_legacy_id(model).into_owned()],
@@ -917,6 +927,20 @@ mod tests {
                 .as_deref(),
             Some("codegraff · 1.05M context")
         );
+    }
+
+    #[test]
+    fn swarm_budget_converts_reserved_micros_into_one_private_launch_argument() {
+        let mut options = serde_json::Map::new();
+        options.insert("keep".into(), json!(true));
+        options.insert("swarmCreditMicros".into(), json!(250000));
+        assert_eq!(
+            swarm_budget_args(&mut options),
+            ["--credit-budget", "0.250000"]
+        );
+        assert!(!options.contains_key("swarmCreditMicros"));
+        assert_eq!(options["keep"], true);
+        assert!(swarm_budget_args(&mut options).is_empty());
     }
 
     #[test]

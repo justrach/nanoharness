@@ -2101,11 +2101,10 @@ pub async fn merge_base(root: &Path, base_ref: &str) -> Result<String, EngineErr
 /// dispatch, that is the same cost class as the untracked-file reads the watch
 /// capture already does.
 pub async fn snapshot_tree(root: &Path) -> Result<String, EngineError> {
-    let index = std::env::temp_dir().join(format!(
-        "harness-turn-index-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_micros()
-    ));
+    // Parallel turns can start in the same microsecond. Reserve an exclusive
+    // directory for both Git's index and its lock. The index must start absent.
+    let scratch = tempfile::Builder::new().prefix("harness-turn-").tempdir()?;
+    let index = scratch.path().join("index");
     let run = |args: &[&str]| {
         let mut cmd = tokio::process::Command::new("git");
         #[cfg(windows)]
@@ -2122,7 +2121,6 @@ pub async fn snapshot_tree(root: &Path) -> Result<String, EngineError> {
         .await
         .map_err(|e| EngineError::Other(format!("git add failed: {e}")))?;
     if !added.status.success() {
-        let _ = tokio::fs::remove_file(&index).await;
         return Err(EngineError::Other(format!(
             "git add: {}",
             String::from_utf8_lossy(&added.stderr).trim()
@@ -2130,9 +2128,7 @@ pub async fn snapshot_tree(root: &Path) -> Result<String, EngineError> {
     }
     let written = run(&["write-tree"])
         .await
-        .map_err(|e| EngineError::Other(format!("git write-tree failed: {e}")));
-    let _ = tokio::fs::remove_file(&index).await;
-    let written = written?;
+        .map_err(|e| EngineError::Other(format!("git write-tree failed: {e}")))?;
     if !written.status.success() {
         return Err(EngineError::Other(format!(
             "git write-tree: {}",

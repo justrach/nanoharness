@@ -1613,7 +1613,7 @@ fn defaultsPath(a: *App, gpa: std.mem.Allocator) ?[]u8 {
     return std.fs.path.join(gpa, &.{ dir, "composer-defaults.json" }) catch null;
 }
 
-fn loadFavorites(a: *App) void {
+pub fn loadFavorites(a: *App) void {
     const p = &a.view.model_picker;
     if (p.loaded_favorites) return;
     p.loaded_favorites = true;

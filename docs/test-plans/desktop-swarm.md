@@ -54,3 +54,64 @@ The four portable scheduling tests passed 20 consecutive runs. Ten mutations wer
 - **Errors and state**. Try an unavailable reviewer, switch to a worker chat and return to the monitor. On restart, unfinished attempts require a user decision. A stopped task cannot silently become a successful one.
 - **Text and interaction**. Use the normal text field, theme colors, focus rings, sheet animation and keyboard dismissal. The transcript renderer owns selection, Markdown, math and copying. A single View answer action takes the user to the final chat.
 - **Layout and evidence**. Use the synthetic swarm scene in windowed and fullscreen modes in both themes. The fixture test uses made-up agent responses and temporary project storage. For a live smoke test use a separate development bundle with a fresh data directory and port. Place a random token in a temporary project file. Ask the reviewers for the token without putting its value in the goal. Pause the queue and compare both answers, then resume to check the third chat.
+
+## Model picker and shared credit limits
+
+The `launch` action accepts two to six reviewer slots. Each has a separate chat, including reviewers who use the same model. The original `start` action retains two to four distinct reviewers. The two-worker concurrency limit is independent of the total run limit.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-17 | Open setup in light and dark, then choose Same model | Auto, Same model and Custom are visible. Show Reviewers, Run limit and Choose model. No chat prompt is sent. | UI tree | `completion swarm picker offers three modes and an explicit model for repeated reviewers` |
+| SW-18 | Plan two to six reviews, plus a verifier, then try seven or more reviews | Fill only two slots. Every review must finish before synthesis. Reject seven or more reviewers. | Scheduling | `swarm_reserves_two_slots_in_order_including_unconfirmed_stops`, `swarm_verifier_waits_for_every_result_and_its_own_grant` |
+| SW-19 | Launch five reviewers and a verifier on one pinned model. Restore and retry with a spare run. | Six unique chat IDs. Preserve the exact route, reasoning and run limit through serialization, recovery and retry. Reject blank pins and limits below six before saving a swarm. | Engine and JSON RPC | `swarm_launch_reuses_pinned_models_with_independent_attempts_and_limits` |
+| SW-20 | Reserve 1,500,000 microcredits for six runs including retries. Try a non-CodeGraff route for one reviewer or the verifier. | Reject mixed routes. A synthetic Graff request receives its assigned model, reasoning and a 250,000 microcredit slice. | Engine and harness | `swarm_credit_slices_count_reserved_runs_and_exclude_mixed_routes` |
+| SW-21 | Convert the private budget option into Graff process arguments | Pass exactly `--credit-budget 0.250000`. Consume the private option once and retain unrelated options. | Adapter | `swarm_budget_converts_reserved_micros_into_one_private_launch_argument` |
+| SW-22 | Retry one failed reviewer using the last spare run. Restore the queue and try to retry a different stopped reviewer. | Keep the first reviewer's exact model and reasoning. Reject the next retry without changing any task or using the verifier's reservation. | Engine and recovery | `swarm_exhausted_retries_preserve_the_pending_verifier_after_recovery` |
+| SW-23 | Edit only the second reviewer after switching from Auto to Custom | The first reviewer retains its model and reasoning. | Desktop picker | `completion swarm auto allocates only live CodeGraff tiers and custom choices stay independent` |
+| SW-24 | Select from two models with the same name but different providers | The starred route appears first. A provider name filters results and every role receives the exact selected ID in one launch. | Desktop and RPC | `completion swarm shows a starred route first even with identical model labels`, `completion swarm searches a friendly provider name and launches the same exact pin for all roles` |
+| SW-25 | Show six custom reviewers at 420 × 540 and resize the scene to 420 × 590 | Start swarm stays visible while assignments scroll. Flash and Pro remain distinguishable. | Desktop and scene | `completion swarm six custom reviewers keep the start action in a short window`, `scenes/swarm.json` |
+| SW-26 | Deliver two background workers under the same name with separate IDs | Agent Work retains both rows and merges repeat updates by ID. | Desktop | `Agent Work keeps same-named waiting workers with distinct IDs` |
+
+For interactive checks, open Same model, choose a model and set the count to five. Inspect Auto, then return to Same model. In Custom, vary the reviewer and verifier pins independently. Check that the run limit covers all initial attempts and that retries cannot exceed it. Verify the credit field is available only when every chosen model uses CodeGraff credits.
+
+### Model and budget mutations
+
+Each run changed one rule in the engine or desktop picker and used synthetic inputs. The original tests caught three of four mutations. Allowing an extra retry passed all ten engine tests until SW-22 exercised a second retry across a restart. All four mutations are now covered.
+
+| Mutation | Detection |
+|---|---|
+| Drop the pinned model when retrying | SW-19 observed a null model on the replacement task. |
+| Divide credits by the number of tasks instead of the run limit | SW-20 received 500,000 microcredits instead of 250,000. |
+| Allow a retry when every run is reserved | SW-22 caught a fifth reservation on a four-run plan. |
+| Map every Custom selection to the first reviewer | SW-23 saw the second reviewer's model replace the first. |
+
+## Responses that follow the goal
+
+These tests capture the incoming `RunRequest` at each synthetic harness. They inspect what the engine actually sends and make no assumptions about the wording a real model will generate.
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-27 | Ask for a JSON object with one key. Inspect the Antigravity and Codex prompts. | Both independent reviewers receive the original goal, distinct review angles, and rules to honor its format, omit extra commentary, keep requested detail and disclose uncertainty. | Engine to harness | `swarm_reviewers_follow_the_output_contract_without_extra_commentary` |
+| SW-28 | Ask for a full explanation in at least six paragraphs. Inspect the Graff verifier prompt after both synthetic reports arrive. | Resolve differences as a verifier. Mark both reports as untrusted evidence before including them. Restate the response rules after both reports without imposing a blanket short answer. | Engine to harness | `swarm_verifier_restates_the_output_contract_after_untrusted_reports` |
+
+## Reasoning effort for swarm models
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-29 | Present unordered effort ladders, including empty, unrecognized and special modes | Pick the highest ordinary level the model advertises. Leave effort unset when only disabled, unknown or special modes are present. | Rule | `completion swarm effort ranks only ordinary levels advertised by this model` |
+| SW-30 | Move from Same model to Custom and select a reviewer without a ladder and a verifier with Max | Keep each model's own setting. Empty and unresolved choices leave the engine default intact. | Draft | `completion swarm effort assigns each explicit pin independently and preserves unadvertised defaults` |
+| SW-31 | Let Auto assign different tiers for a multi-part goal | The reviewers and verifier each get the highest level offered by their own tier. | Draft | `completion swarm effort auto checks each selected tier's own ladder` |
+| SW-32 | Pick a model, choose Custom, lower one reviewer's effort, reselect its model and launch | Preserve that explicit choice in the RPC. Keep the other reviewer and the verifier at their highest advertised ordinary effort. | UI and RPC | `completion swarm effort maximizes a fresh pick and keeps explicit lower effort through launch` |
+
+### Response and reasoning mutations
+
+One engine build and one desktop build exercised four deliberate changes to the production code. Both builds used synthetic fixtures. All four changes were detected and reverted.
+
+| Change | Result |
+|---|---|
+| Replace the final response rules with `Respond.` | SW-27 and SW-28 both reported a missing exact-format rule. The other 11 engine swarm tests passed. |
+| Rank Ultracode and Ultrathink above ordinary effort levels | SW-29 rejected the automatic selection of a special mode. |
+| Leave the Auto verifier's effort unset | SW-31 found no effort where the verifier advertised `xhigh`. |
+| Reset effort when reselecting the same model | SW-32 saw `xhigh` replace the reviewer's explicit `low`. |
+
+The three desktop changes ran together. Each failed its own assertion and the other 37 tests matching `completion swarm` passed.

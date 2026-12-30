@@ -182,6 +182,27 @@ test "809 expanding Todo in the task tree renders a structured checklist instead
     try testing.expect(!h.t.containsText("\"items\""));
 }
 
+test "Agent Work keeps same-named waiting workers with distinct IDs" {
+    const progress = @import("app_tool_progress.zig");
+    var workers = [_]progress.WaitingAgent{
+        .{ .id = "bg-1", .name = "Reviewer", .task = "Check docs" },
+        .{ .id = "bg-2", .name = "Reviewer", .task = "Check code" },
+        .{ .id = "bg-1", .name = "Renamed reviewer" },
+        .{ .name = "Reviewer" },
+    };
+    var state = progress.State.init(testing.allocator);
+    defer state.deinit();
+    state.waiting = .{ .agents = &workers };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const work = @import("agent_work.zig").derive(arena.allocator(), &.{}, &state, false);
+    try testing.expectEqual(@as(usize, 2), work.agents.len);
+    try testing.expectEqual(@as(usize, 2), work.runningAgents());
+    try testing.expectEqualStrings("bg-1", work.agents[0].part_id);
+    try testing.expectEqualStrings("bg-2", work.agents[1].part_id);
+    try testing.expectEqualStrings("Check code", work.agents[1].detail);
+}
+
 test "809 parked session displays cross-turn graff/waiting subagent status until cleared" {
     const settled_turn =
         \\{"reset":[

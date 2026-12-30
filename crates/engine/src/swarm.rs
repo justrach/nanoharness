@@ -56,7 +56,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn starts(&self) -> Vec<usize> {
-        if !(2..=4).contains(&self.worker_count) {
+        if !(2..=6).contains(&self.worker_count) {
             return Vec::new();
         }
         let workers = (1u8 << self.worker_count) - 1;
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn swarm_reserves_two_slots_in_order_including_unconfirmed_stops() {
-        for count in 2..=4 {
+        for count in 2..=6 {
             let mut p = plan(count);
             assert_eq!(p.starts(), [0, 1]);
             p.running = 0b01;
@@ -147,14 +147,14 @@ mod tests {
                 assert!(p.starts().is_empty());
             }
         }
-        for count in [0, 1, 5, usize::MAX] {
+        for count in [0, 1, 7, 8, usize::MAX] {
             assert!(plan(count).starts().is_empty());
         }
     }
 
     #[test]
     fn swarm_verifier_waits_for_every_result_and_its_own_grant() {
-        for count in 2..=4 {
+        for count in 2..=6 {
             let mut p = plan(count);
             let workers = (1u8 << count) - 1;
             p.done = workers & !1;
