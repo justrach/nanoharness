@@ -929,6 +929,34 @@ test "Cmd+B never borrows a second header row for only the middle of a split ani
     }
 }
 
+test "Cmd+B keeps both split headers inline at the peak of an Expressive slide" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.macos);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.setText("uiMode", "zen");
+    h.a.settings.setMotionScheme(.expressive);
+    h.a.settings.setNumber("sidebarWidth", 300);
+    _ = try h.a.tabs.split(.horizontal);
+    h.t.resize(852, 780);
+    h.t.dt = 1.0 / 120.0;
+    h.t.settle(1);
+    try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+    h.toggle();
+    h.t.settle(1);
+    try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+    h.toggle();
+    var peak: f32 = 0;
+    for (0..70) |_| {
+        h.t.frame();
+        peak = @max(peak, h.origin());
+        try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+    }
+    try testing.expect(peak > 302.5);
+}
+
 test "Cmd+B can open search from the rail while the sidebar is still closing" {
     var h: Harness = undefined;
     try h.init();

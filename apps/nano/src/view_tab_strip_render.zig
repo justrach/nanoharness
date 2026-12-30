@@ -92,10 +92,11 @@ pub const Layout = struct {
 const HeaderBand = struct { x: f32, width: f32, switcher_x: f32 = 0 };
 const switcher_size: f32 = 32;
 
-fn inlineBand(frame: chrome.Frame, sidebar_width: f32, widths: []const f32, left: f32, right: f32) ?HeaderBand {
+fn inlineBand(a: *const App, widths: []const f32, left: f32, right: f32) ?HeaderBand {
     if (widths.len < 2) return null;
+    const frame = a.view.chrome;
     // The compact rail ends below this row. Its width is already in frame.x.
-    const start = @max(0, sidebar_width + left - frame.x);
+    const start = @max(0, a.view.sidebar_width + left - frame.x);
     const end = right + switcher_size + 8;
     // The two outside headers also need a usable destination row when
     // drafting. The pane body minimum alone can truncate both labels.
@@ -103,10 +104,16 @@ fn inlineBand(frame: chrome.Frame, sidebar_width: f32, widths: []const f32, left
     // Keep the grid button fixed beside the window controls. Give up
     // spare drag space before dropping both titles to a second row.
     const gap = @min(24, widths[widths.len - 1] - end - min_width);
-    if (widths[0] - start < min_width or gap < 8) return null;
+    // An Expressive opening briefly travels past the dock. Let the labels
+    // give up those few points without moving the whole chat down a row.
+    const overshoot: f32 = if (a.view.sidebar_tween) |tw|
+        if (tw.from < tw.to) @max(0, a.view.sidebar_width - tw.to) else 0
+    else
+        0;
+    if (widths[0] - start + overshoot < min_width or gap + overshoot < 8) return null;
     return .{
         .x = frame.x + start,
-        .width = frame.width - start - end - gap,
+        .width = frame.width - start - end - @max(8, gap),
         .switcher_x = frame.x + frame.width - end,
     };
 }
@@ -408,7 +415,7 @@ pub fn layout(c: *ui.Context, a: *const App) Layout {
         .right = right,
         .columns = columns,
         .pane_row = paneRowShown(a),
-        .inline_headers = if (!a.view.full_screen and paneRowShown(a)) inlineBand(a.view.chrome, a.view.sidebar_width, widths[0..n], left, right) else null,
+        .inline_headers = if (!a.view.full_screen and paneRowShown(a)) inlineBand(a, widths[0..n], left, right) else null,
     };
 }
 
