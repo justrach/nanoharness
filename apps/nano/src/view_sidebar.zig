@@ -941,8 +941,14 @@ const RowLookup = struct {
     }
 };
 
+/// Swarm chats use the engine's reserved ID prefix instead of parentChatId.
+/// Keep them in the chat store so the swarm monitor can open them by ID.
+pub fn topLevelChat(chat: workspace.Chat) bool {
+    return chat.parent_chat_id == null and !std.mem.startsWith(u8, chat.id, "swarm-");
+}
+
 fn listedWith(a: *const App, chat: workspace.Chat, lk: *const RowLookup, filter_space: ?[]const u8) bool {
-    if (chat.parent_chat_id != null) return false;
+    if (!topLevelChat(chat)) return false;
     if (a.bots.ofChat(chat.id) != null) return false;
     if (chat.space_id) |sid| if (!lk.hasSpace(a, sid)) return false;
     if (filter_space) |f| if (chat.space_id == null or !std.mem.eql(u8, chat.space_id.?, f)) return false;
@@ -953,7 +959,7 @@ fn listedWith(a: *const App, chat: workspace.Chat, lk: *const RowLookup, filter_
 /// exists (or none), narrowed by the project filter. (The session search
 /// shows its own results in their place: view_sidebar_search.zig.)
 pub fn listed(a: *const App, chat: workspace.Chat) bool {
-    if (chat.parent_chat_id != null) return false;
+    if (!topLevelChat(chat)) return false;
     // A bot's standing chat is its row in the Bots group, not a second one here.
     if (a.bots.ofChat(chat.id) != null) return false;
     if (chat.space_id) |sid| if (a.findSpace(sid) == null) return false;
@@ -1072,20 +1078,10 @@ fn prepareItems(
         for (pins) |pid| pin_set.putAssumeCapacity(pid, {});
     }
     for (a.chats.items, 0..) |ch, idx| {
-        // A subagent's chat, or a bot's standing chat (its row is in the
-        // Bots group): not a session row.
-        if (ch.parent_chat_id != null or a.bots.ofChat(ch.id) != null) {
+        if (!listedWith(a, ch, lk, filter_space)) {
             out[idx] = .{};
             continue;
         }
-        if (ch.space_id) |sid| if (!lk.hasSpace(a, sid)) {
-            out[idx] = .{};
-            continue;
-        };
-        if (filter_space) |f| if (ch.space_id == null or !std.mem.eql(u8, ch.space_id.?, f)) {
-            out[idx] = .{};
-            continue;
-        };
         const row_h = if (zen) @as(f32, 30) else contextHeight(l.label, l.branch and ch.branch != null, show_updated, l.harness or l.icon);
         if (has_snoozes and !ch.archived and workflow.snoozed.map.contains(ch.id)) {
             out[idx] = .{ .asleep = true, .row_h = row_h };

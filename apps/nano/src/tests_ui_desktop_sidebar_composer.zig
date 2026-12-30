@@ -1114,6 +1114,42 @@ test "zen mode flattens sidebar and footer hierarchy while developer mode restor
     try testing.expect(pal.actionsFor("rail", true).len >= 1);
 }
 
+test "swarm chats stay out of Activity and pins but remain addressable by the monitor" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.a.settings.setText("sidebarLastActivity", "all");
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"parent","deviceId":"synthetic-device","title":"Running a swarm","spaceId":"synthetic-project","archived":false},
+        \\ {"id":"swarm-00000000-0000-4000-8000-000000000001","deviceId":"synthetic-device","title":"Worker notes","spaceId":"synthetic-project","archived":false},
+        \\ {"id":"swarm-00000000-0000-4000-8000-000000000002","deviceId":"synthetic-device","title":"Combined answer","spaceId":"synthetic-project","archived":false},
+        \\ {"id":"ordinary","deviceId":"synthetic-device","title":"Review 1","spaceId":"synthetic-project","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(0.5);
+    try testing.expect(h.t.hasText("Activity"));
+    try testing.expect(h.t.hasText("Running a swarm"));
+    try testing.expect(h.t.hasText("Review 1"));
+    try testing.expect(!h.t.hasText("Worker notes"));
+    try testing.expect(!h.t.hasText("Combined answer"));
+    try testing.expectEqual(@as(usize, 2), menus.activityCount(&h.a, .all));
+    const worker = "swarm-00000000-0000-4000-8000-000000000001";
+    const answer = "swarm-00000000-0000-4000-8000-000000000002";
+    h.a.settings.setPins(&.{ worker, "parent" });
+    h.t.settle(0.5);
+    const pins = sidebar.visiblePins(&h.a, h.t.ctx.alloc());
+    try testing.expectEqual(@as(usize, 1), pins.len);
+    try testing.expectEqualStrings("parent", pins[0]);
+    for ([_][]const u8{ worker, answer }) |id| {
+        const chat = h.a.findChat(id) orelse return error.MissingSwarmChat;
+        try testing.expect(!sidebar.listed(&h.a, chat));
+        h.a.openChatInTab(id);
+        try testing.expectEqualStrings(id, h.a.selected.?);
+    }
+}
+
 test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclosure collapse" {
     var h: Harness = undefined;
     try h.init(false);
