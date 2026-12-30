@@ -107,6 +107,7 @@ for line in sys.stdin:
                 if mode == 'swarm-silent': answer = ''
                 if mode == 'swarm-off': answer = 'plan mode off — tools may modify things again (normal gating applies)\n'
                 if mode == 'swarm-foreign': session = 'other'
+                if mode == 'swarm-multiline': answer += 'plan mode off\n'
             elif mode == 'swarm-edit':
                 options = [{'kind':k,'optionId':k,'name':k} for k in ['allow_once','reject_once']]
                 print(json.dumps({'jsonrpc':'2.0','id':'edit','method':'session/request_permission',
@@ -128,7 +129,7 @@ for line in sys.stdin:
             option['currentValue'] = 'none'
             print(json.dumps({'method':'session/update','params':{'sessionId':'fixture',
                   'update':{'sessionUpdate':'config_option_update','configOptions':[option]}}}),flush=True)
-        result = {'stopReason':'end_turn'}
+        result = {'stopReason':'cancelled' if mode == 'swarm-cancelled' else 'end_turn'}
     else:
         result = {}
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
@@ -274,7 +275,13 @@ async fn graff_swarm_reader_confirms_plan_before_prompt() {
 
 #[tokio::test]
 async fn graff_swarm_reader_rejects_unconfirmed_plan() {
-    for mode in ["swarm-silent", "swarm-off", "swarm-foreign"] {
+    for mode in [
+        "swarm-silent",
+        "swarm-off",
+        "swarm-foreign",
+        "swarm-cancelled",
+        "swarm-multiline",
+    ] {
         let (events, log) = swarm_case(mode, None).await;
         assert_eq!(prompts(&log), ["/plan"], "{mode}");
         assert!(
