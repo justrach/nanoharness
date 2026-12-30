@@ -429,6 +429,53 @@ mod tests {
     }
 
     #[test]
+    fn swarm_checkout_patch_format_and_boundaries() {
+        assert!(check_patch(&vec![b'x'; MAX_PATCH]).is_ok());
+        assert!(check_patch(&vec![b'x'; MAX_PATCH + 1]).is_err());
+        assert!(check_patch("案内\nمرحبا\n".as_bytes()).is_ok());
+        for patch in [
+            &b"\xff"[..],
+            b"zero\0byte",
+            b"GIT binary patch\n",
+            b"new file mode 120000\n",
+            b"index 123..456 160000\n",
+        ] {
+            assert!(check_patch(patch).is_err());
+        }
+    }
+
+    #[test]
+    fn swarm_checkout_duplicate_changes_explain_the_collision() {
+        let (temp, root, sha) = repo();
+        let worker = temp.path().join("editor");
+        let integration = temp.path().join("integration");
+        create(&root, &sha, &worker).unwrap();
+        create(&root, &sha, &integration).unwrap();
+        fs::write(worker.join("guide.txt"), "once\n").unwrap();
+        let patch = collect(&worker, &sha).unwrap();
+        let err = combine(&integration, &sha, &[patch.clone(), patch]).unwrap_err();
+        assert!(err.to_string().contains("identical changes"));
+        assert_eq!(base(&integration).unwrap(), sha);
+        assert_eq!(base(&root).unwrap(), sha);
+    }
+
+    #[test]
+    fn swarm_checkout_wrong_project_does_not_own_managed_folder() {
+        let (temp, root, sha) = repo();
+        let (_other, other, _) = repo();
+        let worker = temp.path().join("editor");
+        create(&root, &sha, &worker).unwrap();
+        fs::write(worker.join("guide.txt"), "still owned\n").unwrap();
+        assert!(remove(&other, &worker).is_err());
+        assert_eq!(
+            fs::read_to_string(worker.join("guide.txt")).unwrap(),
+            "still owned\n"
+        );
+        remove(&root, &worker).unwrap();
+        assert!(!worker.exists());
+    }
+
+    #[test]
     fn checkout_lifecycle_respects_existing_folders_and_user_worktrees() {
         let (temp, root, sha) = repo();
         let existing = temp.path().join("existing");

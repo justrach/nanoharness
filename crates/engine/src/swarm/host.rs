@@ -1562,6 +1562,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn swarm_build_read_only_preference_overrides_plans_and_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Update amber","edit":true},{"assignment":"Read blue","edit":false}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        core.registry.set_autonomy(Autonomy::ReadOnly);
+        let denied = settled_build(&core).await;
+        assert_eq!(denied.tasks[0].phase, Phase::Failed);
+        assert!(denied.base.is_none());
+        assert!(denied.starts().is_empty());
+        assert_eq!(probe.calls.lock().unwrap().len(), 1);
+        assert!(!dir.path().join("swarm-checkouts").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.shutdown().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _, repo) = build_fixture(dir.path(), plan);
+        let build = settled_build(&core).await;
+        assert!(build.tasks.iter().all(|t| t.phase == Phase::Complete));
+        assert!(build.patch.as_ref().is_some_and(|p| !p.is_empty()));
+        core.registry.set_autonomy(Autonomy::ReadOnly);
+        let apply = || Action::Apply {
+            id: build.id.clone(),
+        };
+        assert!(core.swarms.handle(Some(apply())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.registry.set_autonomy(Autonomy::Workspace);
+        assert!(
+            core.swarms
+                .handle(Some(apply()))
+                .await
+                .unwrap()
+                .unwrap()
+                .applied
+        );
+        // Restore the original bytes. The duplicate refusal must come from
+        // proposal state even when Git could apply the same patch again.
+        std::fs::write(repo.join("amber.txt"), "old color\n").unwrap();
+        assert!(core.swarms.handle(Some(apply())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_verification_releases_only_owned_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Add blue","edit":true}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        let keep = dir.path().join("swarm-checkouts").join("other");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("label"), "unrelated").unwrap();
+        let build = settled_build(&core).await;
+        assert!(build.tasks.iter().all(|t| t.phase == Phase::Complete));
+        let calls = probe.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4);
+        for call in &calls[1..] {
+            assert_ne!(Path::new(&call.cwd), repo);
+            assert!(!Path::new(&call.cwd).exists(), "obsolete worktree");
+        }
+        assert_eq!(
+            std::fs::read_to_string(keep.join("label")).unwrap(),
+            "unrelated"
+        );
+        assert!(repo.is_dir());
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn swarm_build_obeys_the_leads_read_only_assignment() {
         let dir = tempfile::tempdir().unwrap();
         let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
