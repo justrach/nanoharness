@@ -1,11 +1,13 @@
 //! One local review per workspace profile. The attempt is persisted before dispatch.
 //! The existing session service remains the sole owner of each agent process.
+mod build;
 use super::Plan;
 use crate::{
     doc_host::DocHost, new_id, registry::HarnessRegistry, sessions::SessionsEngine,
     workspace_host::WorkspaceHost,
 };
 use anyhow::{Context, Result, bail, ensure};
+use build::Mode;
 use harness_doc::{MessagePart, MessageRole, MessageStatus};
 use harness_proto::{ChatConfig, HarnessId, ReasoningLevel, SandboxLevel, SessionStatus};
 use serde::{Deserialize, Serialize};
@@ -39,7 +41,12 @@ pub(crate) enum Action {
         reviewers: Vec<HarnessId>,
         verifier: HarnessId,
     },
+    Apply {
+        id: String,
+    },
     Launch {
+        #[serde(default)]
+        mode: Mode,
         goal: String,
         space_id: String,
         parent: Option<String>,
@@ -88,6 +95,10 @@ struct Task {
     attempt: u8,
     message: Option<String>,
     result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignment: Option<String>,
+    #[serde(default)]
+    edit: bool,
 }
 impl Task {
     fn new(agent: HarnessId) -> Self {
@@ -100,6 +111,8 @@ impl Task {
             attempt: 1,
             message: None,
             result: None,
+            assignment: None,
+            edit: false,
         }
     }
     fn selected(pick: Pick) -> Self {
@@ -124,6 +137,14 @@ impl Task {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Review {
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<String>,
+    #[serde(default)]
+    applied: bool,
     id: String,
     space_id: String,
     parent: Option<String>,
@@ -168,6 +189,13 @@ impl Review {
 
     fn validate(&self) -> Result<()> {
         let (_, others) = self.tasks.split_last().context("Missing verifier")?;
+        let others = if self.mode == Mode::Build {
+            self.check_build()?;
+            &others[1..]
+        } else {
+            ensure!(!self.tasks.iter().any(|t| t.edit), "Review is read-only");
+            others
+        };
         for t in &self.tasks {
             check_agent(t.agent)?;
             ensure!(t.attempt > 0, "Invalid attempt");
@@ -183,10 +211,7 @@ impl Review {
             );
             return check_team(&others.iter().map(|t| t.agent).collect::<Vec<_>>());
         };
-        ensure!(
-            (2..=6).contains(&others.len()),
-            "Choose two to six reviewers"
-        );
+        ensure!((2..=6).contains(&others.len()), "Choose two to six workers");
         ensure!(
             self.reserved() <= usize::from(limit) && limit <= 16,
             "Run limit must cover the team and cannot exceed 16"
@@ -245,8 +270,13 @@ impl Review {
     }
 
     fn starts(&self) -> Vec<usize> {
+        // Reuse Fire's admission rules for both stages. Until the plan is
+        // complete the only possible grant is for the lead.
+        let build = self.mode == Mode::Build;
+        let planning = build && self.tasks[0].phase != Phase::Complete;
+        let offset = usize::from(build && !planning);
         let mut plan = Plan {
-            worker_count: self.tasks.len() - 1,
+            worker_count: self.tasks.len() - 1 - usize::from(build),
             done: 0,
             running: 0,
             stopping: 0,
@@ -256,7 +286,10 @@ impl Review {
             synced: true,
             budget: true,
         };
-        for (i, t) in self.tasks.iter().enumerate() {
+        for (i, t) in self.tasks[offset..].iter().enumerate() {
+            if planning && i > 0 {
+                break;
+            }
             let bit = 1 << i;
             match t.phase {
                 Phase::Queued => plan.granted |= bit,
@@ -266,7 +299,7 @@ impl Review {
                 Phase::Stopped | Phase::Failed => plan.cancelled |= bit,
             }
         }
-        plan.starts()
+        plan.starts().into_iter().map(|i| i + offset).collect()
     }
 
     fn control(&mut self, action: Action) -> Result<()> {
@@ -299,6 +332,8 @@ impl Review {
             let attempt = task.attempt.checked_add(1).context("Too many retries")?;
             *task = Task {
                 attempt,
+                assignment: task.assignment.take(),
+                edit: task.edit,
                 model: task.model.take(),
                 reasoning: task.reasoning,
                 ..Task::new(task.agent)
@@ -393,6 +428,10 @@ impl Supervisor {
                 );
                 next = Some(host.prepare(action)?);
             }
+            Action::Apply { id } => {
+                let r = next.as_mut().context("No current swarm")?;
+                host.apply_build(r, &id).await?;
+            }
             Action::Clear { id } => {
                 let r = next.as_ref().context("No current swarm")?;
                 ensure!(
@@ -407,7 +446,10 @@ impl Supervisor {
             }
         };
         host.save(&next)?;
-        *state = next;
+        let previous = std::mem::replace(&mut *state, next);
+        if let Some(previous) = previous {
+            host.release_replaced(&previous, state.as_ref()).await;
+        }
         host.driver.call_once(|| {
             let weak = Arc::downgrade(host);
             let shutdown = host.shutdown.clone();
@@ -452,7 +494,7 @@ impl Supervisor {
 
 impl Inner {
     fn prepare(&self, action: Action) -> Result<Review> {
-        let (goal, space_id, parent, tasks, max_runs, credit_budget_micros) = match action {
+        let (mode, goal, space_id, parent, tasks, max_runs, credit_budget_micros) = match action {
             Action::Start {
                 goal,
                 space_id,
@@ -460,6 +502,7 @@ impl Inner {
                 reviewers,
                 verifier,
             } => (
+                Mode::Review,
                 goal,
                 space_id,
                 parent,
@@ -472,6 +515,7 @@ impl Inner {
                 None,
             ),
             Action::Launch {
+                mode,
                 goal,
                 space_id,
                 parent,
@@ -479,18 +523,30 @@ impl Inner {
                 verifier,
                 max_runs,
                 credit_budget_micros,
-            } => (
-                goal,
-                space_id,
-                parent,
-                reviewers
-                    .into_iter()
-                    .chain([verifier])
-                    .map(Task::selected)
-                    .collect(),
-                Some(max_runs),
-                credit_budget_micros,
-            ),
+            } => {
+                let mut tasks: Vec<_> = reviewers.into_iter().map(Task::selected).collect();
+                let lead = Task::selected(verifier);
+                if mode == Mode::Build {
+                    tasks.insert(
+                        0,
+                        Task {
+                            model: lead.model.clone(),
+                            reasoning: lead.reasoning,
+                            ..Task::new(lead.agent)
+                        },
+                    );
+                }
+                tasks.push(lead);
+                (
+                    mode,
+                    goal,
+                    space_id,
+                    parent,
+                    tasks,
+                    Some(max_runs),
+                    credit_budget_micros,
+                )
+            }
             _ => bail!("Expected a new swarm"),
         };
         let goal = goal.trim();
@@ -500,6 +556,10 @@ impl Inner {
         );
         let cwd = self.project(&space_id, parent.as_deref())?;
         let review = Review {
+            mode,
+            base: None,
+            patch: None,
+            applied: false,
             id: new_id(),
             space_id,
             parent,
@@ -603,21 +663,7 @@ impl Inner {
         Ok(report)
     }
 
-    async fn launch(&self, r: &Review, i: usize) -> Result<()> {
-        let task = &r.tasks[i];
-        let agent = task.agent;
-        ensure!(
-            self.registry.enabled_set().contains(&agent),
-            "Enable {agent:?} in Settings → Agents and retry"
-        );
-        ensure!(
-            self.project(&r.space_id, r.parent.as_deref())? == r.cwd,
-            "The project folder changed"
-        );
-        ensure!(
-            self.workspace.chat(&task.chat_id)?.is_none(),
-            "This attempt already has a chat"
-        );
+    fn review_prompt(&self, r: &Review, i: usize) -> Result<(String, String)> {
         let verify = i == r.tasks.len() - 1;
         let role = if verify {
             "Combined answer".into()
@@ -664,6 +710,30 @@ impl Inner {
         prompt.push_str(
             "\n\nReturn only the result in the goal's exact format. No preamble, progress updates or extra commentary. For a single value, output the bare value. Be concise and include all requested detail. If you cannot verify the result, say so briefly.",
         );
+        Ok((role, prompt))
+    }
+
+    async fn launch(&self, r: &Review, i: usize) -> Result<Option<String>> {
+        let task = &r.tasks[i];
+        let agent = task.agent;
+        ensure!(
+            self.registry.enabled_set().contains(&agent),
+            "Enable {agent:?} in Settings → Agents and retry"
+        );
+        ensure!(
+            self.project(&r.space_id, r.parent.as_deref())? == r.cwd,
+            "The project folder changed"
+        );
+        ensure!(
+            self.workspace.chat(&task.chat_id)?.is_none(),
+            "This attempt already has a chat"
+        );
+        let (role, prompt) = if r.mode == Mode::Build {
+            self.build_prompt(r, i)?
+        } else {
+            self.review_prompt(r, i)?
+        };
+        let worktree = self.stage(r, i).await?;
         // The review owns the association. parent_chat_id is reserved for native
         // subagent docs, which the sidebar hides after this panel closes.
         self.workspace.create_chat(
@@ -705,6 +775,21 @@ impl Inner {
                 (budget / u64::from(limit)).into(),
             );
         }
+        // A worktree is a per-attempt capability. Never trust a model option
+        // or a saved chat's sandbox to select the writer dispatch path.
+        if let Some((dir, patch)) = worktree {
+            request.cwd = dir.to_str().context("Invalid build folder")?.to_owned();
+            if task.edit {
+                self.sessions
+                    .dispatch_builder(&task.chat_id, agent, request)
+                    .await?;
+            } else {
+                self.sessions
+                    .dispatch(&task.chat_id, agent, request, Some(new_id()))
+                    .await?;
+            }
+            return Ok(patch);
+        }
         self.docs
             .dispatch_with_source_context(
                 &self.sessions,
@@ -715,7 +800,7 @@ impl Inner {
             )
             .await?
             .context("Worker could not start. Open its chat for details.")?;
-        Ok(())
+        Ok(None)
     }
 
     async fn tick(&self, r: &mut Review) -> Result<()> {
@@ -757,7 +842,18 @@ impl Inner {
             changed |= before != t.phase;
         }
         if changed {
-            self.save(&*r)?
+            if r.mode == Mode::Build
+                && r.tasks[0].phase == Phase::Complete
+                && r.tasks[1].assignment.is_none()
+            {
+                if let Err(e) = self.assign(r).await {
+                    r.tasks[0].fail(e.to_string());
+                }
+            }
+            self.save(&*r)?;
+            if r.mode == Mode::Build && r.tasks.iter().all(|t| t.phase == Phase::Complete) {
+                self.release_replaced(r, None).await;
+            }
         }
         for i in r.starts() {
             if self.shutdown.is_cancelled() {
@@ -769,9 +865,16 @@ impl Inner {
                     .fail("Could not save the attempt. Check disk space before retrying.".into());
                 return Err(e);
             }
-            if let Err(e) = self.launch(r, i).await {
-                r.tasks[i].fail(e.to_string());
-                self.save(&*r)?;
+            match self.launch(r, i).await {
+                Ok(None) => {}
+                Ok(Some(patch)) => {
+                    r.patch = Some(patch);
+                    self.save(&*r)?;
+                }
+                Err(e) => {
+                    r.tasks[i].fail(e.to_string());
+                    self.save(&*r)?;
+                }
             }
         }
         Ok(())
@@ -985,6 +1088,10 @@ mod tests {
 
     fn example() -> Review {
         Review {
+            mode: Mode::Review,
+            base: None,
+            patch: None,
+            applied: false,
             id: "demo".into(),
             space_id: "s".into(),
             parent: None,
