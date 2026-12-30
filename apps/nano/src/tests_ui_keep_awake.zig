@@ -175,6 +175,38 @@ test "keep awake and sleep searches find Agents" {
     }
 }
 
+test "keep awake search explains why the selected computer has no switch" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, unsupported, off);
+    try testing.expect(!h.t.hasText(label));
+    h.a.view.settings_search_focus = true;
+    h.t.settle(0.1);
+    h.t.typeText("battery");
+    h.t.settle(0.1);
+    h.t.textOps(&.{.{ .command = .insert_newline }});
+    h.t.settle(0.2);
+    try testing.expect(h.t.containsText("unavailable on this computer"));
+    try testing.expect(control(&h) == null);
+    try calls(&h, "SetKeepAwake", 0, null, null);
+}
+
+test "keep awake refreshes after returning directly from agent updates" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, "{\"$seq\":[" ++ on ++ "," ++ off ++ "]}", off);
+    try check(&h, true, true);
+    settings.close(&h.a);
+    h.t.settle(0.2);
+    // The agent update island opens the last settings section directly.
+    h.a.view.settings_open = true;
+    h.t.advance(0.1);
+    try calls(&h, "GetKeepAwake", 2, null, null);
+    try check(&h, false, true);
+}
+
 test "keep awake reloads on reopening and reconnecting and cannot save while disconnected" {
     var h: Harness = undefined;
     try h.init(false);

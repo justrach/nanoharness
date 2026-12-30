@@ -18,6 +18,8 @@ manual sleep, shutdown or an empty battery.
 | KA-9 | Presses Enter on the switch, receives a malformed reply and clicks to retry | The switch retains its confirmed state. The error clears when the retry succeeds. | Failure and RPC | `keep awake preserves the confirmed switch after a malformed save reply` |
 | KA-10 | Views Agents in a 760-point window with a 400-point sidebar and a 500-point window with a 224-point sidebar | The title wraps and leaves space for the switch within the row. | UI layout | `keep awake wraps the title beside the switch in a narrow settings pane` |
 | KA-11 | On macOS, work continues in one chat while another waits, then all work pauses and resumes | `pmset` reports this process's idle system sleep assertion only during active work with the setting on. Shutdown releases it. | Native macOS | `the_assertion_follows_the_setting_and_working_chats` |
+| KA-12 | Searches for “battery” and presses Return on an unsupported computer | The page explains why the setting is unavailable and sends no write. | UI and keyboard | `keep awake search explains why the selected computer has no switch` |
+| KA-13 | Returns to Agents directly from an update after another client changed the setting | The switch reflects the new value. | State and RPC | `keep awake refreshes after returning directly from agent updates` |
 
 The engine already tests the default and persistence in
 `keep_awake_is_off_by_default_and_persists_to_its_watchers`, concurrent

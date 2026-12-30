@@ -79,7 +79,18 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.view.agents.awake;
     const live = a.engine.up();
     if (live and s.generation != a.engine_start.connection_generation) request(a, null);
-    if (s.enabled == null and s.failure.items.len == 0) return;
+    // Search can name this row before we know which settings the host supports.
+    if (s.enabled == null and s.failure.items.len == 0) {
+        if (s.call != null or !std.mem.eql(u8, a.view.settings_reveal orelse "", label)) return;
+        const cd = set.card(c, k);
+        defer cd.end();
+        const note = ui.div(c).column().wFull().px(20).py(12).gap(1);
+        defer note.end();
+        ui.text(c, label, set.st(c, 13, .{ .wrap = true, .weight = .medium, .color = k.text }));
+        const why = if (live) "Keep awake is unavailable on this computer. Select a supported Mac." else "Connect to this computer to check the setting.";
+        ui.text(c, why, set.st(c, 12, .{ .wrap = true, .color = k.muted }));
+        return;
+    }
 
     const cd = set.card(c, k);
     defer cd.end();
