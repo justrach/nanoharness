@@ -12,11 +12,12 @@ manual sleep, shutdown or an empty battery.
 | KA-3 | Tries to turn the setting off while the computer is offline, then tries again | The failure is visible, the confirmed setting remains on and a successful retry clears the error. | Failure | `keep awake reports a refused save and lets the user retry` |
 | KA-4 | Chooses another computer and switches back before that computer's save completes | Both read and write target the selected computer. The old reply cannot put a switch on an unsupported computer. | Routing and state | `keep awake targets the selected device and ignores a late save after switching` |
 | KA-5 | Views the enabled setting on a synthetic Mac, enters fullscreen and tries turning it off twice | Both layouts explain battery use. The first save reports an offline error. The second clears the error and switches the setting off. | Scene | `apps/nano/scenes/keep-awake.json` |
-| KA-6 | Searches settings for “keep awake” or “sleep” | Both queries find Agents and neither jumps to Computer Use. | Rule | `keep awake and sleep searches find Agents` |
+| KA-6 | Searches settings for “keep awake”, “sleep” or “battery” | The keep-awake row in Agents is the first result for each query. | Rule | `keep awake and sleep searches find Agents` |
 | KA-7 | Reopens Settings, tries the switch while disconnected and reconnects | Each new visit or connection reads the current preference. An offline click sends no write. | State and RPC | `keep awake reloads on reopening and reconnecting and cannot save while disconnected` |
 | KA-8 | Encounters a permission error with Arabic text and presses Enter on the named retry button | The error names the failed read and shows the reason. Retry reads the setting once, restores the switch and clears the error. | Failure and keyboard | `keep awake names the failed read and retries from the keyboard` |
 | KA-9 | Presses Enter on the switch, receives a malformed reply and clicks to retry | The switch retains its confirmed state. The error clears when the retry succeeds. | Failure and RPC | `keep awake preserves the confirmed switch after a malformed save reply` |
 | KA-10 | Views Agents in a 760-point window with a 400-point sidebar and a 500-point window with a 224-point sidebar | The title wraps and leaves space for the switch within the row. | UI layout | `keep awake wraps the title beside the switch in a narrow settings pane` |
+| KA-11 | On macOS, work continues in one chat while another waits, then all work pauses and resumes | `pmset` reports this process's idle system sleep assertion only during active work with the setting on. Shutdown releases it. | Native macOS | `the_assertion_follows_the_setting_and_working_chats` |
 
 The engine already tests the default and persistence in
 `keep_awake_is_off_by_default_and_persists_to_its_watchers`, concurrent
@@ -25,7 +26,7 @@ and the macOS assertion in `the_assertion_follows_the_setting_and_working_chats`
 
 ## Mutation and attack results
 
-On desktop implementation `835d9d0f`, 4 mutations tried, 4 killed after
+On the initial desktop implementation, 4 mutations tried, 4 killed after
 strengthening KA-4, 0 surviving. Each run changed one condition and restored
 the original source afterward.
 

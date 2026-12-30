@@ -270,10 +270,13 @@ mod tests {
                 .args(["-g", "assertions"])
                 .output()
                 .expect("pmset");
+            assert!(out.status.success(), "pmset could not list assertions");
             let me = format!("pid {}(", std::process::id());
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .any(|line| line.contains(&me) && line.contains("CodeGraff: agents are working"))
+            String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                line.contains(&me)
+                    && line.contains("PreventUserIdleSystemSleep")
+                    && line.contains("CodeGraff: agents are working")
+            })
         };
         let held = platform::Assertion::acquire().expect("assertion");
         assert!(listed());
@@ -295,6 +298,18 @@ mod tests {
             sessions_tx.send_replace(vec![session(SessionStatus::Working)]);
             settle().await;
             assert!(listed(), "a working chat keeps the Mac awake");
+            sessions_tx.send_replace(vec![
+                session(SessionStatus::AwaitingInput),
+                session(SessionStatus::Working),
+            ]);
+            settle().await;
+            assert!(listed(), "another chat is still working");
+            sessions_tx.send_replace(vec![session(SessionStatus::AwaitingInput)]);
+            settle().await;
+            assert!(!listed(), "waiting for an answer allows idle sleep");
+            sessions_tx.send_replace(vec![session(SessionStatus::Working)]);
+            settle().await;
+            assert!(listed(), "work resumes after an answer");
             enabled_tx.send_replace(false);
             settle().await;
             assert!(!listed(), "turning the setting off releases it");
