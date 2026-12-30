@@ -36,6 +36,10 @@ The same build makes `harness`, the command-line launcher (`src/cli_main.zig`):
 - Agent rows stay visible and open their live transcript in a side tab without
   leaving the parent chat. Finished agents use their saved transcript, falling
   back to the document feed if the snapshot is unavailable.
+- In **Settings → Agents**, select a Mac and turn on **Keep awake while agents
+  work**. It prevents idle sleep even on battery power. The display can turn off.
+  When all chats finish or wait for your input, the Mac can sleep again.
+  Closing the lid or running low on battery can still put it to sleep.
 - On macOS, a native Browser side tab opens websites, localhost previews and
   generated HTML/MCP App pages. A plain click on a transcript link opens the
   system browser; the link's menu has **Open in CodeGraff**. See

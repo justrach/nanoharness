@@ -3,6 +3,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const theme = @import("theme.zig");
+const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const rpc = @import("rpc.zig");
 const App = @import("app.zig").App;
@@ -89,14 +90,27 @@ pub fn card(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (usable) row = row.control();
         defer row.end();
         const activate = @import("control_behavior.zig").activate(c, row, k, label, usable, on);
-        set.tile(c, k, .moon);
-        set.words(c, k, label, caption, 40);
+        // Leave both lines room to wrap next to the 40-point switch. Drop
+        // the decorative tile when the pane gets narrower than the sidebar.
+        const tile = set.inner_w >= 280;
+        if (tile) set.tile(c, k, .moon);
+        {
+            const tile_w: f32 = if (tile) 36 + 14 else 0;
+            const width = set.inner_w - 2 - 2 * 20 - tile_w - 14 - 40;
+            const text = ui.div(c).column().w(@max(80, width)).gap(1);
+            defer text.end();
+            ui.text(c, label, set.st(c, 13, .{ .wrap = true, .weight = .medium, .color = k.text }));
+            ui.text(c, caption, set.st(c, 12, .{ .wrap = true, .color = k.metadata(0.65) }));
+        }
         if (set.toggle(c, k, on, usable) or activate) request(a, !on);
     }
     if (s.failure.items.len > 0) {
         const note = ui.div(c).column().wFull().px(20).py(12).gap(6);
         defer note.end();
         ui.text(c, s.failure.items, set.st(c, 12, .{ .wrap = true, .color = k.danger_muted }));
-        if (live and s.enabled == null and set.ghost(c, k, "Retry")) request(a, null);
+        if (live and s.enabled == null and kit.actionButton(c, k, "Retry loading", .{
+            .name = "Retry loading keep awake",
+            .key = "keep-awake-retry",
+        })) request(a, null);
     }
 }

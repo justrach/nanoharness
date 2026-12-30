@@ -11,7 +11,7 @@ manual sleep, shutdown or an empty battery.
 | KA-2 | Launches against unsupported, malformed and supported engine replies | Only a supported, well-formed reply offers a switch. A saved on setting appears selected without any write. | Rule and state | `keep awake hides unsupported and malformed replies and reads the saved preference on launch` |
 | KA-3 | Tries to turn the setting off while the computer is offline, then tries again | The failure is visible, the confirmed setting remains on and a successful retry clears the error. | Failure | `keep awake reports a refused save and lets the user retry` |
 | KA-4 | Chooses another computer and switches back before that computer's save completes | Both read and write target the selected computer. The old reply cannot put a switch on an unsupported computer. | Routing and state | `keep awake targets the selected device and ignores a late save after switching` |
-| KA-5 | Views the enabled setting on a synthetic Mac, then enters fullscreen | Agents shows the same setting and battery guidance in both layouts. | Scene | `apps/nano/scenes/keep-awake.json` |
+| KA-5 | Views the enabled setting on a synthetic Mac, enters fullscreen and tries turning it off twice | Both layouts explain battery use. The first save reports an offline error. The second clears the error and switches the setting off. | Scene | `apps/nano/scenes/keep-awake.json` |
 | KA-6 | Searches settings for “keep awake” or “sleep” | Both queries find Agents and neither jumps to Computer Use. | Rule | `keep awake and sleep searches find Agents` |
 | KA-7 | Reopens Settings, tries the switch while disconnected and reconnects | Each new visit or connection reads the current preference. An offline click sends no write. | State and RPC | `keep awake reloads on reopening and reconnecting and cannot save while disconnected` |
 | KA-8 | Encounters a permission error with Arabic text and presses Enter on the named retry button | The error names the failed read and shows the reason. Retry reads the setting once, restores the switch and clears the error. | Failure and keyboard | `keep awake names the failed read and retries from the keyboard` |
@@ -47,3 +47,9 @@ Reproduce from `apps/nano` with
 `../../scripts/heavy-build.sh zig build test -Dtest-filter='keep awake'`.
 These UI tests use a synthetic engine and do not exercise physical sleep
 or the battery.
+
+The follow-up fix gives Retry loading a keyboard action and an accessible
+name. The title and caption wrap beside the switch. All 28 filtered tests
+passed in 20 consecutive runs. The engine's macOS test separately checks
+that the working chat's assertion appears in `pmset -g assertions` and
+disappears when the setting is disabled or the engine shuts down.
