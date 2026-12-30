@@ -10,6 +10,7 @@ Use synthetic NanoUI data and the in-memory RPC sink. No model account is requir
 | BP-4 | Open setup from the composer and pick a model. Enter fullscreen and switch to Review. | The initial picker offers Build and Review. Review displays the custom reviewer slots. | Scene | `apps/nano/scenes/swarm.json` |
 | BP-5 | Reopen an applied build or a build whose final check failed with a stale preview flag. | Neither state offers approval or sends an action. | UI and wire | `completion swarm a completed patch cannot be re-applied or approved before verification` |
 | BP-6 | View an RTL patch with emoji at 370 × 510 and click Apply with the engine disconnected. | The text, offline explanation and button fit. Clicking sends no action. | UI and wire | `completion swarm a narrow patch preview keeps approval visible and refuses offline clicks` |
+| BP-7 | Start a Build with two workers while older review chats exist. Open the proposal and toggle fullscreen. | Activity keeps the original chat, the monitor shows both assignments and the approval control appears only in the diff. | Scene | `apps/nano/scenes/swarm-build.json` |
 
 ## Mutation pass
 
