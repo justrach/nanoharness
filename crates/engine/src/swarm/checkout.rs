@@ -1,29 +1,295 @@
-//! Isolated staging for a swarm build.
-use anyhow::{Result, bail};
-use std::path::Path;
+//! Detached worktrees for builders. Never use the project index as scratch.
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    io::{Read, Seek, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
 
-pub(super) fn base(_root: &Path) -> Result<String> {
-    bail!("Build checkout not implemented")
+const MAX_PATCH: usize = 256 * 1024;
+const OWNER: &str = "codegraff-swarm-owner";
+
+fn command(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_NAMESPACE",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_DIFF_OPTS",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.current_dir(dir)
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "submodule.recurse=false",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    cmd
 }
 
-pub(super) fn create(_root: &Path, _base: &str, _dir: &Path) -> Result<()> {
-    bail!("Build checkout not implemented")
+// Bound output before buffering it. Never forward Git's stderr to the chat.
+fn run(cmd: &mut Command) -> Result<Vec<u8>> {
+    let mut child = cmd.spawn().context("Could not start Git")?;
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let result = stdout.take(MAX_PATCH as u64 + 1).read_to_end(&mut out);
+        let _ = tx.send(result.map(|_| out));
+    });
+    let result = rx.recv_timeout(Duration::from_secs(90));
+    if !matches!(&result, Ok(Ok(bytes)) if bytes.len() <= MAX_PATCH) {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let bytes = result.context("Git timed out")??;
+    ensure!(
+        bytes.len() <= MAX_PATCH,
+        "Swarm changes exceed 256 KiB. Try a smaller task."
+    );
+    ensure!(status.success(), "Git could not complete the operation");
+    Ok(bytes)
 }
 
-pub(super) fn collect(_dir: &Path, _base: &str) -> Result<Vec<u8>> {
-    bail!("Build checkout not implemented")
+fn git_path(dir: &Path, flag: &str) -> Result<PathBuf> {
+    let bytes = run(command(dir).args(["rev-parse", flag]))?;
+    let path = std::str::from_utf8(&bytes)?.trim_end_matches(['\r', '\n']);
+    Ok(dir.join(path).canonicalize()?)
 }
 
-pub(super) fn combine(_dir: &Path, _base: &str, _patches: &[Vec<u8>]) -> Result<Vec<u8>> {
-    bail!("Build checkout not implemented")
+fn check_sha(sha: &str) -> Result<()> {
+    ensure!(
+        matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid swarm base"
+    );
+    Ok(())
 }
 
-pub(super) fn apply(_root: &Path, _base: &str, _patch: &[u8]) -> Result<()> {
-    bail!("Build checkout not implemented")
+pub(super) fn base(root: &Path) -> Result<String> {
+    ensure!(
+        git_path(root, "--show-toplevel").context("Open a Git project to build changes.")?
+            == root.canonicalize()?,
+        "Open the root of the Git project to build changes."
+    );
+    let sha = String::from_utf8(
+        run(command(root).args(["rev-parse", "--verify", "HEAD^{commit}"]))
+            .context("Commit the project once before starting a build.")?,
+    )?;
+    let sha = sha.trim();
+    check_sha(sha)?;
+    ensure!(
+        run(command(root).args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none"
+        ]))?
+        .is_empty(),
+        "The project has local changes. Commit or stash them first."
+    );
+    Ok(sha.to_owned())
 }
 
-pub(super) fn remove(_root: &Path, _dir: &Path) -> Result<()> {
-    bail!("Build checkout not implemented")
+pub(super) fn create(root: &Path, base: &str, dir: &Path) -> Result<()> {
+    check_sha(base)?;
+    ensure!(dir.is_absolute(), "Expected an absolute worktree path");
+    let parent = dir.parent().context("Missing swarm worktree parent")?;
+    let root_path = root.canonicalize()?;
+    let ancestor = parent
+        .ancestors()
+        .find(|p| p.exists())
+        .context("Missing swarm worktree parent")?;
+    ensure!(
+        !ancestor.canonicalize()?.starts_with(&root_path),
+        "The swarm worktree must be outside the project"
+    );
+    fs::create_dir_all(parent)?;
+    ensure!(
+        !parent.canonicalize()?.starts_with(&root_path),
+        "The swarm worktree must be outside the project"
+    );
+    fs::create_dir(dir).context("Could not reserve a new swarm worktree folder")?;
+    if let Err(err) = run(command(root)
+        .args(["worktree", "add", "--quiet", "--detach"])
+        .arg(dir)
+        .arg(base))
+    {
+        let _ = fs::remove_dir(dir);
+        return Err(err.context("Could not create the isolated Git worktree"));
+    }
+    // Keep the marker outside the worktree, in its per-checkout Git admin folder.
+    let marked = (|| -> Result<()> {
+        let owner = git_path(dir, "--absolute-git-dir")?.join(OWNER);
+        let mut file = fs::File::create_new(owner)?;
+        serde_json::to_writer(&mut file, &(root_path, dir.canonicalize()?))?;
+        Ok(())
+    })();
+    if marked.is_err() {
+        let _ = run(command(root)
+            .args(["worktree", "remove", "--force"])
+            .arg(dir));
+    }
+    marked
+}
+
+fn check_patch(bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= MAX_PATCH,
+        "Swarm changes exceed 256 KiB. Try a smaller task."
+    );
+    let text = std::str::from_utf8(bytes).context("Swarm builds require UTF-8 changes.")?;
+    ensure!(
+        !text.contains('\0')
+            && !text.lines().any(|line| {
+                line.starts_with("Binary files ")
+                    || line == "GIT binary patch"
+                    || (["new ", "old ", "deleted ", "index "]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix))
+                        && (line.ends_with(" 120000") || line.ends_with(" 160000")))
+            }),
+        "Swarm builds can only apply text files. Remove binary, symlink or submodule changes."
+    );
+    Ok(())
+}
+
+fn diff(dir: &Path, index: &Path, base: &str) -> Result<Vec<u8>> {
+    let bytes = run(command(dir).env("GIT_INDEX_FILE", index).args([
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        base,
+        "--",
+    ]))?;
+    check_patch(&bytes)?;
+    Ok(bytes)
+}
+
+fn seed(dir: &Path, base: &str, index: &Path) -> Result<()> {
+    check_sha(base)?;
+    owner(dir)?;
+    run(command(dir)
+        .env("GIT_INDEX_FILE", index)
+        .args(["read-tree", base]))?;
+    Ok(())
+}
+
+pub(super) fn collect(dir: &Path, base: &str) -> Result<Vec<u8>> {
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    seed(dir, base, &index)?;
+    run(command(dir)
+        .env("GIT_INDEX_FILE", &index)
+        .args(["add", "--all", "--", "."]))?;
+    diff(dir, &index, base)
+}
+
+fn apply_patch(dir: &Path, index: Option<&Path>, patch: &[u8]) -> Result<()> {
+    check_patch(patch)?;
+    if patch.is_empty() {
+        return Ok(());
+    }
+    let mut file = tempfile::tempfile()?;
+    file.write_all(patch)?;
+    file.rewind()?;
+    let mut cmd = command(dir);
+    cmd.args(["apply", "--whitespace=nowarn"]).stdin(file);
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index).arg("--cached");
+    }
+    run(&mut cmd)?;
+    Ok(())
+}
+
+pub(super) fn combine(dir: &Path, sha: &str, patches: &[Vec<u8>]) -> Result<Vec<u8>> {
+    ensure!(base(dir)? == sha, "The integration worktree has changed.");
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    seed(dir, sha, &index)?;
+    // A conflict discards only the throwaway index. The verifier sees either
+    // all the proposed edits in one worktree or none of them.
+    for (i, patch) in patches.iter().enumerate() {
+        ensure!(
+            patch.is_empty() || !patches[..i].contains(patch),
+            "Two workers made identical changes. Split the task and try again."
+        );
+        apply_patch(dir, Some(&index), patch)
+            .context("Worker changes conflict. Try separate file assignments.")?;
+    }
+    let patch = diff(dir, &index, sha)?;
+    apply_patch(dir, None, &patch).context("Could not prepare the combined changes for review.")?;
+    Ok(patch)
+}
+
+pub(super) fn apply(root: &Path, sha: &str, patch: &[u8]) -> Result<()> {
+    ensure!(
+        base(root)? == sha,
+        "The project HEAD changed. Start a new build."
+    );
+    apply_patch(root, None, patch)
+        .context("Could not apply the proposed changes. Check the project and try again.")
+}
+
+fn owner(dir: &Path) -> Result<PathBuf> {
+    ensure!(
+        !dir.is_symlink() && dir.join(".git").is_file(),
+        "Expected a linked swarm worktree"
+    );
+    let admin = git_path(dir, "--absolute-git-dir")?;
+    let (root, checkout): (PathBuf, PathBuf) =
+        serde_json::from_reader(fs::File::open(admin.join(OWNER))?.take(32768))?;
+    ensure!(
+        checkout == dir.canonicalize()? && checkout != root,
+        "Worktree is not managed by this swarm"
+    );
+    let managed = git_path(&root, "--git-common-dir")?.join("worktrees");
+    ensure!(
+        admin.parent() == Some(managed.as_path()),
+        "Worktree belongs to a different project"
+    );
+    Ok(root)
+}
+
+pub(super) fn remove(root: &Path, dir: &Path) -> Result<()> {
+    ensure!(
+        owner(dir)? == root.canonicalize()?,
+        "Worktree belongs to a different project"
+    );
+    run(command(root)
+        .args(["worktree", "remove", "--force"])
+        .arg(dir))
+    .context("Could not remove the isolated swarm worktree")?;
+    Ok(())
 }
 
 #[cfg(test)]
