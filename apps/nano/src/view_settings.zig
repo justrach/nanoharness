@@ -30,6 +30,7 @@ pub fn st(c: *ui.Context, size: f32, base: ui.TextStyle) ui.TextStyle {
 
 pub fn open(a: *App) void {
     if (!a.view.settings_open) {
+        a.view.agents.awake.generation = null;
         a.view.settings_search_focus = true;
         if (a.settings.section == .devices) a.view.devices.review();
     }
@@ -85,6 +86,7 @@ pub fn restoreEditor(c: *ui.Context, a: *App) void {
 }
 
 fn show(a: *App, s: Section) void {
+    if (s == .harnesses and a.settings.section != s) a.view.agents.awake.generation = null;
     if (s == .devices and a.settings.section != .devices) a.view.devices.review();
     a.view.agents.computer_use = .normal;
     a.settings.setSection(s);

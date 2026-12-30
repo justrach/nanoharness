@@ -288,6 +288,7 @@ def scene(pt):
             "ListHarnesses": [{"id": "graff", "name": "graff", "installed": True, "canInstall": False, "enabled": True,
                                "supportsSteering": True, "steeringMode": "step-boundary", "reasoningLevels": ["medium", "high"]}],
             "ListModels": MODELS,
+            "GetKeepAwake": {"enabled": False, "supported": False},
             # The card's first status, then one per 2-second poll.
             "GetNativeFlintStatus": {"$seq":
                 [flint_status(dl("not_downloaded"))]

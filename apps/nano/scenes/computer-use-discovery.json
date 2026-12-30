@@ -16,6 +16,7 @@
     "GetTitleSettings":{}, "GetGraffDraftSubagents":false, "GetGraffCompactAt":80,
     "GetNativeFlintStatus":{"state":"stopped","platformSupported":true,"ramSupported":true,"totalRamGb":64},
     "GetAutonomy":{"autonomy":"workspace","chosen":true},
+    "GetKeepAwake":{"enabled":false,"supported":true},
     "FocusChat":{}, "MarkChatSeen":{}, "WatchDocMessages":{}, "WatchQueue":{},
     "WatchToolProgress":{}, "ListProjectActions":[], "Mutate":{}
   },

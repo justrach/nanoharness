@@ -25,6 +25,8 @@ pub fn description(section: Section) []const u8 {
 }
 
 pub const computer_use_turn_label = "Allow clicking and typing";
+pub const keep_awake_label = "Keep awake while agents work";
+const keep_awake_words = "prevent idle sleep battery power";
 const computer_use = if (@import("builtin").os.tag == .macos)
     "computer use accessibility screen recording input whole screen screenshots permissions nanocua type other MCP clients " ++ computer_use_turn_label
 else
@@ -49,7 +51,7 @@ fn keywords(section: Section) []const u8 {
         .shortcuts => "keys hotkey keybinding enter return stop escape",
         .files => "hidden ignored directory starting folder editor save wrap",
         .browsing => "browser native internal external GitHub pull request PR issue transcript URL link opening",
-        .harnesses => "models context compaction titles installed agent nanoattention flint inkling qwen4 local metal transcription parakeet cohere dictation voice claude codex " ++ computer_use,
+        .harnesses => "models context compaction titles installed agent nanoattention flint inkling qwen4 local metal transcription parakeet cohere dictation voice claude codex " ++ keep_awake_label ++ " " ++ keep_awake_words ++ " " ++ computer_use,
         .agents => "login log in authentication credentials account token subscription billing claude codex api key limit remaining quota credits",
         .mcp => "integration tools protocol server",
         .extensions => "plugins extensions native panels controls callbacks github runners workers",
@@ -127,6 +129,7 @@ pub const rows = [_]Row{
     .{ .section = .harnesses, .title = "Title harness", .words = "chat names agent" },
     .{ .section = .harnesses, .title = "Title model", .words = "chat names" },
     .{ .section = .harnesses, .title = "Access", .words = "autonomy permission permissions approval approve ask" },
+    .{ .section = .harnesses, .title = keep_awake_label, .words = keep_awake_words },
     .{ .section = .harnesses, .title = "First-run setup", .words = "onboarding welcome replay" },
     .{ .section = .devices, .title = if (windows) "Download updates automatically" else "Install updates automatically", .words = "upgrade new version" },
     .{ .section = .devices, .title = "Device pairing", .words = "pair phone" },
