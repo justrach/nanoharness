@@ -1186,6 +1186,59 @@ test "completion swarm Build shows assigned tasks and requires preview before ap
     try testing.expectEqual(@as(usize, 1), calls);
 }
 
+fn openBuildProposal(h: *Harness) !void {
+    const Run = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Run, testing.allocator,
+        \\{"id":"proposed","mode":"build","cwd":"/synthetic","goal":"Update color","paused":false,"tasks":[
+        \\{"agent":"graff","chatId":"plan","phase":"complete","attempt":1},
+        \\{"agent":"graff","chatId":"edit","phase":"complete","attempt":1,"assignment":"Edit the file","edit":true},
+        \\{"agent":"graff","chatId":"read","phase":"complete","attempt":1,"assignment":"Check spelling"},
+        \\{"agent":"graff","chatId":"verify","phase":"complete","attempt":1}],
+        \\"patch":"--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-red\n+סגול 🟣\n"}
+    , .{});
+    h.a.swarm.open = true;
+}
+
+test "completion swarm a completed patch cannot be re-applied or approved before verification" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openBuildProposal(&h);
+    const run = &h.a.swarm.current.?.value;
+    run.applied = true;
+    h.a.swarm.preview = true;
+    h.draw();
+    try testing.expect(h.t.hasText("Changes applied to your project."));
+    try testing.expect(!h.t.hasText("Apply changes"));
+    try testing.expect(!h.t.hasText("Review changes"));
+    run.applied = false;
+    var tasks = run.tasks[0..4].*;
+    run.tasks = &tasks;
+    tasks[3].phase = .failed;
+    h.draw();
+    try testing.expect(!h.t.hasText("Apply changes"));
+    try testing.expect(!h.t.hasText("Review changes"));
+    try expectNoSwarmAction(&h);
+}
+
+test "completion swarm a narrow patch preview keeps approval visible and refuses offline clicks" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openBuildProposal(&h);
+    h.t.resize(370, 510);
+    h.a.swarm.preview = true;
+    h.a.engine.state = .disconnected;
+    h.draw();
+    try testing.expect(h.t.containsText("סגול 🟣"));
+    try testing.expect(h.t.containsText("Engine offline"));
+    const button = h.t.findText("Apply changes") orelse return error.MissingApplyButton;
+    try testing.expect(button.x >= 0 and button.x + button.w <= 370 and button.y >= 0 and button.y + button.h <= 510);
+    try h.t.clickText("Apply changes");
+    h.draw();
+    try expectNoSwarmAction(&h);
+}
+
 test "completion swarm shows a starred route first even with identical model labels" {
     var h: Harness = undefined;
     try h.init();
