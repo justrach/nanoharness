@@ -688,7 +688,7 @@ pub fn activityCounts(gpa: std.mem.Allocator, a: *const App) [5]usize {
     const windows = [_]settings.LastActivity{ .d1, .d3, .d7, .d30, .all };
     var counts: [5]usize = .{ 0, 0, 0, 0, 0 };
     for (a.chats.items) |ch| {
-        if (ch.archived or ch.parent_chat_id != null) continue;
+        if (ch.archived or !sidebar.topLevelChat(ch)) continue;
         if (ch.space_id) |sid| if (if (a.spaces.items.len > 4) !spaces.contains(sid) else a.findSpace(sid) == null) continue;
         if (filter_space) |f| if (ch.space_id == null or !std.mem.eql(u8, ch.space_id.?, f)) continue;
         const sess = if (a.sessions.items.len > 4) sessions.get(ch.id) else workspace.sessionOf(a.sessions.items, ch.id);

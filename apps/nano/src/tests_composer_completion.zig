@@ -932,13 +932,17 @@ test "completion /terminal toggles the terminal dock like the palette and Cmd J,
     try testing.expectEqual(host_before, h.a.panels.host_open);
 }
 
-fn expectSwarmSetup(h: *Harness) !void {
+fn expectNoSwarmAction(h: *Harness) !void {
     try expectNothingSent(h);
     for (h.a.engine.sent.items) |frame| {
         var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
         defer parsed.deinit();
         try testing.expect(!std.mem.eql(u8, "SwarmAction", parsed.value.object.get("method").?.string));
     }
+}
+
+fn expectSwarmSetup(h: *Harness) !void {
+    try expectNoSwarmAction(h);
     try testing.expect(h.t.hasText("Start swarm"));
     for ([_][]const u8{ "Antigravity", "Codex", "Graff" }) |agent| try testing.expect(h.t.containsText(agent));
 }
@@ -1065,6 +1069,8 @@ test "completion swarm picker offers three modes and an explicit model for repea
         h.draw();
         try expectSwarmSetup(&h);
         for ([_][]const u8{ "Auto", "Same model", "Custom" }) |mode| try testing.expect(h.t.hasText(mode));
+        try h.t.clickText("Review");
+        h.draw();
         try h.t.clickText("Same model");
         h.draw();
         for ([_][]const u8{ "Reviewers", "Run limit", "Choose model" }) |label| try testing.expect(h.t.hasText(label));
@@ -1098,6 +1104,139 @@ fn openSwarmRoutePicker(h: *Harness) !void {
     try h.t.clickText("Choose model");
     h.draw();
     try testing.expect(h.t.hasText("Synthetic Atlas"));
+}
+
+test "completion swarm Build is the default and only Review omits the planning run" {
+    for ([_]bool{ false, true }) |review| {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        try openSwarmRoutePicker(&h);
+        try h.t.clickText("ChatGPT plan");
+        h.a.swarm.draft.extra = 0;
+        h.draw();
+        try testing.expect(h.t.hasText("Build"));
+        try testing.expect(h.t.hasText("Review"));
+        try testing.expect(h.t.hasText("4 runs"));
+        if (review) {
+            try h.t.clickText("Review");
+            h.draw();
+            try testing.expect(h.t.hasText("3 runs"));
+            try testing.expect(h.t.containsText("read-only"));
+        }
+        try expectNoSwarmAction(&h);
+        try h.t.clickText("Start swarm");
+        h.draw();
+        var calls: usize = 0;
+        for (h.a.engine.sent.items) |frame| {
+            const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+            defer parsed.deinit();
+            if (!std.mem.eql(u8, parsed.value.object.get("method").?.string, "SwarmAction")) continue;
+            calls += 1;
+            const params = parsed.value.object.get("params").?.object;
+            try testing.expectEqualStrings("launch", params.get("op").?.string);
+            const mode = if (params.get("mode")) |m| m.string else "review";
+            try testing.expectEqualStrings(if (review) "review" else "build", mode);
+            try testing.expectEqual(@as(usize, 2), params.get("reviewers").?.array.items.len);
+            try testing.expectEqual(@as(i64, if (review) 3 else 4), params.get("maxRuns").?.integer);
+            try testing.expectEqualStrings("chatgpt-new/atlas", params.get("verifier").?.object.get("model").?.string);
+        }
+        try testing.expectEqual(@as(usize, 1), calls);
+    }
+}
+
+test "completion swarm Build shows assigned tasks and requires preview before applying" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try replies(&h,
+        \\{"ListCommands":[],"ListSkills":[],"SwarmAction":null}
+    );
+    const Run = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Run, testing.allocator,
+        \\{"id":"build-a","mode":"build","cwd":"/synthetic","goal":"Update palette","paused":false,"tasks":[
+        \\{"agent":"graff","chatId":"swarm-plan","phase":"complete","attempt":1},
+        \\{"agent":"graff","chatId":"swarm-a","phase":"complete","attempt":1,"assignment":"Change the accent","edit":true},
+        \\{"agent":"graff","chatId":"swarm-b","phase":"complete","attempt":1,"assignment":"Check contrast","edit":false},
+        \\{"agent":"graff","chatId":"swarm-end","phase":"complete","attempt":1}],
+        \\"patch":"diff --git a/palette.txt b/palette.txt\n--- a/palette.txt\n+++ b/palette.txt\n@@ -1 +1 @@\n-red\n+orchid\n","applied":false}
+    , .{ .ignore_unknown_fields = true });
+    h.a.swarm.open = true;
+    h.draw();
+    try testing.expect(h.t.containsText("Change the accent"));
+    try testing.expect(h.t.containsText("Check contrast"));
+    try testing.expect(!h.t.hasText("Apply changes"));
+    try h.t.clickText("Review changes");
+    h.draw();
+    try testing.expect(h.t.containsText("palette.txt"));
+    try testing.expect(h.t.containsText("orchid"));
+    try expectNoSwarmAction(&h);
+    try h.t.clickText("Apply changes");
+    h.draw();
+    var calls: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        if (!std.mem.eql(u8, parsed.value.object.get("method").?.string, "SwarmAction")) continue;
+        calls += 1;
+        const params = parsed.value.object.get("params").?.object;
+        try testing.expectEqualStrings("apply", params.get("op").?.string);
+        try testing.expectEqualStrings("build-a", params.get("id").?.string);
+    }
+    try testing.expectEqual(@as(usize, 1), calls);
+}
+
+fn openBuildProposal(h: *Harness) !void {
+    const Run = @TypeOf(h.a.swarm.current.?.value);
+    h.a.swarm.current = try std.json.parseFromSlice(Run, testing.allocator,
+        \\{"id":"proposed","mode":"build","cwd":"/synthetic","goal":"Update color","paused":false,"tasks":[
+        \\{"agent":"graff","chatId":"plan","phase":"complete","attempt":1},
+        \\{"agent":"graff","chatId":"edit","phase":"complete","attempt":1,"assignment":"Edit the file","edit":true},
+        \\{"agent":"graff","chatId":"read","phase":"complete","attempt":1,"assignment":"Check spelling"},
+        \\{"agent":"graff","chatId":"verify","phase":"complete","attempt":1}],
+        \\"patch":"--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-red\n+סגול 🟣\n"}
+    , .{});
+    h.a.swarm.open = true;
+}
+
+test "completion swarm a completed patch cannot be re-applied or approved before verification" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openBuildProposal(&h);
+    const run = &h.a.swarm.current.?.value;
+    run.applied = true;
+    h.a.swarm.preview = true;
+    h.draw();
+    try testing.expect(h.t.hasText("Changes applied to your project."));
+    try testing.expect(!h.t.hasText("Apply changes"));
+    try testing.expect(!h.t.hasText("Review changes"));
+    run.applied = false;
+    var tasks = run.tasks[0..4].*;
+    run.tasks = &tasks;
+    tasks[3].phase = .failed;
+    h.draw();
+    try testing.expect(!h.t.hasText("Apply changes"));
+    try testing.expect(!h.t.hasText("Review changes"));
+    try expectNoSwarmAction(&h);
+}
+
+test "completion swarm a narrow patch preview keeps approval visible and refuses offline clicks" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openBuildProposal(&h);
+    h.t.resize(370, 510);
+    h.a.swarm.preview = true;
+    h.a.engine.state = .disconnected;
+    h.draw();
+    try testing.expect(h.t.containsText("סגול 🟣"));
+    try testing.expect(h.t.containsText("Engine offline"));
+    const button = h.t.findText("Apply changes") orelse return error.MissingApplyButton;
+    try testing.expect(button.x >= 0 and button.x + button.w <= 370 and button.y >= 0 and button.y + button.h <= 510);
+    try h.t.clickText("Apply changes");
+    h.draw();
+    try expectNoSwarmAction(&h);
 }
 
 test "completion swarm shows a starred route first even with identical model labels" {

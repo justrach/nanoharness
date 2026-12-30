@@ -487,6 +487,12 @@ pub struct SessionsEngine {
     inner: Arc<Inner>,
 }
 
+enum Dispatch {
+    Normal,
+    StartupRetry,
+    SwarmBuilder,
+}
+
 impl SessionsEngine {
     pub fn registry(&self) -> &Arc<HarnessRegistry> {
         &self.inner.registry
@@ -840,7 +846,30 @@ impl SessionsEngine {
         message_id: Option<String>,
         startup_retry: bool,
     ) -> futures::future::BoxFuture<'a, Result<String, EngineError>> {
-        Box::pin(self.dispatch_inner(chat_id, harness_id, request, message_id, startup_retry))
+        let dispatch = if startup_retry {
+            Dispatch::StartupRetry
+        } else {
+            Dispatch::Normal
+        };
+        Box::pin(self.dispatch_inner(chat_id, harness_id, request, message_id, dispatch))
+    }
+
+    /// Only the swarm supervisor can start a writer in a fresh detached checkout.
+    /// Ordinary sends to the same chat always go through the read-only path.
+    pub(crate) async fn dispatch_builder(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: RunRequest,
+    ) -> Result<String, EngineError> {
+        self.dispatch_inner(
+            chat_id,
+            harness_id,
+            request,
+            Some(new_id()),
+            Dispatch::SwarmBuilder,
+        )
+        .await
     }
 
     async fn dispatch_inner(
@@ -849,8 +878,9 @@ impl SessionsEngine {
         harness_id: HarnessId,
         mut request: RunRequest,
         mut message_id: Option<String>,
-        startup_retry: bool,
+        dispatch: Dispatch,
     ) -> Result<String, EngineError> {
+        let startup_retry = matches!(dispatch, Dispatch::StartupRetry);
         // Queued messages can inherit all workspace options. Reported mode
         // is informational, never an agent setting or a routing difference.
         request.model_options.remove("acpMode");
@@ -859,7 +889,16 @@ impl SessionsEngine {
         // workspace-write while agents ran unattended). Stamped before the
         // runtime-config comparison below, so changing the setting replaces
         // a live runtime on its next send instead of steering into it.
-        crate::swarm::apply_access(chat_id, self.inner.registry.autonomy(), &mut request);
+        let autonomy = self.inner.registry.autonomy();
+        crate::swarm::apply_access(chat_id, autonomy, &mut request);
+        if matches!(dispatch, Dispatch::SwarmBuilder) {
+            if !crate::swarm::worker(chat_id) || autonomy == harness_proto::Autonomy::ReadOnly {
+                return Err(EngineError::Other(
+                    "Build needs workspace access. Choose Review to stay read-only.".into(),
+                ));
+            }
+            harness_proto::Autonomy::Workspace.apply(&mut request);
+        }
         // Imported Claude Code / Codex chats always run in graff — callers
         // that bypass the doc host (MCP send_message, crash recovery) reach
         // dispatch with the source harness still named.

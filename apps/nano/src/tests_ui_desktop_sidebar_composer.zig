@@ -1114,6 +1114,42 @@ test "zen mode flattens sidebar and footer hierarchy while developer mode restor
     try testing.expect(pal.actionsFor("rail", true).len >= 1);
 }
 
+test "swarm chats stay out of Activity and pins but remain addressable by the monitor" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    h.a.settings.applyUiMode(.zen);
+    h.a.settings.setText("sidebarLastActivity", "all");
+    const chats = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"parent","deviceId":"synthetic-device","title":"Running a swarm","spaceId":"synthetic-project","archived":false},
+        \\ {"id":"swarm-00000000-0000-4000-8000-000000000001","deviceId":"synthetic-device","title":"Worker notes","spaceId":"synthetic-project","archived":false},
+        \\ {"id":"swarm-00000000-0000-4000-8000-000000000002","deviceId":"synthetic-device","title":"Combined answer","spaceId":"synthetic-project","archived":false},
+        \\ {"id":"ordinary","deviceId":"synthetic-device","title":"Review 1","spaceId":"synthetic-project","archived":false}]
+    , .{});
+    defer chats.deinit();
+    try h.a.chats.replace(chats.value);
+    h.t.settle(0.5);
+    try testing.expect(h.t.hasText("Activity"));
+    try testing.expect(h.t.hasText("Running a swarm"));
+    try testing.expect(h.t.hasText("Review 1"));
+    try testing.expect(!h.t.hasText("Worker notes"));
+    try testing.expect(!h.t.hasText("Combined answer"));
+    try testing.expectEqual(@as(usize, 2), menus.activityCount(&h.a, .all));
+    const worker = "swarm-00000000-0000-4000-8000-000000000001";
+    const answer = "swarm-00000000-0000-4000-8000-000000000002";
+    h.a.settings.setPins(&.{ worker, "parent" });
+    h.t.settle(0.5);
+    const pins = sidebar.visiblePins(&h.a, h.t.ctx.alloc());
+    try testing.expectEqual(@as(usize, 1), pins.len);
+    try testing.expectEqualStrings("parent", pins[0]);
+    for ([_][]const u8{ worker, answer }) |id| {
+        const chat = h.a.findChat(id) orelse return error.MissingSwarmChat;
+        try testing.expect(!sidebar.listed(&h.a, chat));
+        h.a.openChatInTab(id);
+        try testing.expectEqualStrings(id, h.a.selected.?);
+    }
+}
+
 test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclosure collapse" {
     var h: Harness = undefined;
     try h.init(false);
@@ -1262,7 +1298,7 @@ test "zeron sidebar layout, titlebar back/forward navigation, and smooth disclos
     }
 }
 
-test "top-right unified updates pill opens the 340pt popover and dispatches Update & Update all" {
+test "top-right unified updates control opens the 340pt popover and dispatches Update & Update all" {
     var h: Harness = undefined;
     try h.init(false);
     defer h.deinit();
@@ -1284,14 +1320,29 @@ test "top-right unified updates pill opens the 340pt popover and dispatches Upda
     h.t.settle(1);
     h.t.frame();
 
-    // No Home bottom island anymore; unified updates pill sits in top-right titlebar.
+    // No Home bottom island anymore; unified updates control sits in top-right titlebar.
     try testing.expect(!h.t.hasText("3 agent updates \u{00b7} Synthetic Mac Studio"));
     const btn_rect = h.a.view.updates_anchor orelse return error.MissingTopbarUpdatesButton;
     try testing.expect(btn_rect.y < 38);
     try testing.expect(btn_rect.x > 700);
+    const update_width = @import("view_updates.zig").topbarUpdatesWidth(&h.a);
+    try testing.expect(update_width <= 52);
+    try testing.expectApproxEqAbs(update_width, btn_rect.w, 0.5);
+    try testing.expect(h.t.hasText("3"));
+    var update_buttons: usize = 0;
+    for (h.t.ctx.a11y_items.items) |item| {
+        const updates_button = std.mem.eql(u8, item.label, "3 updates");
+        if (!updates_button and !std.mem.eql(u8, item.label, "Web preview")) continue;
+        if (updates_button) update_buttons += 1;
+        const node = h.t.ctx.node(item.node_index);
+        try testing.expect(item.role == .button and item.enabled);
+        if (node.style.background) |bg| try testing.expectEqual(@as(f32, 0), bg.a);
+        try testing.expect(node.style.border == null);
+    }
+    try testing.expectEqual(@as(usize, 1), update_buttons);
     h.snap("desktop-updates-button");
 
-    // Click top-right pill to open the 340pt anchored popover.
+    // Click the top-right control to open the 340pt anchored popover.
     h.t.click(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2);
     h.t.settle(1);
     try testing.expect(h.a.view.updates_popover);

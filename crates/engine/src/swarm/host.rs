@@ -1,11 +1,13 @@
 //! One local review per workspace profile. The attempt is persisted before dispatch.
 //! The existing session service remains the sole owner of each agent process.
+mod build;
 use super::Plan;
 use crate::{
     doc_host::DocHost, new_id, registry::HarnessRegistry, sessions::SessionsEngine,
     workspace_host::WorkspaceHost,
 };
 use anyhow::{Context, Result, bail, ensure};
+use build::Mode;
 use harness_doc::{MessagePart, MessageRole, MessageStatus};
 use harness_proto::{ChatConfig, HarnessId, ReasoningLevel, SandboxLevel, SessionStatus};
 use serde::{Deserialize, Serialize};
@@ -39,7 +41,12 @@ pub(crate) enum Action {
         reviewers: Vec<HarnessId>,
         verifier: HarnessId,
     },
+    Apply {
+        id: String,
+    },
     Launch {
+        #[serde(default)]
+        mode: Mode,
         goal: String,
         space_id: String,
         parent: Option<String>,
@@ -88,6 +95,10 @@ struct Task {
     attempt: u8,
     message: Option<String>,
     result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignment: Option<String>,
+    #[serde(default)]
+    edit: bool,
 }
 impl Task {
     fn new(agent: HarnessId) -> Self {
@@ -100,6 +111,8 @@ impl Task {
             attempt: 1,
             message: None,
             result: None,
+            assignment: None,
+            edit: false,
         }
     }
     fn selected(pick: Pick) -> Self {
@@ -124,6 +137,14 @@ impl Task {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Review {
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<String>,
+    #[serde(default)]
+    applied: bool,
     id: String,
     space_id: String,
     parent: Option<String>,
@@ -168,6 +189,13 @@ impl Review {
 
     fn validate(&self) -> Result<()> {
         let (_, others) = self.tasks.split_last().context("Missing verifier")?;
+        let others = if self.mode == Mode::Build {
+            self.check_build()?;
+            &others[1..]
+        } else {
+            ensure!(!self.tasks.iter().any(|t| t.edit), "Review is read-only");
+            others
+        };
         for t in &self.tasks {
             check_agent(t.agent)?;
             ensure!(t.attempt > 0, "Invalid attempt");
@@ -183,10 +211,7 @@ impl Review {
             );
             return check_team(&others.iter().map(|t| t.agent).collect::<Vec<_>>());
         };
-        ensure!(
-            (2..=6).contains(&others.len()),
-            "Choose two to six reviewers"
-        );
+        ensure!((2..=6).contains(&others.len()), "Choose two to six workers");
         ensure!(
             self.reserved() <= usize::from(limit) && limit <= 16,
             "Run limit must cover the team and cannot exceed 16"
@@ -245,8 +270,13 @@ impl Review {
     }
 
     fn starts(&self) -> Vec<usize> {
+        // Reuse Fire's admission rules for both stages. Until the plan is
+        // complete the only possible grant is for the lead.
+        let build = self.mode == Mode::Build;
+        let planning = build && self.tasks[0].phase != Phase::Complete;
+        let offset = usize::from(build && !planning);
         let mut plan = Plan {
-            worker_count: self.tasks.len() - 1,
+            worker_count: self.tasks.len() - 1 - usize::from(build),
             done: 0,
             running: 0,
             stopping: 0,
@@ -256,7 +286,10 @@ impl Review {
             synced: true,
             budget: true,
         };
-        for (i, t) in self.tasks.iter().enumerate() {
+        for (i, t) in self.tasks[offset..].iter().enumerate() {
+            if planning && i > 0 {
+                break;
+            }
             let bit = 1 << i;
             match t.phase {
                 Phase::Queued => plan.granted |= bit,
@@ -266,7 +299,7 @@ impl Review {
                 Phase::Stopped | Phase::Failed => plan.cancelled |= bit,
             }
         }
-        plan.starts()
+        plan.starts().into_iter().map(|i| i + offset).collect()
     }
 
     fn control(&mut self, action: Action) -> Result<()> {
@@ -299,6 +332,8 @@ impl Review {
             let attempt = task.attempt.checked_add(1).context("Too many retries")?;
             *task = Task {
                 attempt,
+                assignment: task.assignment.take(),
+                edit: task.edit,
                 model: task.model.take(),
                 reasoning: task.reasoning,
                 ..Task::new(task.agent)
@@ -393,6 +428,10 @@ impl Supervisor {
                 );
                 next = Some(host.prepare(action)?);
             }
+            Action::Apply { id } => {
+                let r = next.as_mut().context("No current swarm")?;
+                host.apply_build(r, &id).await?;
+            }
             Action::Clear { id } => {
                 let r = next.as_ref().context("No current swarm")?;
                 ensure!(
@@ -407,7 +446,10 @@ impl Supervisor {
             }
         };
         host.save(&next)?;
-        *state = next;
+        let previous = std::mem::replace(&mut *state, next);
+        if let Some(previous) = previous {
+            host.release_replaced(&previous, state.as_ref()).await;
+        }
         host.driver.call_once(|| {
             let weak = Arc::downgrade(host);
             let shutdown = host.shutdown.clone();
@@ -452,7 +494,7 @@ impl Supervisor {
 
 impl Inner {
     fn prepare(&self, action: Action) -> Result<Review> {
-        let (goal, space_id, parent, tasks, max_runs, credit_budget_micros) = match action {
+        let (mode, goal, space_id, parent, tasks, max_runs, credit_budget_micros) = match action {
             Action::Start {
                 goal,
                 space_id,
@@ -460,6 +502,7 @@ impl Inner {
                 reviewers,
                 verifier,
             } => (
+                Mode::Review,
                 goal,
                 space_id,
                 parent,
@@ -472,6 +515,7 @@ impl Inner {
                 None,
             ),
             Action::Launch {
+                mode,
                 goal,
                 space_id,
                 parent,
@@ -479,18 +523,30 @@ impl Inner {
                 verifier,
                 max_runs,
                 credit_budget_micros,
-            } => (
-                goal,
-                space_id,
-                parent,
-                reviewers
-                    .into_iter()
-                    .chain([verifier])
-                    .map(Task::selected)
-                    .collect(),
-                Some(max_runs),
-                credit_budget_micros,
-            ),
+            } => {
+                let mut tasks: Vec<_> = reviewers.into_iter().map(Task::selected).collect();
+                let lead = Task::selected(verifier);
+                if mode == Mode::Build {
+                    tasks.insert(
+                        0,
+                        Task {
+                            model: lead.model.clone(),
+                            reasoning: lead.reasoning,
+                            ..Task::new(lead.agent)
+                        },
+                    );
+                }
+                tasks.push(lead);
+                (
+                    mode,
+                    goal,
+                    space_id,
+                    parent,
+                    tasks,
+                    Some(max_runs),
+                    credit_budget_micros,
+                )
+            }
             _ => bail!("Expected a new swarm"),
         };
         let goal = goal.trim();
@@ -500,6 +556,10 @@ impl Inner {
         );
         let cwd = self.project(&space_id, parent.as_deref())?;
         let review = Review {
+            mode,
+            base: None,
+            patch: None,
+            applied: false,
             id: new_id(),
             space_id,
             parent,
@@ -603,21 +663,7 @@ impl Inner {
         Ok(report)
     }
 
-    async fn launch(&self, r: &Review, i: usize) -> Result<()> {
-        let task = &r.tasks[i];
-        let agent = task.agent;
-        ensure!(
-            self.registry.enabled_set().contains(&agent),
-            "Enable {agent:?} in Settings → Agents and retry"
-        );
-        ensure!(
-            self.project(&r.space_id, r.parent.as_deref())? == r.cwd,
-            "The project folder changed"
-        );
-        ensure!(
-            self.workspace.chat(&task.chat_id)?.is_none(),
-            "This attempt already has a chat"
-        );
+    fn review_prompt(&self, r: &Review, i: usize) -> Result<(String, String)> {
         let verify = i == r.tasks.len() - 1;
         let role = if verify {
             "Combined answer".into()
@@ -664,6 +710,30 @@ impl Inner {
         prompt.push_str(
             "\n\nReturn only the result in the goal's exact format. No preamble, progress updates or extra commentary. For a single value, output the bare value. Be concise and include all requested detail. If you cannot verify the result, say so briefly.",
         );
+        Ok((role, prompt))
+    }
+
+    async fn launch(&self, r: &Review, i: usize) -> Result<Option<String>> {
+        let task = &r.tasks[i];
+        let agent = task.agent;
+        ensure!(
+            self.registry.enabled_set().contains(&agent),
+            "Enable {agent:?} in Settings → Agents and retry"
+        );
+        ensure!(
+            self.project(&r.space_id, r.parent.as_deref())? == r.cwd,
+            "The project folder changed"
+        );
+        ensure!(
+            self.workspace.chat(&task.chat_id)?.is_none(),
+            "This attempt already has a chat"
+        );
+        let (role, prompt) = if r.mode == Mode::Build {
+            self.build_prompt(r, i)?
+        } else {
+            self.review_prompt(r, i)?
+        };
+        let worktree = self.stage(r, i).await?;
         // The review owns the association. parent_chat_id is reserved for native
         // subagent docs, which the sidebar hides after this panel closes.
         self.workspace.create_chat(
@@ -705,6 +775,21 @@ impl Inner {
                 (budget / u64::from(limit)).into(),
             );
         }
+        // A worktree is a per-attempt capability. Never trust a model option
+        // or a saved chat's sandbox to select the writer dispatch path.
+        if let Some((dir, patch)) = worktree {
+            request.cwd = dir.to_str().context("Invalid build folder")?.to_owned();
+            if task.edit {
+                self.sessions
+                    .dispatch_builder(&task.chat_id, agent, request)
+                    .await?;
+            } else {
+                self.sessions
+                    .dispatch(&task.chat_id, agent, request, Some(new_id()))
+                    .await?;
+            }
+            return Ok(patch);
+        }
         self.docs
             .dispatch_with_source_context(
                 &self.sessions,
@@ -715,7 +800,7 @@ impl Inner {
             )
             .await?
             .context("Worker could not start. Open its chat for details.")?;
-        Ok(())
+        Ok(None)
     }
 
     async fn tick(&self, r: &mut Review) -> Result<()> {
@@ -757,11 +842,39 @@ impl Inner {
             changed |= before != t.phase;
         }
         if changed {
-            self.save(&*r)?
+            if r.mode == Mode::Build
+                && r.tasks[0].phase == Phase::Complete
+                && r.tasks[1].assignment.is_none()
+            {
+                if let Err(e) = self.assign(r).await {
+                    r.tasks[0].fail(e.to_string());
+                }
+            }
+            let failed_plan =
+                r.mode == Mode::Build && matches!(r.tasks[0].phase, Phase::Failed | Phase::Stopped);
+            if failed_plan {
+                r.base = None;
+            }
+            self.save(&*r)?;
+            if failed_plan
+                || (r.mode == Mode::Build && r.tasks.iter().all(|t| t.phase == Phase::Complete))
+            {
+                self.release_replaced(r, None).await;
+            }
         }
         for i in r.starts() {
             if self.shutdown.is_cancelled() {
                 break;
+            }
+            if r.mode == Mode::Build && i == 0 {
+                match self.revision(r).await {
+                    Ok(sha) => r.base = Some(sha),
+                    Err(e) => {
+                        r.tasks[i].fail(e.to_string());
+                        self.save(&*r)?;
+                        return Ok(());
+                    }
+                }
             }
             r.tasks[i].phase = Phase::Running;
             if let Err(e) = self.save(&*r) {
@@ -769,9 +882,20 @@ impl Inner {
                     .fail("Could not save the attempt. Check disk space before retrying.".into());
                 return Err(e);
             }
-            if let Err(e) = self.launch(r, i).await {
-                r.tasks[i].fail(e.to_string());
-                self.save(&*r)?;
+            match self.launch(r, i).await {
+                Ok(None) => {}
+                Ok(Some(patch)) => {
+                    r.patch = Some(patch);
+                    self.save(&*r)?;
+                }
+                Err(e) => {
+                    r.tasks[i].fail(e.to_string());
+                    if r.mode == Mode::Build && i == 0 {
+                        r.base = None;
+                        self.release_replaced(r, None).await;
+                    }
+                    self.save(&*r)?;
+                }
             }
         }
         Ok(())
@@ -985,6 +1109,10 @@ mod tests {
 
     fn example() -> Review {
         Review {
+            mode: Mode::Review,
+            base: None,
+            patch: None,
+            applied: false,
             id: "demo".into(),
             space_id: "s".into(),
             parent: None,
@@ -1269,6 +1397,444 @@ mod tests {
         assert_eq!(retried["tasks"][0]["model"], model);
         assert_eq!(retried["tasks"][0]["reasoning"], "high");
         assert!(recovered.starts().is_empty());
+        core.shutdown().await;
+    }
+
+    struct BuildProbe {
+        plan: String,
+        on_run: std::sync::OnceLock<Box<dyn Fn(&Path) + Send + Sync>>,
+        calls: std::sync::Mutex<Vec<RunRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Harness for BuildProbe {
+        fn id(&self) -> HarnessId {
+            HarnessId::Graff
+        }
+        fn display_name(&self) -> &str {
+            "Synthetic builder"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[ReasoningLevel::High]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            r: RunRequest,
+            ctrl: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
+            HarnessError,
+        > {
+            assert!(!r.auto_approve && ctrl.mcp_servers.is_empty());
+            assert!(ctrl.origin.unwrap().ipc_token.is_none());
+            let mut calls = self.calls.lock().unwrap();
+            if let Some(on_run) = self.on_run.get() {
+                on_run(Path::new(&r.cwd));
+            }
+            let text = if calls.is_empty() {
+                self.plan.clone()
+            } else if r.sandbox == SandboxLevel::WorkspaceWrite {
+                let file = match r.model.as_deref() {
+                    Some("codegraff/amber") => "amber.txt",
+                    Some("codegraff/blue") => "blue.txt",
+                    other => panic!("unexpected writer {other:?}"),
+                };
+                std::fs::write(Path::new(&r.cwd).join(file), "new color\n").unwrap();
+                format!("Updated {file}")
+            } else {
+                "Checked contrast".to_owned()
+            };
+            calls.push(r);
+            Ok(Box::pin(futures::stream::iter([
+                Ok(AgentEvent::TextDelta { text }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])))
+        }
+    }
+
+    fn build_fixture(root: &Path, plan: &str) -> (crate::EngineCore, Arc<BuildProbe>, PathBuf) {
+        let repo = root.join("colors");
+        std::fs::create_dir(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        std::fs::write(repo.join("amber.txt"), "old color\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            // Compare exact patch bytes even when the host defaults to CRLF.
+            &["config", "--local", "core.autocrlf", "false"],
+            &["add", "amber.txt"],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "Initial colors",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let probe = Arc::new(BuildProbe {
+            plan: plan.into(),
+            on_run: Default::default(),
+            calls: Default::default(),
+        });
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(probe.clone());
+        let core = crate::EngineCore::assemble(root, registry, HarnessId::Graff, None).unwrap();
+        core.registry.set_autonomy(Autonomy::FullAccess);
+        core.workspace
+            .create_space("s", &core.device_id, repo.to_str().unwrap(), None, false)
+            .unwrap();
+        (core, probe, repo)
+    }
+
+    fn build_action(mode: &str, limit: u8) -> Action {
+        use serde_json::json;
+        let pin = |name: &str| json!({"agent":"graff","model":format!("codegraff/{name}"),"reasoning":"high"});
+        serde_json::from_value(json!({
+            "op":"launch","mode":mode,"goal":"Update the palette","spaceId":"s",
+            "reviewers":[pin("amber"),pin("blue")],"verifier":pin("lead"),"maxRuns":limit
+        }))
+        .expect("the swarm launch wire accepts an explicit mode")
+    }
+
+    #[tokio::test]
+    async fn swarm_build_reserves_the_lead_and_preserves_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _, _) = build_fixture(dir.path(), "");
+        let host = &core.swarms;
+        host.0.driver.call_once(|| {});
+        assert!(host.handle(Some(build_action("build", 3))).await.is_err());
+        assert!(host.handle(None).await.unwrap().is_none());
+        let review = host.0.prepare(build_action("review", 3)).unwrap();
+        assert_eq!(review.reserved(), 3);
+        assert_eq!(review.starts(), [0, 1]);
+        let build = host
+            .handle(Some(build_action("build", 4)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.reserved(), 4);
+        assert_eq!(build.starts(), [0]);
+        assert_eq!(build.tasks.len(), 4);
+        for (task, expected) in build.tasks.iter().zip(["lead", "amber", "blue", "lead"]) {
+            assert_eq!(
+                task.model.as_ref().unwrap(),
+                &format!("codegraff/{expected}")
+            );
+            assert_eq!(task.reasoning, Some(ReasoningLevel::High));
+        }
+        let saved = serde_json::to_value(&build).unwrap();
+        assert_eq!(saved["mode"], "build");
+        let mut restored: Review = serde_json::from_value(saved).unwrap();
+        restored.recover().unwrap();
+        assert!(restored.paused && restored.starts().is_empty());
+        let apply =
+            serde_json::from_value(serde_json::json!({"op":"apply","id":build.id})).unwrap();
+        assert!(host.handle(Some(apply)).await.is_err());
+        core.shutdown().await;
+    }
+
+    async fn settled_build(core: &crate::EngineCore) -> Review {
+        let host = &core.swarms;
+        host.handle(Some(build_action("build", 4))).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let r = host.handle(None).await.unwrap().unwrap();
+                if r.tasks.iter().all(|t| t.phase == Phase::Complete)
+                    || r.tasks.iter().any(|t| t.phase == Phase::Failed)
+                {
+                    return r;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("planner, assignments and verifier should settle")
+    }
+
+    #[tokio::test]
+    async fn swarm_build_rejects_a_partial_plan_before_any_worker_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Change amber","edit":true}]}"#;
+        let (core, probe, _) = build_fixture(dir.path(), plan);
+        let r = settled_build(&core).await;
+        assert_eq!(r.tasks[0].phase, Phase::Failed);
+        assert!(r.tasks[0].message.as_deref().is_some_and(|m| !m.is_empty()));
+        assert!(r.starts().is_empty());
+        let calls = probe.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            !Path::new(&calls[0].cwd).exists(),
+            "invalid plan leaked its checkout"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_effort_settings_stay_in_private_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        // Graff persists the selected effort before the model sees its prompt.
+        probe.on_run.get_or_init(|| {
+            Box::new(|cwd| {
+                std::fs::create_dir_all(cwd.join(".harness")).unwrap();
+                std::fs::write(cwd.join(".harness/settings.json"), r#"{"effort":"ultra"}"#)
+                    .unwrap();
+            })
+        });
+        let build = settled_build(&core).await;
+        for t in &build.tasks {
+            assert_eq!(t.phase, Phase::Complete, "{:?}", t.message);
+        }
+        let calls = probe.calls.lock().unwrap().clone();
+        let dirs: std::collections::HashSet<_> = calls.iter().map(|r| Path::new(&r.cwd)).collect();
+        assert_eq!(dirs.len(), 4);
+        for cwd in dirs {
+            assert_ne!(cwd, repo);
+            assert!(!cwd.exists(), "leaked checkout");
+        }
+        let patch = build.patch.as_deref().unwrap();
+        assert!(patch.contains("amber.txt"));
+        assert!(!patch.contains(".harness/settings.json"));
+        assert!(!repo.join(".harness").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_refuses_project_changes_during_planning() {
+        for commit in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
+            let (core, probe, repo) = build_fixture(dir.path(), plan);
+            let project = repo.clone();
+            probe.on_run.get_or_init(|| {
+                Box::new(move |_| {
+                    // A simultaneous user edit or a new HEAD while the planner reads.
+                    if project.join("notes.txt").exists() {
+                        return;
+                    }
+                    std::fs::write(project.join("notes.txt"), "keep me").unwrap();
+                    if commit {
+                        for args in [
+                            &["add", "notes.txt"][..],
+                            &[
+                                "-c",
+                                "user.name=Test",
+                                "-c",
+                                "user.email=test@example.invalid",
+                                "commit",
+                                "--no-gpg-sign",
+                                "-qm",
+                                "Additional notes",
+                            ],
+                        ] {
+                            assert!(
+                                std::process::Command::new("git")
+                                    .current_dir(&project)
+                                    .args(args)
+                                    .status()
+                                    .unwrap()
+                                    .success()
+                            );
+                        }
+                    }
+                })
+            });
+            let build = settled_build(&core).await;
+            assert_eq!(build.tasks[0].phase, Phase::Failed);
+            assert_eq!(probe.calls.lock().unwrap().len(), 1);
+            assert!(build.patch.is_none());
+            assert_eq!(
+                std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+                "keep me"
+            );
+            core.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn swarm_build_read_only_preference_overrides_plans_and_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Update amber","edit":true},{"assignment":"Read blue","edit":false}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        core.registry.set_autonomy(Autonomy::ReadOnly);
+        let denied = settled_build(&core).await;
+        assert_eq!(denied.tasks[0].phase, Phase::Failed);
+        assert!(denied.base.is_none());
+        assert!(denied.starts().is_empty());
+        assert_eq!(probe.calls.lock().unwrap().len(), 1);
+        assert!(!dir.path().join("swarm-checkouts").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.shutdown().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _, repo) = build_fixture(dir.path(), plan);
+        let build = settled_build(&core).await;
+        assert!(build.tasks.iter().all(|t| t.phase == Phase::Complete));
+        assert!(build.patch.as_ref().is_some_and(|p| !p.is_empty()));
+        core.registry.set_autonomy(Autonomy::ReadOnly);
+        let apply = || Action::Apply {
+            id: build.id.clone(),
+        };
+        assert!(core.swarms.handle(Some(apply())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.registry.set_autonomy(Autonomy::Workspace);
+        assert!(
+            core.swarms
+                .handle(Some(apply()))
+                .await
+                .unwrap()
+                .unwrap()
+                .applied
+        );
+        // Restore the original bytes. The duplicate refusal must come from
+        // proposal state even when Git could apply the same patch again.
+        std::fs::write(repo.join("amber.txt"), "old color\n").unwrap();
+        assert!(core.swarms.handle(Some(apply())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_verification_releases_only_owned_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Add blue","edit":true}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        let keep = dir.path().join("swarm-checkouts").join("other");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("label"), "unrelated").unwrap();
+        let build = settled_build(&core).await;
+        assert!(build.tasks.iter().all(|t| t.phase == Phase::Complete));
+        let calls = probe.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4);
+        for call in &calls {
+            assert_ne!(Path::new(&call.cwd), repo);
+            assert!(!Path::new(&call.cwd).exists(), "obsolete worktree");
+        }
+        assert_eq!(
+            std::fs::read_to_string(keep.join("label")).unwrap(),
+            "unrelated"
+        );
+        assert!(repo.is_dir());
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_obeys_the_leads_read_only_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Audit contrast","edit":false}]}"#;
+        let (core, probe, _) = build_fixture(dir.path(), plan);
+        let r = settled_build(&core).await;
+        assert!(r.tasks.iter().all(|t| t.phase == Phase::Complete));
+        {
+            let calls = probe.calls.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            let audit = calls
+                .iter()
+                .find(|r| r.model.as_deref() == Some("codegraff/blue"))
+                .unwrap();
+            assert!(audit.prompt.contains("Audit contrast"));
+            assert_eq!(audit.sandbox, SandboxLevel::ReadOnly);
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|r| r.sandbox == SandboxLevel::WorkspaceWrite)
+                    .count(),
+                1
+            );
+        }
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn swarm_build_combines_isolated_writes_only_on_explicit_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = r#"{"tasks":[{"assignment":"Adjust amber","edit":true},{"assignment":"Add blue","edit":true}]}"#;
+        let (core, probe, repo) = build_fixture(dir.path(), plan);
+        let r = settled_build(&core).await;
+        for task in &r.tasks {
+            assert_eq!(task.phase, Phase::Complete, "{:?}", task.message);
+        }
+        {
+            let calls = probe.calls.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[0].sandbox, SandboxLevel::ReadOnly);
+            assert_eq!(calls[3].sandbox, SandboxLevel::ReadOnly);
+            assert!(calls[0].prompt.contains("Update the palette"));
+            assert!(
+                calls[3].prompt.contains("Updated amber.txt")
+                    && calls[3].prompt.contains("Updated blue.txt")
+            );
+            assert_ne!(calls[1].cwd, calls[2].cwd);
+            for worker in &calls[1..3] {
+                assert_eq!(worker.sandbox, SandboxLevel::WorkspaceWrite);
+                assert_ne!(Path::new(&worker.cwd), repo);
+                let goal = if worker.model.as_deref() == Some("codegraff/amber") {
+                    "Adjust amber"
+                } else {
+                    "Add blue"
+                };
+                assert!(worker.prompt.contains(goal));
+            }
+        }
+        let saved = serde_json::to_value(&r).unwrap();
+        let patch = saved["patch"].as_str().expect("combined patch");
+        assert!(patch.contains("amber.txt") && patch.contains("blue.txt"));
+        let apply =
+            |id: &str| serde_json::from_value(serde_json::json!({"op":"apply","id":id})).unwrap();
+        let host = &core.swarms;
+        assert!(host.handle(Some(apply("stale"))).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("amber.txt")).unwrap(),
+            "old color\n"
+        );
+        assert!(!repo.join("blue.txt").exists());
+        let applied = host.handle(Some(apply(&r.id))).await.unwrap().unwrap();
+        assert_eq!(serde_json::to_value(applied).unwrap()["applied"], true);
+        for file in ["amber.txt", "blue.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(repo.join(file)).unwrap(),
+                "new color\n"
+            );
+        }
         core.shutdown().await;
     }
 

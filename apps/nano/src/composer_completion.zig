@@ -295,7 +295,7 @@ const Native = struct { action: Action, name: []const u8, description: []const u
 const native = [_]Native{
     .{ .action = .model, .name = "model", .description = "Choose agent, model and reasoning" },
     .{ .action = .new, .name = "new", .description = "Start a new session" },
-    .{ .action = .swarm, .name = "swarm", .description = "Compare independent reviews from multiple agents" },
+    .{ .action = .swarm, .name = "swarm", .description = "Build or review with a team of agents" },
     .{ .action = .resume_chat, .name = "resume", .description = "Resume a CodeGraff session" },
     .{ .action = .settings, .name = "settings", .description = "Open CodeGraff settings" },
     .{ .action = .help, .name = "help", .description = "Show keyboard shortcuts" },

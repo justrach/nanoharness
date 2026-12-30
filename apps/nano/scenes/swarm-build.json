@@ -1,0 +1,112 @@
+{
+  "width": 1024,
+  "height": 700,
+  "dark": true,
+  "scale": 1,
+  "surface": "opaque",
+  "devices": [{"id": "d", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "d", "path": "/work/fieldnotes"}],
+  "chats": [
+    {"id": "a", "deviceId": "d", "title": "Card grid navigation", "archived": false, "spaceId": "s", "cwd": "/work/fieldnotes", "config": {"harness": "graff", "model": "codegraff/deepseek-v4-flash"}},
+    {"id": "swarm-00000000-0000-4000-8000-000000000000", "deviceId": "d", "title": "Review 1 · Graff", "archived": false, "spaceId": "s", "cwd": "/work/fieldnotes", "config": {"harness": "graff"}},
+    {"id": "swarm-00000000-0000-4000-8000-000000000001", "deviceId": "d", "title": "Worker 1 · Graff", "archived": false, "spaceId": "s", "cwd": "/work/fieldnotes", "config": {"harness": "graff"}},
+    {"id": "swarm-00000000-0000-4000-8000-000000000002", "deviceId": "d", "title": "Worker 2 · Graff", "archived": false, "spaceId": "s", "cwd": "/work/fieldnotes", "config": {"harness": "graff"}},
+    {"id": "swarm-00000000-0000-4000-8000-000000000003", "deviceId": "d", "title": "Combined answer · Graff", "archived": false, "spaceId": "s", "cwd": "/work/fieldnotes", "config": {"harness": "graff"}}
+  ],
+  "harnesses": [{"id": "graff", "name": "Graff", "enabled": true}, {"id": "codex", "name": "Codex", "enabled": true}, {"id": "antigravity", "name": "Antigravity", "enabled": true}],
+  "replies": {
+    "ListModels": [
+      {"id": "codegraff/deepseek-v4-flash", "label": "DeepSeek V4 Flash", "billing": "credits", "reasoningLevels": ["none", "high"]},
+      {"id": "codegraff/deepseek-v4-pro", "label": "DeepSeek V4 Pro", "billing": "credits", "reasoningLevels": ["low", "high"]},
+      {"id": "openrouter/deepseek-v4-flash", "label": "DeepSeek V4 Flash", "billing": "api"}
+    ],
+    "ListCommands": [],
+    "ListSkills": [],
+    "FocusChat": {},
+    "Mutate": {},
+    "SwarmAction": {
+      "id": "build-a",
+      "mode": "build",
+      "maxRuns": 5,
+      "cwd": "/work/fieldnotes",
+      "paused": false,
+      "goal": "Add keyboard navigation to the card grid and test it.",
+      "applied": false,
+      "patch": "diff --git a/grid.ts b/grid.ts\n--- a/grid.ts\n+++ b/grid.ts\n@@ -21,3 +21,4 @@\n function navigate(key: string) {\n   if (key === 'ArrowLeft') move(-1)\n+  if (key === 'ArrowRight') move(1)\n }\n",
+      "tasks": [
+        {"agent": "graff", "model": "codegraff/deepseek-v4-flash", "reasoning": "high", "phase": "complete", "attempt": 1, "chatId": "swarm-00000000-0000-4000-8000-000000000000"},
+        {
+          "agent": "graff",
+          "model": "codegraff/deepseek-v4-flash",
+          "reasoning": "high",
+          "phase": "complete",
+          "attempt": 1,
+          "chatId": "swarm-00000000-0000-4000-8000-000000000001",
+          "edit": true,
+          "assignment": "Add right arrow navigation to the card grid."
+        },
+        {
+          "agent": "graff",
+          "model": "codegraff/deepseek-v4-flash",
+          "reasoning": "high",
+          "phase": "complete",
+          "attempt": 1,
+          "chatId": "swarm-00000000-0000-4000-8000-000000000002",
+          "assignment": "Check left and right navigation at the first and last card."
+        },
+        {"agent": "graff", "model": "codegraff/deepseek-v4-flash", "reasoning": "high", "phase": "complete", "attempt": 1, "chatId": "swarm-00000000-0000-4000-8000-000000000003"}
+      ]
+    }
+  },
+  "open": "a",
+  "transcripts": {
+    "a": [
+      {"id": "u", "role": "user", "parts": [{"id": "p", "kind": "text", "text": "Which keys should move between cards?"}]},
+      {"id": "r", "role": "assistant", "status": "complete", "parts": [{"id": "p", "kind": "text", "text": "Use the left and right arrow keys."}]}
+    ]
+  },
+  "steps": [
+    {"wait": 0.4},
+    {"expect": "Activity"},
+    {"expect": "Card grid navigation"},
+    {"expectNot": "Review 1"},
+    {"expectNot": "Combined answer"},
+    {"snap": "activity"},
+    {"clickPrefix": "Ask a follow-up"},
+    {"type": "/swa"},
+    {"expect": "/swarm"},
+    {"click": "/swarm"},
+    {"expect": "Start swarm"},
+    {"expect": "Build"},
+    {"expect": "Review"},
+    {"type": "Add keyboard navigation to the card grid and test it."},
+    {"click": "Choose model"},
+    {"wait": 0.3},
+    {"type": "codegraff/"},
+    {"click": "Codegraff · Credits"},
+    {"wait": 0.3},
+    {"expect": "Credit budget (USD)"},
+    {"expect": "Workers"},
+    {"snap": "build"},
+    {"click": "Start swarm"},
+    {"wait": 0.65},
+    {"expect": "right arrow navigation"},
+    {"expect": "first and last card"},
+    {"expectNot": "Apply changes"},
+    {"snap": "monitor"},
+    {"expect": "Review changes"},
+    {"click": "Review changes"},
+    {"wait": 0.35},
+    {"expect": "Apply changes"},
+    {"expect": "ArrowRight"},
+    {"expect": "grid.ts"},
+    {"snap": "preview"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.35},
+    {"snap": "preview-fs"},
+    {"press": "escape"},
+    {"wait": 0.4},
+    {"snap": "monitor-fs"}
+  ],
+  "uiMode": "zen"
+}
