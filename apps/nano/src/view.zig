@@ -245,7 +245,10 @@ pub fn view(a: *App, c: *ui.Context) void {
                 a.window != null and !a.offscreen,
                 spring,
             )) {
-                if (show_side and a.view.sidebar_width >= side_width and c.motion_scheme != .expressive) {
+                // Stop at the open edge only when approaching it from below.
+                // A narrower dock target still needs frames to move its controls.
+                const opening = a.view.sidebar_tween.?.from < target_width;
+                if (opening and a.view.sidebar_width >= target_width and c.motion_scheme != .expressive) {
                     a.view.sidebar_width = side_width;
                     a.view.sidebar_tween = null;
                 } else {
