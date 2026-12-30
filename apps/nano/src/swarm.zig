@@ -373,7 +373,11 @@ fn picker(c: *ui.Context, a: *App, k: theme.Colors, width: f32, index: usize) vo
             if (starred) icons.icon(c, .@"star-bold", 14, k.muted, 0);
             if (chosen) icons.icon(c, .check, 15, k.accent, 0);
             if (activate(c, row, k, c.print("{s} · {s}", .{ m.label, m.id }), true, chosen) or (enter and !found)) {
-                if (!chosen) choice.* = .from(s.browsing, m.id);
+                if (!chosen) {
+                    var model = m;
+                    model.levels = @import("app_agent.zig").levelsForModel(a, agent.id, m);
+                    choice.* = .forModel(s.browsing, model);
+                }
                 s.picking = null;
                 s.failure.clear();
                 c.changed = true;
@@ -524,7 +528,7 @@ fn setup(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
             const models = modelsFor(a, 0);
             if (draft.slot(0).find(models)) |first| {
                 const last = draft.slot(team.final).find(models) orelse first;
-                label(c, k, "Graff uses Flash for reviews and can use Pro for complex summaries. All runs use CodeGraff credits.");
+                label(c, k, "Auto uses CodeGraff credits and each model’s highest available reasoning effort. Switch to Custom to adjust it.");
                 kit.ellipsisText(c, c.print("{d} × {s}  →  {s}", .{ count, first.label, last.label }), .{ .size = 13, .weight = .medium, .color = k.text }, width - 42);
             } else {
                 ready = false;

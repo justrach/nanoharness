@@ -19,6 +19,15 @@ pub const Pick = struct {
     reasoning: ?[]const u8,
 };
 
+/// Catalog order varies. Ultracode and Ultrathink also change settings or
+/// the prompt, so they must be selected explicitly.
+pub fn highestEffort(levels: []const []const u8) ?[]const u8 {
+    for ([_][]const u8{ "ultra", "max", "xhigh", "high", "medium", "low", "minimal" }) |want| {
+        for (levels) |level| if (eql(u8, level, want)) return level;
+    }
+    return null;
+}
+
 pub const Choice = struct {
     agent: usize = 0,
     bytes: [256]u8 = undefined,
@@ -33,6 +42,11 @@ pub const Choice = struct {
             result.len = model.len;
         }
         return result;
+    }
+    pub fn forModel(agent: usize, model: Model) Choice {
+        var choice = from(agent, model.id);
+        if (highestEffort(model.levels)) |level| choice.setEffort(level);
+        return choice;
     }
     pub fn pin(self: *const Choice) Pick {
         return .{ .agent = agents[self.agent].id, .model = self.bytes[0..self.len], .reasoning = if (self.effort_len > 0) self.effort[0..self.effort_len] else null };
@@ -86,9 +100,9 @@ pub const Draft = struct {
         const parts = std.mem.countScalar(u8, goal, '\n') + std.mem.countScalar(u8, goal, '?');
         const complex = goal.len > 180 or parts >= 2;
         self.suggested_count = if (goal.len > 600 or parts >= 5) 4 else if (complex) 3 else 2;
-        self.automatic = @splat(if (flash) |m| Choice.from(0, m.id) else .{});
+        self.automatic = @splat(if (flash) |m| Choice.forModel(0, m) else .{});
         if (complex) {
-            if (pro) |m| self.automatic[final] = Choice.from(0, m.id);
+            if (pro) |m| self.automatic[final] = Choice.forModel(0, m);
         }
         return self.auto_count orelse self.suggested_count;
     }
