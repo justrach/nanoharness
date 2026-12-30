@@ -223,8 +223,8 @@ pub fn view(a: *App, c: *ui.Context) void {
         const root = ui.div(c).row().sizeFull().bg(if (fs) ui.Color.black else k.shell);
         defer root.end();
         // One retained analytical spring, independent of the sidebar's mount
-        // state, following `c.motion_scheme.spatial(.default)`. A resize does
-        // not restart it, and a reversed Cmd+B keeps position and velocity.
+        // state. Use the faster spring with the scheme's usual damping to
+        // keep Expressive's overshoot small on a full-width slide.
         const side_width = a.settings.sidebarWidth();
         const show_side = if (a.view.settings_open) !settings_view.compactComputerUse(a, c.size.w) else a.view.sidebar_open;
         const target_width: f32 = if (show_side) side_width else 0;
@@ -233,16 +233,28 @@ pub fn view(a: *App, c: *ui.Context) void {
             a.view.sidebar_ready = true;
             a.view.sidebar_tween = null;
         } else {
+            const spring = ui.motion.Spring.fromRatio(
+                c.motion_scheme.spatial(.default).dampingRatio(),
+                c.motion_scheme.spatial(.fast).stiffness,
+            );
             if (@import("app.zig").SidebarTween.step(
                 &a.view.sidebar_tween,
                 &a.view.sidebar_width,
                 target_width,
                 c.time,
                 a.window != null and !a.offscreen,
-                c.motion_scheme.spatial(.default),
+                spring,
             )) {
-                c.frame_in = null;
-                c.animationFrame();
+                // Stop at the open edge only when approaching it from below.
+                // A narrower dock target still needs frames to move its controls.
+                const opening = a.view.sidebar_tween.?.from < target_width;
+                if (opening and a.view.sidebar_width >= target_width and c.motion_scheme != .expressive) {
+                    a.view.sidebar_width = side_width;
+                    a.view.sidebar_tween = null;
+                } else {
+                    c.frame_in = null;
+                    c.animationFrame();
+                }
             }
         }
         @import("view_fullscreen_chrome.zig").stepLeftPeek(c, a);
@@ -277,6 +289,9 @@ pub fn view(a: *App, c: *ui.Context) void {
         const preferred_host = if (github_host) @max(chrome.right_pane_default, a.settings.rightPaneWidth()) else a.settings.rightPaneWidth();
         const across = if (layout) |s| s.axis == .horizontal and !s.zoomed else true;
         const rail = sidebar.railWidth(a, c.size.w, c.size.h, a.view.sidebar_width, if (across) strip.chatCount(a) else 1);
+        // A narrow split can fit inline titles only in the middle of the
+        // slide. Once wrapped, keep that row until we know the final width.
+        const keep_row = a.view.sidebar_tween != null and a.view.chrome.y > top_inset;
         a.view.chrome = workspaceFrame(a, c.size.w - rail, c.size.h, a.view.sidebar_width, side_width, across, github_host, preferred_host);
         a.view.chrome.x += rail;
         transcript_view.slide_chat_width = if (a.view.sidebar_tween) |tw|
@@ -284,8 +299,9 @@ pub fn view(a: *App, c: *ui.Context) void {
         else
             null;
         strip_layout = strip.rendering.layout(c, a);
+        if (keep_row) strip_layout.inline_headers = null;
         const separate_headers = strip_layout.pane_row and strip_layout.inline_headers == null;
-        if (fs and @import("view_fullscreen_chrome.zig").needsNavigationRow(a)) {
+        if (fs and (keep_row or @import("view_fullscreen_chrome.zig").needsNavigationRow(a))) {
             const extra = chrome.header_height - chrome.fs_handle_h;
             a.view.chrome.y += extra;
             a.view.chrome.height = @max(0, a.view.chrome.height - extra);
@@ -1621,9 +1637,8 @@ fn titlebar(c: *ui.Context, a: *App, k: theme.Colors) void {
     const bar = ui.div(c).fixed().offset(clusterX(), 4 + (34 - 24) / 2).row().itemsCenter().layer(3);
     defer bar.end();
     sidebarToggle(c, a, k);
-    // The history control arrives when the seam finishes collapsing rather
-    // than on the ⌘B press, so it never pops over the still-sliding sidebar.
-    if (a.view.sidebar_width <= 1) historyAndMode(c, a, k, true);
+    // The compact rail clears the controls before the spring comes to rest.
+    if (a.view.sidebar_width <= sidebar.rail_width / 2) historyAndMode(c, a, k, true);
 }
 
 fn sidebarToggle(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -1754,8 +1769,16 @@ fn trailing(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
 
     if (strip.rendering.usesWindowedChatCaption(a)) {
-        const controls = ui.div(c).row().h(28).itemsCenter().gap(6);
-        if (a.view.sidebar_width <= 1) historyAndMode(c, a, k, false);
+        const controls = ui.div(c).row().h(28).itemsCenter();
+        const room = strip.rendering.captionToolsWidth(a);
+        if (room > 0) {
+            ui.key(c, "caption-tools");
+            const clip = ui.div(c).size(room, 24).clip();
+            const tools = ui.div(c).absolute().offset(room - 60, 0).row().gap(6).itemsCenter().opacity(room / 60);
+            historyAndMode(c, a, k, false);
+            tools.end();
+            clip.end();
+        }
         sidebarToggle(c, a, k);
         controls.end();
     }

@@ -344,8 +344,8 @@ test "sidebar reversals sample the current width and settle without idle animati
     h.t.frame();
     h.t.time = h.t.ctx.time + 0.1;
     h.t.frame();
-    // Exact Standard default spatial spring's sample at t = 0.1s.
-    const expected_100ms: f32 = sidebar_width * @as(f32, @floatCast(h.t.ctx.motion_scheme.spatial(.default).matrix(0.1)[0]));
+    // Exact Standard fast spatial spring's sample at t = 0.1s.
+    const expected_100ms: f32 = sidebar_width * @as(f32, @floatCast(h.t.ctx.motion_scheme.spatial(.fast).matrix(0.1)[0]));
     try testing.expectApproxEqAbs(expected_100ms, h.origin(), 0.1);
     const closing = h.origin();
     // Retarget at the very same sample time; shortcut() itself advances
@@ -717,7 +717,7 @@ test "Cmd+B follows active motion physics scheme across Standard, Expressive, an
             try testing.expectApproxEqAbs(@as(f32, 0), h.origin(), 0.01);
         }
 
-        // Crisp (k=1100) leads Standard (k=700) leads Expressive (k=380) at 50ms.
+        // Crisp leads Standard, which leads Expressive at 50ms.
         try testing.expect(w_at_50ms[2] > w_at_50ms[1]);
         try testing.expect(w_at_50ms[1] > w_at_50ms[0]);
         // Expressive visibly overshoots; Crisp never overshoots.
@@ -865,4 +865,109 @@ test "SidebarTween.step preserves velocity across mid-flight reversal and stops 
         try testing.expect(slot == null);
         try testing.expectEqual(@as(f32, 0), width);
     }
+}
+
+test "Cmd+B brings the compact rail into reach within 120ms and accepts a reversal" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.dt = 1.0 / 120.0;
+    h.toggle();
+    for (0..14) |_| h.t.frame();
+    const room = @import("view_sidebar.zig").railWidth(&h.a, h.t.size.w, h.t.size.h, h.origin(), 1);
+    try testing.expect(room >= 44);
+    try testing.expect(!h.a.view.sidebar_open);
+    h.toggle();
+    try testing.expect(h.a.view.sidebar_open);
+    h.t.advance(0.35);
+    try testing.expectApproxEqAbs(sidebar_width, h.origin(), 0.01);
+}
+
+test "Cmd+B keeps the Zen toolbar and caption continuous throughout the slide" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const strip = @import("view_tab_strip_render.zig");
+    h.a.settings.setText("uiMode", "zen");
+    h.t.dt = 1.0 / 120.0;
+    h.t.settle(1);
+    try testing.expect(strip.usesWindowedChatCaption(&h.a));
+    for ([_]bool{ true, false }) |closing| {
+        var prev_w = strip.utilityWidth(&h.a);
+        var prev_x = h.origin();
+        h.toggle();
+        for (0..70) |_| {
+            h.t.frame();
+            const w = strip.utilityWidth(&h.a);
+            try testing.expect(@abs(w - prev_w) <= @abs(h.origin() - prev_x) + 1);
+            if (closing) try testing.expect(w >= prev_w) else try testing.expect(w <= prev_w);
+            prev_w = w;
+            prev_x = h.origin();
+        }
+    }
+}
+
+test "Cmd+B never borrows a second header row for only the middle of a split animation" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.setText("uiMode", "zen");
+    _ = try h.a.tabs.split(.horizontal);
+    h.t.resize(760, 780);
+    h.t.dt = 1.0 / 120.0;
+    h.t.settle(1);
+    for (0..2) |_| {
+        var y = h.a.view.chrome.y;
+        var changes: usize = 0;
+        h.toggle();
+        for (0..70) |_| {
+            h.t.frame();
+            if (h.a.view.chrome.y != y) changes += 1;
+            y = h.a.view.chrome.y;
+        }
+        try testing.expect(changes <= 1);
+    }
+}
+
+test "Cmd+B keeps both split headers inline at the peak of an Expressive slide" {
+    const caption = @import("window_chrome.zig");
+    caption.useMetricsOf(.macos);
+    defer caption.useMetricsOf(@import("builtin").os.tag);
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.a.settings.setText("uiMode", "zen");
+    h.a.settings.setMotionScheme(.expressive);
+    h.a.settings.setNumber("sidebarWidth", 300);
+    _ = try h.a.tabs.split(.horizontal);
+    h.t.resize(852, 780);
+    h.t.dt = 1.0 / 120.0;
+    h.t.settle(1);
+    try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+    h.toggle();
+    h.t.settle(1);
+    try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+    h.toggle();
+    var peak: f32 = 0;
+    for (0..70) |_| {
+        h.t.frame();
+        peak = @max(peak, h.origin());
+        try testing.expectEqual(chrome.header_height, h.a.view.chrome.y);
+    }
+    try testing.expect(peak > 302.5);
+}
+
+test "Cmd+B can open search from the rail while the sidebar is still closing" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.t.dt = 1.0 / 120.0;
+    h.toggle();
+    for (0..14) |_| h.t.frame();
+    try testing.expect(h.a.view.sidebar_tween != null);
+    h.t.click(26, 106);
+    try testing.expect(h.a.view.search.open);
+    try testing.expect(h.a.view.sidebar_open);
+    h.t.typeText("orchard");
+    try testing.expectEqualStrings("orchard", h.a.view.search.query.text());
 }
