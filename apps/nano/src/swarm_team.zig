@@ -154,3 +154,58 @@ test "completion swarm auto allocates only live CodeGraff tiers and custom choic
     _ = draft.suggest(models[0..2], "Compare");
     try std.testing.expectEqual(@as(usize, 0), draft.slot(0).len);
 }
+
+test "completion swarm effort ranks only ordinary levels advertised by this model" {
+    const team = @This();
+    if (!@hasDecl(team, "highestEffort")) return error.MissingEffortRule;
+    const cases = [_]struct { levels: []const []const u8, want: ?[]const u8 }{
+        .{ .levels = &.{}, .want = null },
+        .{ .levels = &.{ "none", "ultracode", "ultrathink", "unknown" }, .want = null },
+        .{ .levels = &.{ "none", "minimal" }, .want = "minimal" },
+        .{ .levels = &.{ "low", "minimal" }, .want = "low" },
+        .{ .levels = &.{ "medium", "low" }, .want = "medium" },
+        .{ .levels = &.{ "high", "medium", "ultracode" }, .want = "high" },
+        .{ .levels = &.{ "xhigh", "high", "ultrathink" }, .want = "xhigh" },
+        .{ .levels = &.{ "max", "xhigh", "low" }, .want = "max" },
+        .{ .levels = &.{ "none", "ultra", "max", "ultracode" }, .want = "ultra" },
+    };
+    for (cases) |case| {
+        const actual = team.highestEffort(case.levels);
+        if (case.want) |level| {
+            try std.testing.expectEqualStrings(level, actual orelse return error.MissingEffort);
+        } else try std.testing.expect(actual == null);
+    }
+}
+
+test "completion swarm effort assigns each explicit pin independently and preserves unadvertised defaults" {
+    const models = [_]Model{
+        .{ .id = "codegraff/deepseek-v4-flash", .label = "Flash", .levels = &.{ "none", "high", "medium" } },
+        .{ .id = "codegraff/deepseek-v4-pro", .label = "Pro", .levels = &.{ "max", "high" } },
+        .{ .id = "codegraff/synthetic", .label = "No ladder", .reasoning_default = "high" },
+    };
+    var draft: Draft = .{};
+    try std.testing.expect(draft.shared.pin().reasoning == null);
+    if (!@hasDecl(Choice, "forModel")) return error.MissingModelChoice;
+    draft.shared = Choice.forModel(0, models[0]);
+    try std.testing.expectEqualStrings("high", draft.slot(final).pin().reasoning orelse return error.MissingEffort);
+    draft.switchTo(.custom);
+    draft.slot(1).* = Choice.forModel(0, models[2]);
+    draft.slot(final).* = Choice.forModel(0, models[1]);
+    try std.testing.expectEqualStrings("high", draft.slot(0).pin().reasoning.?);
+    try std.testing.expect(draft.slot(1).pin().reasoning == null);
+    try std.testing.expectEqualStrings("max", draft.slot(final).pin().reasoning orelse return error.MissingEffort);
+    const raw = Choice.from(0, models[1].id);
+    try std.testing.expect(raw.pin().reasoning == null);
+}
+
+test "completion swarm effort auto checks each selected tier's own ladder" {
+    const models = [_]Model{
+        .{ .id = "codegraff/deepseek-v4-flash", .label = "Flash", .levels = &.{ "medium", "low" } },
+        .{ .id = "codegraff/deepseek-v4-pro", .label = "Pro", .levels = &.{ "high", "xhigh" } },
+    };
+    var draft: Draft = .{};
+    draft.switchTo(.auto);
+    const count = draft.suggest(&models, "Compare? Validate?");
+    for (0..count) |i| try std.testing.expectEqualStrings("medium", draft.slot(i).pin().reasoning orelse return error.MissingReviewerEffort);
+    try std.testing.expectEqualStrings("xhigh", draft.slot(final).pin().reasoning orelse return error.MissingFinalEffort);
+}

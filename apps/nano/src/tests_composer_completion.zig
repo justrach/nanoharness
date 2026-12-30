@@ -1160,3 +1160,47 @@ test "completion swarm six custom reviewers keep the start action in a short win
     try testing.expect(start.y > 0 and start.y + start.h <= 540);
     try expectNothingSent(&h);
 }
+
+test "completion swarm effort maximizes a fresh pick and keeps explicit lower effort through launch" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    try openSwarmRoutePicker(&h);
+    const cat = h.a.view.model_picker.catalogs.get("graff") orelse return error.MissingCatalog;
+    const rows = try std.json.parseFromSlice(std.json.Value, testing.allocator,
+        \\[{"id":"chatgpt-new/atlas","label":"Synthetic Atlas","reasoningLevels":["xhigh","low","high"]}]
+    , .{});
+    defer rows.deinit();
+    try cat.models.replace(rows.value);
+    h.draw();
+    try h.t.clickText("ChatGPT plan");
+    h.draw();
+    const draft = &h.a.swarm.draft;
+    try testing.expectEqualStrings("xhigh", draft.shared.pin().reasoning orelse return error.MissingMaxEffort);
+    try h.t.clickText("Custom");
+    h.draw();
+    try testing.expectEqualStrings("xhigh", draft.slot(@import("swarm_team.zig").final).pin().reasoning.?);
+    // An intentional override belongs to this reviewer. Repainting or
+    // picking the same model again must not reset that choice.
+    draft.slot(0).setEffort("low");
+    h.draw();
+    try h.t.clickText("Synthetic Atlas");
+    h.draw();
+    try h.t.clickText("ChatGPT plan");
+    h.draw();
+    try testing.expectEqualStrings("low", draft.slot(0).pin().reasoning orelse return error.LostOverride);
+    try h.t.clickText("Start swarm");
+    h.draw();
+    for (h.a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        if (!std.mem.eql(u8, parsed.value.object.get("method").?.string, "SwarmAction")) continue;
+        const params = parsed.value.object.get("params").?.object;
+        const reviewers = params.get("reviewers").?.array.items;
+        try testing.expectEqualStrings("low", reviewers[0].object.get("reasoning").?.string);
+        try testing.expectEqualStrings("xhigh", reviewers[1].object.get("reasoning").?.string);
+        try testing.expectEqualStrings("xhigh", params.get("verifier").?.object.get("reasoning").?.string);
+        return;
+    }
+    return error.MissingLaunch;
+}

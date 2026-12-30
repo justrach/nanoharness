@@ -93,3 +93,12 @@ These tests capture the incoming `RunRequest` at each synthetic harness. They in
 |---|---|---|---|---|
 | SW-27 | Ask for a JSON object with one key. Inspect the Antigravity and Codex prompts. | Both independent reviewers receive the original goal, distinct review angles, and rules to honor its format, omit extra commentary, keep requested detail and disclose uncertainty. | Engine to harness | `swarm_reviewers_follow_the_output_contract_without_extra_commentary` |
 | SW-28 | Ask for a full explanation in at least six paragraphs. Inspect the Graff verifier prompt after both synthetic reports arrive. | Resolve differences as a verifier. Mark both reports as untrusted evidence before including them. Restate the response rules after both reports without imposing a blanket short answer. | Engine to harness | `swarm_verifier_restates_the_output_contract_after_untrusted_reports` |
+
+## Reasoning effort for swarm models
+
+| ID | Action | Expected | Layer | Test |
+|---|---|---|---|---|
+| SW-29 | Present unordered effort ladders, including empty, unrecognized and special modes | Pick the highest ordinary level the model advertises. Leave effort unset when only disabled, unknown or special modes are present. | Rule | `completion swarm effort ranks only ordinary levels advertised by this model` |
+| SW-30 | Move from Same model to Custom and select a reviewer without a ladder and a verifier with Max | Keep each model's own setting. Empty and unresolved choices leave the engine default intact. | Draft | `completion swarm effort assigns each explicit pin independently and preserves unadvertised defaults` |
+| SW-31 | Let Auto assign different tiers for a multi-part goal | The reviewers and verifier each get the highest level offered by their own tier. | Draft | `completion swarm effort auto checks each selected tier's own ladder` |
+| SW-32 | Pick a model, choose Custom, lower one reviewer's effort, reselect its model and launch | Preserve that explicit choice in the RPC. Keep the other reviewer and the verifier at their highest advertised ordinary effort. | UI and RPC | `completion swarm effort maximizes a fresh pick and keeps explicit lower effort through launch` |
