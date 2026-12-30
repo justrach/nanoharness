@@ -869,23 +869,24 @@ fn download_manifest_refuses_paths_that_leave_the_folder() {
 #[test]
 fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
     let all = shipped_manifests();
-    // Only Qwen4 downloads in the app; Flint INT4 and Inkling 2 Mini keep
-    // their browser link.
+    // Qwen4, Muse-Glimmer INT4, and Muse-Glimmer INT8 download in the app;
+    // Flint INT4, Inkling 2 Mini, and Muse-Spark keep their browser link.
     let models: Vec<&str> = all.iter().map(|m| m.model.as_str()).collect();
-    assert_eq!(models, ["qwen4"]);
-    let manifest = &all[0];
-    assert_eq!(validate_manifest(manifest), Ok(()));
-    let roles: Vec<&str> = manifest.parts.iter().map(|p| p.role.as_str()).collect();
-    assert_eq!(roles, ["weights", "draft"]);
+    assert_eq!(models, ["qwen4", "glimmer", "glimmer_int8"]);
 
-    let weights = &manifest.parts[0];
-    assert_eq!(weights.repo, "mlx-community/Qwen4-35B-A3B-4bit");
-    assert_eq!(weights.revision, "8f55c0174eea7d6ee46ccaefdc1b59b219800209");
-    assert_eq!(weights.folder, "qwen4-35b-a3b-mlx-4bit");
-    assert_eq!(
-        weights.base_url.as_deref(),
-        Some("https://codegraff.com/qwen4/files/weights/")
-    );
+    // Folders must not collide across any shipped manifest (case-insensitive).
+    let mut all_folders = std::collections::HashSet::new();
+    for manifest in &all {
+        assert_eq!(validate_manifest(manifest), Ok(()));
+        for part in &manifest.parts {
+            assert!(
+                all_folders.insert(part.folder.to_ascii_lowercase()),
+                "folder collision across shipped manifests: {}",
+                part.folder
+            );
+        }
+    }
+
     let size_of = |part: &ManifestPart, path: &str| -> u64 {
         part.files
             .iter()
@@ -893,6 +894,53 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
             .unwrap_or_else(|| panic!("{} lists no {path}", part.repo))
             .size
     };
+    fn sha_of<'a>(part: &'a ManifestPart, path: &str) -> &'a str {
+        part.files
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{} lists no {path}", part.repo))
+            .sha256
+            .as_str()
+    }
+    let verify_files_and_total = |manifest: &ModelManifest| -> u64 {
+        let mut total = 0u64;
+        for part in &manifest.parts {
+            let mut seen = std::collections::HashSet::new();
+            for file in &part.files {
+                assert!(seen.insert(&file.path), "{} is listed twice", file.path);
+                assert!(file.size > 0, "{}", file.path);
+                assert!(
+                    file.sha256.len() == 64
+                        && file
+                            .sha256
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+                    "{} needs its SHA-256, 64 lowercase hex characters; got {:?}",
+                    file.path,
+                    file.sha256
+                );
+                total += file.size;
+            }
+        }
+        total
+    };
+
+    // 1. Qwen4-35B-A3B
+    let qwen4 = &all[0];
+    let qwen4_roles: Vec<&str> = qwen4.parts.iter().map(|p| p.role.as_str()).collect();
+    assert_eq!(qwen4_roles, ["weights", "draft"]);
+
+    let qwen4_weights = &qwen4.parts[0];
+    assert_eq!(qwen4_weights.repo, "mlx-community/Qwen4-35B-A3B-4bit");
+    assert_eq!(
+        qwen4_weights.revision,
+        "8f55c0174eea7d6ee46ccaefdc1b59b219800209"
+    );
+    assert_eq!(qwen4_weights.folder, "qwen4-35b-a3b-mlx-4bit");
+    assert_eq!(
+        qwen4_weights.base_url.as_deref(),
+        Some("https://codegraff.com/qwen4/files/weights/")
+    );
     for (n, size) in [
         4_840_536_296u64,
         5_040_107_375,
@@ -906,7 +954,7 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
     .enumerate()
     {
         let path = format!("model-{:05}-of-00007.safetensors", n + 1);
-        assert_eq!(size_of(weights, &path), size, "{path}");
+        assert_eq!(size_of(qwen4_weights, &path), size, "{path}");
     }
     for path in [
         "config.json",
@@ -923,56 +971,201 @@ fn download_shipped_manifest_pins_qwen4_weights_and_draft() {
         "LICENSE",
         "NOTICE",
     ] {
-        assert!(size_of(weights, path) > 0, "{path}");
+        assert!(size_of(qwen4_weights, path) > 0, "{path}");
     }
 
-    let draft = &manifest.parts[1];
-    assert_eq!(draft.repo, "RadixArk/Qwen4-35B-A3B-Dflash2");
-    assert_eq!(draft.revision, "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7");
-    assert_eq!(draft.folder, "qwen4-35b-a3b-dflash2");
+    let qwen4_draft = &qwen4.parts[1];
+    assert_eq!(qwen4_draft.repo, "RadixArk/Qwen4-35B-A3B-Dflash2");
     assert_eq!(
-        draft.base_url.as_deref(),
+        qwen4_draft.revision,
+        "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+    );
+    assert_eq!(qwen4_draft.folder, "qwen4-35b-a3b-dflash2");
+    assert_eq!(
+        qwen4_draft.base_url.as_deref(),
         Some("https://codegraff.com/qwen4/files/draft/")
     );
-    assert_eq!(size_of(draft, "model.safetensors"), 790_326_352);
-    let draft_weights = draft
-        .files
-        .iter()
-        .find(|f| f.path == "model.safetensors")
-        .unwrap();
+    assert_eq!(size_of(qwen4_draft, "model.safetensors"), 790_326_352);
     assert_eq!(
-        draft_weights.sha256,
+        sha_of(qwen4_draft, "model.safetensors"),
         "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"
     );
-    assert!(size_of(draft, "config.json") > 0);
-    assert!(size_of(draft, "README.md") > 0);
-    assert!(size_of(draft, "LICENSE") > 0);
-    assert!(size_of(draft, "NOTICE") > 0);
-
-    let mut total = 0u64;
-    for part in &manifest.parts {
-        let mut seen = std::collections::HashSet::new();
-        for file in &part.files {
-            assert!(seen.insert(&file.path), "{} is listed twice", file.path);
-            assert!(file.size > 0, "{}", file.path);
-            assert!(
-                file.sha256.len() == 64
-                    && file
-                        .sha256
-                        .chars()
-                        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
-                "{} needs its SHA-256, 64 lowercase hex characters; got {:?}",
-                file.path,
-                file.sha256
-            );
-            total += file.size;
-        }
+    for path in ["config.json", "README.md", "LICENSE", "NOTICE"] {
+        assert!(size_of(qwen4_draft, path) > 0, "{path}");
     }
-    // "About 33 GB including the draft".
+    let qwen4_total = verify_files_and_total(qwen4);
     assert!(
-        (32_945_284_137..33_100_000_000).contains(&total),
-        "the download totals {total} bytes"
+        (32_945_284_137..33_100_000_000).contains(&qwen4_total),
+        "qwen4 totals {qwen4_total} bytes"
     );
+
+    // 2. Muse-Glimmer-1.5-30B-INT4
+    let glimmer = &all[1];
+    let glimmer_roles: Vec<&str> = glimmer.parts.iter().map(|p| p.role.as_str()).collect();
+    assert_eq!(glimmer_roles, ["weights", "draft"]);
+
+    let glimmer_weights = &glimmer.parts[0];
+    assert_eq!(
+        glimmer_weights.repo,
+        "meta-models/Muse-Glimmer-1.5-30B-INT4"
+    );
+    assert_eq!(
+        glimmer_weights.revision,
+        "a40eef960bfbb0afd41ced4ba1fc168f46d968bf"
+    );
+    assert_eq!(glimmer_weights.folder, "muse-glimmer-1.5-30b-int4");
+    assert_eq!(
+        glimmer_weights.base_url.as_deref(),
+        Some("https://codegraff.com/glimmer/files/weights/")
+    );
+    for (n, size) in [
+        5_365_367_904u64,
+        5_325_425_088,
+        3_674_087_016,
+        1_655_356_584,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("model-{:05}-of-00004.safetensors", n + 1);
+        assert_eq!(size_of(glimmer_weights, &path), size, "{path}");
+    }
+    for path in [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "chat_template.jinja",
+        "generation_config.json",
+        "model.safetensors.index.json",
+        "packed_quant_config.json",
+        "processor_config.json",
+        "qat_quantization_spec.json",
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "USAGE_POLICY.md",
+    ] {
+        assert!(size_of(glimmer_weights, path) > 0, "{path}");
+    }
+
+    let glimmer_draft = &glimmer.parts[1];
+    assert_eq!(
+        glimmer_draft.repo,
+        "meta-models/Muse-Glimmer-1.5-30B-INT4-assistant"
+    );
+    assert_eq!(
+        glimmer_draft.revision,
+        "1966a87abdb368b106ae19d1382667ecf6d0b928"
+    );
+    assert_eq!(glimmer_draft.folder, "muse-glimmer-1.5-30b-int4-assistant");
+    assert_eq!(
+        glimmer_draft.base_url.as_deref(),
+        Some("https://codegraff.com/glimmer/files/draft/")
+    );
+    assert_eq!(size_of(glimmer_draft, "model.safetensors"), 1_750_416_504);
+    assert_eq!(
+        sha_of(glimmer_draft, "model.safetensors"),
+        "65247c973f2469b9766c89d3792a57f58977aef0231b0509dab86810ba5d962e"
+    );
+    for path in [
+        "config.json",
+        "model.safetensors.index.json",
+        "packed_quant_config.json",
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "USAGE_POLICY.md",
+    ] {
+        assert!(size_of(glimmer_draft, path) > 0, "{path}");
+    }
+    let glimmer_total = verify_files_and_total(glimmer);
+    assert_eq!(glimmer_total, 17_799_248_684);
+
+    // 3. Muse-Glimmer-1.5-30B-INT8
+    let glimmer_int8 = &all[2];
+    let glimmer_int8_roles: Vec<&str> =
+        glimmer_int8.parts.iter().map(|p| p.role.as_str()).collect();
+    assert_eq!(glimmer_int8_roles, ["weights", "draft"]);
+
+    let glimmer_int8_weights = &glimmer_int8.parts[0];
+    assert_eq!(
+        glimmer_int8_weights.repo,
+        "netprojects/Muse-Glimmer-1.5-30B-MLX-8bit"
+    );
+    assert_eq!(
+        glimmer_int8_weights.revision,
+        "54dcae8677ba027b2f5ac7e573d49c1bd38d978e"
+    );
+    assert_eq!(glimmer_int8_weights.folder, "muse-glimmer-1.5-30b-mlx-8bit");
+    assert_eq!(
+        glimmer_int8_weights.base_url.as_deref(),
+        Some("https://codegraff.com/glimmer/files/weights-int8/")
+    );
+    for (n, size) in [
+        5_260_158_455u64,
+        5_283_410_106,
+        5_345_020_212,
+        5_312_377_490,
+        5_283_410_158,
+        5_357_648_193,
+        1_598_957_761,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("model-{:05}-of-00007.safetensors", n + 1);
+        assert_eq!(size_of(glimmer_int8_weights, &path), size, "{path}");
+    }
+    for path in [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "chat_template.jinja",
+        "generation_config.json",
+        "model.safetensors.index.json",
+        "processor_config.json",
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "USAGE_POLICY.md",
+    ] {
+        assert!(size_of(glimmer_int8_weights, path) > 0, "{path}");
+    }
+
+    let glimmer_int8_draft = &glimmer_int8.parts[1];
+    assert_eq!(
+        glimmer_int8_draft.repo,
+        "meta-models/Muse-Glimmer-1.5-30B-assistant"
+    );
+    assert_eq!(
+        glimmer_int8_draft.revision,
+        "f8417c127ef82fd30337acd210ea2a89c9f9f65c"
+    );
+    assert_eq!(glimmer_int8_draft.folder, "muse-glimmer-1.5-30b-assistant");
+    assert_eq!(
+        glimmer_int8_draft.base_url.as_deref(),
+        Some("https://codegraff.com/glimmer/files/draft-bf16/")
+    );
+    assert_eq!(
+        size_of(glimmer_int8_draft, "model.safetensors"),
+        5_544_328_424
+    );
+    assert_eq!(
+        sha_of(glimmer_int8_draft, "model.safetensors"),
+        "8efd4ed1bdafd9f0b606a58a5c6d7fe36ae56cc0b64989140a0c5f1a8cbeecfa"
+    );
+    for path in [
+        "config.json",
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "USAGE_POLICY.md",
+    ] {
+        assert!(size_of(glimmer_int8_draft, path) > 0, "{path}");
+    }
+    let glimmer_int8_total = verify_files_and_total(glimmer_int8);
+    assert_eq!(glimmer_int8_total, 39_013_826_034);
+    assert_eq!(glimmer_total + glimmer_int8_total, 56_813_074_718);
 }
 
 // ------------------------------------------------------------ downloads

@@ -328,3 +328,68 @@ test "NanoAttention card blocks Spark on 256 GB Mac with 512 GB badge" {
     try testing.expect(t.hasText("128K"));
     try testing.expect(@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .flint, 65_536, false));
 }
+
+const status_glimmer_128gb =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"optimal","totalRamGb":128,"totalRamBytes":137438953472,"metalBudgetGb":115,"minRamGb":32,"recommendedContext":65536,"maxContext":131072,"estimatedFootprintGb":27,"modelKind":"glimmer","modelId":"muse-glimmer-1.5-30b","binaryAvailable":true,"flintBinaryAvailable":true,"nanoBinaryAvailable":true,"glimmerBinaryAvailable":true,"sparkBinaryAvailable":true,"checkpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","checkpointValid":true,"glimmerCheckpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","glimmerCheckpointValid":true,"glimmerDraftDetected":true,"glimmerInt8CheckpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit","glimmerInt8CheckpointValid":false,"glimmerInt8CheckpointHint":"Checkpoint folder not found: /Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit","glimmerInt8DraftDetected":false,"state":"stopped","context":65536,"downloads":[{"model":"glimmer","state":"complete","bytesDone":17799248684,"bytesTotal":17799248684,"currentFile":null,"destination":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","error":null,"retryable":false},{"model":"glimmer_int8","state":"downloading","bytesDone":19500000000,"bytesTotal":39013826034,"currentFile":"model-00004-of-00007.safetensors","destination":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit","error":null,"retryable":false}]}
+;
+
+const status_glimmer_32gb =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"tight","totalRamGb":32,"totalRamBytes":34359738368,"metalBudgetGb":29,"minRamGb":32,"recommendedContext":8192,"maxContext":16384,"estimatedFootprintGb":20,"modelKind":"glimmer","modelId":"muse-glimmer-1.5-30b","binaryAvailable":true,"glimmerBinaryAvailable":true,"checkpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","checkpointValid":true,"glimmerCheckpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","glimmerCheckpointValid":true,"glimmerDraftDetected":true,"glimmerInt8CheckpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit","glimmerInt8CheckpointValid":true,"glimmerInt8DraftDetected":true,"state":"stopped","context":8192}
+;
+
+test "NanoAttention card renders 5-tab family picker with Glimmer INT4/INT8 precision row and 48 GB RAM guard" {
+    if (comptime builtin.os.tag != .macos) return;
+    {
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, false, status_glimmer_128gb);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        // Top-level Model row has 5 family tabs.
+        for ([_][]const u8{ "Flint INT4", "Inkling 2 Mini", "Qwen4-35B-A3B", "Muse-Glimmer", "Muse-Spark" }) |label| {
+            try testing.expect(named(&t.ctx, label) != null);
+        }
+        // Precision row appears for Glimmer with INT4 & INT8 options.
+        try testing.expect(t.hasText("Precision"));
+        try testing.expect(named(&t.ctx, "INT4 · 18 GB") != null);
+        try testing.expect(named(&t.ctx, "INT8 · 39 GB") != null);
+        try testing.expect(t.containsText("~27 GB estimated for 64K context"));
+        try testing.expect(t.containsText("Weights: /Users/demo/.harness/models/muse-glimmer-1.5-30b-int4 · DFlash2 draft detected"));
+
+        // Switching to INT8 updates model, footprint, and shows INT8's in-app download progress.
+        try t.clickText("INT8 · 39 GB");
+        t.settle(0.1);
+        try testing.expectEqual(@as(?Kind, .glimmer_int8), a.view.agents.flint_model);
+        try testing.expect(t.containsText("~47 GB estimated for 64K context"));
+        try testing.expect(t.containsText("Downloading model-00004-of-00007.safetensors"));
+        try testing.expect(t.containsText("19.5 GB of 39.0 GB"));
+
+        // Switching away to Flint hides the Precision row.
+        try t.clickText("Flint INT4");
+        t.settle(0.1);
+        try testing.expect(!t.hasText("Precision"));
+        try testing.expect(named(&t.ctx, "INT4 · 18 GB") == null);
+        try testing.expect(named(&t.ctx, "INT8 · 39 GB") == null);
+    }
+    {
+        // 32 GB Mac: Glimmer INT4 is startable ("Off"), while switching to INT8 triggers "Needs 48 GB RAM".
+        var a: App = undefined;
+        var t: ui.Tester = undefined;
+        try openSettingsAgents(&a, &t, true, status_glimmer_32gb);
+        defer {
+            t.deinit();
+            a.deinit();
+        }
+        try testing.expect(t.hasText("Off"));
+        try testing.expect(@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .glimmer, 8_192, false));
+
+        try t.clickText("INT8 · 39 GB");
+        t.settle(0.1);
+        try testing.expectEqual(@as(?Kind, .glimmer_int8), a.view.agents.flint_model);
+        try testing.expect(t.hasText("Needs 48 GB RAM"));
+        try testing.expect(t.containsText("needs at least 48 GB"));
+        try testing.expect(!@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .glimmer_int8, 8_192, false));
+    }
+}

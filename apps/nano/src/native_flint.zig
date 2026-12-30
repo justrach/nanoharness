@@ -1,4 +1,4 @@
-//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, Muse-Glimmer-1.5-30B-INT4, & Muse-Spark-Open-816B-A42B)
+//! Managed NanoAttention (`justrach/nanoattention`: Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, Muse-Glimmer-1.5-30B INT4/INT8, & Muse-Spark-Open-816B-A42B)
 //! status model and pure unified-memory rules for Settings › Agents (macOS Apple Silicon only).
 const std = @import("std");
 const json = std.json;
@@ -10,15 +10,16 @@ pub const model = provider ++ "/flint";
 pub const inkling_model = provider ++ "/inkling-2-mini";
 pub const qwen4_model = provider ++ "/qwen4-35b-a3b";
 pub const glimmer_model = provider ++ "/muse-glimmer-1.5-30b";
+pub const glimmer_int8_model = provider ++ "/muse-glimmer-1.5-30b-int8";
 pub const spark_model = provider ++ "/muse-spark";
 pub const download_label = "Download weights";
 pub const download_url = "https://codegraff.com/flint";
 pub const inkling_download_url = "https://huggingface.co/thinkingmachines/Inkling-2-Mini";
 pub const qwen4_download_url = "https://codegraff.com/qwen4";
-pub const glimmer_download_url = "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4";
+pub const glimmer_download_url = "https://codegraff.com/glimmer";
 pub const spark_download_url = "https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B";
-pub const description = "Run Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, Muse-Glimmer-1.5-30B-INT4, or Muse-Spark-Open-816B-A42B locally on Apple Silicon Metal with managed start and stop.";
-pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ ", " ++ inkling_model ++ ", " ++ qwen4_model ++ ", " ++ glimmer_model ++ ", or " ++ spark_model ++ " from Graff's model picker.";
+pub const description = "Run Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, Muse-Glimmer-1.5-30B (INT4 or INT8), or Muse-Spark-Open-816B-A42B locally on Apple Silicon Metal with managed start and stop.";
+pub const setup = "Download the model weights, pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ ", " ++ inkling_model ++ ", " ++ qwen4_model ++ ", " ++ glimmer_model ++ ", " ++ glimmer_int8_model ++ ", or " ++ spark_model ++ " from Graff's model picker.";
 
 pub const context_presets = [_]u32{ 8_192, 16_384, 32_768, 65_536, 131_072 };
 
@@ -27,9 +28,17 @@ pub const ModelKind = enum {
     inkling,
     qwen4,
     glimmer,
+    glimmer_int8,
     spark,
 
-    pub const all = [_]ModelKind{ .flint, .inkling, .qwen4, .glimmer, .spark };
+    pub const all = [_]ModelKind{ .flint, .inkling, .qwen4, .glimmer, .glimmer_int8, .spark };
+    pub const family_tabs = [_]ModelKind{ .flint, .inkling, .qwen4, .glimmer, .spark };
+
+    comptime {
+        for (all, 0..) |kind, i| {
+            if (@intFromEnum(kind) != i) @compileError("ModelKind.all must match enum declaration order");
+        }
+    }
 
     pub fn parse(raw: []const u8) ModelKind {
         if (std.mem.eql(u8, raw, "inkling") or std.mem.eql(u8, raw, "inkling-2-mini") or std.mem.eql(u8, raw, "inkling2_loop")) {
@@ -37,6 +46,9 @@ pub const ModelKind = enum {
         }
         if (std.mem.eql(u8, raw, "qwen4") or std.mem.eql(u8, raw, "qwen4-35b-a3b") or std.mem.eql(u8, raw, "qwen4_moe") or std.mem.eql(u8, raw, "qwen4_moe_text")) {
             return .qwen4;
+        }
+        if (std.mem.eql(u8, raw, "glimmer_int8") or std.mem.eql(u8, raw, "glimmer-int8") or std.mem.eql(u8, raw, "muse-glimmer-1.5-30b-int8") or std.mem.eql(u8, raw, "muse-glimmer-1.5-30b-mlx-8bit")) {
+            return .glimmer_int8;
         }
         if (std.mem.eql(u8, raw, "glimmer") or std.mem.eql(u8, raw, "muse-glimmer") or std.mem.eql(u8, raw, "muse-glimmer-1.5-30b") or std.mem.eql(u8, raw, "muse-glimmer-1.5-30b-int4") or std.mem.eql(u8, raw, "muse_glimmer") or std.mem.eql(u8, raw, "muse_glimmer_text")) {
             return .glimmer;
@@ -53,6 +65,7 @@ pub const ModelKind = enum {
             .inkling => "inkling",
             .qwen4 => "qwen4",
             .glimmer => "glimmer",
+            .glimmer_int8 => "glimmer_int8",
             .spark => "spark",
         };
     }
@@ -63,7 +76,16 @@ pub const ModelKind = enum {
             .inkling => "Inkling 2 Mini",
             .qwen4 => "Qwen4-35B-A3B",
             .glimmer => "Muse-Glimmer-1.5-30B-INT4",
+            .glimmer_int8 => "Muse-Glimmer-1.5-30B-INT8",
             .spark => "Muse-Spark-Open-816B-A42B",
+        };
+    }
+
+    pub fn familyLabel(self: ModelKind) []const u8 {
+        return switch (self) {
+            .glimmer, .glimmer_int8 => "Muse-Glimmer",
+            .spark => "Muse-Spark",
+            else => self.label(),
         };
     }
 
@@ -73,6 +95,7 @@ pub const ModelKind = enum {
             .inkling => inkling_model,
             .qwen4 => qwen4_model,
             .glimmer => glimmer_model,
+            .glimmer_int8 => glimmer_int8_model,
             .spark => spark_model,
         };
     }
@@ -81,7 +104,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "flint",
             .inkling, .qwen4 => "nano",
-            .glimmer => "nano-glimmer",
+            .glimmer, .glimmer_int8 => "nano-glimmer",
             .spark => "nano-spark",
         };
     }
@@ -90,7 +113,7 @@ pub const ModelKind = enum {
         return switch (self) {
             .flint => "FLINT_BINARY",
             .inkling, .qwen4 => "NANO_BINARY",
-            .glimmer => "NANO_GLIMMER_BIN",
+            .glimmer, .glimmer_int8 => "NANO_GLIMMER_BIN",
             .spark => "NANO_SPARK_BIN",
         };
     }
@@ -100,7 +123,7 @@ pub const ModelKind = enum {
             .flint => download_url,
             .inkling => inkling_download_url,
             .qwen4 => qwen4_download_url,
-            .glimmer => glimmer_download_url,
+            .glimmer, .glimmer_int8 => glimmer_download_url,
             .spark => spark_download_url,
         };
     }
@@ -110,7 +133,8 @@ pub const ModelKind = enum {
             .flint => "Download the INT4 weights (about 23 GB), pick a context window that fits your Mac's unified memory, then turn the local server on. Choose " ++ model ++ " from Graff's model picker.",
             .inkling => "Download the Inkling 2 Mini weights (about 20 GB), pick a context window, then turn the local server on. Choose " ++ inkling_model ++ " from Graff's model picker.",
             .qwen4 => "Download the Qwen4-35B-A3B 4-bit weights (about 32 GB) with optional DFlash2 draft, pick a context window, then turn the local server on. Choose " ++ qwen4_model ++ " from Graff's model picker.",
-            .glimmer => "Download the Muse-Glimmer-1.5-30B INT4 weights (about 16 GB) with optional DFlash2 assistant draft, pick a context window, then turn the local server on. Choose " ++ glimmer_model ++ " from Graff's model picker.",
+            .glimmer => "Download the Muse-Glimmer-1.5-30B INT4 weights (about 18 GB) with INT4 DFlash2 assistant draft, pick a context window, then turn the local server on. Choose " ++ glimmer_model ++ " from Graff's model picker.",
+            .glimmer_int8 => "Download the Muse-Glimmer-1.5-30B INT8 weights (about 39 GB) with BF16 DFlash2 assistant draft, pick a context window, then turn the local server on. Choose " ++ glimmer_int8_model ++ " from Graff's model picker.",
             .spark => "Download Muse-Spark-Open-816B-A42B weights (about 346 GB oQ3e for 512 GB Macs, or about 221 GB 2-bit for 256 GB Macs) with optional DFlash2 draft, pick a context window, then turn the local server on. Choose " ++ spark_model ++ " from Graff's model picker.",
         };
     }
@@ -122,7 +146,8 @@ pub const ModelKind = enum {
             .flint => "Opens " ++ download_url ++ " in your browser. The weights are about 23 GB; running them needs 32 GB of unified memory or more.",
             .inkling => "Opens " ++ inkling_download_url ++ " in your browser. The weights are about 20 GB; running them needs 32 GB of unified memory or more.",
             .qwen4 => "Opens " ++ qwen4_download_url ++ " in your browser. The weights are about 32 GB; running them needs 32 GB of unified memory or more.",
-            .glimmer => "Opens " ++ glimmer_download_url ++ " in your browser. The weights are about 16 GB; running them needs 32 GB of unified memory or more.",
+            .glimmer => "Opens " ++ glimmer_download_url ++ " in your browser. The INT4 weights are about 18 GB including the INT4 DFlash2 draft; running them needs 32 GB of unified memory or more.",
+            .glimmer_int8 => "Opens " ++ glimmer_download_url ++ " in your browser. The INT8 weights are about 39 GB including the BF16 DFlash2 draft; running them needs 48 GB of unified memory or more.",
             .spark => "Opens " ++ spark_download_url ++ " in your browser. The oQ3e weights are about 346 GB (512 GB of unified memory or more); 2-bit mixed weights are about 221 GB (256 GB of unified memory).",
         };
     }
@@ -130,6 +155,7 @@ pub const ModelKind = enum {
     pub fn minRamGb(self: ModelKind) u32 {
         return switch (self) {
             .flint, .inkling, .qwen4, .glimmer => 32,
+            .glimmer_int8 => 48,
             .spark => 512,
         };
     }
@@ -140,6 +166,7 @@ pub const ModelKind = enum {
             .inkling => "Choose Inkling 2 Mini weights folder",
             .qwen4 => "Choose Qwen4-35B-A3B weights folder",
             .glimmer => "Choose Muse-Glimmer-1.5-30B-INT4 weights folder",
+            .glimmer_int8 => "Choose Muse-Glimmer-1.5-30B-INT8 weights folder",
             .spark => "Choose Muse-Spark-Open-816B-A42B weights folder",
         };
     }
@@ -199,6 +226,8 @@ pub const Status = struct {
     qwen4_draft_detected: bool = false,
     glimmer_checkpoint_valid: bool = false,
     glimmer_draft_detected: bool = false,
+    glimmer_int8_checkpoint_valid: bool = false,
+    glimmer_int8_draft_detected: bool = false,
     spark_checkpoint_valid: bool = false,
     spark_draft_detected: bool = false,
     checkpoint_bytes: u64 = 0,
@@ -214,6 +243,8 @@ pub const Status = struct {
     qwen4_checkpoint_hint: std.ArrayList(u8) = .empty,
     glimmer_checkpoint_dir: std.ArrayList(u8) = .empty,
     glimmer_checkpoint_hint: std.ArrayList(u8) = .empty,
+    glimmer_int8_checkpoint_dir: std.ArrayList(u8) = .empty,
+    glimmer_int8_checkpoint_hint: std.ArrayList(u8) = .empty,
     spark_checkpoint_dir: std.ArrayList(u8) = .empty,
     spark_checkpoint_hint: std.ArrayList(u8) = .empty,
     endpoint_url: std.ArrayList(u8) = .empty,
@@ -233,6 +264,8 @@ pub const Status = struct {
         self.qwen4_checkpoint_hint.deinit(gpa);
         self.glimmer_checkpoint_dir.deinit(gpa);
         self.glimmer_checkpoint_hint.deinit(gpa);
+        self.glimmer_int8_checkpoint_dir.deinit(gpa);
+        self.glimmer_int8_checkpoint_hint.deinit(gpa);
         self.spark_checkpoint_dir.deinit(gpa);
         self.spark_checkpoint_hint.deinit(gpa);
         self.endpoint_url.deinit(gpa);
@@ -256,7 +289,7 @@ pub const Status = struct {
         self.binary_available = boolField(o, "binaryAvailable", false);
         self.flint_binary_available = boolField(o, "flintBinaryAvailable", if (self.model_kind == .flint) self.binary_available else false);
         self.nano_binary_available = boolField(o, "nanoBinaryAvailable", if (self.model_kind == .inkling or self.model_kind == .qwen4) self.binary_available else false);
-        self.glimmer_binary_available = boolField(o, "glimmerBinaryAvailable", if (self.model_kind == .glimmer) self.binary_available else false);
+        self.glimmer_binary_available = boolField(o, "glimmerBinaryAvailable", if (self.model_kind == .glimmer or self.model_kind == .glimmer_int8) self.binary_available else false);
         self.spark_binary_available = boolField(o, "sparkBinaryAvailable", if (self.model_kind == .spark) self.binary_available else false);
         self.checkpoint_valid = boolField(o, "checkpointValid", false);
         self.flint_checkpoint_valid = boolField(o, "flintCheckpointValid", if (self.model_kind == .flint) self.checkpoint_valid else false);
@@ -265,6 +298,8 @@ pub const Status = struct {
         self.qwen4_draft_detected = boolField(o, "qwen4DraftDetected", false);
         self.glimmer_checkpoint_valid = boolField(o, "glimmerCheckpointValid", if (self.model_kind == .glimmer) self.checkpoint_valid else false);
         self.glimmer_draft_detected = boolField(o, "glimmerDraftDetected", false);
+        self.glimmer_int8_checkpoint_valid = boolField(o, "glimmerInt8CheckpointValid", if (self.model_kind == .glimmer_int8) self.checkpoint_valid else false);
+        self.glimmer_int8_draft_detected = boolField(o, "glimmerInt8DraftDetected", false);
         self.spark_checkpoint_valid = boolField(o, "sparkCheckpointValid", if (self.model_kind == .spark) self.checkpoint_valid else false);
         self.spark_draft_detected = boolField(o, "sparkDraftDetected", false);
         self.checkpoint_bytes = u64Field(o, "checkpointBytes");
@@ -282,6 +317,8 @@ pub const Status = struct {
         try setSlice(gpa, &self.qwen4_checkpoint_hint, strField(o, "qwen4CheckpointHint") orelse if (self.model_kind == .qwen4) hint else "");
         try setSlice(gpa, &self.glimmer_checkpoint_dir, strField(o, "glimmerCheckpointDir") orelse if (self.model_kind == .glimmer) dir else "");
         try setSlice(gpa, &self.glimmer_checkpoint_hint, strField(o, "glimmerCheckpointHint") orelse if (self.model_kind == .glimmer) hint else "");
+        try setSlice(gpa, &self.glimmer_int8_checkpoint_dir, strField(o, "glimmerInt8CheckpointDir") orelse if (self.model_kind == .glimmer_int8) dir else "");
+        try setSlice(gpa, &self.glimmer_int8_checkpoint_hint, strField(o, "glimmerInt8CheckpointHint") orelse if (self.model_kind == .glimmer_int8) hint else "");
         try setSlice(gpa, &self.spark_checkpoint_dir, strField(o, "sparkCheckpointDir") orelse if (self.model_kind == .spark) dir else "");
         try setSlice(gpa, &self.spark_checkpoint_hint, strField(o, "sparkCheckpointHint") orelse if (self.model_kind == .spark) hint else "");
         try setSlice(gpa, &self.endpoint_url, strField(o, "endpointUrl") orelse "");
@@ -403,6 +440,16 @@ pub fn estimatedFootprintGbFor(kind: ModelKind, context: u32) u32 {
             27
         else
             35,
+        .glimmer_int8 => if (context <= 8_192)
+            40
+        else if (context <= 16_384)
+            41
+        else if (context <= 32_768)
+            43
+        else if (context <= 65_536)
+            47
+        else
+            55,
         .spark => if (context <= 8_192)
             368
         else if (context <= 16_384)
@@ -440,7 +487,7 @@ pub fn binaryAvailableFor(st: *const Status, kind: ModelKind) bool {
     return switch (kind) {
         .flint => st.flint_binary_available or (st.model_kind == .flint and st.binary_available),
         .inkling, .qwen4 => st.nano_binary_available or (st.model_kind == kind and st.binary_available),
-        .glimmer => st.glimmer_binary_available or (st.model_kind == .glimmer and st.binary_available),
+        .glimmer, .glimmer_int8 => st.glimmer_binary_available or ((st.model_kind == .glimmer or st.model_kind == .glimmer_int8) and st.binary_available),
         .spark => st.spark_binary_available or (st.model_kind == .spark and st.binary_available),
     };
 }
@@ -451,6 +498,7 @@ pub fn checkpointDirFor(st: *const Status, kind: ModelKind) []const u8 {
         .inkling => st.inkling_checkpoint_dir.items,
         .qwen4 => st.qwen4_checkpoint_dir.items,
         .glimmer => st.glimmer_checkpoint_dir.items,
+        .glimmer_int8 => st.glimmer_int8_checkpoint_dir.items,
         .spark => st.spark_checkpoint_dir.items,
     };
 }
@@ -461,6 +509,7 @@ pub fn checkpointValidFor(st: *const Status, kind: ModelKind) bool {
         .inkling => st.inkling_checkpoint_valid or (st.model_kind == .inkling and st.checkpoint_valid),
         .qwen4 => st.qwen4_checkpoint_valid or (st.model_kind == .qwen4 and st.checkpoint_valid),
         .glimmer => st.glimmer_checkpoint_valid or (st.model_kind == .glimmer and st.checkpoint_valid),
+        .glimmer_int8 => st.glimmer_int8_checkpoint_valid or (st.model_kind == .glimmer_int8 and st.checkpoint_valid),
         .spark => st.spark_checkpoint_valid or (st.model_kind == .spark and st.checkpoint_valid),
     };
 }
@@ -471,6 +520,7 @@ pub fn checkpointHintFor(st: *const Status, kind: ModelKind) []const u8 {
         .inkling => st.inkling_checkpoint_hint.items,
         .qwen4 => st.qwen4_checkpoint_hint.items,
         .glimmer => st.glimmer_checkpoint_hint.items,
+        .glimmer_int8 => st.glimmer_int8_checkpoint_hint.items,
         .spark => st.spark_checkpoint_hint.items,
     };
 }
@@ -541,6 +591,7 @@ pub fn maxContextFor(st: *const Status, kind: ModelKind) u32 {
     if (!ramSupportedFor(st, kind)) return 0;
     if (kind == st.model_kind) return st.max_context;
     if (kind == .spark) return if (st.total_ram_gb >= 480) 131_072 else 16_384;
+    if (kind == .glimmer_int8) return if (st.total_ram_gb < 62) 32_768 else 131_072;
     if (st.total_ram_gb < 46) return 16_384;
     if (st.total_ram_gb < 62) return 65_536;
     return 131_072;
@@ -568,6 +619,7 @@ pub fn ramTierFor(st: *const Status, kind: ModelKind) RamTier {
 pub fn needsRamBadge(min_gb: u32) []const u8 {
     return switch (min_gb) {
         32 => "Needs 32 GB RAM",
+        48 => "Needs 48 GB RAM",
         64 => "Needs 64 GB RAM",
         128 => "Needs 128 GB RAM",
         256 => "Needs 256 GB RAM",
@@ -680,6 +732,7 @@ pub fn ramSummary(buf: []u8, st: *const Status, selected_context: u32) []const u
 fn insufficientRamAdvice(min_gb: u32) []const u8 {
     return switch (min_gb) {
         32 => "This model needs at least 32 GB of unified memory.",
+        48 => "This model needs at least 48 GB of unified memory.",
         64 => "This model needs at least 64 GB of unified memory.",
         128 => "This model needs at least 128 GB of unified memory.",
         256 => "This model needs at least 256 GB of unified memory.",
@@ -691,6 +744,7 @@ fn insufficientRamAdvice(min_gb: u32) []const u8 {
 fn tightRamAdvice(min_gb: u32) []const u8 {
     return switch (min_gb) {
         32 => "Tight fit on 32 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
+        48 => "Tight fit on 48 GB Macs — close memory-heavy apps before starting. Context is capped at 32K.",
         256 => "Tight fit on 256 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
         512 => "Tight fit on 512 GB Macs — close memory-heavy apps before starting. Context is capped at 16K.",
         else => "Tight fit in unified memory — close memory-heavy apps before starting. Context is capped at 16K.",
@@ -716,6 +770,7 @@ pub fn ramAdviceFor(st: *const Status, kind: ModelKind) []const u8 {
             .inkling => "Inkling 2 Mini (~19.5 GB) fits comfortably up to 64K context.",
             .qwen4 => "Qwen4-35B-A3B (~20 GB active residency) fits comfortably up to 64K context.",
             .glimmer => "Muse-Glimmer-1.5-30B-INT4 (~16 GB weights + DFlash2 draft) fits comfortably up to 64K context.",
+            .glimmer_int8 => "Muse-Glimmer-1.5-30B-INT8 (~33 GB weights + BF16 DFlash2 draft) fits comfortably up to 32K context on 48 GB Macs.",
             .spark => "Muse-Spark-Open-816B-A42B fits comfortably up to 64K context.",
         },
         .optimal => switch (kind) {
@@ -723,6 +778,7 @@ pub fn ramAdviceFor(st: *const Status, kind: ModelKind) []const u8 {
             .inkling => "Full unified memory headroom for Inkling 2 Mini across 8K–128K context.",
             .qwen4 => "Full unified memory headroom for Qwen4-35B-A3B across 8K–128K context.",
             .glimmer => "Full unified memory headroom for Muse-Glimmer-1.5-30B-INT4 across 8K–128K context.",
+            .glimmer_int8 => "Full unified memory headroom for Muse-Glimmer-1.5-30B-INT8 across 8K–128K context.",
             .spark => "Full unified memory headroom for Muse-Spark-Open-816B-A42B across 8K–128K context.",
         },
     };
@@ -854,15 +910,20 @@ pub fn downloadNote(buf: []u8, d: Download) []const u8 {
 
 /// The bytes `downloadNote` needs to name `d`'s whole folder.
 pub fn downloadNoteLen(d: Download) usize {
-    return d.destination.len + 256;
+    return d.destination.len + 280;
 }
 
 fn downloadNoteWith(buf: []u8, kind: ModelKind, d: Download, folder: []const u8) ?[]const u8 {
     // The total to the nearest whole GB ("about 33 GB").
     const about_gb = (d.bytes_total + 500_000_000) / 1_000_000_000;
+    const payload_desc = switch (kind) {
+        .glimmer => "4-bit weights and the INT4 DFlash2 draft",
+        .glimmer_int8 => "8-bit weights and the BF16 DFlash2 draft",
+        else => "4-bit weights and the DFlash2 draft",
+    };
     var kept_buf: [32]u8 = undefined;
     var w: std.Io.Writer = .fixed(buf);
-    w.print("Downloads the 4-bit weights and the DFlash2 draft, about {d} GB, into {s} (the draft goes in the folder beside it).", .{ about_gb, folder }) catch return null;
+    w.print("Downloads the {s}, about {d} GB, into {s} (the draft goes in the folder beside it).", .{ payload_desc, about_gb, folder }) catch return null;
     if (d.bytes_done > 0) w.print(" {s} already downloaded; the download continues from there.", .{formatSize(&kept_buf, d.bytes_done)}) catch return null;
     w.print(" Running the model needs {d} GB of unified memory or more.", .{minRamGbFor(kind)}) catch return null;
     return w.buffered();
@@ -988,6 +1049,8 @@ test "NanoAttention states the download's size and needs before it opens" {
         try testing.expect(std.mem.indexOf(u8, note, "GB of unified memory") != null);
         if (kind == .spark) {
             try testing.expect(std.mem.indexOf(u8, note, "512 GB of unified memory") != null);
+        } else if (kind == .glimmer_int8) {
+            try testing.expect(std.mem.indexOf(u8, note, "48 GB of unified memory") != null);
         } else {
             try testing.expect(std.mem.indexOf(u8, note, "32 GB of unified memory") != null);
         }

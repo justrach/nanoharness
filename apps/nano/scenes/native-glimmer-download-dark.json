@@ -1,0 +1,42 @@
+{
+  "comment": "Settings > Agents > NanoAttention with Muse-Glimmer-1.5-30B INT8 selected, showing the 5-tab Model picker, INT4/INT8 Precision row, RAM headroom bar, and in-app weights download progress in a window and in fullscreen (Codegraff Dark). Synthetic engine replies; nothing is downloaded.",
+  "width": 1280,
+  "height": 1100,
+  "dark": true,
+  "scale": 2,
+  "surface": "opaque",
+  "workspaceScope": "local",
+  "openSettings": "harnesses",
+  "devices": [{"id": "dev-syn", "name": "Studio"}],
+  "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],
+  "chats": [{"id": "a", "deviceId": "dev-syn", "title": "Plan the board layout", "archived": false, "spaceId": "s"}],
+  "open": "a",
+  "replies": {
+    "ListHarnesses": [{"id": "graff", "name": "graff", "installed": true, "canInstall": false, "enabled": true, "supportsSteering": true, "steeringMode": "step-boundary", "reasoningLevels": ["medium", "high"]}],
+    "GetNativeFlintStatus": {"platformSupported": true, "ramSupported": true, "ramTier": "optimal", "totalRamGb": 128, "totalRamBytes": 137438953472, "metalBudgetGb": 115, "minRamGb": 48, "recommendedContext": 65536, "maxContext": 131072, "estimatedFootprintGb": 47, "modelKind": "glimmer_int8", "modelId": "muse-glimmer-1.5-30b-int8", "binaryAvailable": true, "flintBinaryAvailable": true, "nanoBinaryAvailable": true, "glimmerBinaryAvailable": true, "sparkBinaryAvailable": true, "checkpointDir": "/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit", "checkpointValid": false, "checkpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit", "flintCheckpointDir": "/Users/demo/models/flint-int4", "flintCheckpointValid": false, "inklingCheckpointDir": "/Users/demo/models/inkling-2-mini", "inklingCheckpointValid": false, "qwen4CheckpointDir": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "qwen4CheckpointValid": false, "qwen4DraftDetected": false, "glimmerCheckpointDir": "/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4", "glimmerCheckpointValid": true, "glimmerDraftDetected": true, "glimmerInt8CheckpointDir": "/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit", "glimmerInt8CheckpointValid": false, "glimmerInt8CheckpointHint": "Checkpoint folder not found: /Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit", "glimmerInt8DraftDetected": false, "sparkCheckpointDir": "/Users/demo/.harness/models/muse-spark-open-816b-a42b", "sparkCheckpointValid": false, "sparkDraftDetected": false, "state": "stopped", "context": 65536, "downloads": [{"model": "qwen4", "state": "not_downloaded", "bytesDone": 0, "bytesTotal": 32969470993, "currentFile": null, "destination": "/Users/demo/.harness/models/qwen4-35b-a3b-mlx-4bit", "error": null, "retryable": false}, {"model": "glimmer", "state": "complete", "bytesDone": 17799248684, "bytesTotal": 17799248684, "currentFile": null, "destination": "/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4", "error": null, "retryable": false}, {"model": "glimmer_int8", "state": "downloading", "bytesDone": 19500000000, "bytesTotal": 39013826034, "currentFile": "model-00004-of-00007.safetensors", "destination": "/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit", "error": null, "retryable": false}]}
+  },
+  "steps": [
+    {"wait": 0.6},
+    {"expect": "NanoAttention"},
+    {"expect": "Muse-Glimmer"},
+    {"expect": "Muse-Spark"},
+    {"expect": "Precision"},
+    {"expect": "INT4 · 18 GB"},
+    {"expect": "INT8 · 39 GB"},
+    {"expect": "Downloading model-00004-of-00007.safetensors"},
+    {"expect": "19.5 GB of 39.0 GB"},
+    {"expect": "49%"},
+    {"expect": "Pause"},
+    {"expect": "Cancel"},
+    {"expectNot": "Download weights"},
+    {"snap": "native-glimmer-download-dark"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.8},
+    {"expect": "INT8 · 39 GB"},
+    {"expect": "Downloading model-00004-of-00007.safetensors"},
+    {"expect": "19.5 GB of 39.0 GB"},
+    {"expect": "Pause"},
+    {"expectNot": "Download weights"},
+    {"snap": "native-glimmer-download-dark-fullscreen"}
+  ]
+}

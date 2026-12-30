@@ -292,12 +292,39 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         const mod_row = ui.div(c).row().wFull().gap(10).itemsCenter();
         defer mod_row.end();
         ui.text(c, "Model", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
-        var opts: [flint.ModelKind.all.len]groups.Option = undefined;
-        for (flint.ModelKind.all, 0..) |kind, i| opts[i] = .{ .label = kind.label() };
-        const at = std.mem.indexOfScalar(flint.ModelKind, &flint.ModelKind.all, model) orelse 0;
+        var opts: [flint.ModelKind.family_tabs.len]groups.Option = undefined;
+        for (flint.ModelKind.family_tabs, 0..) |kind, i| opts[i] = .{ .label = kind.familyLabel() };
+        const family_model: flint.ModelKind = if (model == .glimmer_int8) .glimmer else model;
+        const at = std.mem.indexOfScalar(flint.ModelKind, &flint.ModelKind.family_tabs, family_model) orelse 0;
         const can_switch = !running and !p.flint_busy;
         if (groups.pick(c, k, "NanoAttention model", &opts, at, can_switch, .radio_button, .settings)) |i| {
-            const kind = flint.ModelKind.all[i];
+            const kind = flint.ModelKind.family_tabs[i];
+            if (kind != family_model) {
+                p.flint_model = kind;
+                if (p.flint_context) |chosen_ctx| {
+                    if (chosen_ctx > flint.maxContextFor(st, kind)) p.flint_context = null;
+                }
+                p.flint_custom_dir.clearRetainingCapacity();
+                p.flint_err.clearRetainingCapacity();
+                a.redraw();
+            }
+        }
+    }
+
+    // Precision selector for Muse-Glimmer-1.5-30B (INT4 vs INT8).
+    if (ready and st.platform_supported and (model == .glimmer or model == .glimmer_int8)) {
+        set.space(c, 8);
+        const prec_row = ui.div(c).row().wFull().gap(10).itemsCenter();
+        defer prec_row.end();
+        ui.text(c, "Precision", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
+        const prec_opts = [_]groups.Option{
+            .{ .label = "INT4 · 18 GB" },
+            .{ .label = "INT8 · 39 GB" },
+        };
+        const prec_at: usize = if (model == .glimmer_int8) 1 else 0;
+        const can_switch_prec = !running and !p.flint_busy;
+        if (groups.pick(c, k, "NanoAttention glimmer precision", &prec_opts, prec_at, can_switch_prec, .radio_button, .settings)) |i| {
+            const kind: flint.ModelKind = if (i == 1) .glimmer_int8 else .glimmer;
             if (kind != model) {
                 p.flint_model = kind;
                 if (p.flint_context) |chosen_ctx| {
@@ -361,7 +388,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         kit.dot(c, 6, if (model_ckpt_ok or has_custom) k.success else k.ink(0.22));
         const label_w = @max(w - 14, 120);
         const dir_text = if (shown_dir.len > 0) blk: {
-            if (!has_custom and ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .spark and st.spark_draft_detected))) {
+            if (!has_custom and ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .glimmer_int8 and st.glimmer_int8_draft_detected) or (model == .spark and st.spark_draft_detected))) {
                 break :blk c.print("Weights: {s} · DFlash2 draft detected", .{shown_dir});
             }
             break :blk c.print("Weights: {s}", .{shown_dir});
@@ -378,7 +405,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
         defer live_note.end();
-        const active_text = if ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .spark and st.spark_draft_detected))
+        const active_text = if ((model == .qwen4 and st.qwen4_draft_detected) or (model == .glimmer and st.glimmer_draft_detected) or (model == .glimmer_int8 and st.glimmer_int8_draft_detected) or (model == .spark and st.spark_draft_detected))
             c.print("Active in Graff as {s} · DFlash2 draft · single request at a time.", .{model.modelId()})
         else
             c.print("Active in Graff as {s} · single request at a time.", .{model.modelId()});

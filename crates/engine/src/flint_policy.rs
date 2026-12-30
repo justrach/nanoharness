@@ -9,6 +9,8 @@ pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const MIN_RAM_GB: u32 = 32;
 pub const MIN_RAM_BYTES: u64 = 30 * GIB;
 pub const TIGHT_MAX_RAM_BYTES: u64 = 46 * GIB;
+pub const GLIMMER_INT8_MIN_RAM_GB: u32 = 48;
+pub const GLIMMER_INT8_MIN_RAM_BYTES: u64 = 46 * GIB;
 pub const GOOD_MAX_RAM_BYTES: u64 = 62 * GIB;
 pub const HIGH_RAM_BYTES: u64 = 94 * GIB;
 
@@ -101,6 +103,7 @@ pub enum NativeModelKind {
     Inkling,
     Qwen4,
     Glimmer,
+    GlimmerInt8,
     Spark,
 }
 
@@ -111,6 +114,7 @@ impl NativeModelKind {
             Self::Inkling => "inkling",
             Self::Qwen4 => "qwen4",
             Self::Glimmer => "glimmer",
+            Self::GlimmerInt8 => "glimmer_int8",
             Self::Spark => "spark",
         }
     }
@@ -121,6 +125,7 @@ impl NativeModelKind {
             Self::Inkling => "inkling-2-mini",
             Self::Qwen4 => "qwen4-35b-a3b",
             Self::Glimmer => "muse-glimmer-1.5-30b",
+            Self::GlimmerInt8 => "muse-glimmer-1.5-30b-int8",
             Self::Spark => "muse-spark",
         }
     }
@@ -132,6 +137,7 @@ impl NativeModelKind {
             Self::Inkling => "Inkling 2 Mini",
             Self::Qwen4 => "Qwen4-35B-A3B",
             Self::Glimmer => "Muse-Glimmer-1.5-30B-INT4",
+            Self::GlimmerInt8 => "Muse-Glimmer-1.5-30B-INT8",
             Self::Spark => "Muse-Spark-Open-816B-A42B",
         }
     }
@@ -143,7 +149,7 @@ impl NativeModelKind {
             Self::Flint => "https://codegraff.com/flint",
             Self::Inkling => "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
             Self::Qwen4 => "https://codegraff.com/qwen4",
-            Self::Glimmer => "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4",
+            Self::Glimmer | Self::GlimmerInt8 => "https://codegraff.com/glimmer",
             Self::Spark => "https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B",
         }
     }
@@ -159,6 +165,10 @@ impl NativeModelKind {
             | "muse-glimmer-1.5-30b-int4"
             | "muse_glimmer"
             | "muse_glimmer_text" => Some(Self::Glimmer),
+            "glimmer_int8"
+            | "glimmer-int8"
+            | "muse-glimmer-1.5-30b-int8"
+            | "muse-glimmer-1.5-30b-mlx-8bit" => Some(Self::GlimmerInt8),
             "spark"
             | "muse-spark"
             | "muse-spark-open"
@@ -237,6 +247,19 @@ pub fn estimated_footprint_gb_for(kind: NativeModelKind, context: u32) -> u32 {
                 35
             }
         }
+        NativeModelKind::GlimmerInt8 => {
+            if context <= 8_192 {
+                40
+            } else if context <= 16_384 {
+                41
+            } else if context <= 32_768 {
+                43
+            } else if context <= 65_536 {
+                47
+            } else {
+                55
+            }
+        }
         NativeModelKind::Spark => {
             // Default assumes oQ3e (~346 GiB) + sliding/runtime headroom + full-attn KV cache.
             if context <= 8_192 {
@@ -304,6 +327,7 @@ pub fn min_ram_gb_for(kind: NativeModelKind, checkpoint_bytes: Option<u64>) -> u
                 SPARK_DEFAULT_MIN_RAM_GB
             }
         }
+        NativeModelKind::GlimmerInt8 => GLIMMER_INT8_MIN_RAM_GB,
         NativeModelKind::Flint
         | NativeModelKind::Inkling
         | NativeModelKind::Qwen4
@@ -422,18 +446,15 @@ pub fn assess_hardware_for_model(
             };
         }
         if hw.total_ram_bytes < SPARK_DEFAULT_MIN_RAM_BYTES {
-            let max_context = if (estimated_footprint_gb_for_checkpoint(
-                kind,
-                16_384,
-                checkpoint_bytes,
-            ) as u64)
-                .saturating_mul(GIB)
-                <= metal_budget
-            {
-                16_384
-            } else {
-                8_192
-            };
+            let max_context =
+                if (estimated_footprint_gb_for_checkpoint(kind, 16_384, checkpoint_bytes) as u64)
+                    .saturating_mul(GIB)
+                    <= metal_budget
+                {
+                    16_384
+                } else {
+                    8_192
+                };
             return FlintRamAssessment {
                 platform_supported: true,
                 ram_supported: true,
@@ -479,7 +500,12 @@ pub fn assess_hardware_for_model(
             max_context,
         };
     }
-    let (tier_cap_max, tier_rec, base_tier) = if hw.total_ram_bytes < MIN_RAM_BYTES {
+    let min_ram_bytes = if kind == NativeModelKind::GlimmerInt8 {
+        GLIMMER_INT8_MIN_RAM_BYTES
+    } else {
+        MIN_RAM_BYTES
+    };
+    let (tier_cap_max, tier_rec, base_tier) = if hw.total_ram_bytes < min_ram_bytes {
         return FlintRamAssessment {
             platform_supported: true,
             ram_supported: false,
@@ -783,7 +809,11 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
         let kind = if is_spark {
             NativeModelKind::Spark
         } else if is_glimmer {
-            NativeModelKind::Glimmer
+            if glimmer_config_is_int8(&config) {
+                NativeModelKind::GlimmerInt8
+            } else {
+                NativeModelKind::Glimmer
+            }
         } else {
             NativeModelKind::Qwen4
         };
@@ -840,7 +870,10 @@ pub fn validate_checkpoint_dir(dir: &Path) -> Result<CheckpointConfig, String> {
             .ok_or(top_err)
             .and_then(parse_eos_token_ids)
     })?;
-    if matches!(model_kind, NativeModelKind::Glimmer | NativeModelKind::Spark) {
+    if matches!(
+        model_kind,
+        NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 | NativeModelKind::Spark
+    ) {
         // Muse-Glimmer and Muse-Spark checkpoints list <|end_of_text|> (200001)
         // in config.json and [200001, 200008] (<|eot|>) in generation_config.json.
         if let Ok(gen_raw) = std::fs::read_to_string(dir.join("generation_config.json"))
@@ -927,7 +960,9 @@ pub fn detect_qwen4_draft_dir(checkpoint_dir: &Path) -> Option<PathBuf> {
     }
     candidates.push(checkpoint_dir.join("dflash2"));
 
-    candidates.into_iter().find(|c| is_valid_dflash_draft_dir(c))
+    candidates
+        .into_iter()
+        .find(|c| is_valid_dflash_draft_dir(c))
 }
 
 /// Auto-detect an adjacent or nested DFlash2 INT4 or BF16-gs64 draft directory
@@ -942,6 +977,35 @@ pub fn detect_glimmer_draft_dir(checkpoint_dir: &Path) -> Option<PathBuf> {
     detect_glimmer_draft_dir_in(checkpoint_dir)
 }
 
+fn glimmer_config_is_int8(config: &serde_json::Value) -> bool {
+    let quant = config
+        .get("quantization")
+        .or_else(|| config.get("quantization_config"))
+        .or_else(|| {
+            config.get("text_config").and_then(|t| {
+                t.get("quantization")
+                    .or_else(|| t.get("quantization_config"))
+            })
+        });
+    quant
+        .and_then(|q| q.get("bits"))
+        .and_then(serde_json::Value::as_u64)
+        == Some(8)
+}
+
+fn checkpoint_is_glimmer_int8(checkpoint_dir: &Path) -> bool {
+    if let Some(name) = checkpoint_dir.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("mlx-8bit") || lower.contains("int8") {
+            return true;
+        }
+    }
+    std::fs::read_to_string(checkpoint_dir.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .is_some_and(|cfg| glimmer_config_is_int8(&cfg))
+}
+
 fn detect_glimmer_draft_dir_in(checkpoint_dir: &Path) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(parent) = checkpoint_dir.parent() {
@@ -949,14 +1013,24 @@ fn detect_glimmer_draft_dir_in(checkpoint_dir: &Path) -> Option<PathBuf> {
             candidates.push(parent.join(format!("{name}-assistant")));
             candidates.push(parent.join(format!("{name}-dflash2")));
         }
-        candidates.push(parent.join("muse-glimmer-1.5-30b-int4-assistant"));
-        candidates.push(parent.join("muse-glimmer-1.5-30b-bf16-gs64-assistant"));
-        candidates.push(parent.join("muse-glimmer-1.5-30b-dflash2"));
+        if checkpoint_is_glimmer_int8(checkpoint_dir) {
+            candidates.push(parent.join("muse-glimmer-1.5-30b-assistant"));
+            candidates.push(parent.join("muse-glimmer-1.5-30b-bf16-gs64-assistant"));
+            candidates.push(parent.join("muse-glimmer-1.5-30b-int4-assistant"));
+            candidates.push(parent.join("muse-glimmer-1.5-30b-dflash2"));
+        } else {
+            candidates.push(parent.join("muse-glimmer-1.5-30b-int4-assistant"));
+            candidates.push(parent.join("muse-glimmer-1.5-30b-assistant"));
+            candidates.push(parent.join("muse-glimmer-1.5-30b-bf16-gs64-assistant"));
+            candidates.push(parent.join("muse-glimmer-1.5-30b-dflash2"));
+        }
     }
     candidates.push(checkpoint_dir.join("assistant"));
     candidates.push(checkpoint_dir.join("dflash2"));
 
-    candidates.into_iter().find(|c| is_valid_dflash_draft_dir(c))
+    candidates
+        .into_iter()
+        .find(|c| is_valid_dflash_draft_dir(c))
 }
 
 /// Auto-detect an adjacent or nested DFlash2 speculative draft directory for
@@ -985,7 +1059,9 @@ fn detect_spark_draft_dir_in(checkpoint_dir: &Path) -> Option<PathBuf> {
     candidates.push(checkpoint_dir.join("assistant"));
     candidates.push(checkpoint_dir.join("dflash2"));
 
-    candidates.into_iter().find(|c| is_valid_dflash_draft_dir(c))
+    candidates
+        .into_iter()
+        .find(|c| is_valid_dflash_draft_dir(c))
 }
 
 fn first_valid_candidate(
@@ -1061,15 +1137,32 @@ pub fn discover_default_checkpoint_for(
         NativeModelKind::Glimmer => {
             if let Some(home) = std::env::var_os("HOME") {
                 let home = PathBuf::from(home);
-                candidates.push(home.join(".cache").join("muse-glimmer-1.5-30b-int4"));
                 candidates.push(
                     home.join(".harness")
                         .join("models")
                         .join("muse-glimmer-1.5-30b-int4"),
                 );
+                candidates.push(home.join(".cache").join("muse-glimmer-1.5-30b-int4"));
                 candidates.push(home.join("models").join("muse-glimmer-1.5-30b-int4"));
             }
             let fallback = data_dir.join("models").join("muse-glimmer-1.5-30b-int4");
+            candidates.push(fallback.clone());
+            first_valid_candidate(kind, candidates, fallback)
+        }
+        NativeModelKind::GlimmerInt8 => {
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                candidates.push(
+                    home.join(".harness")
+                        .join("models")
+                        .join("muse-glimmer-1.5-30b-mlx-8bit"),
+                );
+                candidates.push(home.join(".cache").join("muse-glimmer-1.5-30b-mlx-8bit"));
+                candidates.push(home.join("models").join("muse-glimmer-1.5-30b-mlx-8bit"));
+            }
+            let fallback = data_dir
+                .join("models")
+                .join("muse-glimmer-1.5-30b-mlx-8bit");
             candidates.push(fallback.clone());
             first_valid_candidate(kind, candidates, fallback)
         }
@@ -1399,7 +1492,7 @@ pub fn resolve_runtime_binary(kind: NativeModelKind, data_dir: &Path) -> Option<
     match kind {
         NativeModelKind::Flint => resolve_flint_binary(data_dir),
         NativeModelKind::Inkling | NativeModelKind::Qwen4 => resolve_nano_binary(data_dir),
-        NativeModelKind::Glimmer => resolve_glimmer_binary(data_dir),
+        NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => resolve_glimmer_binary(data_dir),
         NativeModelKind::Spark => resolve_spark_binary(data_dir),
     }
 }
@@ -1460,7 +1553,10 @@ mod tests {
     #[test]
     fn checkpoint_safetensors_bytes_sums_only_regular_safetensors_files() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(checkpoint_safetensors_bytes(&dir.path().join("missing")), None);
+        assert_eq!(
+            checkpoint_safetensors_bytes(&dir.path().join("missing")),
+            None
+        );
         assert_eq!(checkpoint_safetensors_bytes(dir.path()), None);
         std::fs::write(dir.path().join("config.json"), b"{}").unwrap();
         std::fs::write(dir.path().join("empty.safetensors"), b"").unwrap();
@@ -1491,8 +1587,9 @@ mod tests {
         let a_flint = assess_hardware_for_model(tight_wired, NativeModelKind::Flint, None);
         assert!(!a_flint.ram_supported);
         assert_eq!(a_flint.tier, RamTier::InsufficientRam);
-        let err = validate_context_for_model_assessment(&a_flint, NativeModelKind::Flint, 8_192, None)
-            .unwrap_err();
+        let err =
+            validate_context_for_model_assessment(&a_flint, NativeModelKind::Flint, 8_192, None)
+                .unwrap_err();
         assert!(err.contains("Metal memory budget"), "{err}");
         assert!(err.contains("12 GB"), "{err}");
 
@@ -1517,13 +1614,9 @@ mod tests {
             NativeModelKind::Glimmer,
             None,
         );
-        let err = validate_context_for_model_assessment(
-            &m32,
-            NativeModelKind::Glimmer,
-            32_768,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            validate_context_for_model_assessment(&m32, NativeModelKind::Glimmer, 32_768, None)
+                .unwrap_err();
         assert!(err.contains("Muse-Glimmer-1.5-30B-INT4"), "{err}");
         assert!(err.contains("~23 GB"), "{err}");
     }
@@ -1852,10 +1945,7 @@ mod tests {
         }
         assert_eq!(NativeModelKind::Spark.as_str(), "spark");
         assert_eq!(NativeModelKind::Spark.model_id(), "muse-spark");
-        assert_eq!(
-            NativeModelKind::Spark.label(),
-            "Muse-Spark-Open-816B-A42B"
-        );
+        assert_eq!(NativeModelKind::Spark.label(), "Muse-Spark-Open-816B-A42B");
         assert_eq!(
             NativeModelKind::Spark.download_page(),
             "https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B"
@@ -1922,8 +2012,9 @@ mod tests {
             assert_eq!(a.tier, RamTier::InsufficientRam);
             assert_eq!(a.min_ram_gb, 512);
             assert_eq!(a.max_context, 0);
-            let err = validate_context_for_model_assessment(&a, NativeModelKind::Spark, 8_192, ckpt)
-                .unwrap_err();
+            let err =
+                validate_context_for_model_assessment(&a, NativeModelKind::Spark, 8_192, ckpt)
+                    .unwrap_err();
             assert!(err.contains("Muse-Spark-Open-816B-A42B"), "{err}");
             assert!(err.contains("512 GB"), "{err}");
         }
@@ -1987,10 +2078,173 @@ mod tests {
         let s512_4bit = assess_hardware_for_model(m512, NativeModelKind::Spark, four_bit_bytes);
         assert!(!s512_4bit.ram_supported);
         assert_eq!(s512_4bit.tier, RamTier::InsufficientRam);
-        let budget_err =
-            validate_context_for_model_assessment(&s512_4bit, NativeModelKind::Spark, 8_192, four_bit_bytes)
-                .unwrap_err();
+        let budget_err = validate_context_for_model_assessment(
+            &s512_4bit,
+            NativeModelKind::Spark,
+            8_192,
+            four_bit_bytes,
+        )
+        .unwrap_err();
         assert!(budget_err.contains("Metal memory budget"), "{budget_err}");
+    }
+
+    #[test]
+    fn glimmer_int8_ram_guard_config_classification_and_draft_priority() {
+        // RAM guard: blocked on 32 GB and 36 GB Macs with 48 GB message; allowed on 48 GB+ Macs.
+        for gb in [16u64, 32, 36] {
+            let a = assess_hardware_for_model(
+                FlintHardware::new(true, gb * GIB),
+                NativeModelKind::GlimmerInt8,
+                None,
+            );
+            assert!(!a.ram_supported, "{gb} GB must block Glimmer INT8");
+            assert_eq!(a.tier, RamTier::InsufficientRam);
+            assert_eq!(a.min_ram_gb, 48);
+            let err = validate_context_for_model_assessment(
+                &a,
+                NativeModelKind::GlimmerInt8,
+                8_192,
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("requires at least 48 GB of unified memory"),
+                "{err}"
+            );
+            assert!(err.contains("Muse-Glimmer-1.5-30B-INT8"), "{err}");
+        }
+
+        // 48 GB Mac: default Metal budget is 43.2 GiB -> allows 8K (40), 16K (41), 32K (43); caps 64K (47).
+        let a48 = assess_hardware_for_model(
+            FlintHardware::new(true, 48 * GIB),
+            NativeModelKind::GlimmerInt8,
+            None,
+        );
+        assert!(a48.ram_supported);
+        assert_eq!(a48.min_ram_gb, 48);
+        assert_eq!(a48.max_context, 32_768);
+        assert_eq!(a48.recommended_context, 32_768);
+        assert!(
+            validate_context_for_model_assessment(&a48, NativeModelKind::GlimmerInt8, 32_768, None)
+                .is_ok()
+        );
+        assert!(
+            validate_context_for_model_assessment(&a48, NativeModelKind::GlimmerInt8, 65_536, None)
+                .is_err()
+        );
+
+        // 64 GB Mac: Optimal across 8K–128K (55 GB <= 57.6 GB default Metal budget).
+        let a64 = assess_hardware_for_model(
+            FlintHardware::new(true, 64 * GIB),
+            NativeModelKind::GlimmerInt8,
+            None,
+        );
+        assert!(a64.ram_supported);
+        assert_eq!(a64.tier, RamTier::Optimal);
+        assert_eq!(a64.max_context, 131_072);
+
+        // Footprint table verification.
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::GlimmerInt8, 8_192),
+            40
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::GlimmerInt8, 16_384),
+            41
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::GlimmerInt8, 32_768),
+            43
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::GlimmerInt8, 65_536),
+            47
+        );
+        assert_eq!(
+            estimated_footprint_gb_for(NativeModelKind::GlimmerInt8, 131_072),
+            55
+        );
+
+        // Metadata & parsing: no collision with Glimmer INT4.
+        assert_eq!(NativeModelKind::GlimmerInt8.as_str(), "glimmer_int8");
+        assert_eq!(
+            NativeModelKind::GlimmerInt8.model_id(),
+            "muse-glimmer-1.5-30b-int8"
+        );
+        assert_eq!(
+            NativeModelKind::GlimmerInt8.label(),
+            "Muse-Glimmer-1.5-30B-INT8"
+        );
+        assert_eq!(
+            NativeModelKind::Glimmer.download_page(),
+            "https://codegraff.com/glimmer"
+        );
+        assert_eq!(
+            NativeModelKind::GlimmerInt8.download_page(),
+            "https://codegraff.com/glimmer"
+        );
+        for alias in [
+            "glimmer_int8",
+            "glimmer-int8",
+            "muse-glimmer-1.5-30b-int8",
+            "muse-glimmer-1.5-30b-mlx-8bit",
+        ] {
+            assert_eq!(
+                NativeModelKind::parse(alias),
+                Some(NativeModelKind::GlimmerInt8)
+            );
+        }
+        assert_eq!(
+            NativeModelKind::parse("glimmer"),
+            Some(NativeModelKind::Glimmer)
+        );
+
+        // Config bits==8 classifies as GlimmerInt8 and merges generation_config EOS [200001, 200008].
+        let root = tempfile::tempdir().unwrap();
+        let int8_dir = root.path().join("muse-glimmer-1.5-30b-mlx-8bit");
+        std::fs::create_dir_all(&int8_dir).unwrap();
+        std::fs::write(
+            int8_dir.join("config.json"),
+            r#"{"model_type":"muse_glimmer","quantization":{"bits":8,"group_size":64},"text_config":{"model_type":"muse_glimmer_text","vocab_size":202048,"max_position_embeddings":1048576,"eos_token_id":200001}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            int8_dir.join("generation_config.json"),
+            r#"{"bos_token_id":200000,"eos_token_id":[200001,200008]}"#,
+        )
+        .unwrap();
+        std::fs::write(int8_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(int8_dir.join("model-00001-of-00007.safetensors"), b"w").unwrap();
+
+        let cfg8 = validate_checkpoint_dir(&int8_dir).unwrap();
+        assert_eq!(cfg8.model_kind, NativeModelKind::GlimmerInt8);
+        assert_eq!(cfg8.eos_token_ids, vec![200_001, 200_008]);
+
+        // Draft priority: when both INT4 and BF16 drafts exist beside the weights,
+        // INT8 picks `muse-glimmer-1.5-30b-assistant` and INT4 picks `muse-glimmer-1.5-30b-int4-assistant`.
+        let int4_dir = root.path().join("muse-glimmer-1.5-30b-int4");
+        std::fs::create_dir_all(&int4_dir).unwrap();
+        std::fs::write(
+            int4_dir.join("config.json"),
+            r#"{"model_type":"muse_glimmer","text_config":{"model_type":"muse_glimmer_text","vocab_size":202048,"max_position_embeddings":1048576,"eos_token_id":200001}}"#,
+        )
+        .unwrap();
+        std::fs::write(int4_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(int4_dir.join("model-00001-of-00004.safetensors"), b"w").unwrap();
+
+        let draft_int4 = root.path().join("muse-glimmer-1.5-30b-int4-assistant");
+        let draft_bf16 = root.path().join("muse-glimmer-1.5-30b-assistant");
+        for d in [&draft_int4, &draft_bf16] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(
+                d.join("config.json"),
+                r#"{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dflash_config":{"target_layer_ids":[1,13,25,37,49]}}"#,
+            )
+            .unwrap();
+            std::fs::write(d.join("model.safetensors"), b"d").unwrap();
+        }
+        assert_eq!(detect_glimmer_draft_dir_in(&int8_dir), Some(draft_bf16));
+        assert_eq!(detect_glimmer_draft_dir_in(&int4_dir), Some(draft_int4));
     }
 
     #[cfg(target_os = "macos")]

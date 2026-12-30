@@ -15,6 +15,7 @@ pub const MODEL_ID: &str = "flint";
 pub const INKLING_MODEL_ID: &str = "inkling-2-mini";
 pub const QWEN4_MODEL_ID: &str = "qwen4-35b-a3b";
 pub const GLIMMER_MODEL_ID: &str = "muse-glimmer-1.5-30b";
+pub const GLIMMER_INT8_MODEL_ID: &str = "muse-glimmer-1.5-30b-int8";
 pub const SPARK_MODEL_ID: &str = "muse-spark";
 pub const DEFAULT_INKLING_EFFORT: &str = "low";
 pub const DEFAULT_QWEN4_EFFORT: &str = "low";
@@ -2013,6 +2014,7 @@ pub fn validate_request_for_model(
             NativeModelKind::Inkling => INKLING_MODEL_ID,
             NativeModelKind::Qwen4 => QWEN4_MODEL_ID,
             NativeModelKind::Glimmer => GLIMMER_MODEL_ID,
+            NativeModelKind::GlimmerInt8 => GLIMMER_INT8_MODEL_ID,
             NativeModelKind::Spark => SPARK_MODEL_ID,
         },
         Some(Value::String(s)) => s.as_str(),
@@ -2048,10 +2050,29 @@ pub fn validate_request_for_model(
                 ));
             }
         }
+        NativeModelKind::GlimmerInt8 => {
+            if !matches!(
+                model,
+                GLIMMER_INT8_MODEL_ID
+                    | GLIMMER_MODEL_ID
+                    | "glimmer_int8"
+                    | "glimmer-int8"
+                    | "glimmer"
+                    | MODEL_ID
+            ) {
+                return Err(AdapterError::bad_request(
+                    "unknown model; use muse-glimmer-1.5-30b-int8, glimmer_int8, or flint",
+                ));
+            }
+        }
         NativeModelKind::Spark => {
             if !matches!(
                 model,
-                SPARK_MODEL_ID | "muse-spark-open" | "muse-spark-open-816b-a42b" | "spark" | MODEL_ID
+                SPARK_MODEL_ID
+                    | "muse-spark-open"
+                    | "muse-spark-open-816b-a42b"
+                    | "spark"
+                    | MODEL_ID
             ) {
                 return Err(AdapterError::bad_request(
                     "unknown model; use muse-spark, spark, or flint",
@@ -2407,7 +2428,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 format!("{open_prefix}{}{close_suffix}", rec.raw)
             } else if matches!(
                 self.model_kind,
-                NativeModelKind::Glimmer | NativeModelKind::Spark
+                NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 | NativeModelKind::Spark
             ) {
                 let close_suffix =
                     if rec.raw.ends_with("<|eot|>") || rec.raw.ends_with("<|end_of_text|>") {
@@ -2438,13 +2459,15 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                     .as_deref()
                     .unwrap_or(DEFAULT_QWEN4_EFFORT),
             ),
-            NativeModelKind::Glimmer => render_glimmer_chat_template(
-                &rendered_messages,
-                &req.tools,
-                req.reasoning_effort
-                    .as_deref()
-                    .unwrap_or(DEFAULT_GLIMMER_EFFORT),
-            ),
+            NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {
+                render_glimmer_chat_template(
+                    &rendered_messages,
+                    &req.tools,
+                    req.reasoning_effort
+                        .as_deref()
+                        .unwrap_or(DEFAULT_GLIMMER_EFFORT),
+                )
+            }
             NativeModelKind::Spark => render_glimmer_chat_template(
                 &rendered_messages,
                 &req.tools,
@@ -2589,7 +2612,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             NativeModelKind::Qwen4 => {
                 parse_qwen4_completion(&raw, &req.tools, resp.eos, qwen4_thinking_prefilled)?
             }
-            NativeModelKind::Glimmer | NativeModelKind::Spark => {
+            NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 | NativeModelKind::Spark => {
                 parse_glimmer_completion(&raw, &req.tools, resp.eos)?
             }
         };
@@ -3825,5 +3848,38 @@ mod tests {
         assert_eq!(out["model"], "muse-spark");
         assert_eq!(out["choices"][0]["message"]["content"], "Hi Spark!");
         assert_eq!(out["choices"][0]["message"]["reasoning_content"], "plan");
+    }
+
+    #[test]
+    fn glimmer_int8_request_validation_accepts_int8_aliases() {
+        let base = json!({
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert!(validate_request_for_model(&base, 512, NativeModelKind::GlimmerInt8).is_ok());
+
+        for model in [
+            "muse-glimmer-1.5-30b-int8",
+            "muse-glimmer-1.5-30b",
+            "glimmer_int8",
+            "glimmer-int8",
+            "glimmer",
+            "flint",
+        ] {
+            let payload = json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            assert!(
+                validate_request_for_model(&payload, 512, NativeModelKind::GlimmerInt8).is_ok(),
+                "alias {model:?} should be accepted"
+            );
+        }
+
+        let bad = json!({
+            "model": "unknown-model",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let err = validate_request_for_model(&bad, 512, NativeModelKind::GlimmerInt8).unwrap_err();
+        assert!(err.message.contains("muse-glimmer-1.5-30b-int8"), "{err}");
     }
 }

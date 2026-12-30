@@ -158,6 +158,14 @@ pub struct NativeFlintStatus {
     #[serde(default)]
     pub glimmer_draft_detected: bool,
     #[serde(default)]
+    pub glimmer_int8_checkpoint_dir: String,
+    #[serde(default)]
+    pub glimmer_int8_checkpoint_valid: bool,
+    #[serde(default)]
+    pub glimmer_int8_checkpoint_hint: Option<String>,
+    #[serde(default)]
+    pub glimmer_int8_draft_detected: bool,
+    #[serde(default)]
     pub spark_checkpoint_dir: String,
     #[serde(default)]
     pub spark_checkpoint_valid: bool,
@@ -376,6 +384,7 @@ impl FlintManager {
         let saved_inkling_dir = self.registry.native_inkling_checkpoint_dir();
         let saved_qwen4_dir = self.registry.native_qwen4_checkpoint_dir();
         let saved_glimmer_dir = self.registry.native_glimmer_checkpoint_dir();
+        let saved_glimmer_int8_dir = self.registry.native_glimmer_int8_checkpoint_dir();
         let saved_spark_dir = self.registry.native_spark_checkpoint_dir();
         let saved_kind = self
             .registry
@@ -441,6 +450,14 @@ impl FlintManager {
                 &self.data_dir,
             ),
         };
+        let glimmer_int8_dir = match (&running_dir, active_kind) {
+            (Some(dir), NativeModelKind::GlimmerInt8) => dir.clone(),
+            _ => discover_default_checkpoint_for(
+                NativeModelKind::GlimmerInt8,
+                saved_glimmer_int8_dir.as_deref(),
+                &self.data_dir,
+            ),
+        };
         let spark_dir = match (&running_dir, active_kind) {
             (Some(dir), NativeModelKind::Spark) => dir.clone(),
             _ => discover_default_checkpoint_for(
@@ -462,6 +479,10 @@ impl FlintManager {
             validate_expected_checkpoint(&glimmer_dir, NativeModelKind::Glimmer);
         let glimmer_draft_detected =
             glimmer_checkpoint_valid && detect_glimmer_draft_dir(&glimmer_dir).is_some();
+        let (glimmer_int8_checkpoint_valid, glimmer_int8_checkpoint_hint) =
+            validate_expected_checkpoint(&glimmer_int8_dir, NativeModelKind::GlimmerInt8);
+        let glimmer_int8_draft_detected =
+            glimmer_int8_checkpoint_valid && detect_glimmer_draft_dir(&glimmer_int8_dir).is_some();
         let (spark_checkpoint_valid, spark_checkpoint_hint) =
             validate_expected_checkpoint(&spark_dir, NativeModelKind::Spark);
         let spark_draft_detected =
@@ -491,6 +512,12 @@ impl FlintManager {
                 glimmer_dir.clone(),
                 glimmer_checkpoint_valid,
                 glimmer_checkpoint_hint.clone(),
+            ),
+            NativeModelKind::GlimmerInt8 => (
+                glimmer_binary.clone(),
+                glimmer_int8_dir.clone(),
+                glimmer_int8_checkpoint_valid,
+                glimmer_int8_checkpoint_hint.clone(),
             ),
             NativeModelKind::Spark => (
                 spark_binary.clone(),
@@ -550,6 +577,10 @@ impl FlintManager {
             glimmer_checkpoint_valid,
             glimmer_checkpoint_hint,
             glimmer_draft_detected,
+            glimmer_int8_checkpoint_dir: glimmer_int8_dir.display().to_string(),
+            glimmer_int8_checkpoint_valid,
+            glimmer_int8_checkpoint_hint,
+            glimmer_int8_draft_detected,
             spark_checkpoint_dir: spark_dir.display().to_string(),
             spark_checkpoint_valid,
             spark_checkpoint_hint,
@@ -580,6 +611,7 @@ impl FlintManager {
             NativeModelKind::Inkling => self.registry.native_inkling_checkpoint_dir(),
             NativeModelKind::Qwen4 => self.registry.native_qwen4_checkpoint_dir(),
             NativeModelKind::Glimmer => self.registry.native_glimmer_checkpoint_dir(),
+            NativeModelKind::GlimmerInt8 => self.registry.native_glimmer_int8_checkpoint_dir(),
             NativeModelKind::Spark => self.registry.native_spark_checkpoint_dir(),
         };
 
@@ -651,7 +683,7 @@ impl FlintManager {
                 NativeModelKind::Qwen4 => {
                     "Native Qwen4 runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
                 }
-                NativeModelKind::Glimmer => {
+                NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {
                     "Native Glimmer runtime (`nano-glimmer`) was not found in this app bundle or PATH (set NANO_GLIMMER_BIN).".to_string()
                 }
                 NativeModelKind::Spark => {
@@ -662,11 +694,16 @@ impl FlintManager {
 
         let draft_dir = match effective_kind {
             NativeModelKind::Qwen4 => detect_qwen4_draft_dir(&checkpoint_dir),
-            NativeModelKind::Glimmer => detect_glimmer_draft_dir(&checkpoint_dir),
+            NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {
+                detect_glimmer_draft_dir(&checkpoint_dir)
+            }
             NativeModelKind::Spark => detect_spark_draft_dir(&checkpoint_dir),
             NativeModelKind::Flint | NativeModelKind::Inkling => None,
         };
-        let shaders_dir = if effective_kind == NativeModelKind::Glimmer {
+        let shaders_dir = if matches!(
+            effective_kind,
+            NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8
+        ) {
             resolve_glimmer_shaders(&binary, &self.data_dir)
         } else {
             None
@@ -902,7 +939,7 @@ fn session_args(
                 args.push(draft.as_os_str().to_os_string());
             }
         }
-        NativeModelKind::Glimmer => {}
+        NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {}
         NativeModelKind::Spark => {
             if let Some(draft) = draft_dir {
                 args.push("--draft".into());
@@ -1296,7 +1333,10 @@ async fn start_native_backend(
     let worker_binary = binary.clone();
     let worker_dir = checkpoint_dir.clone();
     let eos_ids = cfg.eos_token_ids.clone();
-    let backend: Box<dyn DynBackend> = if model_kind == NativeModelKind::Glimmer {
+    let backend: Box<dyn DynBackend> = if matches!(
+        model_kind,
+        NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8
+    ) {
         let worker_eos = eos_ids.clone();
         Box::new(FlintBackend::new_for_model(
             tokenizer,
@@ -2554,6 +2594,84 @@ mod tests {
         assert_eq!(st_512.estimated_footprint_gb, 400);
         assert!(st_512.spark_checkpoint_valid);
         assert!(st_512.spark_draft_detected);
+    }
+
+    #[tokio::test]
+    async fn manager_gates_glimmer_int8_on_32gb_and_reports_shipped_downloads() {
+        let root = tempfile::tempdir().unwrap();
+        let int8_dir = root.path().join("muse-glimmer-1.5-30b-mlx-8bit");
+        std::fs::create_dir_all(&int8_dir).unwrap();
+        std::fs::write(
+            int8_dir.join("config.json"),
+            r#"{"model_type":"muse_glimmer","quantization":{"bits":8,"group_size":64},"text_config":{"model_type":"muse_glimmer_text","vocab_size":202048,"max_position_embeddings":1048576,"eos_token_id":200001}}"#,
+        )
+        .unwrap();
+        std::fs::write(int8_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(int8_dir.join("model-00001-of-00007.safetensors"), b"w").unwrap();
+
+        let draft_dir = root.path().join("muse-glimmer-1.5-30b-assistant");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        std::fs::write(
+            draft_dir.join("config.json"),
+            r#"{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dflash_config":{"target_layer_ids":[1,13,25,37,49]}}"#,
+        )
+        .unwrap();
+        std::fs::write(draft_dir.join("model.safetensors"), b"draft").unwrap();
+
+        // 32 GB Mac blocks Glimmer INT8 with 48 GB requirement.
+        let reg_32 = Arc::new(HarnessRegistry::new());
+        reg_32.set_native_model_prefs(
+            NativeModelKind::GlimmerInt8,
+            Some(int8_dir.display().to_string()),
+            Some(8_192),
+        );
+        let mgr_32 = FlintManager::with_hardware(
+            root.path().to_path_buf(),
+            reg_32,
+            FlintHardware::new(true, 32 * GIB),
+        );
+        let st_32 = mgr_32.status();
+        assert_eq!(st_32.model_kind, NativeModelKind::GlimmerInt8);
+        assert_eq!(st_32.model_id, "muse-glimmer-1.5-30b-int8");
+        assert!(!st_32.ram_supported);
+        assert_eq!(st_32.min_ram_gb, 48);
+        assert!(st_32.glimmer_int8_checkpoint_valid);
+        assert!(st_32.glimmer_int8_draft_detected);
+        let err = mgr_32
+            .start(StartNativeFlintParams {
+                checkpoint_dir: Some(int8_dir.display().to_string()),
+                context: Some(8_192),
+                model_kind: Some(NativeModelKind::GlimmerInt8),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("requires at least 48 GB"), "{err}");
+
+        // 64 GB Mac allows Glimmer INT8 up to 128K and exposes all 3 shipped R2 downloads.
+        let reg_64 = Arc::new(HarnessRegistry::new());
+        reg_64.set_native_model_prefs(
+            NativeModelKind::GlimmerInt8,
+            Some(int8_dir.display().to_string()),
+            Some(32_768),
+        );
+        let dl = Arc::new(ModelDownloader::new(
+            root.path().join("models"),
+            shipped_manifests(),
+            Arc::new(HttpTransport::default()),
+            Arc::new(VolumeProbe),
+        ));
+        let mgr_64 = FlintManager::with_model_downloader(
+            root.path().to_path_buf(),
+            reg_64,
+            FlintHardware::new(true, 64 * GIB),
+            dl,
+        );
+        let st_64 = mgr_64.status();
+        assert!(st_64.ram_supported);
+        assert_eq!(st_64.max_context, 131_072);
+        assert_eq!(st_64.estimated_footprint_gb, 43);
+        let dl_models: Vec<&str> = st_64.downloads.iter().map(|d| d.model.as_str()).collect();
+        assert_eq!(dl_models, ["qwen4", "glimmer", "glimmer_int8"]);
     }
 
     /// Manual loopback server harness for verifying local NanoAttention models
