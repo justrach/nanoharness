@@ -161,8 +161,13 @@ test "keep awake targets the selected device and ignores a late save after switc
 
 test "keep awake and sleep searches find Agents" {
     const catalog = @import("settings_catalog.zig");
-    for ([_][]const u8{ "keep awake", "sleep" }) |query| {
+    for ([_][]const u8{ "keep awake", "sleep", "battery" }) |query| {
+        var buf: [catalog.max_found]catalog.Found = undefined;
+        const results = catalog.search(query, &buf);
+        try testing.expect(results.len > 0);
+        try testing.expectEqual(.harnesses, results[0].section);
+        try testing.expectEqualStrings(label, results[0].title orelse return error.MissingDirectResult);
         try testing.expect(catalog.matches(.harnesses, query));
-        if (@hasDecl(catalog, "matchesComputerUse")) try testing.expect(!catalog.matchesComputerUse(query));
+        try testing.expect(!catalog.matchesComputerUse(query));
     }
 }
