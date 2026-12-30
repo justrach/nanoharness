@@ -102,3 +102,16 @@ These tests capture the incoming `RunRequest` at each synthetic harness. They in
 | SW-30 | Move from Same model to Custom and select a reviewer without a ladder and a verifier with Max | Keep each model's own setting. Empty and unresolved choices leave the engine default intact. | Draft | `completion swarm effort assigns each explicit pin independently and preserves unadvertised defaults` |
 | SW-31 | Let Auto assign different tiers for a multi-part goal | The reviewers and verifier each get the highest level offered by their own tier. | Draft | `completion swarm effort auto checks each selected tier's own ladder` |
 | SW-32 | Pick a model, choose Custom, lower one reviewer's effort, reselect its model and launch | Preserve that explicit choice in the RPC. Keep the other reviewer and the verifier at their highest advertised ordinary effort. | UI and RPC | `completion swarm effort maximizes a fresh pick and keeps explicit lower effort through launch` |
+
+### Response and reasoning mutations
+
+One engine build and one desktop build exercised four deliberate changes to the production code. Both builds used synthetic fixtures. All four changes were detected and reverted.
+
+| Change | Result |
+|---|---|
+| Replace the final response rules with `Respond.` | SW-27 and SW-28 both reported a missing exact-format rule. The other 11 engine swarm tests passed. |
+| Rank Ultracode and Ultrathink above ordinary effort levels | SW-29 rejected the automatic selection of a special mode. |
+| Leave the Auto verifier's effort unset | SW-31 found no effort where the verifier advertised `xhigh`. |
+| Reset effort when reselecting the same model | SW-32 saw `xhigh` replace the reviewer's explicit `low`. |
+
+The three desktop changes ran together. Each failed its own assertion and the other 37 tests matching `completion swarm` passed.
