@@ -1,0 +1,23 @@
+{
+  "width": 1160, "height": 800, "surface": "opaque",
+  "lightTheme": "codegraff-light", "darkTheme": "codegraff-dark",
+  "workspaceScope": "local", "openSettings": "harnesses",
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "replies": {
+    "ListHarnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+    "GetNativeFlintStatus": {"state": "stopped", "platformSupported": true, "ramSupported": true, "totalRamGb": 64},
+    "GetTitleSettings": {}, "GetGraffDraftSubagents": false, "GetGraffCompactAt": 80,
+    "GetAutonomy": {"autonomy": "workspace", "chosen": true},
+    "GetKeepAwake": {"supported": true, "enabled": true}
+  },
+  "steps": [
+    {"expect": "Keep awake while agents work"},
+    {"expect": "battery"},
+    {"expectNot": "isn't in this scene"},
+    {"snap": "keep-awake"},
+    {"press": "ctrl+cmd+f"},
+    {"expect": "Keep awake while agents work"},
+    {"expect": "battery"},
+    {"snap": "keep-awake-fullscreen"}
+  ]
+}

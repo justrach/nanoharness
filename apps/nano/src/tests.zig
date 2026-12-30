@@ -130,6 +130,7 @@ test {
     _ = @import("agent_updates.zig");
     _ = @import("view_agent_updates.zig");
     _ = @import("view_settings_agents.zig");
+    _ = @import("tests_ui_keep_awake.zig");
     _ = @import("native_flint.zig");
     _ = @import("tests_ui_native_flint.zig");
     _ = @import("tests_native_download.zig");

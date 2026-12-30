@@ -1,0 +1,168 @@
+//! Settings › Agents through the real view and a synthetic engine.
+const std = @import("std");
+const testing = std.testing;
+const ui = @import("nanoui").ui;
+const Harness = @import("tests_ui_tab_strip.zig").Harness;
+const page = @import("view_settings_agents.zig");
+const settings = @import("view_settings.zig");
+
+const label = "Keep awake while agents work";
+const off =
+    \\{"supported":true,"enabled":false}
+;
+const on =
+    \\{"supported":true,"enabled":true}
+;
+const unsupported =
+    \\{"supported":false,"enabled":true}
+;
+
+fn open(h: *Harness, comptime get: []const u8, comptime set: []const u8) !void {
+    const replies =
+        \\{"ListHarnesses":[{"id":"graff","name":"Graff","enabled":true}],
+        \\ "GetNativeFlintStatus":{"state":"stopped","platformSupported":false},
+        \\ "GetTitleSettings":{},"GetGraffDraftSubagents":false,"GetGraffCompactAt":80,
+        \\ "GetAutonomy":{"autonomy":"workspace","chosen":true},
+        \\ "GetKeepAwake":
+    ++ get ++ ",\"SetKeepAwake\":" ++ set ++ "}";
+    h.a.engine.scene = try std.json.parseFromSlice(std.json.Value, testing.allocator, replies, .{});
+    h.a.engine.state = .connected;
+    h.a.settings.setSection(.harnesses);
+    settings.open(&h.a);
+    h.t.settle(0.2);
+}
+
+fn control(h: *Harness) ?ui.A11yItem {
+    for (h.t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item;
+    return null;
+}
+
+fn check(h: *Harness, selected: bool, enabled: bool) !void {
+    try testing.expect(h.t.hasText(label));
+    const item = control(h) orelse return error.MissingKeepAwakeControl;
+    try testing.expectEqual(selected, item.selected);
+    try testing.expectEqual(enabled, item.enabled);
+}
+
+fn click(h: *Harness) !void {
+    const item = control(h) orelse return error.MissingKeepAwakeControl;
+    const r = h.t.ctx.rects.get(item.id) orelse return error.MissingKeepAwakeControl;
+    h.t.click(r.x + r.w / 2, r.y + r.h / 2);
+    h.t.settle(0.2);
+}
+
+/// Check both request count and the last request's device and intent.
+fn calls(h: *Harness, method: []const u8, expected: usize, target: ?[]const u8, enabled: ?bool) !void {
+    var count: usize = 0;
+    for (h.a.engine.sent.items) |frame| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, frame, .{});
+        defer parsed.deinit();
+        const obj = parsed.value.object;
+        if (!std.mem.eql(u8, obj.get("method").?.string, method)) continue;
+        count += 1;
+        if (count != expected) continue;
+        const params = obj.get("params").?.object;
+        if (target) |id| {
+            const device = params.get("targetDeviceId") orelse return error.MissingTarget;
+            try testing.expectEqualStrings(id, device.string);
+        } else try testing.expect(params.get("targetDeviceId") == null);
+        if (enabled) |want| {
+            const sent = params.get("enabled") orelse return error.MissingEnabled;
+            try testing.expectEqual(want, sent.bool);
+        } else try testing.expect(params.get("enabled") == null);
+    }
+    try testing.expectEqual(expected, count);
+}
+
+fn release(h: *Harness) !void {
+    h.a.engine.hold = false;
+    while (h.a.engine.held.items.len != 0) {
+        const frame = h.a.engine.held.orderedRemove(0);
+        defer h.a.gpa.free(frame);
+        try h.a.engine.mux.dispatch(frame);
+    }
+    h.t.settle(0.2);
+}
+
+test "keep awake uses only confirmed state and sends one request per change" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, off, "{\"$seq\":[" ++ on ++ "," ++ off ++ "]}");
+    try calls(&h, "GetKeepAwake", 1, null, null);
+    try calls(&h, "SetKeepAwake", 0, null, null);
+    try check(&h, false, true);
+    try testing.expect(h.t.containsText("battery") and h.t.containsText("lid"));
+    h.a.engine.hold = true;
+    try click(&h);
+    try check(&h, false, false);
+    try click(&h);
+    try calls(&h, "SetKeepAwake", 1, null, true);
+    try release(&h);
+    try check(&h, true, true);
+    try click(&h);
+    try calls(&h, "SetKeepAwake", 2, null, false);
+    try check(&h, false, true);
+}
+
+test "keep awake hides unsupported and malformed replies and reads the saved preference on launch" {
+    inline for (.{ unsupported, "{}", "{\"supported\":true,\"enabled\":1}", "{\"supported\":\"true\",\"enabled\":true}", on }) |reply| {
+        var h: Harness = undefined;
+        try h.init(true);
+        defer h.deinit();
+        try open(&h, reply, off);
+        try calls(&h, "GetKeepAwake", 1, null, null);
+        try calls(&h, "SetKeepAwake", 0, null, null);
+        if (comptime std.mem.eql(u8, reply, on)) {
+            try check(&h, true, true);
+        } else {
+            try testing.expect(control(&h) == null);
+            try testing.expect(!h.t.hasText(label));
+        }
+    }
+}
+
+test "keep awake reports a refused save and lets the user retry" {
+    var h: Harness = undefined;
+    try h.init(false);
+    defer h.deinit();
+    try open(&h, on, "{\"$seq\":[{\"$err\":\"Device is offline\"}," ++ off ++ "]}");
+    try check(&h, true, true);
+    try click(&h);
+    try testing.expect(h.t.containsText("Device is offline"));
+    try check(&h, true, true);
+    try click(&h);
+    try calls(&h, "SetKeepAwake", 2, null, false);
+    try check(&h, false, true);
+    try testing.expect(!h.t.containsText("Device is offline"));
+}
+
+test "keep awake targets the selected device and ignores a late save after switching" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    try open(&h, "{\"$seq\":[" ++ off ++ "," ++ on ++ "," ++ unsupported ++ "]}", off);
+    try check(&h, false, true);
+    page.setTarget(&h.a, "remote");
+    h.t.settle(0.2);
+    try calls(&h, "GetKeepAwake", 2, "remote", null);
+    try check(&h, true, true);
+    h.a.engine.hold = true;
+    try click(&h);
+    try calls(&h, "SetKeepAwake", 1, "remote", false);
+    h.a.engine.hold = false;
+    page.setTarget(&h.a, null);
+    h.t.settle(0.2);
+    try calls(&h, "GetKeepAwake", 3, null, null);
+    try testing.expect(control(&h) == null);
+    try release(&h);
+    try testing.expect(control(&h) == null);
+}
+
+test "keep awake and sleep searches find Agents" {
+    const catalog = @import("settings_catalog.zig");
+    for ([_][]const u8{ "keep awake", "sleep" }) |query| {
+        try testing.expect(catalog.matches(.harnesses, query));
+        if (@hasDecl(catalog, "matchesComputerUse")) try testing.expect(!catalog.matchesComputerUse(query));
+    }
+}
