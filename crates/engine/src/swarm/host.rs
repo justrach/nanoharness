@@ -1473,6 +1473,8 @@ mod tests {
         std::fs::write(repo.join("amber.txt"), "old color\n").unwrap();
         for args in [
             &["init", "-q"][..],
+            // Compare exact patch bytes even when the host defaults to CRLF.
+            &["config", "--local", "core.autocrlf", "false"],
             &["add", "amber.txt"],
             &[
                 "-c",
