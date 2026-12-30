@@ -393,3 +393,43 @@ test "NanoAttention card renders 5-tab family picker with Glimmer INT4/INT8 prec
         try testing.expect(!@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .glimmer_int8, 8_192, false));
     }
 }
+
+const status_glimmer_48gb_64k =
+    \\{"platformSupported":true,"ramSupported":true,"ramTier":"good","totalRamGb":48,"totalRamBytes":51539607552,"metalBudgetGb":43,"minRamGb":32,"recommendedContext":32768,"maxContext":65536,"estimatedFootprintGb":27,"modelKind":"glimmer","modelId":"muse-glimmer-1.5-30b","binaryAvailable":true,"glimmerBinaryAvailable":true,"checkpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","checkpointValid":true,"glimmerCheckpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-int4","glimmerCheckpointValid":true,"glimmerDraftDetected":true,"glimmerInt8CheckpointDir":"/Users/demo/.harness/models/muse-glimmer-1.5-30b-mlx-8bit","glimmerInt8CheckpointValid":true,"glimmerInt8DraftDetected":true,"state":"stopped","context":65536}
+;
+
+test "NanoAttention startFlint sends clamped 32K context when switching to Glimmer INT8 on a 48 GB Mac" {
+    if (comptime builtin.os.tag != .macos) return;
+    const flint = @import("native_flint.zig");
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try openSettingsAgents(&a, &t, false, status_glimmer_48gb_64k);
+    defer {
+        t.deinit();
+        a.deinit();
+    }
+    a.offscreen = true;
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa, "{}", .{});
+    a.engine.state = .connected;
+
+    // On a 48 GB Mac, Glimmer INT4 is at 64K, while switching to INT8 caps max context at 32K.
+    try testing.expectEqual(@as(u32, 65_536), flint.effectiveContextFor(&a.view.agents.flint_status, .glimmer, null));
+    try testing.expectEqual(@as(u32, 32_768), flint.effectiveContextFor(&a.view.agents.flint_status, .glimmer_int8, null));
+
+    try t.clickText("INT8 · 39 GB");
+    t.settle(0.1);
+    try testing.expectEqual(@as(?Kind, .glimmer_int8), a.view.agents.flint_model);
+    try testing.expectEqual(@as(?u32, null), a.view.agents.flint_context);
+    try testing.expect(t.containsText("~43 GB estimated for 32K context"));
+
+    agents_view.startFlint(&a);
+    var saw_start = false;
+    for (a.engine.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "\"method\":\"StartNativeFlint\"") == null) continue;
+        saw_start = true;
+        try testing.expect(std.mem.indexOf(u8, frame, "\"modelKind\":\"glimmer_int8\"") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, "\"context\":32768") != null);
+        try testing.expect(std.mem.indexOf(u8, frame, "\"context\":65536") == null);
+    }
+    try testing.expect(saw_start);
+}

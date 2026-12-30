@@ -175,6 +175,9 @@ if [[ "$ARCH" == "arm64" ]]; then
       for lib in mg_kernels_m3.metallib mg_kernels_m4.metallib; do
         if [[ -f "$shaders_src/$lib" ]]; then
           install -m 644 "$shaders_src/$lib" "$shaders_dst/$lib"
+        else
+          echo "error: missing required Glimmer shader library $lib in $shaders_src" >&2
+          exit 1
         fi
       done
       return
@@ -193,6 +196,10 @@ if [[ "$ARCH" == "arm64" ]]; then
         install -m 644 "$tmp/build/glimmer/$lib" "$shaders_dst/$lib"
       elif [[ -f "$tmp/$lib" ]]; then
         install -m 644 "$tmp/$lib" "$shaders_dst/$lib"
+      else
+        echo "error: missing required Glimmer shader library $lib in $asset" >&2
+        rm -rf "$tmp"
+        exit 1
       fi
     done
     rm -rf "$tmp"

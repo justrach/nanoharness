@@ -192,7 +192,7 @@ pub fn screenAccessFor(c: *ui.Context, a: *App, k: theme.Colors, granted: bool) 
     set.space(c, 4);
 }
 
-/// Managed local NanoAttention server (Flint INT4 & Inkling 2 Mini) with unified-memory guard (macOS only).
+/// Managed local NanoAttention server (Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B, Muse-Glimmer-1.5-30B INT4/INT8, and Muse-Spark-Open-816B-A42B) with unified-memory guard (macOS only).
 pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (comptime @import("builtin").os.tag != .macos) return;
     const flint = @import("native_flint.zig");

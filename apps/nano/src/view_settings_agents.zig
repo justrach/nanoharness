@@ -623,7 +623,7 @@ pub fn startFlint(a: *App) void {
     p.flint_busy = true;
     p.flint_err.clearRetainingCapacity();
     const model = flint.effectiveModel(&p.flint_status, p.flint_model);
-    const ctx = flint.effectiveContext(&p.flint_status, p.flint_context);
+    const ctx = flint.effectiveContextFor(&p.flint_status, model, p.flint_context);
     const preset_dir = flint.checkpointDirFor(&p.flint_status, model);
     const dir: ?[]const u8 = if (p.flint_custom_dir.items.len > 0)
         p.flint_custom_dir.items
