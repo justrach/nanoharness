@@ -26,6 +26,8 @@ Tester. They never read a person's CodeGraff data.
 | CP-11 | Clicks Join waitlist; engine returns `{ok:true}` | Copy becomes **You're on the waitlist** | UI tree | `coding plan waitlist join from a successful reply shows you're on the waitlist` |
 | CP-12 | Clicks Join waitlist; engine returns `$err` 404 | Join waitlist stays. Not treated as joined | failure | `coding plan waitlist 404 is not treated as a join` |
 | CP-13 | Flag on, signed out | No waitlist copy | refusal | `coding plan signed out never shows the waitlist even with the flag on` |
+| CP-17 | Engine connects with a CodeGraff key; account menu never opens | Waitlist shows in the picker | UI tree | `coding plan waitlist shows after engine connect without opening the account menu` |
+| CP-18 | `CodegraffCodingPlan` returns `$err` (gateway down) | No waitlist, remaining %, rates, or price | failure | `coding plan gateway error does not invent waitlist or remaining` |
 | CP-14 | Engine `GET /v1/coding-plan` while signed in | Remaining percent from the gateway, no key in the reply | Rust wire | `coding_plan_reads_the_signed_in_accounts_summary` |
 | CP-15 | Engine `POST /v1/coding-plan/waitlist` with `{join:true}` | Bearer and join body recorded | Rust wire | `coding_plan_waitlist_posts_join` |
 | CP-16 | Offscreen picker (active / waitlist), popover, Usage, Accounts | Scene `expect` and full-window snaps | End to end | `apps/nano/scenes/coding-plan-*.json` |

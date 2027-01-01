@@ -1022,6 +1022,10 @@ pub const App = struct {
                 a.watchSidebar();
                 change_requests.reconcile(a);
                 account.watch(a);
+                // Coding Plan waitlist is for signed-in CodeGraff users. Ask
+                // now, not only when Setup or the account menu is open, so a
+                // key already on disk shows "Join waitlist" in the picker.
+                account.refresh(a);
                 // A cloud sandbox left running keeps costing credit: show it
                 // from the start.
                 @import("app_sandboxes.zig").refresh(a);

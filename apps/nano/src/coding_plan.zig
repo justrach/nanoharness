@@ -61,6 +61,9 @@ pub const State = struct {
     /// Scene/test pin. Combined with `HARNESS_CODING_PLAN` in `flagOn`.
     ui: bool = false,
     loaded: bool = false,
+    /// True after a successful `GET /v1/coding-plan` body. A transport
+    /// error must not look like “no plan”: that would invent waitlist copy.
+    received: bool = false,
     loading: bool = false,
     call: ?u64 = null,
     waitlist_call: ?u64 = null,
@@ -96,7 +99,8 @@ pub fn planActive(a: *const App) bool {
 }
 
 pub fn waitlistShown(a: *const App) bool {
-    return flagOn(a) and signedIn(a) and !a.view.coding_plan.summary.active;
+    const s = a.view.coding_plan;
+    return flagOn(a) and signedIn(a) and s.received and !s.summary.active;
 }
 
 pub fn onWaitlist(a: *const App) bool {
@@ -228,6 +232,7 @@ pub fn apply(a: *App, v: json.Value) void {
     s.summary = got;
     if (keep_waitlist) s.summary.waitlist = true;
     s.loaded = true;
+    s.received = true;
     s.loading = false;
 }
 
@@ -432,6 +437,8 @@ fn onPlan(a: *App, id: u64, r: rpc.Reply) void {
         .ok => |v| apply(a, v),
         .err => {
             s.loaded = true;
+            // Keep a previous successful summary. With none, do not invent
+            // waitlist or remaining from the error.
         },
         else => {},
     }

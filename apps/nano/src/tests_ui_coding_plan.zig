@@ -241,3 +241,45 @@ test "coding plan signed out never shows the waitlist even with the flag on" {
     try testing.expect(!h.t.containsText("Join waitlist"));
     try testing.expect(!h.t.containsText("You're on the waitlist"));
 }
+
+test "coding plan waitlist shows after engine connect without opening the account menu" {
+    const App = @import("app.zig").App;
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    h.a.view.coding_plan.ui = true;
+    h.a.account.codegraff.signed_in = false;
+    try loadPlanModels(&h);
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"CodegraffAuthStatus":{"signedIn":true},"CodegraffCodingPlan":{"active":false,"plan":null,"waitlist":"not_joined"}}
+    , .{});
+    h.a.engine.state = .connected;
+    App.stateChanged(&h.a, .connected);
+    while (h.a.engine.pump()) {}
+    h.t.settle(1);
+    try testing.expect(h.a.account.codegraff.signed_in);
+    h.a.togglePicker();
+    while (h.a.engine.pump()) {}
+    h.t.settle(1);
+    try testing.expect(h.t.containsText("Coding Plan · Join waitlist"));
+}
+
+test "coding plan gateway error does not invent waitlist or remaining" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    pinFlag(&h);
+    try loadPlanModels(&h);
+    h.a.engine.scene = try json.parseFromSlice(json.Value, testing.allocator,
+        \\{"CodegraffCodingPlan":{"$err":"couldn't reach CodeGraff"}}
+    , .{});
+    h.a.engine.state = .connected;
+    h.a.togglePicker();
+    while (h.a.engine.pump()) {}
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("Join waitlist"));
+    try testing.expect(!h.t.containsText("You're on the waitlist"));
+    try testing.expect(!h.t.containsText("73%"));
+    try testing.expect(!h.t.containsText("0.11×"));
+    try testing.expect(!h.t.containsText("$25/mo"));
+}
