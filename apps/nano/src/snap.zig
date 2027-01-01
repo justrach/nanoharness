@@ -25,7 +25,8 @@
 //!                {"openURL": "harness://open/folder?path=%2F…"},
 //!                {"splitWith": "chat id"}, {"focusPane": 0}, {"fullScreen": true},
 //!                {"openGitHubLink": "https://github.com/o/r/issues/1"},
-//!                {"hover": [x, y]}, {"drag": [x1, y1, x2, y2]},
+//!                {"hover": [x, y]}, {"hover": "visible text"},
+//!                {"drag": [x1, y1, x2, y2]},
 //!                {"resize": [w, h]}, {"wait": 0.5},
 //!                {"transcriptFrame": {"upsert": [...]}} (live delta in the open chat),
 //!                {"expect": "text"}, {"expectNot": "text"},
@@ -221,6 +222,8 @@ pub fn main(init: std.process.Init) !void {
             };
             const r = at orelse return fail(n, "no picture at least {d} x {d}", .{ p[0], p[1] });
             t.click(r.x + r.w / 2, r.y + r.h / 2);
+        } else if (str(o, "hover")) |s| {
+            t.hoverText(s) catch return fail(n, "no text to hover: {s}", .{s});
         } else if (point(o, "hover")) |p| {
             t.moveTo(p[0], p[1]);
         } else if (o.get("scroll")) |v| {
@@ -544,7 +547,18 @@ fn applySceneExtras(a: *App, arena: std.mem.Allocator, scene: json.ObjectMap) !v
     };
     if (flag(scene, "openUpdatesPopover")) a.view.updates_popover = true;
     if (flag(scene, "openCompactPicker")) a.togglePickerCompact();
+    if (flag(scene, "openModelPicker")) a.togglePicker();
     if (flag(scene, "openAccountUsagePopover")) a.view.account_usage.open = true;
+    if (flag(scene, "codingPlanUi")) a.view.coding_plan.ui = true;
+    if (scene.get("codingPlanNowMs")) |v| {
+        a.view.coding_plan.now_ms = switch (v) {
+            .integer => |n| n,
+            .float => |n| @intFromFloat(@round(n)),
+            else => a.view.coding_plan.now_ms,
+        };
+    }
+    if (scene.get("codingPlan")) |v| @import("coding_plan.zig").apply(a, v);
+    if (flag(scene, "codingPlanWaitlist")) a.view.coding_plan.summary.waitlist = true;
     if (scene.get("setupStep")) |v| if (v == .integer and v.integer >= 0) {
         @import("view_setup.zig").open(a, @intCast(v.integer));
     };

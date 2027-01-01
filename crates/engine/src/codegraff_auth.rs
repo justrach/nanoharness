@@ -328,6 +328,62 @@ impl CodegraffAuth {
         Ok(Some(usage))
     }
 
+    /// `GET {gateway}/v1/coding-plan` (zigrepper PR 645). `None` when signed
+    /// out. A 404 (gateway without the route yet) is `{active:false}` — not
+    /// a remaining-percent invention.
+    pub async fn coding_plan(&self) -> Result<Option<serde_json::Value>, String> {
+        let Some(key) = self.current_key() else {
+            return Ok(None);
+        };
+        crate::auth::validate_secure_url("CodeGraff gateway", &self.gateway)?;
+        let response = http()
+            .get(format!("{}/v1/coding-plan", self.gateway))
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|e| format!("couldn't reach CodeGraff: {e}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Some(serde_json::json!({ "active": false, "plan": null })));
+        }
+        if !status.is_success() {
+            return Err(format!("CodeGraff coding plan is unavailable: {status}"));
+        }
+        let value = response
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("unexpected CodeGraff coding plan response: {e}"))?;
+        Ok(Some(value))
+    }
+
+    /// TODO(coding-plan): `POST /v1/coding-plan/waitlist` is not in zigrepper
+    /// PR 645. Expected body `{ "join": true }` → `{ "ok": true }`. A 404
+    /// is not treated as a join.
+    pub async fn join_coding_plan_waitlist(&self) -> Result<serde_json::Value, String> {
+        let Some(key) = self.current_key() else {
+            return Err("Sign in to CodeGraff to join the Coding Plan waitlist.".into());
+        };
+        crate::auth::validate_secure_url("CodeGraff gateway", &self.gateway)?;
+        let response = http()
+            .post(format!("{}/v1/coding-plan/waitlist", self.gateway))
+            .bearer_auth(key)
+            .json(&serde_json::json!({ "join": true }))
+            .send()
+            .await
+            .map_err(|e| format!("couldn't reach CodeGraff: {e}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err("Coding Plan waitlist isn't available yet.".into());
+        }
+        if !status.is_success() {
+            return Err(format!("Couldn't join the Coding Plan waitlist: {status}"));
+        }
+        match response.json::<serde_json::Value>().await {
+            Ok(value) => Ok(value),
+            Err(_) => Ok(serde_json::json!({ "ok": true })),
+        }
+    }
+
     /// The account's recent PR-agent runs, newest first (`None` when signed
     /// out). `state=all` keeps a just-finished job in the list. With
     /// `updated_since` (unix seconds, inclusive) only jobs changed since
@@ -783,8 +839,8 @@ pub(crate) mod tests {
         assert_eq!(urlencode("../x/y"), "..%2Fx%2Fy");
     }
 
-    /// A fake gateway: answers device start/poll, /v1/me, usage, and revoke, and
-    /// records every request line + body it saw.
+    /// A fake gateway: answers device start/poll, /v1/me, usage, coding-plan,
+    /// waitlist, and revoke, and records every request line + body it saw.
     async fn fake_gateway(poll_body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -805,6 +861,10 @@ pub(crate) mod tests {
                     r#"{"user_id":7,"email":"me@codegraff.dev","tier":"free","credits_micro_usd":0,"key_id":1,"scopes":["api"]}"#
                 } else if request.starts_with("GET /v1/usage/summary") {
                     r#"{"email":"me@codegraff.dev","tier":"pro","credits_micro_usd":5000000,"spend_30d_micro_usd":1200000,"requests_30d":9,"prompt_tokens_30d":1000,"completion_tokens_30d":500,"key_budget_monthly_micro_usd":8000000,"key_spend_monthly_micro_usd":2000000,"key_budget_resets_at":"2026-10-01T00:00:00.000Z"}"#
+                } else if request.starts_with("GET /v1/coding-plan") {
+                    r#"{"active":true,"plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"deepseek-v4.1-flash":90000000}}}"#
+                } else if request.starts_with("POST /v1/coding-plan/waitlist") {
+                    r#"{"ok":true,"joined":true}"#
                 } else {
                     r#"{"ok":true,"key_id":1}"#
                 };
@@ -980,6 +1040,46 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("cg_sk_usage_test")
         );
+    }
+
+    #[tokio::test]
+    async fn coding_plan_reads_the_signed_in_accounts_summary() {
+        let (gateway, seen) = fake_gateway(r#"{"status":"pending"}"#).await;
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path(), gateway);
+        write_private(
+            &dir.path().join("home").join(KEY_FILE),
+            br#"{"api_key":"cg_sk_plan_test"}"#,
+        )
+        .unwrap();
+
+        let plan = auth.coding_plan().await.unwrap().unwrap();
+        assert_eq!(plan["active"], true);
+        assert_eq!(plan["plan"]["remaining_percent"], 73);
+        assert!(seen.lock().unwrap().iter().any(|request| {
+            request.starts_with("GET /v1/coding-plan") && request.contains("Bearer cg_sk_plan_test")
+        }));
+        assert!(!plan.to_string().contains("cg_sk_plan_test"));
+    }
+
+    #[tokio::test]
+    async fn coding_plan_waitlist_posts_join() {
+        let (gateway, seen) = fake_gateway(r#"{"status":"pending"}"#).await;
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path(), gateway);
+        write_private(
+            &dir.path().join("home").join(KEY_FILE),
+            br#"{"api_key":"cg_sk_waitlist_test"}"#,
+        )
+        .unwrap();
+
+        let joined = auth.join_coding_plan_waitlist().await.unwrap();
+        assert_eq!(joined["ok"], true);
+        assert!(seen.lock().unwrap().iter().any(|request| {
+            request.starts_with("POST /v1/coding-plan/waitlist")
+                && request.contains("Bearer cg_sk_waitlist_test")
+                && request.contains(r#""join":true"#)
+        }));
     }
 
     #[cfg(unix)]

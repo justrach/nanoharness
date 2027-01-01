@@ -1556,6 +1556,41 @@ pub const AuthManager = struct {
         return self.gpa.dupe(u8, "{\"jobs\":[]}");
     }
 
+    /// Fetch live `CodegraffCodingPlan` (`GET {gateway}/v1/coding-plan`).
+    /// A 404 is `{active:false}` — not remaining-percent invention.
+    pub fn fetchCodegraffCodingPlanJson(self: *AuthManager, io: ?std.Io) ![]u8 {
+        const key = self.codegraff_api_key orelse return self.gpa.dupe(u8, "null");
+        const rio = io orelse return self.gpa.dupe(u8, "null");
+        const gw = std.mem.trimEnd(u8, self.codegraff_gateway, "/");
+        const url = try std.fmt.allocPrint(self.gpa, "{s}/v1/coding-plan", .{gw});
+        defer self.gpa.free(url);
+        if (edgeRequestPooled(&self.h2_pool, self.gpa, rio, "GET", url, key, &.{}, null)) |resp_val| {
+            var resp = resp_val;
+            defer resp.deinit(self.gpa);
+            if (resp.status == 200) return try self.gpa.dupe(u8, resp.body);
+            if (resp.status == 404) return try self.gpa.dupe(u8, "{\"active\":false,\"plan\":null}");
+        } else |_| {}
+        return self.gpa.dupe(u8, "null");
+    }
+
+    /// TODO(coding-plan): `POST {gateway}/v1/coding-plan/waitlist` is not in
+    /// zigrepper PR 645. A 404 is not treated as a join.
+    pub fn postCodegraffCodingPlanWaitlistJson(self: *AuthManager, io: ?std.Io) ![]u8 {
+        const key = self.codegraff_api_key orelse return error.NotSignedIn;
+        const rio = io orelse return error.NoIo;
+        const gw = std.mem.trimEnd(u8, self.codegraff_gateway, "/");
+        const url = try std.fmt.allocPrint(self.gpa, "{s}/v1/coding-plan/waitlist", .{gw});
+        defer self.gpa.free(url);
+        const body = "{\"join\":true}";
+        if (edgeRequestPooled(&self.h2_pool, self.gpa, rio, "POST", url, key, &.{}, body)) |resp_val| {
+            var resp = resp_val;
+            defer resp.deinit(self.gpa);
+            if (resp.status == 404) return error.WaitlistUnavailable;
+            if (resp.status >= 200 and resp.status < 300) return try self.gpa.dupe(u8, resp.body);
+        } else |_| {}
+        return error.WaitlistUnavailable;
+    }
+
     pub fn codegraffSignOut(self: *AuthManager, io: ?std.Io) void {
         self.codegraff_generation +%= 1;
         self.codegraff_pending = false;

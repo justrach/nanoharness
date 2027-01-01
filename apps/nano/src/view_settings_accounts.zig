@@ -209,6 +209,7 @@ pub fn load(a: *App, t: accounts.Trigger) void {
     }
     p.snapshot.phase = .loading;
     loadUsage(a);
+    @import("coding_plan.zig").refresh(a);
     loadJobs(a);
     loadGraffFor(a, accounts.forceUsage(t));
     loadAgents(a);
@@ -228,6 +229,7 @@ fn loadUsage(a: *App) void {
 pub fn codegraffSignedIn(a: *App) void {
     if (!a.view.accounts.started or target(a) != null) return;
     loadUsage(a);
+    @import("coding_plan.zig").refresh(a);
     loadJobs(a);
 }
 
@@ -323,6 +325,7 @@ fn loadScene(a: *App, text: []const u8) void {
     const o = if (parsed.value == .object) parsed.value.object else return;
     feed(a, "snapshot", accounts.parseSnapshot, o.get("snapshot") orelse .null);
     feed(a, "usage", accounts.parseUsage, o.get("codegraffUsage") orelse .null);
+    if (o.get("codingPlan")) |v| @import("coding_plan.zig").apply(a, v);
     feed(a, "jobs", accounts.parseJobs, o.get("codegraffJobs") orelse .null);
     if (o.get("codegraffSandboxes")) |v| feedSandboxes(a, v);
     feed(a, "graff", accounts.parseGraffLogins, o.get("graffLogins") orelse .null);
@@ -755,7 +758,7 @@ fn codegraff(c: *ui.Context, a: *App, k: theme.Colors, now: i64) void {
                     p.notice.clearRetainingCapacity();
                 }
             }
-        } else {
+        } else if (!@import("coding_plan.zig").planActive(a)) {
             if (rows.ghost(c, k, .{ .label = "Add credits" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/billing");
             if (rows.ghost(c, k, .{ .label = "View usage" })) _ = nanoui.shell.openUrl("https://codegraff.com/dashboard/usage");
         }
@@ -799,6 +802,10 @@ pub fn codegraffSignedOut(c: *ui.Context, a: *App, k: theme.Colors, purpose: []c
 
 /// The signed-in CodeGraff account: credits, 30 days' spend, the key budget.
 fn usageRow(c: *ui.Context, a: *App, k: theme.Colors, u: accounts.Usage, now: i64) void {
+    if (@import("coding_plan.zig").flagOn(a) and (@import("coding_plan.zig").planActive(a) or @import("coding_plan.zig").waitlistShown(a))) {
+        @import("coding_plan.zig").accountsRow(c, a, k, u);
+        return;
+    }
     const name = u.organization_name orelse u.email;
     const badge = if (u.organization_name != null) "Organization" else u.tier;
     const r = ui.div(c).row().wFull().px(20).py(14).gap(12).itemsStretch();

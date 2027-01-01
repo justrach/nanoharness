@@ -1,0 +1,347 @@
+{
+ "dark": false,
+ "scale": 2,
+ "surface": "opaque",
+ "uiMode": "developer",
+ "codingPlanUi": true,
+ "codingPlanNowMs": 1798761600000,
+ "darkTheme": "codegraff-dark",
+ "lightTheme": "codegraff-light",
+ "devices": [
+  {
+   "id": "d",
+   "name": "Studio",
+   "platform": "macos"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "d",
+   "path": "/work/fieldnotes",
+   "gitDetected": true,
+   "createdAt": "2026-11-01T00:00:00Z"
+  }
+ ],
+ "harnesses": [
+  {
+   "id": "graff",
+   "name": "graff",
+   "installed": true,
+   "enabled": true,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  }
+ ],
+ "models": [
+  {
+   "id": "codegraff/qwen4-coding",
+   "label": "qwen4-coding",
+   "description": "Coding Plan. Counts 0.1\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 1048576,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/inkling-2-mini",
+   "label": "inkling-2-mini",
+   "description": "Coding Plan. Counts 0.08\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 524288,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/deepseek-v4.1-flash",
+   "label": "DeepSeek V4.1 Flash",
+   "description": "Default. Counts 1\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 1048576,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/kimi-k3.2-flash",
+   "label": "Kimi K3.2 Flash",
+   "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 1048576,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/synthetic-notes",
+   "label": "Synthetic Notes",
+   "description": "Pay as you go.",
+   "maker": "codegraff",
+   "billing": "credits",
+   "context": 200000,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "openai/synthetic-fast",
+   "label": "Synthetic Fast",
+   "description": "Pay as you go.",
+   "maker": "openai",
+   "billing": "credits",
+   "context": 200000,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  }
+ ],
+ "model": "codegraff/deepseek-v4.1-flash",
+ "width": 1200,
+ "height": 780,
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "d",
+   "title": "Layout the coding plan",
+   "archived": false,
+   "spaceId": "s",
+   "cwd": "/work/fieldnotes",
+   "config": {
+    "harness": "graff",
+    "model": "codegraff/deepseek-v4.1-flash",
+    "reasoning": "high"
+   },
+   "createdAt": "2026-12-20T00:00:00Z",
+   "lastMessageAt": "2027-01-01T02:00:00Z"
+  }
+ ],
+ "open": "a",
+ "codegraff": {
+  "signedIn": true,
+  "email": "rach@example.test"
+ },
+ "replies": {
+  "ListHarnesses": [
+   {
+    "id": "graff",
+    "name": "graff",
+    "installed": true,
+    "enabled": true,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   }
+  ],
+  "ListModels": [
+   {
+    "id": "codegraff/qwen4-coding",
+    "label": "qwen4-coding",
+    "description": "Coding Plan. Counts 0.1\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 1048576,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/inkling-2-mini",
+    "label": "inkling-2-mini",
+    "description": "Coding Plan. Counts 0.08\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 524288,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/deepseek-v4.1-flash",
+    "label": "DeepSeek V4.1 Flash",
+    "description": "Default. Counts 1\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 1048576,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/kimi-k3.2-flash",
+    "label": "Kimi K3.2 Flash",
+    "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 1048576,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/synthetic-notes",
+    "label": "Synthetic Notes",
+    "description": "Pay as you go.",
+    "maker": "codegraff",
+    "billing": "credits",
+    "context": 200000,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "openai/synthetic-fast",
+    "label": "Synthetic Fast",
+    "description": "Pay as you go.",
+    "maker": "openai",
+    "billing": "credits",
+    "context": 200000,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   }
+  ],
+  "FocusChat": {},
+  "Mutate": {}
+ },
+ "codingPlan": {
+  "active": true,
+  "plan": {
+   "id": "coding_v7",
+   "name": "Coding Plan",
+   "remaining_percent": 73,
+   "period_start": "2026-12-25T00:00:00.000Z",
+   "period_end": "2027-01-25T00:00:00.000Z"
+  },
+  "estimated_tokens_remaining": {
+   "by_model": {
+    "qwen4-coding": 900000000,
+    "inkling-2-mini": 1100000000,
+    "deepseek-v4.1-flash": 90000000,
+    "kimi-k3.2-flash": 13000000
+   }
+  }
+ },
+ "openModelPicker": true,
+ "transcripts": {
+  "a": [
+   {
+    "id": "u",
+    "role": "user",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "Show remaining usage as percent remaining, not what it costs upstream."
+     }
+    ]
+   },
+   {
+    "id": "r",
+    "role": "assistant",
+    "status": "complete",
+    "parts": [
+     {
+      "id": "p",
+      "kind": "text",
+      "text": "The ring is percent remaining on one shared pool this month."
+     }
+    ]
+   }
+  ]
+ },
+ "steps": [
+  {
+   "wait": 0.4
+  },
+  {
+   "expect": "Coding Plan"
+  },
+  {
+   "expect": "73% left"
+  },
+  {
+   "expect": "qwen4-coding"
+  },
+  {
+   "expect": "inkling-2-mini"
+  },
+  {
+   "expect": "DeepSeek V4.1 Flash"
+  },
+  {
+   "expect": "Kimi K3.2 Flash"
+  },
+  {
+   "expect": "0.1\u00d7"
+  },
+  {
+   "expect": "0.08\u00d7"
+  },
+  {
+   "expect": "1\u00d7"
+  },
+  {
+   "expect": "6.7\u00d7"
+  },
+  {
+   "expect": "Synthetic Notes"
+  },
+  {
+   "expectNot": "$400"
+  },
+  {
+   "hover": "Kimi K3.2 Flash"
+  },
+  {
+   "wait": 0.4
+  },
+  {
+   "expect": "Context"
+  },
+  {
+   "expect": "1M"
+  },
+  {
+   "expectNot": "128k"
+  },
+  {
+   "snap": "window"
+  },
+  {
+   "hover": "inkling-2-mini"
+  },
+  {
+   "wait": 0.4
+  },
+  {
+   "expect": "512k"
+  },
+  {
+   "expectNot": "128k"
+  },
+  {
+   "snap": "inkling"
+  }
+ ]
+}

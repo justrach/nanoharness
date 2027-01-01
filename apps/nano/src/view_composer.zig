@@ -797,6 +797,7 @@ const ChipMeasure = struct {
     failed: bool,
     label_text: []const u8,
     suffix_text: ?[]const u8,
+    rate_text: ?[]const u8,
     mode_text: ?[]const u8,
     icon_only: bool,
     wanted_w: f32,
@@ -842,6 +843,7 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
     const comparing = a.selected == null and a.view.model_picker.comparison.confirmed();
     const label_text = if (comparing) comparisonLabel(c, a) else if (!unresolved and !label_loading) a.modelLabel(t.model) else "";
     const suffix_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading) (if (t.reasoning) |level| rules.reasoningLabel(level) else null) else null;
+    const rate_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading and @import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").rateLabel(t.model orelse "") else null;
     const icon_only = max_chip_w < 52;
     var wanted_w: f32 = 12 + 16;
     if (!unresolved and !icon_only) {
@@ -850,6 +852,7 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
         } else {
             wanted_w += 6 + @ceil(c.text.width(label_text, chip_measure_style));
             if (suffix_text) |sfx| wanted_w += 6 + @ceil(c.text.width(sfx, chip_measure_style));
+            if (rate_text) |rate| wanted_w += 6 + @ceil(c.text.width(rate, chip_measure_style));
             if (mode_text) |mode| wanted_w += 6 + @ceil(c.text.width(mode, chip_measure_style));
         }
     }
@@ -863,6 +866,7 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
         .failed = failed,
         .label_text = label_text,
         .suffix_text = suffix_text,
+        .rate_text = rate_text,
         .mode_text = mode_text,
         .icon_only = icon_only,
         .wanted_w = wanted_w,
@@ -946,22 +950,27 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_t = a.target();
     const live_label = if (!m.unresolved and !m.label_loading) a.modelLabel(live_t.model) else m.label_text;
     const live_suffix: ?[]const u8 = if (!m.unresolved and !m.label_loading) (if (live_t.reasoning) |level| rules.reasoningLabel(level) else null) else m.suffix_text;
+    const live_rate: ?[]const u8 = if (!m.unresolved and !m.label_loading and @import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").rateLabel(live_t.model orelse "") else m.rate_text;
     const label_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = if (b.hovered()) k.text else k.text.alpha(0.9) };
     const suffix_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = k.metadata(0.7) };
+    const rate_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .tabular = true, .color = k.muted };
     const text_room = @max(0, m.max_chip_w - (12 + m.glyph_w + 6));
     const live_label_w = @ceil(c.text.width(live_label, chip_measure_style));
     const live_suffix_w: f32 = if (live_suffix) |sfx| 6 + @ceil(c.text.width(sfx, chip_measure_style)) else 0;
+    const live_rate_w: f32 = if (live_rate) |rate| 6 + @ceil(c.text.width(rate, chip_measure_style)) else 0;
     const mode_w: f32 = if (m.mode_text) |mode| 6 + @ceil(c.text.width(mode, chip_measure_style)) else 0;
     const show_mode = m.mode_text != null and mode_w + 36 <= text_room;
     const label_room = if (show_mode) text_room - mode_w else text_room;
-    if (live_label_w + live_suffix_w <= label_room) {
+    if (live_label_w + live_suffix_w + live_rate_w <= label_room) {
         // Only a pick rolls the label; a chat or tab switch changes it at once.
         const roll = a.view.roll_model_label;
         var changed = kit.rollTextWhen(c, "composer-model-label", live_label, label_st, roll);
         if (live_suffix) |sfx| changed = kit.rollTextWhen(c, "composer-effort-suffix", sfx, suffix_st, roll) or changed;
+        if (live_rate) |rate| changed = kit.rollTextWhen(c, "composer-plan-rate", rate, rate_st, roll) or changed;
         if (changed) a.view.roll_model_label = false;
     } else {
-        kit.ellipsisText(c, live_label, label_st, label_room);
+        kit.ellipsisText(c, live_label, label_st, @max(40, label_room - live_rate_w));
+        if (live_rate) |rate| _ = kit.rollTextWhen(c, "composer-plan-rate", rate, rate_st, false);
     }
     if (show_mode) _ = kit.rollTextWhen(c, "composer-agent-mode", m.mode_text.?, suffix_st, false);
     return drawn_w;

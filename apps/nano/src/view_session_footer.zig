@@ -93,7 +93,7 @@ pub fn footer(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
 
     const ctx_w: f32 = if (!has_ctx) 0 else if (compact_ctx) 24 else 60;
     const follow_w: f32 = if (!keep_follow) 0 else if (follow_glyph_only) 20 else 68;
-    const acct_w: f32 = if (show_acct) 64 else 0;
+    const acct_w: f32 = if (show_acct) (if (@import("coding_plan.zig").planActive(a)) @as(f32, 32) else 64) else 0;
     const follow_space: f32 = if (keep_follow) follow_w + item_gap else 0;
     const trailing_base: f32 = ctx_w + acct_w + (if (show_acct and has_ctx) item_gap else 0);
     const pill_space: f32 = if (show_pill) pill_w + (if (trailing_base > 0) item_gap else 0) else 0;

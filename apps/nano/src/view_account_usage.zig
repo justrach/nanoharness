@@ -149,6 +149,7 @@ fn canAutoProbeAny(a: *const App, harness_wire: []const u8) bool {
 /// agent, then every five minutes while a turn runs. The footer calls it
 /// before it decides whether there is a ring to draw.
 pub fn maybeProbe(c: *ui.Context, a: *App) void {
+    @import("coding_plan.zig").ensure(a);
     const s = &a.view.account_usage;
     if (a.selected == null) return;
     // One load at a time: its answer brings another look.
@@ -308,11 +309,16 @@ pub fn fraction(a: *const App) ?f32 {
 }
 
 pub fn hasRing(a: *const App) bool {
+    if (@import("coding_plan.zig").planActive(a) and a.selected != null) return true;
     return fraction(a) != null;
 }
 
 /// The account usage ring rendered immediately left of `#context-usage`.
 pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
+    if (@import("coding_plan.zig").planActive(a)) {
+        @import("coding_plan.zig").indicator(c, a, k);
+        return;
+    }
     const s = &a.view.account_usage;
     const f = fraction(a) orelse {
         s.anchor = null;
@@ -372,6 +378,10 @@ pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
 
 /// The `400pt` `#account-usage-menu` popover anchored above `#account-usage`.
 pub fn overlay(c: *ui.Context, a: *App, k: theme.Colors) void {
+    if (@import("coding_plan.zig").planActive(a)) {
+        @import("coding_plan.zig").overlay(c, a, k);
+        return;
+    }
     const s = &a.view.account_usage;
     if (!s.open or a.selected == null or a.picker != .none) {
         s.card = null;

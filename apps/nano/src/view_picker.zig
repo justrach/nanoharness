@@ -78,6 +78,7 @@ pub fn opened(a: *App) void {
     p.height = list_height;
     a.ensureModels(a.target().harness);
     _ = models.ensureCatalog(a, a.target().harness, true);
+    @import("coding_plan.zig").refresh(a);
     // Starred regroups here, and holds still while the picker is open.
     p.snapshotStarred(a.gpa);
     if (p.starred) for (a.harnesses.items) |h| {
@@ -660,6 +661,20 @@ fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
     }
     ui.spacer(c);
     {
+        const plan = @import("coding_plan.zig");
+        if (plan.planActive(a)) {
+            const rows = models.rows(a, c.alloc()) catch &.{};
+            const id = if (a.view.model_picker.active < rows.len and rows[a.view.model_picker.active].header == null)
+                rows[a.view.model_picker.active].model.id
+            else
+                a.target().model orelse "";
+            if (plan.quotaHint(c, a, id)) |line| {
+                ui.text(c, line, .{ .size = 11, .line_height = 14, .tabular = true, .color = k.muted });
+                ui.spacer(c);
+            }
+        }
+    }
+    {
         const esc = ui.div(c).row().gap(4).itemsCenter();
         defer esc.end();
         keycap(c, k, "esc");
@@ -772,12 +787,21 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     if (r.header) |title| {
         // A section's heading: the route's mark, its name, and a subtle
         // plan badge when included in the user's subscription.
-        const head = ui.div(c).row().wFull().h(34).px(10).pt(2).gap(7).itemsCenter();
+        const plan = @import("coding_plan.zig");
+        const waitlist_head = plan.waitlistShown(a) and (std.mem.eql(u8, title, plan.waitlist_join) or std.mem.eql(u8, title, plan.waitlist_joined));
+        const coding_plan_head = (plan.planActive(a) and std.mem.eql(u8, title, plan.plan_name)) or waitlist_head;
+        var head = ui.div(c).row().wFull().h(34).px(10).pt(2).gap(7).itemsCenter();
+        if (waitlist_head and !plan.onWaitlist(a)) head = head.hover(k.hover);
         defer head.end();
         icons.icon(c, models.providerInfo(models.route(r.model)).icon, 13, k.muted, 13);
-        kit.ellipsisText(c, title, .{ .size = 11, .weight = .semibold, .color = k.muted }, inner - 96);
+        const head_reserve: f32 = if (coding_plan_head and !waitlist_head) 128 else 8;
+        kit.ellipsisText(c, title, .{ .size = 11, .weight = .semibold, .color = k.muted }, inner - head_reserve);
         ui.spacer(c);
-        if (models.billingRank(r.model.billing) == 0) {
+        if (waitlist_head) {
+            if (!plan.onWaitlist(a) and !a.view.coding_plan.waitlist_pending and head.clicked()) plan.joinWaitlist(a);
+        } else if (coding_plan_head) {
+            plan.headerMeter(c, a, k);
+        } else if (models.billingRank(r.model.billing) == 0) {
             const pill = ui.div(c).row().px(6).py(1).rounded(4).bg(k.accent_wash);
             defer pill.end();
             ui.text(c, "Plan", .{ .size = 10, .line_height = 13, .weight = .semibold, .color = k.accent });
@@ -799,13 +823,22 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     const icon_sz: f32 = if (grouped) 14 else 15;
     icons.icon(c, models.modelIcon(r.model), icon_sz, if (hot or selected) k.text else k.muted.alpha(0.8), icon_sz);
     const ctx_buf = c.alloc().alloc(u8, 24) catch return .{};
-    const ctx_tag: ?[]const u8 = rowContextBadge(ctx_buf, r.model);
+    const plan = @import("coding_plan.zig");
+    const rate = if (plan.planActive(a)) plan.rateLabel(r.model.id) else null;
+    const ctx_tag: ?[]const u8 = if (rate != null) null else rowContextBadge(ctx_buf, a, r.model);
     const tag_w: f32 = if (ctx_tag) |t| c.text.width(t, .{ .size = 10, .mono = true }) + 16 else 0;
-    const room = inner - 16 - 24 - 9 - 23 - tag_w - (if (selected) @as(f32, 20) else 0);
+    const rate_w: f32 = if (rate != null) plan.rateColumnW() + 8 else 0;
+    const room = inner - 16 - 24 - 9 - 23 - tag_w - rate_w - (if (selected) @as(f32, 20) else 0);
     {
         const t = ui.div(c).row().grow().w(0).clip();
         defer t.end();
         kit.ellipsisText(c, r.model.label, .{ .size = 13, .line_height = 13 * 1.618, .weight = .medium, .color = if (hot or selected) k.text else k.text.alpha(0.92) }, @max(40, room));
+    }
+    if (rate) |t| {
+        const col = ui.div(c).row().w(plan.rateColumnW()).itemsCenter();
+        defer col.end();
+        ui.spacer(c);
+        ui.text(c, t, .{ .size = 11, .line_height = 13, .tabular = true, .color = k.muted });
     }
     if (ctx_tag) |tag| {
         const badge = ui.div(c).row().px(5).py(1).rounded(4).bg(k.ink(if (k.dark) 0.05 else 0.035));
@@ -839,8 +872,14 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     return .{ .hovered = hovered, .rect = c.rects.get(c.node(row.index).id) };
 }
 
-fn rowContextBadge(buf: []u8, m: workspace.Model) ?[]const u8 {
-    if (m.context) |n| return models.contextLabel(buf, n);
+fn modelContext(a: *const App, m: workspace.Model) ?u64 {
+    const plan = @import("coding_plan.zig");
+    if (plan.flagOn(a)) if (plan.contextTokens(m.id)) |n| return n;
+    return m.context;
+}
+
+fn rowContextBadge(buf: []u8, a: *const App, m: workspace.Model) ?[]const u8 {
+    if (modelContext(a, m)) |n| return models.contextLabel(buf, n);
     const desc = m.description orelse return null;
     var it = std.mem.tokenizeAny(u8, desc, " \t·,()");
     var prev: ?[]const u8 = null;
@@ -895,8 +934,8 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
     const facts = [_]struct { []const u8, ?[]const u8 }{
         .{ "Reasoning", models.reasoningRange(range_buf, levels) },
         .{ "Speed", if (m.service_tier_supported) (if (m.service_tier_ultrafast) "Standard · Fast · Ultra Fast" else "Standard · Fast") else null },
-        .{ "Context", if (m.context) |n| models.contextLabel(ctx_buf, n) else null },
-        .{ "Billing", if (m.billing) |b| (if (std.mem.eql(u8, m.id, "codegraff/deepseek-v4.1-flash-1214") and std.mem.eql(u8, b, "credits")) "Plan or credits" else models.billingLabel(b)) else null },
+        .{ "Context", if (modelContext(a, m)) |n| models.contextLabel(ctx_buf, n) else null },
+        .{ "Billing", if (@import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").billingLine(m.id) else if (m.billing) |b| (if (std.mem.eql(u8, m.id, "codegraff/deepseek-v4.1-flash-1214") and std.mem.eql(u8, b, "credits")) "Plan or credits" else models.billingLabel(b)) else null },
     };
     for (facts) |f| if (f[1]) |value| {
         const line_ = ui.div(c).row().wFull().itemsCenter();

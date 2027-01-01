@@ -346,6 +346,11 @@ pub fn pageView(c: *ui.Context, a: *App, k: theme.Colors) void {
     load(a, false);
     set.header(c, k, "Usage", null);
     set.subtitle(c, k, "This device · Recorded input + output · Not billing. Usage is read from local runtime records; cache is included where the runtime reports it.", true);
+    if (@import("coding_plan.zig").flagOn(a)) {
+        @import("coding_plan.zig").refresh(a);
+        set.space(c, 12);
+        @import("coding_plan.zig").usageCard(c, a, k);
+    }
     set.space(c, 12);
     {
         const toolbar = ui.div(c).row().wFull().itemsCenter().gap(8);

@@ -1,0 +1,236 @@
+{
+ "dark": true,
+ "scale": 2,
+ "surface": "opaque",
+ "uiMode": "developer",
+ "codingPlanUi": true,
+ "codingPlanNowMs": 1798761600000,
+ "darkTheme": "codegraff-dark",
+ "lightTheme": "codegraff-light",
+ "devices": [
+  {
+   "id": "d",
+   "name": "Studio",
+   "platform": "macos"
+  }
+ ],
+ "spaces": [
+  {
+   "id": "s",
+   "deviceId": "d",
+   "path": "/work/fieldnotes",
+   "gitDetected": true,
+   "createdAt": "2026-11-01T00:00:00Z"
+  }
+ ],
+ "harnesses": [
+  {
+   "id": "graff",
+   "name": "graff",
+   "installed": true,
+   "enabled": true,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  }
+ ],
+ "models": [
+  {
+   "id": "codegraff/qwen4-coding",
+   "label": "qwen4-coding",
+   "description": "Coding Plan. Counts 0.1\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 1048576,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/inkling-2-mini",
+   "label": "inkling-2-mini",
+   "description": "Coding Plan. Counts 0.08\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 524288,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/deepseek-v4.1-flash",
+   "label": "DeepSeek V4.1 Flash",
+   "description": "Default. Counts 1\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 1048576,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  },
+  {
+   "id": "codegraff/kimi-k3.2-flash",
+   "label": "Kimi K3.2 Flash",
+   "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+   "maker": "codegraff",
+   "billing": "plan",
+   "context": 1048576,
+   "reasoningLevels": [
+    "low",
+    "high"
+   ]
+  }
+ ],
+ "model": "codegraff/deepseek-v4.1-flash",
+ "width": 1200,
+ "height": 900,
+ "chats": [
+  {
+   "id": "a",
+   "deviceId": "d",
+   "title": "Layout the coding plan",
+   "archived": false,
+   "spaceId": "s",
+   "cwd": "/work/fieldnotes",
+   "config": {
+    "harness": "graff",
+    "model": "codegraff/deepseek-v4.1-flash",
+    "reasoning": "high"
+   },
+   "createdAt": "2026-12-20T00:00:00Z",
+   "lastMessageAt": "2027-01-01T02:00:00Z"
+  }
+ ],
+ "open": "a",
+ "codegraff": {
+  "signedIn": true,
+  "email": "rach@example.test"
+ },
+ "replies": {
+  "ListHarnesses": [
+   {
+    "id": "graff",
+    "name": "graff",
+    "installed": true,
+    "enabled": true,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   }
+  ],
+  "ListModels": [
+   {
+    "id": "codegraff/qwen4-coding",
+    "label": "qwen4-coding",
+    "description": "Coding Plan. Counts 0.1\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 1048576,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/inkling-2-mini",
+    "label": "inkling-2-mini",
+    "description": "Coding Plan. Counts 0.08\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 524288,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/deepseek-v4.1-flash",
+    "label": "DeepSeek V4.1 Flash",
+    "description": "Default. Counts 1\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 1048576,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   },
+   {
+    "id": "codegraff/kimi-k3.2-flash",
+    "label": "Kimi K3.2 Flash",
+    "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+    "maker": "codegraff",
+    "billing": "plan",
+    "context": 1048576,
+    "reasoningLevels": [
+     "low",
+     "high"
+    ]
+   }
+  ],
+  "FocusChat": {},
+  "Mutate": {},
+  "CodegraffUsage": {
+   "email": "rach@example.test",
+   "tier": "Pro",
+   "credits_micro_usd": 0,
+   "spend_30d_micro_usd": 0,
+   "requests_30d": 0
+  },
+  "CodegraffJobs": {
+   "jobs": []
+  },
+  "ListAgentAccounts": {
+   "accounts": [],
+   "warnings": []
+  },
+  "ListGraffLogins": []
+ },
+ "codingPlan": {
+  "active": true,
+  "plan": {
+   "id": "coding_v7",
+   "name": "Coding Plan",
+   "remaining_percent": 73,
+   "period_start": "2026-12-25T00:00:00.000Z",
+   "period_end": "2027-01-25T00:00:00.000Z"
+  },
+  "estimated_tokens_remaining": {
+   "by_model": {
+    "qwen4-coding": 900000000,
+    "inkling-2-mini": 1100000000,
+    "deepseek-v4.1-flash": 90000000,
+    "kimi-k3.2-flash": 13000000
+   }
+  }
+ },
+ "openSettings": "agents",
+ "steps": [
+  {
+   "expect": "Coding Plan"
+  },
+  {
+   "expect": "73%"
+  },
+  {
+   "expect": "24 days"
+  },
+  {
+   "expect": "In use"
+  },
+  {
+   "expectNot": "credits available"
+  },
+  {
+   "expectNot": "$400"
+  },
+  {
+   "snap": "window"
+  }
+ ]
+}

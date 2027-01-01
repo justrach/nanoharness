@@ -504,6 +504,22 @@ fn routeBillingRank(models: []const workspace.Model, id: []const u8) u8 {
     return if (found) best else 2;
 }
 
+/// Same as `routeBillingRank`, ignoring Coding Plan models already lifted
+/// into the pinned section so leftover graff rows rank as pay-as-you-go.
+fn routeBillingRankSkippingPlan(models: []const workspace.Model, id: []const u8) u8 {
+    const plan = @import("coding_plan.zig");
+    var best: u8 = 3;
+    var found = false;
+    for (models) |m| {
+        if (plan.of(m.id) != null) continue;
+        if (std.mem.eql(u8, route(m), id)) {
+            best = @min(best, billingRank(m.billing));
+            found = true;
+        }
+    }
+    return if (found) best else 2;
+}
+
 /// "1M", "200k", "1.05M" (`harness_proto::context_label`).
 pub fn contextLabel(buf: []u8, tokens: u64) []const u8 {
     if (tokens >= 1 << 10 and std.math.isPowerOfTwo(tokens)) {
@@ -558,8 +574,12 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
         };
         return out.toOwnedSlice(gpa);
     }
+    const plan = @import("coding_plan.zig");
+    const pin_plan = plan.planActive(a) or plan.waitlistShown(a);
+    if (pin_plan) try pinCodingPlan(a, gpa, harness, models, &out);
     var raw_routes: std.ArrayList([]const u8) = .empty;
     for (models) |m| {
+        if (pin_plan and plan.planActive(a) and plan.of(m.id) != null) continue;
         const id = route(m);
         for (raw_routes.items) |have| {
             if (std.mem.eql(u8, have, id)) break;
@@ -568,17 +588,49 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
     claudeAgentFirst(raw_routes.items);
     var routes: std.ArrayList([]const u8) = .empty;
     for (0..4) |b_rank| for (raw_routes.items) |id| {
-        if (routeBillingRank(models, id) == b_rank) try routes.append(gpa, id);
+        const rank = if (pin_plan and plan.planActive(a)) routeBillingRankSkippingPlan(models, id) else routeBillingRank(models, id);
+        if (rank == b_rank) try routes.append(gpa, id);
     };
     for (routes.items) |id| {
         var first = true;
-        for (0..4) |b_rank| for (models) |m| if (billingRank(m.billing) == b_rank and std.mem.eql(u8, route(m), id)) {
-            if (first) try out.append(gpa, .{ .harness = harness, .model = m, .header = providerInfo(id).name });
-            first = false;
-            try out.append(gpa, .{ .harness = harness, .model = m });
+        for (0..4) |b_rank| for (models) |m| {
+            if (pin_plan and plan.planActive(a) and plan.of(m.id) != null) continue;
+            if (billingRank(m.billing) == b_rank and std.mem.eql(u8, route(m), id)) {
+                if (first) try out.append(gpa, .{ .harness = harness, .model = m, .header = providerInfo(id).name });
+                first = false;
+                try out.append(gpa, .{ .harness = harness, .model = m });
+            }
         };
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// When the Coding Plan is on, its four models lead the graff tab the same
+/// way `billingRank` lifts other subscriptions: one headed section, then
+/// the rest of the catalog in the usual route order. Signed-in users
+/// without the plan get the waitlist in that slot, with no model rows.
+fn pinCodingPlan(a: *const App, gpa: Allocator, harness: []const u8, models: []const workspace.Model, out: *std.ArrayList(Row)) !void {
+    const plan = @import("coding_plan.zig");
+    if (plan.waitlistShown(a) and !plan.planActive(a)) {
+        const title = if (plan.onWaitlist(a)) plan.waitlist_joined else plan.waitlist_join;
+        try out.append(gpa, .{ .harness = harness, .model = plan.placeholderModel(), .header = title });
+        return;
+    }
+    var first = true;
+    for (plan.catalog) |spec| {
+        var found: ?workspace.Model = null;
+        for (models) |item| {
+            const got = plan.of(item.id) orelse continue;
+            if (std.mem.eql(u8, got.id, spec.id)) {
+                found = item;
+                break;
+            }
+        }
+        const m = found orelse continue;
+        if (first) try out.append(gpa, .{ .harness = harness, .model = m, .header = plan.plan_name });
+        first = false;
+        try out.append(gpa, .{ .harness = harness, .model = m });
+    }
 }
 
 /// Claude Agent's section ahead of Anthropic's, wherever each first came.
@@ -618,6 +670,8 @@ test "the detail card states only what the catalog says (the_detail_card_states_
     try testing.expectEqualStrings("Your plan \u{00b7} separate limit", billingLabel("plan*"));
     try testing.expectEqualStrings("odd", billingLabel("odd"));
     try testing.expectEqualStrings("1M", contextLabel(&b, 1 << 20));
+    try testing.expectEqualStrings("1M", contextLabel(&b, 1_048_576));
+    try testing.expectEqualStrings("512k", contextLabel(&b, 524_288));
     try testing.expectEqualStrings("200k", contextLabel(&b, 200_000));
     try testing.expectEqualStrings("1.05M", contextLabel(&b, 1_050_000));
     try testing.expectEqualStrings("1.5M", contextLabel(&b, 1_500_000));

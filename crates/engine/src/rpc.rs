@@ -2434,6 +2434,8 @@ fn forwardable(method: &str) -> bool {
             // retargets which device's logins are shown).
             | methods::LIST_AGENT_ACCOUNTS
             | methods::CODEGRAFF_USAGE
+            | methods::CODEGRAFF_CODING_PLAN
+            | methods::CODEGRAFF_CODING_PLAN_WAITLIST
             | methods::CODEGRAFF_JOBS
             | methods::CODEGRAFF_CANCEL_JOB
             | methods::ACTIVATE_AGENT_ACCOUNT
@@ -2962,6 +2964,20 @@ impl EngineRpc {
                     .await
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&usage)
+            }
+            methods::CODEGRAFF_CODING_PLAN => {
+                let plan = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .coding_plan()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&plan)
+            }
+            methods::CODEGRAFF_CODING_PLAN_WAITLIST => {
+                let joined = crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())
+                    .join_coding_plan_waitlist()
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&joined)
             }
             methods::CODEGRAFF_SIGN_OUT => {
                 crate::codegraff_auth::CodegraffAuth::shared(self.repos.data_dir())

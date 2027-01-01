@@ -244,6 +244,10 @@ pub mod methods {
     pub const CODEGRAFF_SIGN_IN: &str = "CodegraffSignIn";
     pub const CODEGRAFF_AUTH_STATUS: &str = "CodegraffAuthStatus";
     pub const CODEGRAFF_USAGE: &str = "CodegraffUsage";
+    /// `GET {gateway}/v1/coding-plan` (zigrepper PR 645). Off unless the desktop flag is on.
+    pub const CODEGRAFF_CODING_PLAN: &str = "CodegraffCodingPlan";
+    /// TODO(coding-plan): `POST {gateway}/v1/coding-plan/waitlist` is not in zigrepper PR 645.
+    pub const CODEGRAFF_CODING_PLAN_WAITLIST: &str = "CodegraffCodingPlanWaitlist";
     pub const CODEGRAFF_SIGN_OUT: &str = "CodegraffSignOut";
     /// `{}` → aggregate local token usage by runtime/model for the current month.
     pub const LOCAL_TOKEN_USAGE: &str = "LocalTokenUsage";
