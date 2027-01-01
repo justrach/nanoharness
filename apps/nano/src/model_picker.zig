@@ -506,12 +506,12 @@ fn routeBillingRank(models: []const workspace.Model, id: []const u8) u8 {
 
 /// Same as `routeBillingRank`, ignoring Coding Plan models already lifted
 /// into the pinned section so leftover graff rows rank as pay-as-you-go.
-fn routeBillingRankSkippingPlan(models: []const workspace.Model, id: []const u8) u8 {
+fn routeBillingRankSkippingPlan(a: *const App, models: []const workspace.Model, id: []const u8) u8 {
     const plan = @import("coding_plan.zig");
     var best: u8 = 3;
     var found = false;
     for (models) |m| {
-        if (plan.of(m.id) != null) continue;
+        if (plan.of(a, m.id) != null) continue;
         if (std.mem.eql(u8, route(m), id)) {
             best = @min(best, billingRank(m.billing));
             found = true;
@@ -579,7 +579,7 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
     if (pin_plan) try pinCodingPlan(a, gpa, harness, models, &out);
     var raw_routes: std.ArrayList([]const u8) = .empty;
     for (models) |m| {
-        if (pin_plan and plan.planActive(a) and plan.of(m.id) != null) continue;
+        if (pin_plan and plan.planActive(a) and plan.of(a, m.id) != null) continue;
         const id = route(m);
         for (raw_routes.items) |have| {
             if (std.mem.eql(u8, have, id)) break;
@@ -588,13 +588,13 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
     claudeAgentFirst(raw_routes.items);
     var routes: std.ArrayList([]const u8) = .empty;
     for (0..4) |b_rank| for (raw_routes.items) |id| {
-        const rank = if (pin_plan and plan.planActive(a)) routeBillingRankSkippingPlan(models, id) else routeBillingRank(models, id);
+        const rank = if (pin_plan and plan.planActive(a)) routeBillingRankSkippingPlan(a, models, id) else routeBillingRank(models, id);
         if (rank == b_rank) try routes.append(gpa, id);
     };
     for (routes.items) |id| {
         var first = true;
         for (0..4) |b_rank| for (models) |m| {
-            if (pin_plan and plan.planActive(a) and plan.of(m.id) != null) continue;
+            if (pin_plan and plan.planActive(a) and plan.of(a, m.id) != null) continue;
             if (billingRank(m.billing) == b_rank and std.mem.eql(u8, route(m), id)) {
                 if (first) try out.append(gpa, .{ .harness = harness, .model = m, .header = providerInfo(id).name });
                 first = false;
@@ -605,7 +605,7 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
     return out.toOwnedSlice(gpa);
 }
 
-/// When the Coding Plan is on, its four models lead the graff tab the same
+/// When the Coding Plan is on, gateway models lead the graff tab the same
 /// way `billingRank` lifts other subscriptions: one headed section, then
 /// the rest of the catalog in the usual route order. Signed-in users
 /// without the plan get the waitlist in that slot, with no model rows.
@@ -617,18 +617,27 @@ fn pinCodingPlan(a: *const App, gpa: Allocator, harness: []const u8, models: []c
         return;
     }
     var first = true;
-    for (plan.catalog) |spec| {
+    for (plan.offers(a)) |spec| {
+        if (spec.id.len == 0) continue;
         var found: ?workspace.Model = null;
         for (models) |item| {
-            const got = plan.of(item.id) orelse continue;
-            if (std.mem.eql(u8, got.id, spec.id)) {
+            if (plan.idsMatch(item.id, spec.id)) {
                 found = item;
                 break;
             }
         }
-        const m = found orelse continue;
-        if (first) try out.append(gpa, .{ .harness = harness, .model = m, .header = plan.plan_name });
-        first = false;
+        var m = found orelse workspace.Model{
+            .id = spec.id,
+            .label = if (spec.label.len > 0) spec.label else spec.id,
+            .billing = "plan",
+        };
+        if (spec.context) |n| m.context = n;
+        if (first) {
+            if (plan.planName(a)) |name| {
+                try out.append(gpa, .{ .harness = harness, .model = m, .header = name });
+            }
+            first = false;
+        }
         try out.append(gpa, .{ .harness = harness, .model = m });
     }
 }

@@ -1573,8 +1573,7 @@ pub const AuthManager = struct {
         return self.gpa.dupe(u8, "null");
     }
 
-    /// TODO(coding-plan): `POST {gateway}/v1/coding-plan/waitlist` is not in
-    /// zigrepper PR 645. A 404 is not treated as a join.
+    /// `POST {gateway}/v1/coding-plan/waitlist`. A 404 is not treated as a join.
     pub fn postCodegraffCodingPlanWaitlistJson(self: *AuthManager, io: ?std.Io) ![]u8 {
         const key = self.codegraff_api_key orelse return error.NotSignedIn;
         const rio = io orelse return error.NoIo;

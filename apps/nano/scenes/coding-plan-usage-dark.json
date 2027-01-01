@@ -39,7 +39,7 @@
   {
    "id": "codegraff/qwen4-coding",
    "label": "qwen4-coding",
-   "description": "Coding Plan. Counts 0.1\u00d7.",
+   "description": "Coding Plan. Counts 0.1×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 1048576,
@@ -51,7 +51,7 @@
   {
    "id": "codegraff/inkling-2-mini",
    "label": "inkling-2-mini",
-   "description": "Coding Plan. Counts 0.08\u00d7.",
+   "description": "Coding Plan. Counts 0.08×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 524288,
@@ -63,7 +63,7 @@
   {
    "id": "codegraff/deepseek-v4.1-flash",
    "label": "DeepSeek V4.1 Flash",
-   "description": "Default. Counts 1\u00d7.",
+   "description": "Default. Counts 1×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 1048576,
@@ -75,7 +75,7 @@
   {
    "id": "codegraff/kimi-k3.2-flash",
    "label": "Kimi K3.2 Flash",
-   "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+   "description": "Opt in for harder tasks. Counts 6.7×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 1048576,
@@ -127,7 +127,7 @@
    {
     "id": "codegraff/qwen4-coding",
     "label": "qwen4-coding",
-    "description": "Coding Plan. Counts 0.1\u00d7.",
+    "description": "Coding Plan. Counts 0.1×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 1048576,
@@ -139,7 +139,7 @@
    {
     "id": "codegraff/inkling-2-mini",
     "label": "inkling-2-mini",
-    "description": "Coding Plan. Counts 0.08\u00d7.",
+    "description": "Coding Plan. Counts 0.08×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 524288,
@@ -151,7 +151,7 @@
    {
     "id": "codegraff/deepseek-v4.1-flash",
     "label": "DeepSeek V4.1 Flash",
-    "description": "Default. Counts 1\u00d7.",
+    "description": "Default. Counts 1×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 1048576,
@@ -163,7 +163,7 @@
    {
     "id": "codegraff/kimi-k3.2-flash",
     "label": "Kimi K3.2 Flash",
-    "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+    "description": "Opt in for harder tasks. Counts 6.7×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 1048576,
@@ -197,6 +197,12 @@
  },
  "codingPlan": {
   "active": true,
+  "name": "Coding Plan",
+  "price_display": "$25/mo",
+  "remaining_percent": 73,
+  "remaining_days": 24,
+  "resets_at": "2027-01-25T00:00:00.000Z",
+  "waitlist": "not_joined",
   "plan": {
    "id": "coding_v7",
    "name": "Coding Plan",
@@ -204,6 +210,58 @@
    "period_start": "2026-12-25T00:00:00.000Z",
    "period_end": "2027-01-25T00:00:00.000Z"
   },
+  "models": [
+   {
+    "id": "qwen4-coding",
+    "label": "qwen4-coding",
+    "rate_vs_flash": 0.1,
+    "rate_vs_flash_display": "0.1×",
+    "context_window": 1048576,
+    "access_note": "Plan only",
+    "estimated_tokens_remaining": {
+     "blended_coding": {
+      "total_tokens": 900000000
+     }
+    }
+   },
+   {
+    "id": "inkling-2-mini",
+    "label": "inkling-2-mini",
+    "rate_vs_flash": 0.08,
+    "rate_vs_flash_display": "0.08×",
+    "context_window": 524288,
+    "estimated_tokens_remaining": {
+     "blended_coding": {
+      "total_tokens": 1100000000
+     }
+    }
+   },
+   {
+    "id": "deepseek-v4.1-flash",
+    "label": "DeepSeek V4.1 Flash",
+    "rate_vs_flash": 1,
+    "rate_vs_flash_display": "1×",
+    "context_window": 1048576,
+    "estimated_tokens_remaining": {
+     "blended_coding": {
+      "total_tokens": 90000000
+     }
+    }
+   },
+   {
+    "id": "kimi-k3.2-flash",
+    "label": "Kimi K3.2 Flash",
+    "rate_vs_flash": 6.7,
+    "rate_vs_flash_display": "6.7×",
+    "context_window": 1048576,
+    "access_note": "Opt-in with credits",
+    "estimated_tokens_remaining": {
+     "blended_coding": {
+      "total_tokens": 13000000
+     }
+    }
+   }
+  ],
   "estimated_tokens_remaining": {
    "by_model": {
     "qwen4-coding": 900000000,

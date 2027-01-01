@@ -39,7 +39,7 @@
   {
    "id": "codegraff/qwen4-coding",
    "label": "qwen4-coding",
-   "description": "Coding Plan. Counts 0.1\u00d7.",
+   "description": "Coding Plan. Counts 0.1×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 1048576,
@@ -51,7 +51,7 @@
   {
    "id": "codegraff/inkling-2-mini",
    "label": "inkling-2-mini",
-   "description": "Coding Plan. Counts 0.08\u00d7.",
+   "description": "Coding Plan. Counts 0.08×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 524288,
@@ -63,7 +63,7 @@
   {
    "id": "codegraff/deepseek-v4.1-flash",
    "label": "DeepSeek V4.1 Flash",
-   "description": "Default. Counts 1\u00d7.",
+   "description": "Default. Counts 1×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 1048576,
@@ -75,7 +75,7 @@
   {
    "id": "codegraff/kimi-k3.2-flash",
    "label": "Kimi K3.2 Flash",
-   "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+   "description": "Opt in for harder tasks. Counts 6.7×.",
    "maker": "codegraff",
    "billing": "plan",
    "context": 1048576,
@@ -127,7 +127,7 @@
    {
     "id": "codegraff/qwen4-coding",
     "label": "qwen4-coding",
-    "description": "Coding Plan. Counts 0.1\u00d7.",
+    "description": "Coding Plan. Counts 0.1×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 1048576,
@@ -139,7 +139,7 @@
    {
     "id": "codegraff/inkling-2-mini",
     "label": "inkling-2-mini",
-    "description": "Coding Plan. Counts 0.08\u00d7.",
+    "description": "Coding Plan. Counts 0.08×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 524288,
@@ -151,7 +151,7 @@
    {
     "id": "codegraff/deepseek-v4.1-flash",
     "label": "DeepSeek V4.1 Flash",
-    "description": "Default. Counts 1\u00d7.",
+    "description": "Default. Counts 1×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 1048576,
@@ -163,7 +163,7 @@
    {
     "id": "codegraff/kimi-k3.2-flash",
     "label": "Kimi K3.2 Flash",
-    "description": "Opt in for harder tasks. Counts 6.7\u00d7.",
+    "description": "Opt in for harder tasks. Counts 6.7×.",
     "maker": "codegraff",
     "billing": "plan",
     "context": 1048576,
@@ -184,18 +184,25 @@
  },
  "codingPlan": {
   "active": false,
-  "plan": null
+  "plan": null,
+  "name": "Coding Plan",
+  "price_display": "$25/mo",
+  "waitlist": "not_joined",
+  "models": []
  },
  "openSettings": "usage",
  "steps": [
   {
-   "expect": "Coding Plan \u00b7 Join waitlist"
+   "expect": "Coding Plan · Join waitlist"
   },
   {
    "expectNot": "73%"
   },
   {
    "expectNot": "Subscribe"
+  },
+  {
+   "expectNot": "$25/mo"
   },
   {
    "snap": "window"

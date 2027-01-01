@@ -789,7 +789,7 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
         // plan badge when included in the user's subscription.
         const plan = @import("coding_plan.zig");
         const waitlist_head = plan.waitlistShown(a) and (std.mem.eql(u8, title, plan.waitlist_join) or std.mem.eql(u8, title, plan.waitlist_joined));
-        const coding_plan_head = (plan.planActive(a) and std.mem.eql(u8, title, plan.plan_name)) or waitlist_head;
+        const coding_plan_head = (plan.planActive(a) and if (plan.planName(a)) |n| std.mem.eql(u8, title, n) else false) or waitlist_head;
         var head = ui.div(c).row().wFull().h(34).px(10).pt(2).gap(7).itemsCenter();
         if (waitlist_head and !plan.onWaitlist(a)) head = head.hover(k.hover);
         defer head.end();
@@ -824,7 +824,7 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     icons.icon(c, models.modelIcon(r.model), icon_sz, if (hot or selected) k.text else k.muted.alpha(0.8), icon_sz);
     const ctx_buf = c.alloc().alloc(u8, 24) catch return .{};
     const plan = @import("coding_plan.zig");
-    const rate = if (plan.planActive(a)) plan.rateLabel(r.model.id) else null;
+    const rate = if (plan.planActive(a)) plan.rateLabel(a, r.model.id) else null;
     const ctx_tag: ?[]const u8 = if (rate != null) null else rowContextBadge(ctx_buf, a, r.model);
     const tag_w: f32 = if (ctx_tag) |t| c.text.width(t, .{ .size = 10, .mono = true }) + 16 else 0;
     const rate_w: f32 = if (rate != null) plan.rateColumnW() + 8 else 0;
@@ -874,7 +874,7 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
 
 fn modelContext(a: *const App, m: workspace.Model) ?u64 {
     const plan = @import("coding_plan.zig");
-    if (plan.flagOn(a)) if (plan.contextTokens(m.id)) |n| return n;
+    if (plan.flagOn(a)) if (plan.contextTokens(a, m.id)) |n| return n;
     return m.context;
 }
 
@@ -935,7 +935,7 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
         .{ "Reasoning", models.reasoningRange(range_buf, levels) },
         .{ "Speed", if (m.service_tier_supported) (if (m.service_tier_ultrafast) "Standard · Fast · Ultra Fast" else "Standard · Fast") else null },
         .{ "Context", if (modelContext(a, m)) |n| models.contextLabel(ctx_buf, n) else null },
-        .{ "Billing", if (@import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").billingLine(m.id) else if (m.billing) |b| (if (std.mem.eql(u8, m.id, "codegraff/deepseek-v4.1-flash-1214") and std.mem.eql(u8, b, "credits")) "Plan or credits" else models.billingLabel(b)) else null },
+        .{ "Billing", if (@import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").billingLine(a, m.id) else if (m.billing) |b| (if (std.mem.eql(u8, m.id, "codegraff/deepseek-v4.1-flash-1214") and std.mem.eql(u8, b, "credits")) "Plan or credits" else models.billingLabel(b)) else null },
     };
     for (facts) |f| if (f[1]) |value| {
         const line_ = ui.div(c).row().wFull().itemsCenter();

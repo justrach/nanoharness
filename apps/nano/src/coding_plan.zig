@@ -1,8 +1,10 @@
-//! Coding Plan UI: one $25/month CodeGraff pool, four models, remaining %
-//! and token counters. Off unless `view.coding_plan.ui`, a scene, or
+//! Coding Plan UI. Off unless `view.coding_plan.ui`, a scene, or
 //! `HARNESS_CODING_PLAN` turns it on. Live state is `GET /v1/coding-plan`
-//! (zigrepper PR 645). Waitlist is `POST /v1/coding-plan/waitlist` — that
-//! route is not on the gateway yet; a 404 is not treated as a join.
+//! (zigrepper PR 645): plan name, display price, remaining %, reset,
+//! per-model id/label/rate/context/note, estimated tokens remaining, and
+//! waitlist status. The app does not keep a catalog, rates, or a price.
+//! A missing field is not drawn. Waitlist is `POST /v1/coding-plan/waitlist`;
+//! a 404 is not treated as a join.
 const std = @import("std");
 const json = std.json;
 const nanoui = @import("nanoui");
@@ -24,76 +26,35 @@ const caption: f32 = 11;
 const popover_w: f32 = 260;
 const rate_col_w: f32 = 36;
 
-pub const plan_name = "Coding Plan";
-pub const plan_price = "$25/mo";
-const plan_tip = "Always on · no data kept · higher concurrency";
+/// Join/joined copy for the waitlist control. Not catalog or pricing.
 pub const waitlist_join = "Coding Plan · Join waitlist";
 pub const waitlist_joined = "You're on the waitlist";
 
-/// Catalog rates vs DeepSeek V4.1 Flash (1×) and context windows from the
-/// CodeGraff gateway (zigrepper PR 645): qwen4-coding 1M, inkling-2-mini
-/// 512K, Flash and Kimi 1M.
-pub const Spec = struct {
-    id: []const u8,
-    short: []const u8,
-    label: []const u8,
-    rate: []const u8,
-    billing: []const u8,
-    rate_n: f32,
-    context: u64,
-    opt_in: bool,
-};
-
-pub const catalog = [_]Spec{
-    .{
-        .id = "codegraff/qwen4-coding",
-        .short = "qwen4-coding",
-        .label = "qwen4-coding",
-        .rate = "0.1×",
-        .billing = "Coding Plan · 0.1×",
-        .rate_n = 0.1,
-        .context = 1_048_576,
-        .opt_in = false,
-    },
-    .{
-        .id = "codegraff/inkling-2-mini",
-        .short = "inkling-2-mini",
-        .label = "inkling-2-mini",
-        .rate = "0.08×",
-        .billing = "Coding Plan · 0.08×",
-        .rate_n = 0.08,
-        .context = 524_288,
-        .opt_in = false,
-    },
-    .{
-        .id = "codegraff/deepseek-v4.1-flash",
-        .short = "V4.1 Flash",
-        .label = "DeepSeek V4.1 Flash",
-        .rate = "1×",
-        .billing = "Coding Plan · 1×",
-        .rate_n = 1,
-        .context = 1_048_576,
-        .opt_in = false,
-    },
-    .{
-        .id = "codegraff/kimi-k3.2-flash",
-        .short = "K3.2 Flash",
-        .label = "Kimi K3.2 Flash",
-        .rate = "6.7×",
-        .billing = "Coding Plan · 6.7×",
-        .rate_n = 6.7,
-        .context = 1_048_576,
-        .opt_in = true,
-    },
+/// One model from the gateway's `models` array. Every field is optional:
+/// a missing one is left empty and the UI skips it.
+pub const Offer = struct {
+    id: []const u8 = "",
+    label: []const u8 = "",
+    rate: []const u8 = "",
+    rate_n: ?f32 = null,
+    context: ?u64 = null,
+    note: []const u8 = "",
+    billing: []const u8 = "",
+    remaining: ?u64 = null,
 };
 
 pub const Summary = struct {
     active: bool = false,
+    name: []const u8 = "",
+    price: []const u8 = "",
     remaining_percent: ?u32 = null,
+    remaining_days: ?u32 = null,
     period_end: []const u8 = "",
-    /// From the gateway if it starts sending it, or after a successful join.
     waitlist: bool = false,
-    remaining_by_model: [catalog.len]?u64 = @splat(null),
+    /// True when the gateway sent a waitlist field. A later summary that
+    /// omits it keeps a successful join.
+    waitlist_known: bool = false,
+    models: []Offer = &.{},
 };
 
 pub const State = struct {
@@ -142,37 +103,53 @@ pub fn onWaitlist(a: *const App) bool {
     return waitlistShown(a) and a.view.coding_plan.summary.waitlist;
 }
 
+pub fn planName(a: *const App) ?[]const u8 {
+    const n = a.view.coding_plan.summary.name;
+    return if (n.len == 0) null else n;
+}
+
+pub fn planPrice(a: *const App) ?[]const u8 {
+    const p = a.view.coding_plan.summary.price;
+    return if (p.len == 0) null else p;
+}
+
+pub fn offers(a: *const App) []const Offer {
+    return a.view.coding_plan.summary.models;
+}
+
 fn tail(id: []const u8) []const u8 {
     return if (std.mem.lastIndexOfScalar(u8, id, '/')) |i| id[i + 1 ..] else id;
 }
 
-pub fn of(id: []const u8) ?*const Spec {
-    const t = tail(id);
-    for (&catalog) |*m| {
-        if (std.mem.eql(u8, m.id, id) or std.mem.eql(u8, tail(m.id), t)) return m;
+pub fn idsMatch(a: []const u8, b: []const u8) bool {
+    if (a.len == 0 or b.len == 0) return false;
+    if (std.mem.eql(u8, a, b)) return true;
+    const ta = tail(a);
+    const tb = tail(b);
+    if (std.mem.eql(u8, ta, tb)) return true;
+    return std.mem.startsWith(u8, ta, tb) or std.mem.startsWith(u8, tb, ta);
+}
+
+pub fn of(a: *const App, id: []const u8) ?*const Offer {
+    for (a.view.coding_plan.summary.models) |*m| {
+        if (idsMatch(m.id, id)) return m;
     }
-    if (std.mem.startsWith(u8, t, "deepseek-v4.1-flash")) return &catalog[2];
     return null;
 }
 
-pub fn indexOf(id: []const u8) ?usize {
-    const spec = of(id) orelse return null;
-    for (catalog, 0..) |m, i| {
-        if (std.mem.eql(u8, m.id, spec.id)) return i;
-    }
-    return null;
+pub fn rateLabel(a: *const App, id: []const u8) ?[]const u8 {
+    const m = of(a, id) orelse return null;
+    return if (m.rate.len == 0) null else m.rate;
 }
 
-pub fn rateLabel(id: []const u8) ?[]const u8 {
-    return if (of(id)) |m| m.rate else null;
+pub fn billingLine(a: *const App, id: []const u8) ?[]const u8 {
+    const m = of(a, id) orelse return null;
+    return if (m.billing.len == 0) null else m.billing;
 }
 
-pub fn billingLine(id: []const u8) ?[]const u8 {
-    return if (of(id)) |m| m.billing else null;
-}
-
-pub fn contextTokens(id: []const u8) ?u64 {
-    return if (of(id)) |m| m.context else null;
+pub fn contextTokens(a: *const App, id: []const u8) ?u64 {
+    const m = of(a, id) orelse return null;
+    return m.context;
 }
 
 pub fn remainingPct(a: *const App) ?u32 {
@@ -198,6 +175,7 @@ pub fn daysLeft(period_end: []const u8, now_ms: i64) ?u32 {
 }
 
 pub fn daysLeftOf(a: *const App) ?u32 {
+    if (a.view.coding_plan.summary.remaining_days) |d| return d;
     const end = a.view.coding_plan.summary.period_end;
     if (end.len == 0) return null;
     const now = a.view.coding_plan.now_ms orelse a.nowMs();
@@ -206,9 +184,8 @@ pub fn daysLeftOf(a: *const App) ?u32 {
 
 pub fn quotaHint(c: *ui.Context, a: *const App, id: []const u8) ?[]const u8 {
     if (!planActive(a)) return null;
-    const spec = of(id) orelse return null;
     const pct = remainingPct(a) orelse return null;
-    if (remainingTokens(a, spec.id)) |n| {
+    if (remainingTokens(a, id)) |n| {
         var nbuf: [24]u8 = undefined;
         return c.print("{d}% · ~{s} left", .{ pct, compact(&nbuf, n) });
     }
@@ -216,8 +193,8 @@ pub fn quotaHint(c: *ui.Context, a: *const App, id: []const u8) ?[]const u8 {
 }
 
 pub fn remainingTokens(a: *const App, id: []const u8) ?u64 {
-    const i = indexOf(id) orelse return null;
-    return a.view.coding_plan.summary.remaining_by_model[i];
+    const m = of(a, id) orelse return null;
+    return m.remaining;
 }
 
 pub fn rateColumnW() f32 {
@@ -225,7 +202,7 @@ pub fn rateColumnW() f32 {
 }
 
 pub fn placeholderModel() @import("workspace.zig").Model {
-    return .{ .id = catalog[0].id, .label = catalog[0].label, .billing = "plan", .context = catalog[0].context };
+    return .{ .id = "", .label = "" };
 }
 
 /// Env/scene flag only. Never a Settings row: that would change the default UI.
@@ -246,10 +223,10 @@ pub fn apply(a: *App, v: json.Value) void {
     if (s.arena) |*old| old.deinit();
     s.arena = ar;
     // A successful waitlist join survives a later inactive summary that
-    // doesn't mention waitlist (today's gateway has no waitlist field).
-    const keep_waitlist = s.summary.waitlist and !got.waitlist;
+    // doesn't mention waitlist.
+    const keep_waitlist = s.summary.waitlist and !got.waitlist_known and !got.active;
     s.summary = got;
-    if (keep_waitlist and !got.active) s.summary.waitlist = true;
+    if (keep_waitlist) s.summary.waitlist = true;
     s.loaded = true;
     s.loading = false;
 }
@@ -260,22 +237,128 @@ pub fn parseSummary(ar: Allocator, v: json.Value) !Summary {
     const o = v.object;
     var out: Summary = .{};
     out.active = boolOf(o, "active");
-    out.waitlist = boolOf(o, "waitlist") or boolOf(o, "joined");
+    if (o.get("waitlist")) |w| {
+        if (waitlistOf(w)) |b| {
+            out.waitlist = b;
+            out.waitlist_known = true;
+        }
+    } else if (o.get("joined")) |j| {
+        if (waitlistOf(j)) |b| {
+            out.waitlist = b;
+            out.waitlist_known = true;
+        }
+    }
+    out.name = (try strDup(ar, o, "name")) orelse "";
+    out.price = (try strDup(ar, o, "price_display")) orelse (try strDup(ar, o, "display_price")) orelse "";
+    out.remaining_percent = percentOf(o, "remaining_percent");
+    out.remaining_days = u32Of(o, "remaining_days");
+    out.period_end = (try strDup(ar, o, "resets_at")) orelse (try strDup(ar, o, "reset")) orelse "";
+
+    var plan_models: ?json.Value = null;
     if (o.get("plan")) |plan_v| if (plan_v == .object) {
         const p = plan_v.object;
-        out.remaining_percent = percentOf(p, "remaining_percent");
-        out.period_end = (try strDup(ar, p, "period_end")) orelse "";
-        if (!out.active) out.active = true;
+        if (out.name.len == 0) out.name = (try strDup(ar, p, "name")) orelse "";
+        if (out.price.len == 0) out.price = (try strDup(ar, p, "price_display")) orelse (try strDup(ar, p, "display_price")) orelse "";
+        if (out.remaining_percent == null) out.remaining_percent = percentOf(p, "remaining_percent");
+        if (out.remaining_days == null) out.remaining_days = u32Of(p, "remaining_days");
+        if (out.period_end.len == 0) out.period_end = (try strDup(ar, p, "period_end")) orelse (try strDup(ar, p, "resets_at")) orelse "";
+        plan_models = p.get("models");
     };
+
+    var list: std.ArrayList(Offer) = .empty;
+    if (o.get("models")) |mv| try parseModels(ar, mv, &list);
+    if (list.items.len == 0) if (plan_models) |mv| try parseModels(ar, mv, &list);
     if (o.get("estimated_tokens_remaining")) |est| if (est == .object) {
         if (est.object.get("by_model")) |by| if (by == .object) {
-            for (catalog, 0..) |spec, i| {
-                const alias = tail(spec.id);
-                if (u64Of(by.object, alias)) |n| out.remaining_by_model[i] = n;
+            for (list.items) |*m| {
+                if (m.remaining != null) continue;
+                if (by.object.get(m.id)) |n| {
+                    m.remaining = remainingOf(n);
+                } else if (by.object.get(tail(m.id))) |n| {
+                    m.remaining = remainingOf(n);
+                }
             }
         };
     };
+    if (out.name.len > 0) {
+        for (list.items) |*m| {
+            if (m.rate.len == 0) continue;
+            m.billing = try std.fmt.allocPrint(ar, "{s} · {s}", .{ out.name, m.rate });
+        }
+    } else {
+        for (list.items) |*m| {
+            if (m.rate.len == 0) continue;
+            m.billing = m.rate;
+        }
+    }
+    out.models = try list.toOwnedSlice(ar);
     return out;
+}
+
+fn parseModels(ar: Allocator, v: json.Value, list: *std.ArrayList(Offer)) !void {
+    if (v != .array) return;
+    for (v.array.items) |item| {
+        const m = (try parseOffer(ar, item)) orelse continue;
+        try list.append(ar, m);
+    }
+}
+
+fn parseOffer(ar: Allocator, v: json.Value) !?Offer {
+    if (v != .object) return null;
+    const o = v.object;
+    var m: Offer = .{};
+    m.id = (try strDup(ar, o, "id")) orelse "";
+    if (m.id.len == 0) return null;
+    m.label = (try strDup(ar, o, "label")) orelse "";
+    m.rate = (try strDup(ar, o, "rate_vs_flash_display")) orelse (try strDup(ar, o, "rate_display")) orelse (try strDup(ar, o, "rate")) orelse "";
+    m.rate_n = f32Of(o, "rate_vs_flash") orelse f32Of(o, "rate");
+    m.context = u64Of(o, "context_window") orelse u64Of(o, "context");
+    m.note = (try strDup(ar, o, "access_note")) orelse (try strDup(ar, o, "note")) orelse "";
+    if (o.get("estimated_tokens_remaining")) |est| m.remaining = remainingOf(est);
+    if (m.remaining == null) {
+        if (o.get("remaining")) |n| m.remaining = remainingOf(n);
+    }
+    return m;
+}
+
+fn waitlistOf(v: json.Value) ?bool {
+    return switch (v) {
+        .bool => |b| b,
+        .string => |s| if (std.mem.eql(u8, s, "joined") or std.mem.eql(u8, s, "true"))
+            true
+        else if (std.mem.eql(u8, s, "not_joined") or std.mem.eql(u8, s, "false"))
+            false
+        else
+            null,
+        .object => |o| {
+            if (o.get("joined")) |j| return waitlistOf(j);
+            if (o.get("waitlist")) |w| return waitlistOf(w);
+            if (o.get("status")) |s| return waitlistOf(s);
+            return null;
+        },
+        else => null,
+    };
+}
+
+fn remainingOf(v: json.Value) ?u64 {
+    if (intish(v)) |n| return n;
+    if (v != .object) return null;
+    const o = v.object;
+    if (o.get("blended_coding")) |b| if (b == .object) {
+        if (u64Of(b.object, "total_tokens")) |n| return n;
+    };
+    if (u64Of(o, "total_tokens")) |n| return n;
+    if (u64Of(o, "output_tokens")) |n| return n;
+    return null;
+}
+
+fn intish(v: json.Value) ?u64 {
+    return switch (v) {
+        .integer => |i| if (i < 0) 0 else @intCast(i),
+        .float => |f| if (!std.math.isFinite(f) or f < 0) 0 else @intFromFloat(@round(f)),
+        .number_string => |s| std.fmt.parseInt(u64, s, 10) catch null,
+        else => null,
+    };
 }
 
 fn boolOf(o: json.ObjectMap, key: []const u8) bool {
@@ -295,14 +378,29 @@ fn percentOf(o: json.ObjectMap, key: []const u8) ?u32 {
     return @intFromFloat(@min(100, @round(n)));
 }
 
-fn u64Of(o: json.ObjectMap, key: []const u8) ?u64 {
+fn u32Of(o: json.ObjectMap, key: []const u8) ?u32 {
     const v = o.get(key) orelse return null;
     return switch (v) {
-        .integer => |i| if (i < 0) 0 else @intCast(i),
+        .integer => |i| if (i < 0) 0 else @intCast(@min(i, std.math.maxInt(u32))),
         .float => |f| if (!std.math.isFinite(f) or f < 0) 0 else @intFromFloat(@round(f)),
-        .number_string => |s| std.fmt.parseInt(u64, s, 10) catch null,
+        .number_string => |s| std.fmt.parseInt(u32, s, 10) catch null,
         else => null,
     };
+}
+
+fn f32Of(o: json.ObjectMap, key: []const u8) ?f32 {
+    const v = o.get(key) orelse return null;
+    return switch (v) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| if (std.math.isFinite(f)) @floatCast(f) else null,
+        .number_string => |s| std.fmt.parseFloat(f32, s) catch null,
+        else => null,
+    };
+}
+
+fn u64Of(o: json.ObjectMap, key: []const u8) ?u64 {
+    const v = o.get(key) orelse return null;
+    return intish(v);
 }
 
 fn strDup(ar: Allocator, o: json.ObjectMap, key: []const u8) !?[]const u8 {
@@ -360,9 +458,13 @@ fn onWaitlistReply(a: *App, id: u64, r: rpc.Reply) void {
     s.waitlist_call = null;
     s.waitlist_pending = false;
     switch (r) {
-        .ok => {
+        .ok => |v| {
             s.summary.waitlist = true;
+            s.summary.waitlist_known = true;
             s.waitlist_err.clearRetainingCapacity();
+            if (v == .object) {
+                if (waitlistOf(v)) |b| s.summary.waitlist = b;
+            }
         },
         .err => |e| {
             // A 404 or other failure is not a join. Keep the Join waitlist
@@ -384,6 +486,15 @@ fn fillColor(a: *const App, k: theme.Colors) ui.Color {
     };
 }
 
+fn hoverBits(c: *ui.Context, a: *const App) ?[]const u8 {
+    const name = planName(a);
+    const price = planPrice(a);
+    if (name != null and price != null) return c.print("{s} · {s}", .{ name.?, price.? });
+    if (name) |n| return n;
+    if (price) |p| return p;
+    return null;
+}
+
 pub fn headerMeter(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (waitlistShown(a)) {
         waitlistControl(c, a, k);
@@ -392,8 +503,8 @@ pub fn headerMeter(c: *ui.Context, a: *App, k: theme.Colors) void {
     const pct = remainingPct(a) orelse return;
     const days = daysLeftOf(a);
     var hit = ui.div(c).row().gap(6).itemsCenter();
-    const tip_text = if (days) |d| c.print("resets in {d} days", .{d}) else plan_tip;
-    hit = tip.on(hit, k, .{ .text = tip_text });
+    const tip_text: ?[]const u8 = if (days) |d| c.print("resets in {d} days", .{d}) else hoverBits(c, a);
+    if (tip_text) |t| hit = tip.on(hit, k, .{ .text = t });
     defer hit.end();
     remainingTrack(c, a, k, 26, 4);
     ui.text(c, c.print("{d}% left", .{pct}), .{ .size = 11, .line_height = 13, .tabular = true, .color = k.muted });
@@ -428,7 +539,7 @@ fn remainingTrack(c: *ui.Context, a: *const App, k: theme.Colors, width: f32, he
 pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
     const s = &a.view.account_usage;
     const fill = fillColor(a, k);
-    const pct = remainingPct(a) orelse 0;
+    const pct = remainingPct(a);
     ui.key(c, "account-usage");
     const hit = ui.div(c).row().minW(32).hFull().center();
     defer hit.end();
@@ -441,10 +552,18 @@ pub fn indicator(c: *ui.Context, a: *App, k: theme.Colors) void {
     var pill = ui.div(c).row().h(24).px(4).itemsCenter().rounded(6);
     if (hovered or s.open) pill = pill.bg(k.ink(0.05));
     const days = daysLeftOf(a);
-    const hover_text = if (days) |d| c.print("{d}% remaining · {d} days", .{ pct, d }) else c.print("{d}% remaining", .{pct});
-    const name = c.print("{s}, {d}% remaining", .{ plan_name, pct });
-    pill = tip.on(pill, k, .{ .text = if (s.open) "" else hover_text });
-    c.addA11y(pill.index, .button, name, "", s.open, true);
+    const hover_text: []const u8 = if (pct) |p|
+        if (days) |d| c.print("{d}% remaining · {d} days", .{ p, d }) else c.print("{d}% remaining", .{p})
+    else if (days) |d|
+        c.print("{d} days", .{d})
+    else
+        hoverBits(c, a) orelse "";
+    const a11y: []const u8 = if (pct) |p|
+        if (planName(a)) |n| c.print("{s}, {d}% remaining", .{ n, p }) else c.print("{d}% remaining", .{p})
+    else
+        planName(a) orelse "Usage";
+    if (hover_text.len > 0) pill = tip.on(pill, k, .{ .text = if (s.open) "" else hover_text });
+    c.addA11y(pill.index, .button, a11y, "", s.open, true);
     defer pill.end();
     if (c.rects.get(c.node(pill.index).id)) |r| s.anchor = r;
     if (pill.clicked() or hit.clicked()) {
@@ -577,10 +696,10 @@ fn remainingBlock(c: *ui.Context, a: *App, k: theme.Colors, width: f32, page: bo
     const pct_size: f32 = if (page) 16 else title;
     const col = ui.div(c).column().w(width).gap(6);
     defer col.end();
-    {
+    if (planName(a)) |n| {
         const head = ui.div(c).row().w(width).h(16).itemsCenter();
         defer head.end();
-        ui.text(c, plan_name, .{ .size = caption, .line_height = 16, .weight = .semibold, .color = k.muted });
+        ui.text(c, n, .{ .size = caption, .line_height = 16, .weight = .semibold, .color = k.muted });
     }
     {
         const row = ui.div(c).row().w(width).itemsEnd();
@@ -589,7 +708,7 @@ fn remainingBlock(c: *ui.Context, a: *App, k: theme.Colors, width: f32, page: bo
         ui.spacer(c);
         {
             var num = ui.div(c).row().gap(4).itemsEnd();
-            num = tip.on(num, k, .{ .text = c.print("{s} · {s} · {s}", .{ plan_name, plan_price, plan_tip }) });
+            if (hoverBits(c, a)) |bits| num = tip.on(num, k, .{ .text = bits });
             defer num.end();
             ui.text(c, c.print("{d}%", .{pct}), kit.tabular(.{
                 .size = pct_size,
@@ -603,7 +722,8 @@ fn remainingBlock(c: *ui.Context, a: *App, k: theme.Colors, width: f32, page: bo
     remainingTrack(c, a, k, width, if (page) 8 else 6);
     if (daysLeftOf(a)) |d| {
         var days = ui.div(c).row();
-        days = tip.on(days, k, .{ .text = a.view.coding_plan.summary.period_end });
+        const end = a.view.coding_plan.summary.period_end;
+        if (end.len > 0) days = tip.on(days, k, .{ .text = end });
         defer days.end();
         ui.text(c, c.print("resets in {d} days", .{d}), kit.tabular(.{
             .size = caption,
@@ -613,32 +733,40 @@ fn remainingBlock(c: *ui.Context, a: *App, k: theme.Colors, width: f32, page: bo
     }
 }
 
-/// Per-model split: catalog rates and remaining estimates. The gateway
-/// (PR 645) does not send used-by-model amounts, so this is a list, not a
-/// fake used-share bar.
+/// Per-model split from the gateway `models` array. A missing rate, remaining
+/// estimate, or note is skipped. The gateway does not send used-by-model
+/// amounts, so this is a list, not a fake used-share bar.
 /// TODO(coding-plan): draw a used-share bar when the gateway adds per-model used tokens.
 pub fn modelSplit(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
+    const models = offers(a);
+    if (models.len == 0) return;
     const s = &a.view.coding_plan;
     const pinned = s.hover_pinned;
     var hover: ?u8 = if (pinned) s.hover else null;
     {
         const col = ui.div(c).column().w(width).gap(2);
         defer col.end();
-        for (catalog, 0..) |m, i| {
+        for (models, 0..) |m, i| {
+            const shown = if (m.label.len > 0) m.label else tail(m.id);
+            if (shown.len == 0) continue;
             ui.key(c, c.print("coding-plan-model-{d}", .{i}));
             var hit = ui.div(c).row().w(width).h(18).itemsCenter();
             const hovered = hit.hovered() or (if (s.hover) |h| h == i else false);
             if (hit.hovered() and !pinned) hover = @intCast(i);
-            var detail = c.print("{s} · {s}", .{ m.short, m.rate });
-            if (remainingTokens(a, m.id)) |n| {
+            var detail = shown;
+            if (m.rate.len > 0) detail = c.print("{s} · {s}", .{ shown, m.rate });
+            if (m.remaining) |n| {
                 var nbuf: [24]u8 = undefined;
-                detail = c.print("{s} · {s} · ~{s} left", .{ m.short, m.rate, compact(&nbuf, n) });
+                detail = c.print("{s} · ~{s} left", .{ detail, compact(&nbuf, n) });
             }
+            if (m.note.len > 0) detail = c.print("{s} · {s}", .{ detail, m.note });
             hit = tip.on(hit, k, .{ .text = detail });
             defer hit.end();
-            ui.text(c, m.short, .{ .size = caption, .line_height = 16, .color = if (hovered) k.text else k.muted });
+            ui.text(c, shown, .{ .size = caption, .line_height = 16, .color = if (hovered) k.text else k.muted });
             ui.spacer(c);
-            ui.text(c, m.rate, kit.tabular(.{ .size = caption, .line_height = 16, .color = k.muted }));
+            if (m.rate.len > 0) {
+                ui.text(c, m.rate, kit.tabular(.{ .size = caption, .line_height = 16, .color = k.muted }));
+            }
         }
     }
     if (!pinned and hover != s.hover) {
@@ -661,34 +789,10 @@ test "coding plan flag is off unless env or view pin says so" {
     try std.testing.expect(envOn("true"));
 }
 
-test "coding plan catalog context and rates match the gateway, never a wholesale cost" {
-    try std.testing.expectEqual(@as(usize, 4), catalog.len);
-    try std.testing.expectEqualStrings("0.1×", catalog[0].rate);
-    try std.testing.expectEqualStrings("0.08×", catalog[1].rate);
-    try std.testing.expectEqualStrings("1×", catalog[2].rate);
-    try std.testing.expectEqualStrings("6.7×", catalog[3].rate);
-    try std.testing.expect(catalog[3].opt_in);
-    try std.testing.expect(std.mem.indexOf(u8, plan_price, "400") == null);
-    try std.testing.expect(std.mem.indexOf(u8, plan_tip, "list price") == null);
-    try std.testing.expectEqualStrings("Coding Plan · 0.1×", billingLine(catalog[0].id).?);
-    try std.testing.expectEqualStrings("Coding Plan · 6.7×", billingLine("codegraff/kimi-k3.2-flash").?);
-    try std.testing.expect(of("openai/gpt-4") == null);
-    try std.testing.expectEqualStrings("1×", of("codegraff/deepseek-v4.1-flash-1214").?.rate);
-    try std.testing.expectEqual(@as(u64, 1_048_576), catalog[0].context);
-    try std.testing.expectEqual(@as(u64, 524_288), catalog[1].context);
-    try std.testing.expectEqual(@as(u64, 1_048_576), catalog[2].context);
-    try std.testing.expectEqual(@as(u64, 1_048_576), catalog[3].context);
-    try std.testing.expectEqual(@as(u64, 1_048_576), contextTokens("codegraff/deepseek-v4.1-flash-1214").?);
-    try std.testing.expectEqual(@as(u64, 524_288), contextTokens("codegraff/inkling-2-mini").?);
-    try std.testing.expect(contextTokens("openai/gpt-4") == null);
-    try std.testing.expectEqualStrings(waitlist_join, "Coding Plan · Join waitlist");
-    try std.testing.expectEqualStrings(waitlist_joined, "You're on the waitlist");
-}
-
-test "coding plan parse gateway remaining_percent and period_end" {
+test "coding plan parse gateway models rates and context, never a wholesale cost" {
     const gpa = std.testing.allocator;
     const active =
-        \\{"active":true,"plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"inkling-2-mini":1100000000,"deepseek-v4.1-flash":90000000,"kimi-k3.2-flash":13000000}}}
+        \\{"active":true,"name":"Coding Plan","price_display":"$25/mo","remaining_percent":73,"remaining_days":24,"resets_at":"2027-01-25T00:00:00.000Z","waitlist":"not_joined","plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"models":[{"id":"qwen4-coding","label":"qwen4-coding","rate_vs_flash":0.1,"rate_vs_flash_display":"0.1×","context_window":1048576,"access_note":"Plan only","estimated_tokens_remaining":{"blended_coding":{"total_tokens":900000000}}},{"id":"inkling-2-mini","label":"inkling-2-mini","rate_vs_flash":0.08,"rate_vs_flash_display":"0.08×","context_window":524288},{"id":"deepseek-v4.1-flash","label":"DeepSeek V4.1 Flash","rate_vs_flash":1,"rate_vs_flash_display":"1×","context_window":1048576},{"id":"kimi-k3.2-flash","label":"Kimi K3.2 Flash","rate_vs_flash":6.7,"rate_vs_flash_display":"6.7×","context_window":1048576,"access_note":"Opt-in with credits"}],"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"inkling-2-mini":1100000000,"deepseek-v4.1-flash":90000000,"kimi-k3.2-flash":13000000}}}
     ;
     var parsed = try json.parseFromSlice(json.Value, gpa, active, .{});
     defer parsed.deinit();
@@ -696,12 +800,49 @@ test "coding plan parse gateway remaining_percent and period_end" {
     defer ar.deinit();
     const got = try parseSummary(ar.allocator(), parsed.value);
     try std.testing.expect(got.active);
+    try std.testing.expectEqualStrings("Coding Plan", got.name);
+    try std.testing.expectEqualStrings("$25/mo", got.price);
     try std.testing.expectEqual(@as(u32, 73), got.remaining_percent.?);
+    try std.testing.expectEqual(@as(u32, 24), got.remaining_days.?);
     try std.testing.expectEqualStrings("2027-01-25T00:00:00.000Z", got.period_end);
-    try std.testing.expectEqual(@as(u64, 90_000_000), got.remaining_by_model[2].?);
+    try std.testing.expectEqual(@as(usize, 4), got.models.len);
+    try std.testing.expectEqualStrings("0.1×", got.models[0].rate);
+    try std.testing.expectEqualStrings("0.08×", got.models[1].rate);
+    try std.testing.expectEqualStrings("1×", got.models[2].rate);
+    try std.testing.expectEqualStrings("6.7×", got.models[3].rate);
+    try std.testing.expectEqual(@as(u64, 1_048_576), got.models[0].context.?);
+    try std.testing.expectEqual(@as(u64, 524_288), got.models[1].context.?);
+    try std.testing.expectEqual(@as(u64, 1_048_576), got.models[2].context.?);
+    try std.testing.expectEqual(@as(u64, 1_048_576), got.models[3].context.?);
+    try std.testing.expectEqual(@as(u64, 900_000_000), got.models[0].remaining.?);
+    try std.testing.expectEqual(@as(u64, 90_000_000), got.models[2].remaining.?);
+    try std.testing.expectEqualStrings("Coding Plan · 0.1×", got.models[0].billing);
     const now = rules.parseTime("2027-01-01T00:00:00Z").?;
     try std.testing.expectEqual(@as(u32, 24), daysLeft(got.period_end, now).?);
+    try std.testing.expect(std.mem.indexOf(u8, got.price, "400") == null);
     try std.testing.expect(!got.waitlist);
+    try std.testing.expect(got.waitlist_known);
+    try std.testing.expectEqualStrings(waitlist_join, "Coding Plan · Join waitlist");
+    try std.testing.expectEqualStrings(waitlist_joined, "You're on the waitlist");
+}
+
+test "coding plan missing fields are not invented" {
+    const gpa = std.testing.allocator;
+    var parsed = try json.parseFromSlice(json.Value, gpa,
+        \\{"active":true}
+    , .{});
+    defer parsed.deinit();
+    var ar = std.heap.ArenaAllocator.init(gpa);
+    defer ar.deinit();
+    const got = try parseSummary(ar.allocator(), parsed.value);
+    try std.testing.expect(got.active);
+    try std.testing.expectEqual(@as(usize, 0), got.name.len);
+    try std.testing.expectEqual(@as(usize, 0), got.price.len);
+    try std.testing.expect(got.remaining_percent == null);
+    try std.testing.expect(got.remaining_days == null);
+    try std.testing.expectEqual(@as(usize, 0), got.period_end.len);
+    try std.testing.expectEqual(@as(usize, 0), got.models.len);
+    try std.testing.expect(!got.waitlist_known);
 }
 
 test "coding plan inactive gateway is not a fake remaining percent" {
@@ -716,17 +857,19 @@ test "coding plan inactive gateway is not a fake remaining percent" {
     try std.testing.expect(!got.active);
     try std.testing.expect(got.remaining_percent == null);
     try std.testing.expectEqual(@as(usize, 0), got.period_end.len);
+    try std.testing.expectEqual(@as(usize, 0), got.models.len);
 }
 
 test "coding plan waitlist field on the gateway is optional" {
     const gpa = std.testing.allocator;
     var parsed = try json.parseFromSlice(json.Value, gpa,
-        \\{"active":false,"plan":null,"waitlist":true}
+        \\{"active":false,"plan":null,"waitlist":"joined"}
     , .{});
     defer parsed.deinit();
     var ar = std.heap.ArenaAllocator.init(gpa);
     defer ar.deinit();
     const got = try parseSummary(ar.allocator(), parsed.value);
     try std.testing.expect(got.waitlist);
+    try std.testing.expect(got.waitlist_known);
     try std.testing.expect(!got.active);
 }

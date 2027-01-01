@@ -843,7 +843,7 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
     const comparing = a.selected == null and a.view.model_picker.comparison.confirmed();
     const label_text = if (comparing) comparisonLabel(c, a) else if (!unresolved and !label_loading) a.modelLabel(t.model) else "";
     const suffix_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading) (if (t.reasoning) |level| rules.reasoningLabel(level) else null) else null;
-    const rate_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading and @import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").rateLabel(t.model orelse "") else null;
+    const rate_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading and @import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").rateLabel(a, t.model orelse "") else null;
     const icon_only = max_chip_w < 52;
     var wanted_w: f32 = 12 + 16;
     if (!unresolved and !icon_only) {
@@ -950,7 +950,7 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
     const live_t = a.target();
     const live_label = if (!m.unresolved and !m.label_loading) a.modelLabel(live_t.model) else m.label_text;
     const live_suffix: ?[]const u8 = if (!m.unresolved and !m.label_loading) (if (live_t.reasoning) |level| rules.reasoningLabel(level) else null) else m.suffix_text;
-    const live_rate: ?[]const u8 = if (!m.unresolved and !m.label_loading and @import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").rateLabel(live_t.model orelse "") else m.rate_text;
+    const live_rate: ?[]const u8 = if (!m.unresolved and !m.label_loading and @import("coding_plan.zig").planActive(a)) @import("coding_plan.zig").rateLabel(a, live_t.model orelse "") else m.rate_text;
     const label_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = if (b.hovered()) k.text else k.text.alpha(0.9) };
     const suffix_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .weight = theme.ui_medium_weight, .color = k.metadata(0.7) };
     const rate_st: ui.TextStyle = .{ .size = 12, .line_height = 12 * 1.618, .tabular = true, .color = k.muted };

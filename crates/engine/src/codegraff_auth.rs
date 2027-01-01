@@ -356,9 +356,8 @@ impl CodegraffAuth {
         Ok(Some(value))
     }
 
-    /// TODO(coding-plan): `POST /v1/coding-plan/waitlist` is not in zigrepper
-    /// PR 645. Expected body `{ "join": true }` → `{ "ok": true }`. A 404
-    /// is not treated as a join.
+    /// `POST /v1/coding-plan/waitlist` with `{ "join": true }`. A 404 is
+    /// not treated as a join.
     pub async fn join_coding_plan_waitlist(&self) -> Result<serde_json::Value, String> {
         let Some(key) = self.current_key() else {
             return Err("Sign in to CodeGraff to join the Coding Plan waitlist.".into());
@@ -862,7 +861,7 @@ pub(crate) mod tests {
                 } else if request.starts_with("GET /v1/usage/summary") {
                     r#"{"email":"me@codegraff.dev","tier":"pro","credits_micro_usd":5000000,"spend_30d_micro_usd":1200000,"requests_30d":9,"prompt_tokens_30d":1000,"completion_tokens_30d":500,"key_budget_monthly_micro_usd":8000000,"key_spend_monthly_micro_usd":2000000,"key_budget_resets_at":"2026-10-01T00:00:00.000Z"}"#
                 } else if request.starts_with("GET /v1/coding-plan") {
-                    r#"{"active":true,"plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"deepseek-v4.1-flash":90000000}}}"#
+                    r#"{"active":true,"name":"Coding Plan","price_display":"$25/mo","remaining_percent":73,"remaining_days":24,"resets_at":"2027-01-25T00:00:00.000Z","waitlist":"not_joined","plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"models":[{"id":"qwen4-coding","label":"qwen4-coding","rate_vs_flash":0.1,"rate_vs_flash_display":"0.1×","context_window":1048576}],"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"deepseek-v4.1-flash":90000000}}}"#
                 } else if request.starts_with("POST /v1/coding-plan/waitlist") {
                     r#"{"ok":true,"joined":true}"#
                 } else {

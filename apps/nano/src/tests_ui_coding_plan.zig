@@ -13,11 +13,15 @@ const usage =
 ;
 
 const active_plan =
-    \\{"active":true,"plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"inkling-2-mini":1100000000,"deepseek-v4.1-flash":90000000,"kimi-k3.2-flash":13000000}}}
+    \\{"active":true,"name":"Coding Plan","price_display":"$25/mo","remaining_percent":73,"remaining_days":24,"resets_at":"2027-01-25T00:00:00.000Z","waitlist":"not_joined","plan":{"id":"coding_v7","name":"Coding Plan","remaining_percent":73,"period_end":"2027-01-25T00:00:00.000Z"},"models":[{"id":"qwen4-coding","label":"qwen4-coding","rate_vs_flash":0.1,"rate_vs_flash_display":"0.1×","context_window":1048576,"access_note":"Plan only"},{"id":"inkling-2-mini","label":"inkling-2-mini","rate_vs_flash":0.08,"rate_vs_flash_display":"0.08×","context_window":524288},{"id":"deepseek-v4.1-flash","label":"DeepSeek V4.1 Flash","rate_vs_flash":1,"rate_vs_flash_display":"1×","context_window":1048576},{"id":"kimi-k3.2-flash","label":"Kimi K3.2 Flash","rate_vs_flash":6.7,"rate_vs_flash_display":"6.7×","context_window":1048576,"access_note":"Opt-in with credits"}],"estimated_tokens_remaining":{"by_model":{"qwen4-coding":900000000,"inkling-2-mini":1100000000,"deepseek-v4.1-flash":90000000,"kimi-k3.2-flash":13000000}}}
+;
+
+const bare_plan =
+    \\{"active":true}
 ;
 
 const inactive_plan =
-    \\{"active":false,"plan":null}
+    \\{"active":false,"plan":null,"waitlist":"not_joined"}
 ;
 
 fn give(h: *Harness, comptime which: []const u8, reply: []const u8) !void {
@@ -100,6 +104,21 @@ test "coding plan active shows remaining and four rates, never wholesale" {
     try testing.expect(!h.t.containsText("$400"));
     try testing.expect(!h.t.containsText("list price"));
     try testing.expect(!h.t.containsText("credits available"));
+    try testing.expect(!h.t.containsText("Join waitlist"));
+}
+
+test "coding plan missing gateway fields are not drawn" {
+    var h: Harness = undefined;
+    try h.init(true);
+    defer h.deinit();
+    pinFlag(&h);
+    try applyPlan(&h, bare_plan);
+    @import("view_settings.zig").open(&h.a);
+    h.a.settings.section = .usage;
+    h.t.settle(1);
+    try testing.expect(!h.t.containsText("$25/mo"));
+    try testing.expect(!h.t.containsText("0.1×"));
+    try testing.expect(!h.t.containsText("73%"));
     try testing.expect(!h.t.containsText("Join waitlist"));
 }
 
