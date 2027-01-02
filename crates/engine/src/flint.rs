@@ -1763,6 +1763,69 @@ async fn handle_connection(
     stream.flush().await
 }
 
+#[cfg(all(test, unix))]
+#[path = "glimmer_resident_tests.rs"]
+mod glimmer_resident_tests;
+
+// Test-author stubs. Keep the existing one-shot behavior until implementation.
+#[cfg(all(test, unix))]
+struct NativeGlimmerProgress;
+
+#[cfg(all(test, unix))]
+type GlimmerProgressSlot = Arc<Mutex<Option<NativeGlimmerProgress>>>;
+
+#[cfg(all(test, unix))]
+impl FlintManager {
+    fn glimmer_progress_slot(&self) -> GlimmerProgressSlot {
+        Arc::default()
+    }
+}
+
+#[cfg(all(test, unix))]
+impl ChildGlimmerWorker {
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_progress(
+        binary: PathBuf,
+        checkpoint_dir: PathBuf,
+        shaders_dir: Option<PathBuf>,
+        draft_dir: Option<PathBuf>,
+        context: u32,
+        eos_ids: Vec<u32>,
+        _model: NativeModelKind,
+        _progress: GlimmerProgressSlot,
+    ) -> Result<Self, String> {
+        Self::new(
+            binary,
+            checkpoint_dir,
+            shaders_dir,
+            draft_dir,
+            context,
+            eos_ids,
+        )
+    }
+}
+
+#[cfg(test)]
+fn glimmer_session_args(
+    checkpoint_dir: &Path,
+    shaders_dir: Option<&Path>,
+    draft_dir: Option<&Path>,
+    prefix_cache_dir: &Path,
+    context: u32,
+    disable_ane: bool,
+) -> Vec<std::ffi::OsString> {
+    glimmer_args(
+        checkpoint_dir,
+        shaders_dir,
+        draft_dir,
+        prefix_cache_dir,
+        &[],
+        0,
+        context,
+        disable_ane,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2465,16 +2528,7 @@ mod tests {
         let draft = Path::new("/tmp/muse-glimmer-1.5-30b-int4-assistant");
         let cache = Path::new("/tmp/glimmer-prefix-cache");
 
-        let args = glimmer_args(
-            model,
-            Some(shaders),
-            Some(draft),
-            cache,
-            &[200_000, 12, 34],
-            512,
-            32_768,
-            true,
-        );
+        let args = glimmer_session_args(model, Some(shaders), Some(draft), cache, 32_768, true);
         assert_eq!(
             args.iter()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -2483,10 +2537,7 @@ mod tests {
                 "--model",
                 "/tmp/muse-glimmer-1.5-30b-int4",
                 "--raw",
-                "--prompt-tokens",
-                "200000,12,34",
-                "--max-tokens",
-                "512",
+                "--session",
                 "--max-ctx",
                 "32768",
                 "--prefix-cache",
