@@ -1866,6 +1866,8 @@ async fn handle_connection(
 mod glimmer_resident_tests;
 
 #[cfg(test)]
+mod ensure_native_model_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::flint_policy::GIB;
