@@ -89,15 +89,25 @@ final class KeyboardStripView: UIView {
         translateEnabled: Bool,
         translateTargetCode: String
     ) {
-        self.suggestions = Array(suggestions.prefix(3))
+        let nextSuggestions = Array(suggestions.prefix(3))
+        let nextCode = translateEnabled
+            ? TranslationTarget.find(code: translateTargetCode).shortCode
+            : nil
+        if self.suggestions == nextSuggestions,
+           showsUndoChip == showsUndo,
+           bannerText == bannerMessage,
+           bannerIsActionable == bannerActionable,
+           voiceButton.isWarm == isWarmReady,
+           voiceButton.translatingTargetShortCode == nextCode {
+            return
+        }
+        self.suggestions = nextSuggestions
         self.showsUndoChip = showsUndo
         self.bannerText = bannerMessage
         self.bannerIsActionable = bannerActionable
 
         voiceButton.isWarm = isWarmReady
-        voiceButton.translatingTargetShortCode = translateEnabled
-            ? TranslationTarget.find(code: translateTargetCode).shortCode
-            : nil
+        voiceButton.translatingTargetShortCode = nextCode
 
         updateSuggestionButtons()
         setNeedsLayout()

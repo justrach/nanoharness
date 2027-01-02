@@ -130,6 +130,8 @@ final class KeyboardKeyPlaneView: UIView {
 
     private var lastLiveSwipeDecodeAt: TimeInterval = 0
     private var lastKeyTouchAt: TimeInterval?
+    private var symbolImageCache: [String: UIImage] = [:]
+    private var dirtyKeyKinds: Set<KeyboardKeyKind> = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -219,6 +221,43 @@ final class KeyboardKeyPlaneView: UIView {
 
     func refreshKeys() {
         setNeedsDisplay()
+    }
+
+    private enum KeycapFont {
+        static let letter = UIFont.systemFont(ofSize: 22, weight: .regular)
+        static let letterWide = UIFont.systemFont(ofSize: 18, weight: .regular)
+        static let numberRow = UIFont.systemFont(ofSize: 17.5, weight: .regular)
+        static let space = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        static let page = UIFont.systemFont(ofSize: 15.5, weight: .medium)
+        static let symbols = UIFont.systemFont(ofSize: 14.5, weight: .medium)
+        static let returnRegular = UIFont.systemFont(ofSize: 15.5, weight: .regular)
+        static let returnAction = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+    }
+
+    private func cachedSymbol(name: String, size: CGFloat) -> UIImage? {
+        let key = "\(name)|\(size)"
+        if let cached = symbolImageCache[key] { return cached }
+        let image = UIImage(
+            systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
+        )
+        if let image {
+            symbolImageCache[key] = image
+        }
+        return image
+    }
+
+    private func invalidateKeys(_ kinds: Set<KeyboardKeyKind>) {
+        dirtyKeyKinds.formUnion(kinds)
+        var dirty = CGRect.null
+        for item in layout.keys where dirtyKeyKinds.contains(item.kind) {
+            dirty = dirty.union(item.frame.insetBy(dx: -4, dy: -6))
+        }
+        if dirty.isNull {
+            setNeedsDisplay()
+        } else {
+            setNeedsDisplay(in: dirty)
+        }
     }
 
     func cancelAllTouches() {
@@ -333,12 +372,15 @@ final class KeyboardKeyPlaneView: UIView {
                 return
             }
 
-            guard layout.key(at: point) != nil else { continue }
+            guard let stockKey = layout.key(at: point) else { continue }
             lastKeyTouchAt = CACurrentMediaTime()
+            let previouslyPressed = pressedKinds
+            // Click and haptic first: dynamic targeting may read the host text proxy.
+            delegate.keyPlaneDidPressKeyDown(stockKey.kind)
             commitHeldRolloverTouches()
 
             let resolved = delegate.keyPlaneResolveKey(at: point)
-            guard let key = resolved?.key ?? layout.key(at: point) else { continue }
+            let key = resolved?.key ?? stockKey
             if key.kind.isCharacter {
                 for (modOID, var modTracked) in touchesByObjectID {
                     if case .modifierSlide(let retPage, let retShift, let activeChar, false) = modTracked.mode {
@@ -356,8 +398,6 @@ final class KeyboardKeyPlaneView: UIView {
             let oid = ObjectIdentifier(touch)
             let tid = nextTouchID
             nextTouchID += 1
-
-            delegate.keyPlaneDidPressKeyDown(key.kind)
 
             var tracked = TrackedTouch(
                 id: tid,
@@ -427,8 +467,8 @@ final class KeyboardKeyPlaneView: UIView {
             }
 
             touchesByObjectID[oid] = tracked
+            invalidateKeys(previouslyPressed.union(pressedKinds).union([stockKey.kind, key.kind]))
         }
-        setNeedsDisplay()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -927,11 +967,11 @@ final class KeyboardKeyPlaneView: UIView {
         guard kind.isFunction else { return }
         lingerWorkByKind[kind]?.cancel()
         lingeringKinds.insert(kind)
-        setNeedsDisplay()
+        invalidateKeys([kind])
         let work = DispatchWorkItem { [weak self] in
             self?.lingeringKinds.remove(kind)
             self?.lingerWorkByKind.removeValue(forKey: kind)
-            self?.setNeedsDisplay()
+            self?.invalidateKeys([kind])
         }
         lingerWorkByKind[kind] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.functionLingerDuration, execute: work)
@@ -998,12 +1038,23 @@ final class KeyboardKeyPlaneView: UIView {
     // MARK: - Drawing
 
     override func draw(_ rect: CGRect) {
+        KeyboardLatency.measure(.draw) {
+            drawKeys(in: rect)
+        }
+        dirtyKeyKinds.removeAll(keepingCapacity: true)
+    }
+
+    private func drawKeys(in rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let delegate else { return }
         let model = delegate.currentModel
         let activePressed = pressedKinds.union(lingeringKinds)
         let capAlpha: CGFloat = isTrackpadVisualActive ? Self.trackpadKeycapAlpha : 1.0
+        let clipped = !rect.isNull && !rect.isEmpty && !rect.equalTo(bounds)
 
         for item in layout.keys {
+            if clipped && !item.frame.insetBy(dx: -4, dy: -6).intersects(rect) {
+                continue
+            }
             let isPressed = activePressed.contains(item.kind)
             drawKey(
                 item,
@@ -1038,7 +1089,7 @@ final class KeyboardKeyPlaneView: UIView {
         var textLabel: String?
         var symbolName: String?
         var symbolSize: CGFloat = 17
-        var font = UIFont.systemFont(ofSize: 21, weight: .regular)
+        var font = KeycapFont.letter
 
         switch key.kind {
         case .character(let raw):
@@ -1046,16 +1097,16 @@ final class KeyboardKeyPlaneView: UIView {
             textLabel = shown
             fill = isPressed ? palette.keyHeldFill : palette.keyFill
             if key.isNumberRow {
-                font = UIFont.systemFont(ofSize: 17.5, weight: .regular)
+                font = KeycapFont.numberRow
             } else {
-                font = UIFont.systemFont(ofSize: shown.count > 1 ? 18 : 22, weight: .regular)
+                font = shown.count > 1 ? KeycapFont.letterWide : KeycapFont.letter
             }
 
         case .space:
             fill = isPressed ? palette.spaceHeldFill : palette.keyFill
             textLabel = spaceSubtitle
             glyphColor = palette.keyTextMuted
-            font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+            font = KeycapFont.space
 
         case .shift:
             let active = model.shift != .off
@@ -1081,12 +1132,12 @@ final class KeyboardKeyPlaneView: UIView {
         case .pageToggle:
             textLabel = key.label
             fill = isPressed ? palette.functionHeldFill : palette.functionFill
-            font = UIFont.systemFont(ofSize: 15.5, weight: .medium)
+            font = KeycapFont.page
 
         case .symbolsToggle:
             textLabel = key.label
             fill = isPressed ? palette.functionHeldFill : palette.functionFill
-            font = UIFont.systemFont(ofSize: 14.5, weight: .medium)
+            font = KeycapFont.symbols
 
         case .globe:
             symbolName = "globe"
@@ -1107,7 +1158,7 @@ final class KeyboardKeyPlaneView: UIView {
                 fill = isPressed ? palette.functionHeldFill : palette.functionFill
             }
             textLabel = FullKeyboardModel.returnKeyLabel(for: returnKeyType)
-            font = UIFont.systemFont(ofSize: 15.5, weight: isAction ? .semibold : .regular)
+            font = isAction ? KeycapFont.returnAction : KeycapFont.returnRegular
         }
 
         let shadow: UIColor = (isPressed || isTrackpadVisualActive) ? .clear : palette.keyShadow
@@ -1117,10 +1168,8 @@ final class KeyboardKeyPlaneView: UIView {
         let finalInk = glyphColor.withAlphaComponent(glyphColor.cgColor.alpha * glyphAlpha)
 
         if let symbolName,
-           let img = UIImage(
-               systemName: symbolName,
-               withConfiguration: UIImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium)
-           )?.withTintColor(finalInk, renderingMode: .alwaysOriginal) {
+           let img = cachedSymbol(name: symbolName, size: symbolSize)?
+            .withTintColor(finalInk, renderingMode: .alwaysOriginal) {
             let s = img.size
             img.draw(in: CGRect(
                 x: frame.midX - s.width * 0.5,

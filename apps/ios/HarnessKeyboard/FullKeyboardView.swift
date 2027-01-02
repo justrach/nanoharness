@@ -9,8 +9,10 @@ import UIKit
 final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     private(set) var model = FullKeyboardModel() {
         didSet {
-            if model != oldValue {
+            if model.page != oldValue.page {
                 refreshLayoutAndPlane()
+            } else if model.shift != oldValue.shift {
+                keyPlaneView.refreshKeys()
             }
         }
     }
@@ -279,24 +281,37 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         let target = textProxyProvider()
         var next = updatedModel ?? model
         if let insertedText { next.didInsertCharacter(insertedText) }
+        let before: String?
+        let hasText: Bool
+        if let insertedText, !insertedText.isEmpty {
+            before = lastContextPrefix + insertedText
+            hasText = true
+        } else {
+            before = target.documentContextBeforeInput
+            hasText = target.hasText
+        }
         next.syncShiftToContext(
-            beforeCursor: target.documentContextBeforeInput,
-            hasText: target.hasText,
+            beforeCursor: before,
+            hasText: hasText,
             autocapitalizationType: target.autocapitalizationType
         )
         model = next
     }
 
     func textContextDidChange() {
-        syncShiftToHost()
         let before = textProxyProvider().documentContextBeforeInput ?? ""
-        let externalChange = !isPerformingOwnEdit && before != lastContextPrefix
-        lastContextPrefix = before
-        if externalChange {
-            finishedWord = nil
-            pendingRetroactiveUndoDraft = nil
-            retroactiveRepair.cursorMoved()
+        if isPerformingOwnEdit {
+            lastContextPrefix = before
+            return
         }
+        if before == lastContextPrefix {
+            return
+        }
+        syncShiftToHost()
+        lastContextPrefix = before
+        finishedWord = nil
+        pendingRetroactiveUndoDraft = nil
+        retroactiveRepair.cursorMoved()
         if !before.hasSuffix(" ") {
             lastInsertionAppendedAutoSpace = false
         }
@@ -910,7 +925,9 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     func keyPlaneResolveKey(at point: CGPoint) -> DynamicKeyTargeting.Resolution? {
         adaptiveTouch.sync(layout: keyPlaneView.layout)
         let offsets = currentPersonalOffsets()
-        let before = textProxyProvider().documentContextBeforeInput
+        let before = KeyboardTouchDownSchedule.usesCachedDocumentPrefixForTargeting
+            ? lastContextPrefix
+            : textProxyProvider().documentContextBeforeInput
         return DynamicKeyTargeting.resolveKey(
             at: point,
             layout: keyPlaneView.layout,
@@ -931,7 +948,10 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         let offsets = adaptiveTouch.offsets(for: keyPlaneView.layout)
         let preferred = Set(typingLearning.topPersonalWords(minCount: 2, limit: 200))
         var followers: [String] = []
-        if let before = textProxyProvider().documentContextBeforeInput,
+        let before: String? = lastContextPrefix.isEmpty
+            ? textProxyProvider().documentContextBeforeInput
+            : lastContextPrefix
+        if let before,
            let prev = AutocorrectEngine.previousCompletedWord(in: before) {
             followers = typingLearning.nextWords(after: prev, limit: 3)
             for fb in AutocorrectEngine.fallbackBigrams(after: prev) where !followers.contains(fb) {
@@ -943,13 +963,15 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     }
 
     func keyPlaneDidPressKeyDown(_ kind: KeyboardKeyKind) {
-        styleMenuView.dismiss()
-        if hasFullAccess && dictation.settings.keyClicksEnabled {
-            UIDevice.current.playInputClick()
-        }
-        let strength = dictation.settings.hapticStrength
-        if hasFullAccess && strength != .off {
-            keyTickDriver.tick(strength: strength)
+        KeyboardLatency.measure(.haptic) {
+            styleMenuView.dismiss()
+            if hasFullAccess && dictation.settings.keyClicksEnabled {
+                UIDevice.current.playInputClick()
+            }
+            let strength = dictation.settings.hapticStrength
+            if hasFullAccess && strength != .off {
+                keyTickDriver.tick(strength: strength)
+            }
         }
     }
 
@@ -963,6 +985,12 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     }
 
     func keyPlaneDidTapCharacter(_ event: KeyboardTapEvent) {
+        KeyboardLatency.measure(.insert) {
+            handleCharacterTap(event)
+        }
+    }
+
+    private func handleCharacterTap(_ event: KeyboardTapEvent) {
         clearSwipeUndoState()
         retroactiveRepair.clearTransient()
         dictation.clearUndo()
@@ -978,7 +1006,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         let closingPunct: Set<String> = [".", ",", "!", "?", ";", ":", ")", "]"]
         if closingPunct.contains(charText) {
             if hadAutoSpace, eatAutoSpacePunct.contains(charText) {
-                let before = proxy.documentContextBeforeInput ?? ""
+                let before = lastContextPrefix
                 if before.hasSuffix(" "),
                    before.count >= 2,
                    let prev = before.dropLast().last,
@@ -998,7 +1026,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
             return
         }
 
-        let currentBefore = proxy.documentContextBeforeInput ?? ""
+        let currentBefore = lastContextPrefix
         if charText == "-",
            isSmartDashesActive,
            currentBefore.last == "-",
@@ -1048,7 +1076,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
         withOwnEdit {
             onInsertText?(textToInsert)
         }
-        lastContextPrefix = proxy.documentContextBeforeInput ?? ""
+        lastContextPrefix = currentBefore + textToInsert
         refreshSuggestions()
     }
 
@@ -1641,6 +1669,12 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
     }
 
     private func refreshSuggestions() {
+        KeyboardLatency.measure(.suggestions) {
+            refreshSuggestionsUnmeasured()
+        }
+    }
+
+    private func refreshSuggestionsUnmeasured() {
         let showsUndo = dictation.lastUndo != nil
 
         var items: [KeyboardSuggestion] = []
@@ -1658,7 +1692,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 )
             }
         } else if let unit = activeRetroactiveUndo {
-            let before = textProxyProvider().documentContextBeforeInput
+            let before = lastContextPrefix
             let isUpperStart = model.page == .letters && model.shift != .off
             let base = autocorrect.suggestions(
                 beforeInput: before,
@@ -1676,7 +1710,7 @@ final class FullKeyboardView: UIView, KeyboardKeyPlaneDelegate {
                 items.append(sug)
             }
         } else {
-            let before = textProxyProvider().documentContextBeforeInput
+            let before = lastContextPrefix
             let isUpperStart = model.page == .letters && model.shift != .off
             items = autocorrect.suggestions(
                 beforeInput: before,

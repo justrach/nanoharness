@@ -36,6 +36,10 @@ final class CoreHapticsKeyTickDriver {
     private var needsStart = true
     private var needsRebuild = false
     private var lastFailureAt: TimeInterval = -.infinity
+    private(set) var testingFallbackCreateCount = 0
+    private(set) var testingFallbackTickCount = 0
+
+    var hasPreparedFallback: Bool { fallbackGenerator != nil }
 
     init(supportsHaptics: Bool = CHHapticEngine.capabilitiesForHardware().supportsHaptics) {
         self.supportsHaptics = supportsHaptics
@@ -48,6 +52,7 @@ final class CoreHapticsKeyTickDriver {
     func prepare() {
         if !supportsHaptics {
             if fallbackGenerator == nil {
+                testingFallbackCreateCount += 1
                 fallbackGenerator = UIImpactFeedbackGenerator(style: .light)
             }
             fallbackGenerator?.prepare()
@@ -96,8 +101,15 @@ final class CoreHapticsKeyTickDriver {
     }
 
     private func playFallback(intensity: CGFloat) {
-        let gen = fallbackGenerator ?? UIImpactFeedbackGenerator(style: .rigid)
-        fallbackGenerator = gen
+        let gen: UIImpactFeedbackGenerator
+        if let existing = fallbackGenerator {
+            gen = existing
+        } else {
+            testingFallbackCreateCount += 1
+            gen = UIImpactFeedbackGenerator(style: .rigid)
+            fallbackGenerator = gen
+        }
+        testingFallbackTickCount += 1
         gen.impactOccurred(intensity: intensity)
         gen.prepare()
     }
