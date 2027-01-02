@@ -141,6 +141,45 @@ mod apple {
     }
 
     #[tokio::test]
+    async fn external_provider_owns_its_catalog_and_cannot_be_replaced() {
+        // No process-wide environment mutation in concurrent tests.
+        if std::env::var_os("TEST_EXTERNAL_NANO").is_none() {
+            for name in ["GRAFF_NANOATTENTION_URL", "NANOATTENTION_API_KEY"] {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .env_remove("GRAFF_NANOATTENTION_URL")
+                    .env_remove("NANOATTENTION_API_KEY")
+                    .env(name, "fixture")
+                    .env("TEST_EXTERNAL_NANO", "1")
+                    .args([
+                        "--exact",
+                        &format!(
+                            "{}::external_provider_owns_its_catalog_and_cannot_be_replaced",
+                            module_path!().split_once("::").unwrap().1
+                        ),
+                    ])
+                    .output()
+                    .unwrap();
+                let output = String::from_utf8_lossy(&child.stdout);
+                assert!(
+                    child.status.success() && output.contains("1 passed"),
+                    "{output}"
+                );
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let core = fixture(root.path());
+        let status = serde_json::to_value(core.flint.status()).unwrap();
+        assert_eq!(status["externalOverride"], true);
+        assert!(matches!(
+            ensure(&core, Qwen4).await,
+            Err(RpcError::Failed(_))
+        ));
+        assert_eq!(core.flint.inner.lock().unwrap().generation, 0);
+        assert_eq!(core.registry.native_model_kind(), None);
+    }
+
+    #[tokio::test]
     async fn cold_start_caps_the_saved_context_and_reuses_an_idle_custom_choice() {
         let root = tempfile::tempdir().unwrap();
         let core = fixture(root.path());
