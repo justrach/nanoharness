@@ -1,0 +1,30 @@
+name: Verify the public downloads linked from NanoAttention
+on:
+  push:
+    branches: [codex/verify-model-downloads-317]
+    paths: ['.github/manual-model-check/**', '.github/workflows/manual-model-check-317.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Verify public ${{ matrix.model }} weights twice
+    if: github.repository == 'justrach/nanoharness'
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [flint, inkling]
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Free space for one model on the disposable VM
+        if: runner.environment == 'github-hosted'
+        run: |
+          if (( $(df --output=avail -B1 "$RUNNER_TEMP" | tail -1) < 26000000000 )); then
+            sudo rm -rf -- /usr/local/lib/android
+          fi
+          df -h "$RUNNER_TEMP"
+      - name: Verify two independent download and delete cycles
+        run: TMPDIR="$RUNNER_TEMP" python3 .github/manual-model-check/verify.py "${{ matrix.model }}"
