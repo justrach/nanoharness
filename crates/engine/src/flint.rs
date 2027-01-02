@@ -303,6 +303,22 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
 }
 
 impl FlintManager {
+    /// Graff caches its single-model catalog across loopback server restarts.
+    /// Read the current server after discovery, without probing checkpoints or
+    /// taking the inference lock. Explicit process overrides own their catalog.
+    pub(crate) fn reconcile_graff_models(&self, models: &mut Vec<harness_proto::Model>) {
+        if std::env::var_os("GRAFF_NANOATTENTION_URL").is_some()
+            || std::env::var_os("NANOATTENTION_API_KEY").is_some()
+        {
+            return;
+        }
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(server) = &guard.server else { return };
+        let (kind, context) = (server.model_kind, server.context);
+        drop(guard);
+        reconcile_nanoattention(models, kind, context);
+    }
+
     fn glimmer_progress_slot(&self) -> GlimmerProgressSlot {
         self.glimmer_progress.clone()
     }
@@ -852,6 +868,45 @@ impl FlintManager {
     pub fn assessment(&self) -> FlintRamAssessment {
         self.assessment_for(NativeModelKind::Flint, None)
     }
+}
+
+/// The managed endpoint serves exactly one model. Keep the provider's place
+/// in Graff's order and prefer its exact model metadata over an older row.
+fn reconcile_nanoattention(
+    models: &mut Vec<harness_proto::Model>,
+    kind: NativeModelKind,
+    context: u32,
+) {
+    let native = |m: &harness_proto::Model| m.id.starts_with("nanoattention/");
+    let slot = models.iter().position(native).unwrap_or(models.len());
+    let id = format!("nanoattention/{}", kind.model_id());
+    let mut active = if let Some(i) = models.iter().position(|m| m.id == id) {
+        models.remove(i)
+    } else {
+        // Graff advertises one effort ladder for the whole local provider.
+        // Do not invent capabilities when the first listing has no local row.
+        let provider = models.get(slot);
+        harness_proto::Model {
+            id,
+            label: kind.model_id().to_owned(),
+            description: None,
+            reasoning_levels: provider
+                .map(|m| m.reasoning_levels.clone())
+                .unwrap_or_default(),
+            options: provider.map(|m| m.options.clone()).unwrap_or_default(),
+            maker: None,
+            billing: None,
+            context: None,
+        }
+    };
+    active.billing = Some("local".into());
+    active.context = Some(context.into());
+    active.description = Some(format!(
+        "nanoattention · {} context",
+        harness_proto::context_label(context.into())
+    ));
+    models.retain(|m| !native(m));
+    models.insert(slot, active);
 }
 
 impl Drop for FlintManager {
@@ -1901,6 +1956,127 @@ mod tests {
             })
         }
         fn close(&mut self, _graceful: bool) {}
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_models_uses_running_nanoattention_even_when_graff_still_lists_inkling() {
+        use harness_rpc::RpcService;
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let exe = data.path().join("fake-graff");
+        std::fs::write(
+            &exe,
+            r#"#!/usr/bin/python3 -I
+import json, pathlib, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    if "id" not in r:
+        continue
+    result = {
+        "initialize": {"protocolVersion": 1},
+        "session/new": {"sessionId": "fixture"},
+        "graff/models": {"models": [
+            {"provider": "other", "name": "inkling-2-mini", "cost": "api",
+             "authenticated": True, "context": 65536, "maker": "other"},
+            {"provider": "nanoattention", "name": "inkling-2-mini", "cost": "local",
+             "authenticated": True, "context": 32768, "effortLevels": ["none", "low", "high", "xhigh"]},
+        ]},
+    }[r["method"]]
+    if r["method"] == "graff/models" and pathlib.Path(__file__).with_name("first-start").exists():
+        result["models"].pop()
+    elif r["method"] == "graff/models" and r.get("params", {}).get("force"):
+        result["models"].append({
+            "provider": "nanoattention", "name": "muse-glimmer-1.5-30b-int8",
+            "authenticated": True, "cost": "local", "context": 16384,
+            "maker": "meta", "effortLevels": ["low", "high"], "orchestratorSupported": True,
+        })
+    print(json.dumps({"jsonrpc": "2.0", "id": r["id"], "result": result}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(
+            harness_adapters::AcpHarness::graff().with_executable(&exe),
+        ));
+        let core = crate::EngineCore::assemble(data.path(), registry, crate::HarnessId::Mock, None)
+            .unwrap();
+        // Keep status probes on synthetic paths. A saved choice alone must not
+        // override Graff when the managed server is stopped.
+        for preset in [
+            NativeModelKind::Flint,
+            NativeModelKind::Inkling,
+            NativeModelKind::Qwen4,
+            NativeModelKind::Glimmer,
+            NativeModelKind::GlimmerInt8,
+            NativeModelKind::Spark,
+        ] {
+            core.registry.set_native_model_prefs(
+                preset,
+                Some(data.path().display().to_string()),
+                None,
+            );
+        }
+        let rpc = core.rpc_service();
+        let list =
+            |force: bool| rpc.handle("ListModels", json!({"harness": "graff", "force": force}));
+        let before = list(false).await.unwrap().into_value().unwrap();
+        assert_eq!(before[1]["id"], "nanoattention/inkling-2-mini");
+        let refreshed = list(true).await.unwrap().into_value().unwrap();
+        assert_eq!(refreshed[2]["maker"], "meta");
+
+        // Only the live server changed. Graff still has its previous disk snapshot.
+        let kind = NativeModelKind::GlimmerInt8;
+        let backend = FlintBackend::new_for_model(
+            ByteTok,
+            Box::new(|| -> Result<SlowMockWorker, String> { unreachable!() }),
+            kind,
+            8192,
+            vec![255],
+            300,
+        );
+        {
+            let mut inner = core.flint.inner.lock().unwrap();
+            inner.state = NativeFlintState::Running;
+            inner.server = Some(RunningServer {
+                addr: "127.0.0.1:9001".parse().unwrap(),
+                api_key: "fixture".into(),
+                model_kind: kind,
+                context: 8192,
+                checkpoint_dir: data.path().into(),
+                cancel: CancellationToken::new(),
+                backend: Arc::new(Mutex::new(Box::new(backend))),
+            });
+        }
+        for force in [false, true] {
+            let now = list(force).await.unwrap().into_value().unwrap();
+            assert_eq!(now.as_array().unwrap().len(), 2);
+            assert_eq!(now[0], before[0]);
+            assert_eq!(now[1]["id"], "nanoattention/muse-glimmer-1.5-30b-int8");
+            assert_eq!(now[1]["label"], kind.model_id());
+            assert_eq!(now[1]["billing"], "local");
+            assert_eq!(now[1]["context"], 8192);
+            assert_eq!(now[1]["description"], "nanoattention · 8k context");
+            let provider = if force { &refreshed[2] } else { &before[1] };
+            assert_eq!(now[1]["reasoningLevels"], provider["reasoningLevels"]);
+            assert_eq!(now[1]["options"], provider["options"]);
+            assert_eq!(now[1]["maker"], provider["maker"]);
+        }
+        // A discovery process started just before activation can have no local rows.
+        let marker = exe.with_file_name("first-start");
+        std::fs::write(&marker, "").unwrap();
+        let first = list(false).await.unwrap().into_value().unwrap();
+        assert_eq!(first[0], before[0]);
+        assert_eq!(first[1]["id"], "nanoattention/muse-glimmer-1.5-30b-int8");
+        assert_eq!(first[1]["context"], 8192);
+        assert_eq!(first[1]["billing"], "local");
+        assert_eq!(first[1]["reasoningLevels"], json!([]));
+        std::fs::remove_file(marker).unwrap();
+        core.flint.stop();
+        assert_eq!(list(false).await.unwrap().into_value().unwrap(), before);
+        core.shutdown().await;
     }
 
     #[tokio::test]

@@ -3445,9 +3445,15 @@ impl EngineRpc {
                     .registry
                     .resolve(p.harness)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let models = crate::model_catalogs::list(self.repos.data_dir(), harness, p.force)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let mut models =
+                    crate::model_catalogs::list(self.repos.data_dir(), harness, p.force)
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if p.harness == HarnessId::Graff
+                    && let Some(flint) = &self.flint
+                {
+                    flint.reconcile_graff_models(&mut models);
+                }
                 RpcReply::value(&models)
             }
             methods::LIST_SKILLS => {
