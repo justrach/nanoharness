@@ -1294,7 +1294,8 @@ impl SessionsEngine {
         // the Done-time call below stays as the retry for a failed
         // generation).
         if let Some(titles) = self.inner.titles.get() {
-            titles.maybe_generate(chat_id, harness_id, &request.prompt, &request.cwd);
+            let model = request.model.as_deref();
+            titles.maybe_generate(chat_id, harness_id, &request.prompt, model);
         }
 
         crate::spawn_worker(drive_run(
@@ -3917,6 +3918,7 @@ async fn drive_run(
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
     let user_prompt = request.prompt.clone();
+    let session_model = request.model.clone();
     let mut turn_origin = request.turn_origin;
     let mut carry_human_work = false;
     let mut run_cwd = request.cwd.clone();
@@ -5766,7 +5768,7 @@ async fn drive_run(
             if entry.success
                 && let Some(titles) = inner.titles.get()
             {
-                titles.maybe_generate(&chat_id, harness_id, &user_prompt, &run_cwd);
+                titles.maybe_generate(&chat_id, harness_id, &user_prompt, session_model.as_deref());
             }
             // An accepted steer awaiting its boundary owns the continuation:
             // the previous Done is an internal handoff, not a completion ping.
