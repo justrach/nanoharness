@@ -26,21 +26,37 @@ The desktop tests drive nanoui's actual composer, model picker and RPC handlers 
 
 ## Narrow layout reproduction
 
-Before the layout fix, the combined filtered run passed 36/38 tests. LC-12 failed because the visible Glimmer row lost its precision suffix. LC-13 failed because the complete runtime reason extended beyond a clipped ancestor. LC-14's narrow draft case already passed. The snapshot pass separately reproduced the composer clipping in existing chats with two and three panes; LC-14 does not claim that split coverage.
+Before the layout fix, the combined filtered run passed 36/38 tests. LC-12 failed because the visible Glimmer row lost its precision suffix. LC-13 failed because the complete runtime reason extended beyond a clipped ancestor. LC-14's narrow draft case already passed. The snapshot pass separately reproduced the composer clipping in existing chats with two and three panes. LC-14 covers one pane.
 
-The tests use only synthetic checkpoints and scripted engine replies, including the engine's missing-runtime error. Precision assertions allow a shortened visible name or separate suffix badge while retaining the exact accessible name. They check actual visible text and clip bounds rather than requiring one particular layout.
-
+The tests use only synthetic checkpoints and scripted engine replies, including the engine's missing-runtime error. Precision assertions allow a shortened visible name or separate suffix badge while retaining the exact accessible name. They check the visible text and clip bounds.
 
 ## Mutation and attack results
 
-The clean-production focused run passed all 41 tests, including LC-15 through LC-17 and the added settings-path assertions in LC-7. The raw unknown-method and busy diagnostics remain asserted unchanged. No additional production defect was confirmed by these attack cases.
+The focused run before mutations passed all 41 tests, including LC-15 through LC-17 and the added settings-path assertions in LC-7. The raw unknown-method and busy diagnostics remain asserted unchanged. No additional production defect was confirmed by these attack cases.
 
-Three independent changes to `local_picker.zig` were then tested together in one combined build. The result was **37 passed, 4 failed**. Each path produced its own observed failure; separate single-mutation builds were not run.
+Three independent changes to `local_picker.zig` were then tested together in one combined build. The result was **37 passed, 4 failed**. Each mutation triggered a separate failure.
 
 | Mutation | Observed failure |
 |---|---|
 | Accept any string model ID after kind and running-state confirmation | LC-17 selected Inkling instead of retaining the cloud route. |
 | Reverse the other-working-model refusal predicate | LC-5 sent an activation request instead of refusing before the RPC. |
-| Drop the selected remote device from outgoing requests | LC-9 omitted the selected Mac from status requests; LC-15 opened local settings instead of the chosen Mac's settings. |
+| Drop the selected remote device from outgoing requests | LC-9 omitted the selected Mac from status requests. LC-15 opened local settings instead of the chosen Mac's settings. |
 
-All three changes were restored to the committed production baseline before the full-suite handoff. The production diff was checked clean across the picker, native-model rules and composer files. The newly added tests and this plan are the only breaker changes. No publishing or Computer Use was performed.
+All three mutations were removed before running the full desktop suite.
+
+## Live desktop trial
+
+Use two clean clones of a synthetic Python Git repository. Its README defines the light shipping tier as 1 through 500 g, standard as 501 through 2,000 g, and heavy above that. The implementation checks `grams < 500`. Two existing tests cover examples and a zero-weight error, leaving 500 g untested.
+
+In an isolated Mac build with NanoAttention 0.3.96, I used Computer Use to open the composer menu with the server off, select Inkling, and send the message below. I opened a blank chat on the second clone, expanded the current model row, clicked Glimmer INT8, and sent the same message. Each chat received exactly one user message.
+
+> Summarize this repo, fix the 500 g boundary bug to match the README, add a regression test and run the tests. Report the results. Do not commit.
+
+| Model | Time shown in the app | Regression coverage added | Result |
+|---|---|---|---|
+| Inkling 2 Mini | 2m 39s | 500 g | 3 tests passed |
+| Glimmer INT8 | 15m 20s | 500 g and 501 g | 3 tests passed, plus a CLI sample |
+
+Both summaries matched the README. Both models changed the comparison to `grams <= 500` and left the two edited files uncommitted. Each added test failed against the original implementation. Both fixes passed independent checks at −1, 0, 1, 499, 500, 501, 1,999, 2,000, 2,001 and 9,999 g.
+
+Glimmer used one resident process across the file reads, edits, test run and answer. Its prompt processing repeated between steps. These timings are observations from one run per model. The first run exercised the model picker and engine changes. Separate automated checks cover the later error wording, custom providers and large text.
