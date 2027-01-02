@@ -162,11 +162,11 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         }
         if (session.?.status == .working and @import("compact.zig").finalAnswerPart(last) != null) return;
     }
-    const quiet = if (pending != null or build_wait != null or stopping) false else if (session) |s|
+    const stale = if (pending != null or build_wait != null or stopping) false else if (session) |s|
         now - s.updated_ms > workspace.stale_ms
     else
         false;
-    if (pending == null and build_wait == null and (session == null or session.?.status != .working or (quiet and !turnOpen(t)))) {
+    if (pending == null and build_wait == null and (session == null or session.?.status != .working or (stale and !turnOpen(t)))) {
         if (@import("app_progress.zig").forChat(a, id).waiting) |w| parkedWaitingBanner(c, k, w);
         return;
     }
@@ -185,15 +185,22 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
     const box = ui.div(c).column().wFull().pt(action_height - 18).gap(5).control();
     defer box.end();
     const live = activity(t);
+    const model = if (wait_label == null and live.now == null) @import("app_progress.zig").modelProgress(a, id) else null;
+    const quiet = stale and model == null;
     var buf_time: [48]u8 = undefined;
     const timer = c.print("{s}", .{elapsedLabel(&buf_time, elapsed)});
-    const label_style = kit.style(c, 12, 18, .{ .color = k.muted });
+    const label_style = kit.style(c, 12, 18, .{ .color = k.muted, .tabular = model != null });
     const time_style = kit.style(c, 11, 18, .{ .tabular = true, .color = k.faint });
     // Five points for the spinner and eight between each pair of items.
     const label_budget = width - 5 - 2 * 8 - @ceil(c.text.width(timer, time_style));
     const waiting = "Waiting for the model";
     const tight = quiet and @ceil(c.text.width(waiting, label_style)) > label_budget;
-    const label = if (quiet)
+    const label = if (model) |sample| blk: {
+        const full = sample.label(c, .full);
+        if (@ceil(c.text.width(full, label_style)) <= label_budget) break :blk full;
+        const short = sample.label(c, .short);
+        break :blk if (@ceil(c.text.width(short, label_style)) <= label_budget) short else sample.label(c, .minimal);
+    } else if (quiet)
         (if (tight) "Waiting…" else waiting)
     else
         wait_label orelse c.print("{s}…", .{word(id, elapsed)});
@@ -201,7 +208,7 @@ pub fn trailer(c: *ui.Context, a: *App, k: theme.Colors, chat_id: ?[]const u8, t
         var updated_buf: [48]u8 = undefined;
         const silent = @divTrunc(@max(now - session.?.updated_ms, 0), 1000);
         break :blk c.print("{s}no update for {s}", .{ if (tight) waiting ++ " · " else "", elapsedLabel(&updated_buf, silent) });
-    } else if (wait_label == null and !live.writing and live.now == null and live.plan == null and live.thought == null)
+    } else if (model == null and wait_label == null and !live.writing and live.now == null and live.plan == null and live.thought == null)
         "Working out the next step"
     else
         "";

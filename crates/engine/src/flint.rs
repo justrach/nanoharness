@@ -262,7 +262,21 @@ struct Inner {
     last_error: Option<String>,
 }
 
+#[path = "glimmer_session.rs"]
+mod glimmer_session;
+
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct NativeGlimmerProgress {
+    model: NativeModelKind,
+    phase: &'static str,
+    current: u32,
+    total: u32,
+}
+type GlimmerProgressSlot = Arc<Mutex<Option<NativeGlimmerProgress>>>;
+
 pub struct FlintManager {
+    // Reading counters must never contend with the backend's inference lock.
+    glimmer_progress: GlimmerProgressSlot,
     data_dir: PathBuf,
     registry: Arc<HarnessRegistry>,
     hardware: FlintHardware,
@@ -289,6 +303,17 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
 }
 
 impl FlintManager {
+    fn glimmer_progress_slot(&self) -> GlimmerProgressSlot {
+        self.glimmer_progress.clone()
+    }
+
+    pub(crate) fn glimmer_progress(&self) -> Option<NativeGlimmerProgress> {
+        *self
+            .glimmer_progress
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     /// The app's manager: this Mac's hardware, and the shipped downloads
     /// over HTTPS into `~/.harness/models`.
     pub fn new(data_dir: PathBuf, registry: Arc<HarnessRegistry>) -> Self {
@@ -310,6 +335,7 @@ impl FlintManager {
             data_dir,
             registry,
             hardware,
+            glimmer_progress: Arc::default(),
             inner: Mutex::new(Inner {
                 generation: 0,
                 state: NativeFlintState::Stopped,
@@ -738,6 +764,8 @@ impl FlintManager {
             checkpoint_dir.clone(),
             checkpoint_cfg,
             context,
+            self.hardware.total_ram_bytes,
+            self.glimmer_progress_slot(),
             draft_dir,
             shaders_dir,
         )
@@ -911,6 +939,7 @@ fn session_args(
     context: u32,
     model_kind: NativeModelKind,
     draft_dir: Option<&Path>,
+    total_ram_bytes: u64,
 ) -> Vec<std::ffi::OsString> {
     let mut args = vec![
         std::ffi::OsString::from("session"),
@@ -929,9 +958,17 @@ fn session_args(
             args.push("2".into());
         }
         NativeModelKind::Inkling => {
-            for knob in INKLING_KNOBS {
+            // Inkling's 4096-token prefill can exhaust Metal memory on a 48 GiB
+            // Mac. Keep the default when the host memory probe returns zero.
+            let small_batch = (1..=48 * crate::flint_policy::GIB).contains(&total_ram_bytes);
+            for &knob in INKLING_KNOBS {
+                let value = if small_batch && knob.starts_with("batch=") {
+                    "batch=512"
+                } else {
+                    knob
+                };
                 args.push("--knob".into());
-                args.push((*knob).into());
+                args.push(value.into());
             }
         }
         NativeModelKind::Qwen4 => {
@@ -962,32 +999,19 @@ struct ParsedGlimmerOutput {
     vram_bytes: u64,
 }
 
-fn glimmer_args(
+fn glimmer_session_args(
     checkpoint_dir: &Path,
     shaders_dir: Option<&Path>,
     draft_dir: Option<&Path>,
     prefix_cache_dir: &Path,
-    prompt_tokens: &[u32],
-    max_tokens: u32,
     context: u32,
     disable_ane: bool,
 ) -> Vec<std::ffi::OsString> {
-    let mut csv = String::with_capacity(prompt_tokens.len() * 7);
-    for (idx, tok) in prompt_tokens.iter().enumerate() {
-        if idx > 0 {
-            csv.push(',');
-        }
-        use std::fmt::Write as _;
-        let _ = write!(csv, "{tok}");
-    }
     let mut args = vec![
         std::ffi::OsString::from("--model"),
         checkpoint_dir.as_os_str().to_os_string(),
         std::ffi::OsString::from("--raw"),
-        std::ffi::OsString::from("--prompt-tokens"),
-        std::ffi::OsString::from(csv),
-        std::ffi::OsString::from("--max-tokens"),
-        std::ffi::OsString::from(max_tokens.to_string()),
+        std::ffi::OsString::from("--session"),
         std::ffi::OsString::from("--max-ctx"),
         std::ffi::OsString::from(context.to_string()),
         std::ffi::OsString::from("--prefix-cache"),
@@ -1027,9 +1051,6 @@ fn parse_glimmer_output(stdout: &str, stderr: &str) -> Result<ParsedGlimmerOutpu
     let mut tokens = Vec::new();
     for raw in gen_line.trim().split(',') {
         let piece = raw.trim();
-        if piece.is_empty() {
-            continue;
-        }
         let id = piece
             .parse::<u32>()
             .map_err(|e| format!("invalid nano-glimmer token id {piece:?}: {e}"))?;
@@ -1074,6 +1095,10 @@ fn parse_glimmer_output(stdout: &str, stderr: &str) -> Result<ParsedGlimmerOutpu
 }
 
 struct ChildGlimmerWorker {
+    session: Option<glimmer_session::Session>,
+    model: NativeModelKind,
+    progress: GlimmerProgressSlot,
+    cancel: CancellationToken,
     binary: PathBuf,
     checkpoint_dir: PathBuf,
     shaders_dir: Option<PathBuf>,
@@ -1086,13 +1111,16 @@ struct ChildGlimmerWorker {
 }
 
 impl ChildGlimmerWorker {
-    fn new(
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_progress(
         binary: PathBuf,
         checkpoint_dir: PathBuf,
         shaders_dir: Option<PathBuf>,
         draft_dir: Option<PathBuf>,
         context: u32,
         eos_ids: Vec<u32>,
+        model: NativeModelKind,
+        progress: GlimmerProgressSlot,
     ) -> Result<Self, String> {
         let prefix_cache_override = std::env::var_os("NANO_GLIMMER_PREFIX_CACHE")
             .map(PathBuf::from)
@@ -1111,11 +1139,50 @@ impl ChildGlimmerWorker {
             shaders_dir,
             draft_dir,
             context,
+            session: None,
+            progress,
+            model,
+            cancel: CancellationToken::new(),
             eos_ids: eos_ids.into_iter().collect(),
             prefix_cache_dir,
             prefix_cache_override,
             accumulated_tokens: Vec::new(),
         })
+    }
+
+    fn generate(&mut self, budget: u32) -> Result<ParsedGlimmerOutput, String> {
+        if self.cancel.is_cancelled() {
+            return Err("Glimmer stopped".into());
+        }
+        if self.session.is_none() {
+            *self.progress.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(NativeGlimmerProgress {
+                    model: self.model,
+                    phase: "loading",
+                    current: 0,
+                    total: 0,
+                });
+            let enable_ane = std::env::var("NANO_GLIMMER_ANE")
+                .ok()
+                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+            let mut cmd = Command::new(&self.binary);
+            cmd.args(glimmer_session_args(
+                &self.checkpoint_dir,
+                self.shaders_dir.as_deref(),
+                self.draft_dir.as_deref(),
+                self.cache_dir(),
+                self.context,
+                !enable_ane,
+            ));
+            self.session = Some(glimmer_session::Session::open(cmd, &self.cancel)?);
+        }
+        self.session.as_ref().unwrap().generate(
+            &self.accumulated_tokens,
+            budget,
+            self.model,
+            &self.progress,
+            &self.cancel,
+        )
     }
 
     fn cache_dir(&self) -> &Path {
@@ -1156,44 +1223,15 @@ impl FlintWorker for ChildGlimmerWorker {
             });
         }
 
-        let enable_ane = std::env::var("NANO_GLIMMER_ANE")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
-        let args = glimmer_args(
-            &self.checkpoint_dir,
-            self.shaders_dir.as_deref(),
-            self.draft_dir.as_deref(),
-            self.cache_dir(),
-            &self.accumulated_tokens,
-            req.max_tokens,
-            self.context,
-            !enable_ane,
-        );
-        let output = Command::new(&self.binary)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("could not spawn {}: {e}", self.binary.display()))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() {
-            let tail = stderr
-                .lines()
-                .rev()
-                .take(4)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join(" | ");
-            return Err(format!(
-                "nano-glimmer exited with {}: {tail}",
-                output.status
-            ));
-        }
-        let parsed = parse_glimmer_output(&stdout, &stderr)?;
+        let result = self.generate(req.max_tokens);
+        *self.progress.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let parsed = match result {
+            Ok(output) => output,
+            Err(error) => {
+                self.close(false);
+                return Err(error);
+            }
+        };
         let eos = parsed
             .tokens
             .last()
@@ -1216,7 +1254,12 @@ impl FlintWorker for ChildGlimmerWorker {
         })
     }
 
-    fn close(&mut self, _graceful: bool) {
+    fn close(&mut self, graceful: bool) {
+        if let Some(mut session) = self.session.take()
+            && graceful
+        {
+            session.quit();
+        }
         self.accumulated_tokens.clear();
     }
 }
@@ -1228,9 +1271,17 @@ impl ChildFlintWorker {
         context: u32,
         model_kind: NativeModelKind,
         draft_dir: Option<&Path>,
+        total_ram_bytes: u64,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(binary);
-        cmd.args(session_args(checkpoint_dir, context, model_kind, draft_dir))
+        let args = session_args(
+            checkpoint_dir,
+            context,
+            model_kind,
+            draft_dir,
+            total_ram_bytes,
+        );
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -1306,11 +1357,14 @@ impl Drop for ChildFlintWorker {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[allow(clippy::too_many_arguments)]
 async fn start_native_backend(
     binary: PathBuf,
     checkpoint_dir: PathBuf,
     cfg: crate::flint_policy::CheckpointConfig,
     context: u32,
+    total_ram_bytes: u64,
+    progress: GlimmerProgressSlot,
     draft_dir: Option<PathBuf>,
     shaders_dir: Option<PathBuf>,
 ) -> Result<
@@ -1333,6 +1387,7 @@ async fn start_native_backend(
     .await
     .map_err(|e| format!("tokenizer load task failed: {e}"))??;
 
+    let cancel = CancellationToken::new();
     let worker_binary = binary.clone();
     let worker_dir = checkpoint_dir.clone();
     let eos_ids = cfg.eos_token_ids.clone();
@@ -1340,18 +1395,23 @@ async fn start_native_backend(
         model_kind,
         NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8
     ) {
+        let worker_cancel = cancel.clone();
         let worker_eos = eos_ids.clone();
         Box::new(FlintBackend::new_for_model(
             tokenizer,
             Box::new(move || {
-                ChildGlimmerWorker::new(
+                let mut worker = ChildGlimmerWorker::new_with_progress(
                     worker_binary.clone(),
                     worker_dir.clone(),
                     shaders_dir.clone(),
                     draft_dir.clone(),
                     context,
                     worker_eos.clone(),
-                )
+                    model_kind,
+                    progress.clone(),
+                )?;
+                worker.cancel = worker_cancel.clone();
+                Ok(worker)
             }),
             model_kind,
             context,
@@ -1368,6 +1428,7 @@ async fn start_native_backend(
                     context,
                     model_kind,
                     draft_dir.as_deref(),
+                    total_ram_bytes,
                 )
             }),
             model_kind,
@@ -1376,15 +1437,18 @@ async fn start_native_backend(
             cfg.vocab_size,
         ))
     };
-    spawn_http_server(backend).await
+    spawn_http_server(backend, cancel).await
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[allow(clippy::too_many_arguments)]
 async fn start_native_backend(
     _binary: PathBuf,
     _checkpoint_dir: PathBuf,
     _cfg: crate::flint_policy::CheckpointConfig,
     _context: u32,
+    _total_ram_bytes: u64,
+    _progress: GlimmerProgressSlot,
     _draft_dir: Option<PathBuf>,
     _shaders_dir: Option<PathBuf>,
 ) -> Result<
@@ -1401,6 +1465,7 @@ async fn start_native_backend(
 
 async fn spawn_http_server(
     backend: Box<dyn DynBackend>,
+    cancel: CancellationToken,
 ) -> Result<
     (
         SocketAddr,
@@ -1417,7 +1482,6 @@ async fn spawn_http_server(
         .local_addr()
         .map_err(|e| format!("could not read loopback address: {e}"))?;
     let api_key = generate_ephemeral_api_key();
-    let cancel = CancellationToken::new();
     let shared_backend = Arc::new(Mutex::new(backend));
     let gate = Arc::new(Semaphore::new(1));
 
@@ -1742,6 +1806,10 @@ async fn handle_connection(
     stream.flush().await
 }
 
+#[cfg(all(test, unix))]
+#[path = "glimmer_resident_tests.rs"]
+mod glimmer_resident_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1849,7 +1917,9 @@ mod tests {
             vec![255],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend).await.unwrap();
+        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
+            .await
+            .unwrap();
         let client = reqwest::Client::new();
 
         // /health requires no auth
@@ -2173,7 +2243,9 @@ mod tests {
             vec![254],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend).await.unwrap();
+        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
+            .await
+            .unwrap();
         let client = reqwest::Client::new();
 
         let models: Value = client
@@ -2215,7 +2287,7 @@ mod tests {
             (65_536, "0"),
             (131_072, "0"),
         ] {
-            let args = session_args(Path::new("flint"), context, NativeModelKind::Flint, None);
+            let args = session_args(Path::new("flint"), context, NativeModelKind::Flint, None, 0);
             assert_eq!(
                 args,
                 [
@@ -2234,8 +2306,28 @@ mod tests {
     }
 
     #[test]
+    fn inkling_session_args_limit_prefill_on_48_gib_macs() {
+        let dir = Path::new("inkling");
+        for (ram, expected) in [
+            (48 * GIB, "512"),
+            (32 * GIB, "512"),
+            (48 * GIB + 1, "4096"),
+            (64 * GIB, "4096"),
+            (0, "4096"),
+        ] {
+            let args = session_args(dir, 16_384, NativeModelKind::Inkling, None, ram);
+            let batches: Vec<_> = args
+                .iter()
+                .filter_map(|arg| arg.to_str()?.strip_prefix("batch="))
+                .collect();
+            assert_eq!(batches, [expected], "Inkling 16K prefill with {ram} bytes");
+        }
+    }
+
+    #[test]
     fn inkling_session_args_keep_only_inkling_knobs() {
-        let args = session_args(Path::new("inkling"), 16_384, NativeModelKind::Inkling, None);
+        let dir = Path::new("inkling");
+        let args = session_args(dir, 16_384, NativeModelKind::Inkling, None, 64 * GIB);
         let mut expected = vec!["session", "inkling", "--context", "16384"];
         expected.extend(INKLING_KNOBS.iter().flat_map(|&knob| ["--knob", knob]));
         assert_eq!(args, expected);
@@ -2246,7 +2338,7 @@ mod tests {
         let dir = Path::new("/tmp/qwen4-35b-a3b-mlx-4bit");
         let draft = Path::new("/tmp/qwen4-35b-a3b-dflash2");
 
-        let no_draft = session_args(dir, 65_536, NativeModelKind::Qwen4, None);
+        let no_draft = session_args(dir, 65_536, NativeModelKind::Qwen4, None, 48 * GIB);
         assert_eq!(
             no_draft
                 .iter()
@@ -2262,7 +2354,7 @@ mod tests {
             ]
         );
 
-        let with_draft = session_args(dir, 131_072, NativeModelKind::Qwen4, Some(draft));
+        let with_draft = session_args(dir, 131_072, NativeModelKind::Qwen4, Some(draft), 64 * GIB);
         assert_eq!(
             with_draft
                 .iter()
@@ -2396,7 +2488,9 @@ mod tests {
             vec![253],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend).await.unwrap();
+        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
+            .await
+            .unwrap();
         let client = reqwest::Client::new();
         let http_resp = client
             .post(format!("http://{addr}/v1/chat/completions"))
@@ -2424,16 +2518,7 @@ mod tests {
         let draft = Path::new("/tmp/muse-glimmer-1.5-30b-int4-assistant");
         let cache = Path::new("/tmp/glimmer-prefix-cache");
 
-        let args = glimmer_args(
-            model,
-            Some(shaders),
-            Some(draft),
-            cache,
-            &[200_000, 12, 34],
-            512,
-            32_768,
-            true,
-        );
+        let args = glimmer_session_args(model, Some(shaders), Some(draft), cache, 32_768, true);
         assert_eq!(
             args.iter()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -2442,10 +2527,7 @@ mod tests {
                 "--model",
                 "/tmp/muse-glimmer-1.5-30b-int4",
                 "--raw",
-                "--prompt-tokens",
-                "200000,12,34",
-                "--max-tokens",
-                "512",
+                "--session",
                 "--max-ctx",
                 "32768",
                 "--prefix-cache",
@@ -2523,7 +2605,7 @@ mod tests {
         let dir = Path::new("/tmp/muse-spark-open-816b-a42b");
         let draft = Path::new("/tmp/muse-spark-open-dflash2");
 
-        let no_draft = session_args(dir, 65_536, NativeModelKind::Spark, None);
+        let no_draft = session_args(dir, 65_536, NativeModelKind::Spark, None, 256 * GIB);
         assert_eq!(
             no_draft
                 .iter()
@@ -2537,7 +2619,7 @@ mod tests {
             ]
         );
 
-        let with_draft = session_args(dir, 131_072, NativeModelKind::Spark, Some(draft));
+        let with_draft = session_args(dir, 131_072, NativeModelKind::Spark, Some(draft), 512 * GIB);
         assert_eq!(
             with_draft
                 .iter()

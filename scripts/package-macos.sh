@@ -122,17 +122,17 @@ else
   rm -rf "$CODEDB_TMP"
 fi
 echo "bundled $("$APP/Contents/Resources/bin/codedb" --version | head -1)"
-# flint, nano, and nano-glimmer (justrach/nanoattention v0.3.95) ship inside
+# flint, nano, and nano-glimmer (justrach/nanoattention v0.3.96) ship inside
 # Apple Silicon macOS bundles only (Contents/Resources/bin/{flint,nano,nano-glimmer})
-# for managed local inference. v0.3.95 targets macOS 15.0 (minos 15.0) across
+# for managed local inference. v0.3.96 targets macOS 15.0 (minos 15.0) across
 # all binaries and supports Flint INT4, Inkling 2 Mini, Qwen4-35B-A3B,
 # Muse-Glimmer-1.5-30B (INT4 & INT8), Parakeet, and Cohere Transcribe 2.0.
 # Pin each archive as well as the tag; FLINT_BINARY / NANO_BINARY /
 # NANO_GLIMMER_BIN are local development overrides.
 if [[ "$ARCH" == "arm64" ]]; then
-  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.95}"
+  NANOATTENTION_URL="${FLINT_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.96}"
   FLINT_SHA256="7c415ff002b07fdb11db08c5d4a9b40c53fc5abf04e2a89ec69f9b4fecb48531"
-  NANO_SHA256="dde0330855649aa5b3cfc5591240eb4a1c4a671f14282620686f0e2d7c14ec39"
+  NANO_SHA256="eb4ff37dc3f62d3fefcb982e3db64eb9d4a9e4376555afa6fcc1bf1400726e7a"
   install_nanoattention_bin() {
     local name="$1"
     local override="$2"
@@ -158,12 +158,12 @@ if [[ "$ARCH" == "arm64" ]]; then
   install_nanoattention_bin nano "${NANO_BINARY:-}" "$NANO_SHA256"
   echo "bundled nano ($APP/Contents/Resources/bin/nano)"
 
-  # nano-glimmer (justrach/nanoattention v0.3.95, minos 15.0) runs
+  # nano-glimmer (justrach/nanoattention v0.3.96, minos 15.0) runs
   # Muse-Glimmer-1.5-30B (INT4 & INT8) with DFlash2 speculative decoding and
   # --prefix-cache. Its metallib shaders ship beside the binary in
   # Contents/Resources/bin/glimmer-shaders.
-  GLIMMER_RELEASES_URL="${GLIMMER_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.95}"
-  GLIMMER_SHA256="af87e09e1b4ad8756a6787629ec5521b602f740993999617018e9dc97496a0c9"
+  GLIMMER_RELEASES_URL="${GLIMMER_RELEASES_URL:-https://github.com/justrach/nanoattention/releases/download/v0.3.96}"
+  GLIMMER_SHA256="a462664b6685d958e696e15460133d6e0b7e4dc337144883797050be8d339226"
   install_nano_glimmer() {
     local override="${NANO_GLIMMER_BIN:-}"
     local shaders_dst="$APP/Contents/Resources/bin/glimmer-shaders"

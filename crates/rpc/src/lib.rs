@@ -78,6 +78,7 @@ pub mod methods {
     pub const SET_GRAFF_COMPACT_AT: &str = "SetGraffCompactAt";
     /// Managed local Native Flint (nanoattention) loopback server on Apple
     /// Silicon macOS: status + RAM assessment, explicit start, explicit stop.
+    pub const GET_NATIVE_GLIMMER_PROGRESS: &str = "GetNativeGlimmerProgress";
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";

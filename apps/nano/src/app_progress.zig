@@ -4,6 +4,7 @@ const App = @import("app.zig").App;
 const rpc = @import("rpc.zig");
 const requests = @import("requests.zig");
 const tabs = @import("tabs.zig");
+const glimmer = @import("glimmer_progress.zig");
 const retry_s: f64 = 2;
 
 pub const State = struct {
@@ -21,6 +22,12 @@ const Feed = struct {
     /// How many follow-ups wait in this chat's queue, once its watch says.
     queued: ?usize = null,
     tails: @import("app_tool_progress.zig").State,
+    model_progress: glimmer.State = .{},
+
+    fn onModelProgress(f: *Feed, id: u64, reply: rpc.Reply) void {
+        f.model_progress.reply(id, reply);
+        f.app.redraw();
+    }
 
     fn progress(f: *Feed, id: u64, reply: rpc.Reply) void {
         if (f.watch != id) return;
@@ -62,6 +69,7 @@ const Feed = struct {
     }
 
     fn cancel(f: *Feed) void {
+        f.model_progress.clear(f.app);
         if (f.watch) |id| {
             f.app.engine.cancel(id);
             f.tails.clear(f.app);
@@ -107,6 +115,11 @@ pub fn buildWaitSince(value: std.json.Value) ?i64 {
 
 pub fn waitingSince(a: *const App, chat: []const u8) ?i64 {
     for (a.live_progress.feeds.items) |f| if (std.mem.eql(u8, f.chat, chat)) return f.since;
+    return null;
+}
+
+pub fn modelProgress(a: *const App, chat: []const u8) ?glimmer.Sample {
+    for (a.live_progress.feeds.items) |f| if (std.mem.eql(u8, f.chat, chat)) return f.model_progress.sample;
     return null;
 }
 
@@ -190,6 +203,10 @@ pub fn tick(a: *App, now: f64) ?f64 {
             if (f.watch == null) next = if (next) |old| @min(old, f.retry_at) else f.retry_at;
         }
         const selected = if (a.selected) |id| std.mem.eql(u8, id, f.chat) else false;
+        if (selected and f.since == null and f.tails.waiting == null) {
+            if (f.model_progress.tick(a, f.chat, now, .of(Feed, f, Feed.onModelProgress))) |t|
+                next = if (next) |old| @min(old, t) else t;
+        } else f.model_progress.clear(a);
         if (selected) {
             // The open chat's own queue watch counts it now.
             f.queued = null;

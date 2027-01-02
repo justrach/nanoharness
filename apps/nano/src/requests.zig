@@ -574,6 +574,10 @@ pub fn nativeFlintStatus(target_device_id: ?[]const u8) Request(NativeFlintTarge
     return .{ .method = "GetNativeFlintStatus", .params = .{ .targetDeviceId = target_device_id } };
 }
 
+pub fn nativeGlimmerProgress(target_device_id: ?[]const u8) Request(NativeFlintTarget) {
+    return .{ .method = "GetNativeGlimmerProgress", .params = .{ .targetDeviceId = target_device_id } };
+}
+
 pub fn startNativeModel(
     checkpoint_dir: ?[]const u8,
     context: ?u32,

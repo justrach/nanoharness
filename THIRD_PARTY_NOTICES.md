@@ -102,7 +102,7 @@ and microphone capture are adapted from
 
 On Apple Silicon Macs, the macOS app bundle ships prebuilt `flint`, `nano`, and
 `nano-glimmer` runtimes from [justrach/nanoattention](https://github.com/justrach/nanoattention)
-`v0.3.95` (MIT, Copyright (c) 2026 justrach; targeting macOS 15.0) for managed
+`v0.3.96` (MIT, Copyright (c) 2026 justrach; targeting macOS 15.0) for managed
 local inference under **Settings → Agents → NanoAttention**.
 
 When the user downloads **Muse-Glimmer-1.5-30B** in the app, CodeGraff fetches
