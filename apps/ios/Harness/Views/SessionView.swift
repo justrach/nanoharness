@@ -798,6 +798,12 @@ struct SessionView: View {
                             Color.black
                         }
                     }
+                    .overlay(alignment: .bottom) {
+                        // Blend into the page behind the home indicator.
+                        LinearGradient(colors: [page.opacity(0), page],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: fade)
+                    }
                     .padding(.top, -fade)
                     .ignoresSafeArea(.container, edges: .bottom)
                     .allowsHitTesting(false)

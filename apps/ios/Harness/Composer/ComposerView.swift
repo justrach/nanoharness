@@ -248,11 +248,9 @@ struct ComposerShell<Chips: View>: View {
         }
         .padding(.horizontal, expanded && !singleLine ? 8 : 5)
         .padding(.vertical, expanded && !singleLine && !compact ? 8 : 5)
-        // Keep one continuous sheet of glass. The inline controls share
-        // its response to touch instead of reflecting their own rims.
-        // Pure native Liquid Glass (`FrameSchedule.lean`:
-        // `native_glass_preserves_specular_refraction`): no interior opaque fill
-        // and no stroke over the glass rim.
+        // A single native glass surface surrounds the editor and toolbar.
+        // Keep the rim free of strokes and opaque fills (FrameSchedule.lean,
+        // native_glass_preserves_specular_refraction).
         .glassEffect(.regular.interactive(), in: surfaceShape)
         // The whole glass surface focuses the editor, not just the TextField's
         // own text box: the collapsed pill is mostly padding, and a tap that
@@ -882,7 +880,7 @@ struct ComposerView: View {
                 }
                 // The chip says what a follow-up does now: Steer only when it
                 // would steer (#432); a chosen Steer that can't says Queue.
-                ComposerSteerChip(steersNow: currentDelivery.chipLabel == "Steer") {
+                ComposerSteerChip(steersNow: currentDelivery.chipLabel == "Steer", running: runLive) {
                     steerOverride = !effectiveSteersNow
                 }
                 ForEach(currentModel.options) { option in
