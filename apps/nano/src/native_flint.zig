@@ -1045,7 +1045,7 @@ test "NanoAttention states each model's setup honestly" {
     // Failed: the engine's reason, or a remedy when it gave none.
     st.state = .@"error";
     try testing.expectEqualStrings("Error", statusBadgeFor(&st, .inkling, false, false));
-    try testing.expect(std.mem.indexOf(u8, failureText(&st), "Turn it on again") != null);
+    try testing.expectEqualStrings("The local server stopped unexpectedly. Turn it back on and try again.", failureText(&st));
     try st.err.appendSlice(testing.allocator, "Native Inkling runtime (`nano`) was not found (set NANO_BINARY).");
     defer st.err.deinit(testing.allocator);
     try testing.expectEqualStrings(st.err.items, failureText(&st));
