@@ -721,7 +721,7 @@ pub fn statusBadge(st: *const Status, busy: bool) []const u8 {
 /// about it; empty while nothing has failed.
 pub fn failureText(st: *const Status) []const u8 {
     if (st.state != .@"error") return "";
-    return if (st.err.items.len > 0) st.err.items else "The local server stopped unexpectedly. Turn it on again to retry.";
+    return if (st.err.items.len > 0) st.err.items else "The local server stopped unexpectedly. Turn it back on and try again.";
 }
 
 pub fn ramSummaryFor(buf: []u8, st: *const Status, kind: ModelKind, selected_context: u32) []const u8 {

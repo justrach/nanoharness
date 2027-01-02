@@ -405,7 +405,7 @@ fn sendChatConfig(a: *App, ch: workspace.Chat, model: ?[]const u8, reasoning: ?[
         .chatMode = if (ch.chat_mode) true else null,
     }), .of(App, a, App.onNotice));
     if (sent == null) {
-        a.setNotice("The config change couldn't be sent. Reconnect and try again.");
+        a.setNotice("This chat’s settings didn’t change. Reconnect and try again.");
         return false;
     }
     return true;

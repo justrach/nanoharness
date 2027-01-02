@@ -423,7 +423,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         set.space(c, 6);
         const warn = ui.div(c).column().w(w);
         defer warn.end();
-        ui.text(c, c.print("Bundled `{s}` runtime was not found. Use a release build or set {s}.", .{ model.binaryName(), model.envVar() }), set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
+        ui.text(c, c.print("CodeGraff couldn’t find `{s}`, which runs this model. Reinstall CodeGraff on the Mac running this model. For a development build, set {s}.", .{ model.binaryName(), model.envVar() }), set.st(c, 11.5, .{ .wrap = true, .color = k.warning.alpha(0.95) }));
     } else if (running) {
         set.space(c, 6);
         const live_note = ui.div(c).column().w(w);
