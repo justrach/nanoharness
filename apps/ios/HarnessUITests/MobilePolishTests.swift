@@ -271,6 +271,50 @@ final class MobilePolishTests: XCTestCase {
         }
     }
 
+    func testGlassComposerInLightMode() { checkGlassComposer(mode: "light") }
+    func testGlassComposerInDarkMode() { checkGlassComposer(mode: "dark") }
+
+    private func checkGlassComposer(mode: String) {
+        launch(["-route", "chat:chat-tabs", "-huge", "-theme.mode", mode,
+                "-theme.light", "codegraff-light", "-theme.dark", "codegraff-dark"])
+        waitUntilHittable(tail, timeout: 12)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        capture("glass-\(mode)-idle")
+
+        let transcript = app.otherElements["transcript"]
+        scrollIntoHistory(transcript)
+        let jump = app.buttons["jump-to-latest"]
+        waitUntilHittable(jump)
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        waitUntilHittable(keyboard)
+        let draft = "Can we keep the keyboard open\nwhile reviewing these changes?"
+        composer.typeText(draft)
+        let send = app.buttons["composer-send"]
+        waitUntilHittable(send)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(jump.isHittable)
+        XCTAssertEqual(composer.value as? String, draft)
+        capture("glass-\(mode)-keyboard")
+        XCTAssertLessThanOrEqual(composer.frame.maxY, send.frame.minY + 1)
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44 - 0.01)
+
+        jump.tap()
+        waitUntilHittable(tail)
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertLessThanOrEqual(tail.frame.maxY, transcript.frame.maxY + 1)
+        XCTAssertLessThanOrEqual(transcript.frame.maxY, composer.frame.minY + 1)
+        XCTAssertEqual(composer.value as? String, draft)
+        capture("glass-\(mode)-latest")
+
+        tail.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, draft)
+        XCTAssertTrue(send.isHittable)
+        capture("glass-\(mode)-dismissed")
+    }
+
     func testJumpToLatestWithKeyboardUpPreservesTheDraftAndFocus() {
         launch(["-route", "chat:chat-tabs", "-huge"])
         waitUntilHittable(tail, timeout: 8)
