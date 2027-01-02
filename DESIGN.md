@@ -134,6 +134,8 @@ One composer chip opens one **356 px** card: agent tabs, a search row, and the m
 
 Some agents, graff and opencode among them, serve models from several providers at once. On such a tab the rows sit under a heading per route, with the route's mark, its name in **11 px semibold** muted text, and a **Plan** badge when the route is included in the user's subscription. Headings are the same 34 px height as a row and are never highlighted or picked. Resting on a row shows a detail card beside it after **180 ms** (60 ms once one is showing); it stays while the pointer is over it and goes **160 ms** after the pointer leaves both. Clicking a row opens the model's page, with its reasoning on a slider (its ends read Faster and Deeper, or Off and On for a two-step ladder) and **Use model**.
 
+Graff’s **NanoAttention** section includes models installed on the selected Mac. A click or Return on one of these rows asks that Mac to prepare the model. The picker keeps the previous choice until the Mac confirms the model is running. An active local turn blocks switching to another model. A custom NanoAttention endpoint keeps its own catalog and the usual model page. If a search on a supported Mac finds nothing, **Manage local models** opens that Mac’s settings. Selecting a model never downloads weights.
+
 ## Tabs, split panes, and composer picks
 
 ⌘D splits the conversation column to the right, like Ghostty; ⌘T opens a chat tab (Settings → Shortcuts lists both; splitting downward has no default key). The focused pane is the selected chat with the composer; other panes show their chats read only, and clicking one moves focus there.

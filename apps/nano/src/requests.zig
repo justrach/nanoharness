@@ -578,6 +578,10 @@ pub fn nativeGlimmerProgress(target_device_id: ?[]const u8) Request(NativeFlintT
     return .{ .method = "GetNativeGlimmerProgress", .params = .{ .targetDeviceId = target_device_id } };
 }
 
+pub fn ensureNativeModel(kind: []const u8, device: ?[]const u8) Request(struct { modelKind: []const u8, targetDeviceId: ?[]const u8 }) {
+    return .{ .method = "EnsureNativeModel", .params = .{ .modelKind = kind, .targetDeviceId = device } };
+}
+
 pub fn startNativeModel(
     checkpoint_dir: ?[]const u8,
     context: ?u32,

@@ -54,6 +54,7 @@ pub fn placementTop(anchor: ui.Rect, size: ui.Size, new_chat: bool, wanted: f32,
 
 pub fn opened(a: *App) void {
     const p = &a.view.model_picker;
+    p.local.clear(a.gpa);
     // Editing a comparison always requires a fresh confirmation. Closing
     // the list (including Escape) leaves only the ordinary single target.
     if (p.comparison.space_id) |id| {
@@ -83,6 +84,13 @@ pub fn opened(a: *App) void {
     if (p.starred) for (a.harnesses.items) |h| {
         if (h.offered) _ = models.ensureCatalog(a, h.id, false);
     };
+    p.local.sync(a);
+    refreshLocalRows(a);
+}
+
+/// Reconcile the highlighted model when host discovery adds a route.
+pub fn refreshLocalRows(a: *App) void {
+    const p = &a.view.model_picker;
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const list = models.rows(a, arena.allocator()) catch return;
@@ -91,7 +99,7 @@ pub fn opened(a: *App) void {
         // provider headings as rows too. Empty lists keep their room.
         const chrome_h = 2 + 40 + 36 + 1 + 40 + 7;
         p.list_height = @min(list_height, chrome_h + 34 * @as(f32, @floatFromInt(list.len)));
-        p.height = p.list_height;
+        if (p.stage == null) p.height = p.list_height;
     }
     p.active = firstModel(list);
     const current = a.target().model orelse if (a.models.items.len > 0) a.models.items[0].id else "";
@@ -180,6 +188,7 @@ fn applyLiveStage(a: *App) void {
 /// labels already borrowed by this frame's composer or model rows.
 pub fn prepare(a: *App) void {
     const p = &a.view.model_picker;
+    defer p.local.sync(a);
     const pick = p.pending orelse return;
     p.pending = null;
     defer {
@@ -246,6 +255,13 @@ fn stage(c: *ui.Context, a: *App, r: models.Row) void {
     const p = &a.view.model_picker;
     if (p.stage != null or r.header != null) return;
     if (a.selected != null and !std.mem.eql(u8, r.harness, a.target().harness)) return;
+    if (p.local.choosing != null) return;
+    if (p.local.choice(r)) |kind| {
+        p.local.choose(a, kind);
+        p.detail = null;
+        c.changed = true;
+        return;
+    }
     const harness = a.gpa.dupe(u8, r.harness) catch return;
     const id = a.gpa.dupe(u8, r.model.id) catch {
         a.gpa.free(harness);
@@ -585,10 +601,12 @@ pub fn popover(c: *ui.Context, a: *App, k: theme.Colors) void {
             search(c, a, k);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.06) }, .none, null);
             const tabs_h: f32 = if (with_tabs) 39 + 1 else 0;
-            const footer_h: f32 = if (compare.project(a) != null) 40 else 28;
-            modelList(c, a, k, w - 2, h - 2 - tabs_h - 35 - 1 - 1 - footer_h, open, motion);
+            const footer_h: f32 = if (p.local.message.items.len > 0)
+                localErrorHeight(c, p.local.message.items, w, h - tabs_h - 78)
+            else if (compare.project(a) != null) 40 else 28;
+            const local = modelList(c, a, k, w - 2, h - 2 - tabs_h - 35 - 1 - 1 - footer_h, open, motion);
             _ = c.leaf(.{ .width = .fill, .height = .{ .px = 1 }, .background = k.ink(0.08) }, .none, null);
-            pickerFooter(c, a, k, open);
+            pickerFooter(c, a, k, open, local, footer_h);
         }
     }
     if (is_compact and p.account_submenu and open) {
@@ -603,14 +621,47 @@ fn keycap(c: *ui.Context, k: theme.Colors, text: []const u8) void {
     ui.text(c, text, .{ .size = 10, .line_height = 13, .mono = true, .weight = .medium, .color = k.muted });
 }
 
-fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
+const error_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .wrap = true };
+const update_tip = "Update CodeGraff on the selected Mac.";
+
+fn localErrorHeight(c: *ui.Context, message: []const u8, width: f32, limit: f32) f32 {
+    var lines = c.text.wrap(message, error_style, @max(40, width - 28)).len;
+    if (std.ascii.findIgnoreCase(message, "unknown method") != null)
+        lines += c.text.wrap(update_tip, error_style, @max(40, width - 28)).len;
+    const height = @ceil(c.text.lineHeight(error_style) * @as(f32, @floatFromInt(lines))) + 12;
+    return @min(height, @max(36, limit));
+}
+
+fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool, local: bool, height: f32) void {
+    const p = &a.view.model_picker;
+    if (p.local.choosing) |kind| {
+        const bar = ui.div(c).row().wFull().h(height).px(10).gap(8).itemsCenter();
+        defer bar.end();
+        kit.snake(c, k);
+        ui.text(c, c.print("Preparing {s}…", .{kind.shortLabel()}), .{ .size = 12, .line_height = 16, .color = k.muted });
+        return;
+    }
+    if (p.local.message.items.len > 0) {
+        ui.key(c, "local-model-error");
+        ui.scroll(c, .{ .width = .fill, .height = .{ .px = height }, .padding = .{ .top = 6, .bottom = 6, .left = 10, .right = 10 }, .scrollbar = .{ .overlay = k.faint } });
+        defer ui.end(c);
+        var style = error_style;
+        style.color = k.danger;
+        ui.text(c, c.print("{s}", .{p.local.message.items}), style);
+        if (std.ascii.findIgnoreCase(p.local.message.items, "unknown method") != null) {
+            style.color = k.muted;
+            ui.text(c, update_tip, style);
+        }
+        return;
+    }
+    const action = if (local) "Use model" else "Configure";
     if (compare.project(a) != null) {
         const row = ui.div(c).row().wFull().h(40).px(8).gap(6).itemsCenter();
         defer row.end();
         const count = a.view.model_picker.comparison.count;
         const caption: ui.TextStyle = .{ .size = 11, .line_height = 16, .color = k.muted };
         {
-            const label = if (count == 0) "Configure" else "Cancel";
+            const label = if (count == 0) action else "Cancel";
             ui.key(c, "model-picker-configure");
             const left = ui.div(c).row().h(32).px(4).gap(6).itemsCenter().rounded(6).hover(k.hover);
             defer left.end();
@@ -656,7 +707,7 @@ fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
         defer sel.end();
         if (sel.clicked() and open) activateModel(c, a, false);
         keycap(c, k, "↵");
-        ui.text(c, "Configure", .{ .size = 10.5, .line_height = 14, .color = k.muted });
+        ui.text(c, action, .{ .size = 10.5, .line_height = 14, .color = k.muted });
     }
     ui.spacer(c);
     {
@@ -669,12 +720,12 @@ fn pickerFooter(c: *ui.Context, a: *App, k: theme.Colors, open: bool) void {
 
 /// The models: a 34-point row each, in sections by route while browsing
 /// one agent's catalog, flat for a search or the starred.
-fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, available_h: f32, open: bool, exit: ui.motion.Frame) void {
+fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, available_h: f32, open: bool, exit: ui.motion.Frame) bool {
     // When expanding from the compact card, there may not yet be room for
     // the full list chrome. Use the same viewport height for layout and row bounds.
     const list_h = @max(30, available_h);
     const p = &a.view.model_picker;
-    const rows = models.rows(a, c.alloc()) catch return;
+    const rows = models.rows(a, c.alloc()) catch return false;
     if (rows.len > 0 and (p.active >= rows.len or rows[p.active].header != null)) p.active = firstModel(rows);
     if (p.detail) |d| if (d >= rows.len or rows[d].header != null) {
         p.detail = null;
@@ -714,16 +765,25 @@ fn modelList(c: *ui.Context, a: *App, k: theme.Colors, w: f32, available_h: f32,
         }
         space(c, @as(f32, @floatFromInt(rows.len - last)) * row_h);
         if (rows.len == 0) {
-            const empty = ui.div(c).column().wFull().py(24).px(8).itemsCenter();
+            const empty = ui.div(c).column().wFull().py(24).px(8).gap(8).itemsCenter();
             defer empty.end();
             const loading = if (p.catalogs.get(a.target().harness)) |cat| cat.loading else false;
-            ui.text(c, if (p.starred) "No starred models yet — hit a row’s star" else if (loading) "Loading models…" else "No models found", .{ .size = 12, .color = k.muted });
+            ui.text(c, if (p.starred) "No starred models yet — hit a row’s star" else if (loading or p.local.request != null) "Loading models…" else "No models found", .{ .size = 12, .color = k.muted });
+            if (comptime @import("builtin").os.tag == .macos) {
+                if (!p.starred and !loading and p.local.supported and p.local.request == null and
+                    kit.actionButton(c, k, "Manage local models", .{ .kind = .secondary, .enabled = open }))
+                {
+                    a.picker = .none;
+                    @import("view_settings.zig").openLocalModels(a, p.local.target(a));
+                }
+            }
         }
     }
     if (open) hoverDetail(c, a, hovered);
     if (p.detail) |d| if (detail_row) |r| detail(c, a, k, rows[d], r, exit) else {
         p.detail_rect = null;
     } else p.detail_rect = null;
+    return p.active < rows.len and p.local.choice(rows[p.active]) != null;
 }
 
 /// The card follows the pointer: 180 ms on a row before it shows, 60 once
@@ -795,17 +855,26 @@ fn modelRow(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, at: usize, 
     const hovered = row.hovered();
     const hot = if (open) mk.trackAiming(row, at, &p.active, &p.aim) else at == p.active;
     if (hot) _ = row.bg(k.selected);
-    const pick = row.clicked();
+    const local = p.local.choice(r);
+    const pick = if (local != null)
+        @import("control_behavior.zig").activate(c, row, k, r.model.label, open and p.local.choosing == null, selected)
+    else
+        row.clicked();
     const icon_sz: f32 = if (grouped) 14 else 15;
     icons.icon(c, models.modelIcon(r.model), icon_sz, if (hot or selected) k.text else k.muted.alpha(0.8), icon_sz);
     const ctx_buf = c.alloc().alloc(u8, 24) catch return .{};
-    const ctx_tag: ?[]const u8 = rowContextBadge(ctx_buf, r.model);
+    const ctx_tag: ?[]const u8 = if (local) |kind|
+        (if (kind == p.local.running) "Running" else "Local")
+    else
+        rowContextBadge(ctx_buf, r.model);
     const tag_w: f32 = if (ctx_tag) |t| c.text.width(t, .{ .size = 10, .mono = true }) + 16 else 0;
     const room = inner - 16 - 24 - 9 - 23 - tag_w - (if (selected) @as(f32, 20) else 0);
     {
         const t = ui.div(c).row().grow().w(0).clip();
         defer t.end();
-        kit.ellipsisText(c, r.model.label, .{ .size = 13, .line_height = 13 * 1.618, .weight = .medium, .color = if (hot or selected) k.text else k.text.alpha(0.92) }, @max(40, room));
+        const style: ui.TextStyle = .{ .size = 13, .line_height = 13 * 1.618, .weight = .medium, .color = if (hot or selected) k.text else k.text.alpha(0.92) };
+        const name = if (local != null and c.text.width(r.model.label, style) > room) local.?.shortLabel() else r.model.label;
+        kit.ellipsisText(c, name, style, @max(40, room));
     }
     if (ctx_tag) |tag| {
         const badge = ui.div(c).row().px(5).py(1).rounded(4).bg(k.ink(if (k.dark) 0.05 else 0.035));
@@ -885,7 +954,10 @@ fn detail(c: *ui.Context, a: *App, k: theme.Colors, r: models.Row, row: ui.Rect,
         }
         const col = ui.div(c).column().gap(1);
         defer col.end();
-        kit.ellipsisText(c, m.label, .{ .size = 13, .line_height = 17, .weight = .semibold, .color = k.text }, inner - 42);
+        if (p.local.choice(r) != null) {
+            _ = col.w(inner - 42);
+            ui.text(c, m.label, .{ .size = 13, .line_height = 17, .weight = .semibold, .color = k.text, .wrap = true });
+        } else kit.ellipsisText(c, m.label, .{ .size = 13, .line_height = 17, .weight = .semibold, .color = k.text }, inner - 42);
         ui.text(c, c.print("via {s}", .{models.providerInfo(models.route(m)).name}), muted);
     }
     // Only what the catalog says.
