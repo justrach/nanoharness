@@ -47,3 +47,9 @@ Four changes to `NativeTranscriptTable.swift` ran together against synthetic his
 | Expand the VoiceOver area by 400 pt | GC-2 | Three fully obscured rows appeared in the accessibility list. |
 | Stop mirroring the table offset during keyboard motion | GC-5 | The gap changed by 278 pt during interrupted motion, exceeding the 4 pt limit. |
 | Ignore the bottom inset when paging with VoiceOver | GC-6 | Asking for a later page moved history backward by 371 pt and released follow mode. |
+
+## Streaming disclosure regression
+
+On the first app change, `testToolToggleReversalWhileStreamingKeepsTailAttached` failed ten consecutive runs. On the sixth append, the last tool row scrolled 24 pt above the realized area. A row that began at 64.67 pt remained at its mid-animation estimate of 214 pt after settling. Three instrumented trials confirmed the cell had left the table's realized rows.
+
+Keep the existing window of rows above the composer's edge and extend the table below it by the covered height. Retain the original runway-based spring. The test checks that UIKit still has the row, its closed height is restored within 1 pt, intermediate frames remain smooth, and the reply stays pinned. All seven focused checks passed, including interrupted motion, real keyboard movement and VoiceOver paging.

@@ -275,6 +275,8 @@ final class TranscriptLayoutTests: XCTestCase {
             }
         }
         await settle()
+        XCTAssertTrue(table.indexPathsForVisibleRows?.contains(path) == true,
+                      "The closing row must stay realized through the final streaming append")
         XCTAssertEqual(table.rectForRow(at: path).height, closedHeight, accuracy: 1)
         let peakHeight = heights.max()!
         XCTAssertTrue(heights.contains { $0 > closedHeight + 1 && $0 < peakHeight - 1 },

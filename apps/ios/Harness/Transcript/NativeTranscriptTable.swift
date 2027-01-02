@@ -75,13 +75,9 @@ struct NativeTranscriptTable: UIViewRepresentable {
 @MainActor
 final class TranscriptViewport: UIView {
     let table: TranscriptTableView
-    private struct Motion {
-        var position: CGFloat = 0
-        var offset: CGFloat = 0
-    }
-    private var motion = Motion()
+    private var offsetFraction: CGFloat = 0
     private var mirroredKeys: Set<String> = []
-    private var motions: [String: Motion] = [:]
+    private var offsetFractions: [String: CGFloat] = [:]
 
     init(scroll: ScrollState) {
         table = TranscriptTableView(scroll: scroll)
@@ -104,20 +100,20 @@ final class TranscriptViewport: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let oldHeight = table.logicalViewportHeight
-        let oldCenter = table.center.y
-        let oldOffset = table.contentOffset.y
-        // Give the system glass real rows to sample on both edges. The table
-        // draws one window, while this view still owns hit testing and VoiceOver.
+        let oldRunway = table.tableFooterView?.frame.height ?? 0
+        let following = table.followsBottom
         let height = max(bounds.height, window?.bounds.height ?? bounds.height)
-        let top = window.map { convert(bounds, to: $0).minY - $0.bounds.minY } ?? 0
-        table.setViewport(size: bounds.size, renderHeight: height, top: top)
+        // Keep a window of rows ending at the readable bottom. Taking the
+        // glass underlay out of that window recycles a collapsing tool row
+        // mid-animation, caching its unfinished height. Extend below it so
+        // the upper rows and keyboard animation keep their original anchor.
+        let bottom = window.map { max(0, $0.bounds.maxY - convert(bounds, to: $0).maxY) } ?? 0
+        table.setViewport(size: bounds.size, renderHeight: height, underlay: min(bottom, height))
         table.layoutIfNeeded()
         let heightDelta = oldHeight - bounds.height
         if abs(heightDelta) > 0.01 {
-            // The dock can resize without moving the table. Follow the actual
-            // displacement, including any space that the prompt runway absorbed.
-            motion = Motion(position: (oldCenter - table.center.y) / heightDelta,
-                            offset: (oldOffset - table.contentOffset.y) / heightDelta)
+            let runwayDelta = oldRunway - (table.tableFooterView?.frame.height ?? 0)
+            offsetFraction = following ? runwayDelta / heightDelta : 1
         }
         // UIKit layers interrupted keyboard springs additively. Mirror every
         // active size animation, including its start time, rather than replacing
@@ -130,19 +126,18 @@ final class TranscriptViewport: UIView {
                   let to = (animation.toValue as? NSValue)?.cgSizeValue.height else { continue }
             activeKeys.insert(key)
             let positionKey = "viewport-position-" + key
-            if motions[key] == nil || animation.beginTime == 0 {
-                motions[key] = motion
+            if table.layer.animation(forKey: positionKey) == nil || animation.beginTime == 0 {
+                offsetFractions[key] = offsetFraction
             }
-            let travel = motions[key] ?? motion
-            mirror(animation, keyPath: "position.y", delta: travel.position * (from - to), key: positionKey)
+            mirror(animation, keyPath: "position.y", delta: from - to, key: positionKey)
             mirror(animation, keyPath: "bounds.origin.y",
-                   delta: travel.offset * (from - to),
+                   delta: (offsetFractions[key] ?? offsetFraction) * (from - to),
                    key: "viewport-offset-" + key)
         }
         for key in mirroredKeys.subtracting(activeKeys) {
             table.layer.removeAnimation(forKey: "viewport-position-" + key)
             table.layer.removeAnimation(forKey: "viewport-offset-" + key)
-            motions.removeValue(forKey: key)
+            offsetFractions.removeValue(forKey: key)
         }
         mirroredKeys = activeKeys
     }
@@ -248,11 +243,9 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
     var logicalViewportHeight: CGFloat { max(0, bounds.height - contentInset.top - contentInset.bottom) }
     private var viewportHeight: CGFloat { logicalViewportHeight }
 
-    func setViewport(size: CGSize, renderHeight: CGFloat, top: CGFloat) {
-        let extra = max(0, renderHeight - size.height)
-        let topInset = min(max(0, top), extra)
-        let bottomInset = extra - topInset
-        let nextFrame = CGRect(x: 0, y: -topInset, width: size.width, height: renderHeight)
+    func setViewport(size: CGSize, renderHeight: CGFloat, underlay bottomInset: CGFloat) {
+        let topInset = max(0, renderHeight - size.height)
+        let nextFrame = CGRect(x: 0, y: -topInset, width: size.width, height: renderHeight + bottomInset)
         // UIKit reconstructs frame from bounds/center. Fractional safe-area
         // values can differ by floating-point noise; resetting an unchanged
         // offset here would cancel the native send animation.
