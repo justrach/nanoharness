@@ -2337,6 +2337,7 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_GRAFF_DRAFT_SUBAGENTS
             | methods::GET_GRAFF_COMPACT_AT
             | methods::SET_GRAFF_COMPACT_AT
+            | methods::GET_NATIVE_GLIMMER_PROGRESS
             | methods::GET_NATIVE_FLINT_STATUS
             | methods::START_NATIVE_FLINT
             | methods::STOP_NATIVE_FLINT
@@ -3287,6 +3288,9 @@ impl EngineRpc {
                     .set_graff_compact_at(p.pct)
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.graff_compact_at())
+            }
+            methods::GET_NATIVE_GLIMMER_PROGRESS => {
+                RpcReply::value(&self.flint.as_ref().and_then(|f| f.glimmer_progress()))
             }
             methods::GET_NATIVE_FLINT_STATUS => {
                 let flint = self.flint.as_ref().ok_or_else(|| {
