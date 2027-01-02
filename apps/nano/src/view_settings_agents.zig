@@ -75,6 +75,9 @@ pub const Page = struct {
     device_menu: bool = false,
     device_anchor: ?ui.Rect = null,
     list_call: ?u64 = null,
+    enable_call: ?u64 = null,
+    /// First toggle whose catalog can still apply on this visit to the device.
+    enable_from: u64 = 1,
     awake: keep_awake.State = .{},
     /// graff's child agents (`GetGraffDraftSubagents`).
     draft: Phase = .idle,
@@ -109,6 +112,7 @@ pub const Page = struct {
     installing: ?agents.Id = null,
     installing_beta: bool = false,
     install_call: ?u64 = null,
+    cancel_install_call: ?u64 = null,
     sign_in: ?SignIn = null,
     /// Code input for `paste-code` agent sign-ins (e.g., Antigravity).
     sign_in_code: ui.TextBuffer = .{},
@@ -173,11 +177,10 @@ fn friendly(e: []const u8) []const u8 {
     return if (std.mem.eql(u8, e, "not connected")) "Engine not connected" else e;
 }
 
-/// A reply still wanted: the call in `slot`, or one that failed before it
-/// was sent (id 0). A device change forgets the calls before it.
+/// A synchronous failure can have id zero (offline) or an assigned id
+/// (write failed). Once call returns, only the recorded id may complete.
 fn current(slot: *?u64, id: u64) bool {
-    if (id == 0) return true;
-    if (slot.* != id) return false;
+    if (slot.* != in_call and slot.* != id) return false;
     slot.* = null;
     return true;
 }
@@ -190,8 +193,11 @@ fn live(a: *const App) bool {
 
 /// Sends `method`, remembering its id in `slot`.
 fn send(a: *App, slot: *?u64, method: []const u8, params: anytype, h: rpc.Handler) void {
-    slot.* = null;
-    if (a.engine.call(method, params, h)) |id| slot.* = id;
+    slot.* = in_call;
+    const call = a.engine.call(method, params, h);
+    if (slot.* != in_call) return; // The handler already ran.
+    // Failing to allocate the RPC frame returns null without a callback.
+    slot.* = call orelse return h.func(h.ctx, 0, .{ .err = "The request could not be sent." });
 }
 
 /// `ListHarnesses` and the settings below it, against the shown device.
@@ -250,16 +256,22 @@ fn onAppHarnesses(a: *App, _: u64, r: rpc.Reply) void {
 pub fn setEnabled(a: *App, id: agents.Id, on: bool) void {
     const p = &a.view.agents;
     p.err.clearRetainingCapacity();
-    _ = a.engine.call("SetHarnessEnabled", .{ .harness = id.wire(), .enabled = on, .targetDeviceId = p.target }, .of(App, a, onEnabled));
+    send(a, &p.enable_call, "SetHarnessEnabled", .{ .harness = id.wire(), .enabled = on, .targetDeviceId = p.target }, .of(App, a, onEnabled));
 }
 
-fn onEnabled(a: *App, _: u64, r: rpc.Reply) void {
+fn onEnabled(a: *App, id: u64, r: rpc.Reply) void {
+    const p = &a.view.agents;
+    const latest = current(&p.enable_call, id);
     switch (r) {
         .ok => |v| {
+            // Toggles can overlap. A later failure has no catalog, so keep
+            // the newest successful snapshot even if it arrives afterward.
+            if (id < p.enable_from) return;
+            p.enable_from = id + 1;
             setList(a, v);
             bump(a, v);
         },
-        .err => |e| setText(a.gpa, &a.view.agents.err, friendly(e)),
+        .err => |e| if (latest) setText(a.gpa, &p.err, friendly(e)),
         else => {},
     }
     a.redraw();
@@ -280,6 +292,7 @@ fn onInstall(a: *App, id: u64, r: rpc.Reply) void {
     if (!current(&p.install_call, id) or p.installing == null) return;
     const which = p.installing.?;
     const beta = p.installing_beta;
+    p.cancel_install_call = null;
     p.installing = null;
     p.installing_beta = false;
     switch (r) {
@@ -300,12 +313,12 @@ fn onInstall(a: *App, id: u64, r: rpc.Reply) void {
 pub fn cancelInstall(a: *App) void {
     const p = &a.view.agents;
     const id = p.installing orelse return;
-    _ = a.engine.call("CancelInstall", .{ .harness = id.wire(), .targetDeviceId = p.target, .beta = false }, .of(App, a, onCancelInstall));
+    send(a, &p.cancel_install_call, "CancelInstall", .{ .harness = id.wire(), .targetDeviceId = p.target, .beta = false }, .of(App, a, onCancelInstall));
 }
 
-fn onCancelInstall(a: *App, _: u64, r: rpc.Reply) void {
+fn onCancelInstall(a: *App, id: u64, r: rpc.Reply) void {
     const p = &a.view.agents;
-    if (r != .err or p.installing == null) return;
+    if (!current(&p.cancel_install_call, id) or r != .err or p.installing == null) return;
     p.err.clearRetainingCapacity();
     p.err.print(a.gpa, "Cancellation failed — {s}", .{friendly(r.err)}) catch {};
     a.redraw();
@@ -935,7 +948,8 @@ pub fn setTarget(a: *App, target: ?[]const u8) void {
     cancelSignIn(a);
     clearFailure(a);
     p.awake.reset(a.gpa);
-    inline for (.{ "list_call", "draft_call", "compact_call", "autonomy_call", "titles_call", "models_call", "install_call" }) |f| @field(p, f) = null;
+    p.enable_from = a.engine.mux.next_id;
+    inline for (.{ "list_call", "enable_call", "draft_call", "compact_call", "autonomy_call", "titles_call", "models_call", "install_call", "cancel_install_call" }) |f| @field(p, f) = null;
     p.autonomy = .idle;
     p.autonomy_saving = false;
     p.draft = .idle;

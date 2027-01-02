@@ -21,7 +21,7 @@ pub const poll_s: f64 = 1.5;
 
 /// `sidebar_notice` when the chat's owner isn't known: the sign-in must
 /// never go to the viewer instead.
-pub const host_unavailable = "Chat host unavailable. Open the chat's host in Accounts to sign in.";
+pub const host_unavailable = "Chat host unavailable. Choose the chat's device in Provider accounts to sign in.";
 
 /// A call whose reply may come before `engine.call` returns (no engine, or
 /// a send that failed): its handler matches this, then the id.

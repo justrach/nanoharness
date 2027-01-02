@@ -149,7 +149,11 @@ pub fn view(a: *App, c: *ui.Context) void {
     // page: another page, or Settings closed by any route, puts it away.
     if (!a.view.settings_open or a.settings.section != .agents) @import("view_settings_accounts.zig").leave(a);
     // Another client can change the selected Mac's preference while away.
-    if (!a.view.settings_open or a.settings.section != .harnesses) a.view.agents.awake.generation = null;
+    if (!a.view.settings_open or a.settings.section != .harnesses) {
+        a.view.agents.awake.generation = null;
+        a.view.agents.device_menu = false;
+        a.view.agents.title_menu = null;
+    }
     // Text breaks into lines where the GPUI app breaks it, with a nanoui
     // that has its rule (justrach/nanoui gpui-wrap).
     if (comptime @hasField(@TypeOf(c.text.*), "wrap_rule")) c.text.wrap_rule = .glyph_positions;
@@ -495,7 +499,7 @@ pub fn closeTransientPopovers(a: *App) void {
 /// open.
 pub fn popupOpen(a: *const App) bool {
     const v = &a.view;
-    return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.github_ci.size_menu != null or
+    return v.theme_menu != null or v.accounts.menu or v.agents.device_menu or v.agents.title_menu != null or v.github_ci.size_menu != null or
         a.panels.scope_menu or a.artifact_viewer.switcher_open or a.prompt_stash.menu != null or a.actions.menu or v.account_usage.open;
 }
 
@@ -505,6 +509,7 @@ fn closePopup(a: *App) void {
     v.theme_menu = null;
     v.accounts.menu = false;
     v.agents.device_menu = false;
+    v.agents.title_menu = null;
     if (v.github_ci.size_menu) |m| a.gpa.free(m);
     v.github_ci.size_menu = null;
     v.github_ci.size_anchor = null;
@@ -1165,13 +1170,16 @@ fn keys(c: *ui.Context, a: *App) void {
             return;
         }
         if (c.shortcut(.{ .key = 'f', .cmd = true })) {
-            // Settings search lives in the navigation column.
+            // Search must own the arrow keys and Return as well as typing.
+            if (popupOpen(a)) closePopup(a);
             if (settings_view.compactComputerUse(a, c.size.w)) a.view.agents.computer_use = .normal;
             a.view.settings_search_focus = true;
             a.redraw();
             return;
         }
-        if (a.view.agents.device_menu and c.shortcut(.{ .key = S.escape })) {
+        if ((a.view.agents.device_menu or a.view.agents.title_menu != null) and (c.shortcut(.{ .key = S.escape }) or c.input.key == .escape)) {
+            c.input.key = null;
+            a.view.agents.title_menu = null;
             a.view.agents.device_menu = false;
             a.redraw();
             return;
@@ -1203,6 +1211,7 @@ fn keys(c: *ui.Context, a: *App) void {
             (c.shortcut(.{ .key = S.escape }) or c.input.key == .escape))
         {
             c.input.key = null;
+            if (a.view.settings_search.text().len != 0) return settings_view.clearSearch(a);
             c.focus = 0;
             settings_view.close(a);
             return;

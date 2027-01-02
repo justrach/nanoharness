@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const Map = std.process.Environ.Map;
 const build_info = @import("build_info");
 const engine_cli = @import("engine_cli.zig");
+const engine_binary = @import("engine_binary.zig");
 const cli_open = @import("cli_open.zig");
 const engine_daemon = @import("engine_daemon.zig");
 const mcp_server = @import("mcp_server.zig");
@@ -664,21 +665,6 @@ fn runAppshot(gpa: Allocator, io: Io, env: *const Map, err_w: *Io.Writer) !u8 {
     }
 }
 
-fn fileExistsExecutable(gpa: Allocator, path: []const u8) bool {
-    if (comptime builtin.os.tag == .windows) {
-        // A user's profile directory need not fit the system ANSI code page.
-        const wide = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return false;
-        defer gpa.free(wide);
-        const w = struct {
-            extern "c" fn _waccess(p: [*:0]const u16, mode: c_int) c_int;
-        };
-        return w._waccess(wide, 0) == 0;
-    }
-    const z = gpa.dupeSentinel(u8, path, 0) catch return false;
-    defer gpa.free(z);
-    return std.c.access(z, std.c.X_OK) == 0;
-}
-
 fn locateBinary(
     gpa: Allocator,
     arena: Allocator,
@@ -690,28 +676,33 @@ fn locateBinary(
 ) !?[]const u8 {
     if (env.get(env_key)) |explicit| {
         const t = std.mem.trim(u8, explicit, " \t\r\n");
-        if (t.len > 0 and fileExistsExecutable(gpa, t)) return try arena.dupe(u8, t);
+        if (t.len > 0 and engine_binary.executable(gpa, t)) return try arena.dupe(u8, t);
     }
-    if (std.process.executablePathAlloc(io, arena)) |self_exe| {
-        if (std.fs.path.dirname(self_exe)) |dir| {
-            const sibling = try std.fs.path.join(arena, &.{ dir, bin_name });
-            if (fileExistsExecutable(gpa, sibling)) return sibling;
-            if (check_cargo_target) {
-                for ([_][]const u8{ "app-dev", "dist", "release", "debug" }) |profile| {
-                    const dev4 = try std.fs.path.join(arena, &.{ dir, "..", "..", "..", "..", "target", profile, bin_name });
-                    if (fileExistsExecutable(gpa, dev4)) return dev4;
-                    const dev3 = try std.fs.path.join(arena, &.{ dir, "..", "..", "..", "target", profile, bin_name });
-                    if (fileExistsExecutable(gpa, dev3)) return dev3;
-                }
+    const self_exe = std.process.executablePathAlloc(io, arena) catch null;
+    const exe_dir = if (self_exe) |exe| std.fs.path.dirname(exe) else null;
+    if (exe_dir) |dir| {
+        const sibling = try std.fs.path.join(arena, &.{ dir, bin_name });
+        if (engine_binary.executable(gpa, sibling)) return sibling;
+    }
+    if (check_cargo_target) {
+        var configured: std.ArrayList([]u8) = .empty;
+        try engine_binary.appendConfigured(arena, &configured, env, exe_dir, bin_name);
+        for (configured.items) |path| if (engine_binary.executable(gpa, path)) return path;
+        if (exe_dir) |dir| {
+            for (engine_binary.profiles) |profile| {
+                const dev4 = try std.fs.path.join(arena, &.{ dir, "..", "..", "..", "..", "target", profile, bin_name });
+                if (engine_binary.executable(gpa, dev4)) return dev4;
+                const dev3 = try std.fs.path.join(arena, &.{ dir, "..", "..", "..", "target", profile, bin_name });
+                if (engine_binary.executable(gpa, dev3)) return dev3;
             }
         }
-    } else |_| {}
+    }
     if (env.get("PATH")) |path| {
         const sep: u8 = if (builtin.os.tag == .windows) ';' else ':';
         var it = std.mem.tokenizeScalar(u8, path, sep);
         while (it.next()) |dir| {
             const cand = try std.fs.path.join(arena, &.{ dir, bin_name });
-            if (fileExistsExecutable(gpa, cand)) return cand;
+            if (engine_binary.executable(gpa, cand)) return cand;
         }
     }
     return null;
@@ -922,6 +913,34 @@ fn runHeaded(
 }
 
 const testing = std.testing;
+
+test "CARGO_TARGET_DIR supplies the engine before PATH but never the GUI" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var storage = std.heap.ArenaAllocator.init(testing.allocator);
+    defer storage.deinit();
+    const arena = storage.allocator();
+    const io = testing.io;
+    const name = "synthetic-engine.exe";
+    try tmp.dir.createDirPath(io, "Cargo output/debug");
+    try tmp.dir.createDirPath(io, "tools");
+    for ([_][]const u8{ "Cargo output/debug/" ++ name, "tools/" ++ name }) |path| {
+        const file = try tmp.dir.createFile(io, path, .{ .permissions = .fromMode(0o755) });
+        file.close(io);
+    }
+    const target = try tmp.dir.realPathFileAlloc(io, "Cargo output", arena);
+    const tools = try tmp.dir.realPathFileAlloc(io, "tools", arena);
+    const built = try std.fs.path.join(arena, &.{ target, "debug", name });
+    const other = try std.fs.path.join(arena, &.{ tools, name });
+    var env = Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("CARGO_TARGET_DIR", target);
+    try env.put("PATH", tools);
+    try testing.expectEqualStrings(built, (try locateBinary(testing.allocator, arena, io, &env, "HARNESS_ENGINE_BIN", name, true)).?);
+    try testing.expectEqualStrings(other, (try locateBinary(testing.allocator, arena, io, &env, "HARNESS_NANO_BIN", name, false)).?);
+    try env.put("HARNESS_ENGINE_BIN", other);
+    try testing.expectEqualStrings(other, (try locateBinary(testing.allocator, arena, io, &env, "HARNESS_ENGINE_BIN", name, true)).?);
+}
 
 test "cli_main parses subcommands, flags, and unexpected arguments" {
     try testing.expectEqual(Action.version, parseArgs(&.{"--version"}).ok);

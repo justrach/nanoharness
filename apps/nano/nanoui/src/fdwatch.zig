@@ -6,6 +6,7 @@ const objc = @import("objc.zig");
 
 const dispatch_source_t = *opaque {};
 extern "c" var _dispatch_source_type_read: opaque {};
+extern "c" var _dispatch_source_type_write: opaque {};
 extern "c" var _dispatch_source_type_proc: opaque {};
 extern "c" fn dispatch_source_create(kind: *anyopaque, handle: usize, mask: usize, queue: objc.dispatch_queue_t) ?dispatch_source_t;
 extern "c" fn dispatch_set_context(obj: *anyopaque, ctx: ?*anyopaque) void;
@@ -40,6 +41,11 @@ fn make(kind: *anyopaque, handle: usize, mask: usize, ctx: ?*anyopaque, handler:
 /// (and once at end of file). The handler reads what is there.
 pub fn readable(fd: std.posix.fd_t, ctx: ?*anyopaque, handler: Handler) !Watch {
     return make(@ptrCast(&_dispatch_source_type_read), @intCast(fd), 0, ctx, handler);
+}
+
+/// Watch only while a nonblocking write has bytes left to send.
+pub fn writable(fd: std.posix.fd_t, ctx: ?*anyopaque, handler: Handler) !Watch {
+    return make(@ptrCast(&_dispatch_source_type_write), @intCast(fd), 0, ctx, handler);
 }
 
 /// Calls `handler(ctx)` on the main thread when process `pid` exits.

@@ -232,7 +232,7 @@ test "journey: projectless setup says where the chat runs and where to sign in, 
     try testing.expect(!journeyText(&h.t, "Graff is live"));
     try testing.expect(h.t.hasText("Your first session"));
     try testing.expect(journeyText(&h.t, "home folder"));
-    try testing.expect(journeyText(&h.t, "Settings › Accounts") and journeyText(&h.t, "Sign in with Codegraff"));
+    try testing.expect(journeyText(&h.t, "Settings › Provider accounts") and journeyText(&h.t, "Sign in with Codegraff"));
     try testing.expect(!h.t.hasText("Tour this project") and !h.t.hasText("Fix a small bug"));
     h.press(.{ .key = S.enter });
     try testing.expect(h.a.view.setup == null);

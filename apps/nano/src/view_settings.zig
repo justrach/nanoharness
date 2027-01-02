@@ -84,6 +84,12 @@ pub fn restoreEditor(c: *ui.Context, a: *App) void {
     if (c.focused_text) |field| a.view.settings_editor = field.id;
 }
 
+pub fn clearSearch(a: *App) void {
+    a.view.settings_search.clear();
+    a.view.settings_search_focus = true;
+    a.redraw();
+}
+
 fn show(a: *App, s: Section) void {
     if (s == .devices and a.settings.section != .devices) a.view.devices.review();
     a.view.agents.computer_use = .normal;
@@ -180,142 +186,181 @@ pub fn nav(c: *ui.Context, a: *App, k: theme.Colors) void {
     navBody(c, a, if (a.view.full_screen) @import("view_fullscreen_chrome.zig").sidebarColors(a, k) else k);
 }
 
+const NavState = struct {
+    cursor: usize = 0,
+    last: u64 = 0,
+    focused_row: u64 = 0,
+    reveal_selection: bool = false,
+};
+
+/// Capture only unmodified navigation keys meant for the search field.
+fn searchKey(c: *ui.Context, key: anytype, shortcut: u21) bool {
+    if (c.shortcut(.{ .key = shortcut })) return true;
+    if (c.input.key != key or c.input.cmd or c.input.ctrl or c.input.alt or c.input.shift) return false;
+    c.input.key = null;
+    return true;
+}
+
 fn navBody(c: *ui.Context, a: *App, k: theme.Colors) void {
     const panel_chrome = @import("view_panel_chrome.zig");
     const nav_w = sidebar.cardInnerW(a);
     {
         const list = ui.div(c).column().wFull().grow().h(0).px(8).clip();
         defer list.end();
+        const state = c.state(NavState, "settings-nav");
+        const searching = a.view.settings_search.text().len > 0;
+        var move: i8 = 0;
+        var submit = false;
+        var focused = false;
         {
             const h = ui.div(c).row().wFull().pt(4).pb(8).itemsCenter();
             defer h.end();
             backButton(c, a, k);
         }
-        var submitted = false;
         {
-            // 33 tall: GPUI's search is a composer input, 5 above and below.
-            const s = ui.div(c).row().wFull().h(33).px(8).gap(6).itemsCenter().rounded(8)
+            const s = ui.div(c).row().wFull().h(34).px(8).gap(6).itemsCenter().rounded(8)
                 .bg(if (k.dark) k.ink(0.04) else ui.Color.white.alpha(0.75)).border(panel_chrome.zenEdge(k)).borderW(1);
             defer s.end();
             icons.icon(c, .magnifer, 14, k.muted, 0);
-            const f = ui.div(c).row().grow().w(0);
-            defer f.end();
-            ui.key(c, "settings-search-field");
-            const field_id = c.peekId(null);
-            if (a.view.settings_search_focus) {
-                c.focus = field_id;
-                c.changed = true;
-                a.view.settings_search_focus = false;
-            }
-            var anim_h = std.hash.Wyhash.init(field_id);
-            const salt: u32 = 0;
-            anim_h.update(std.mem.asBytes(&salt));
-            _ = c.anims.remove(anim_h.final());
-            submitted = ui.textField(c, &a.view.settings_search, .{ .placeholder = "Search settings", .placeholder_color = k.faint, .width = .fill, .bare = true, .size = 14, .line_height = 22.75 }).submitted;
-            // The search's key, in every mode now the page header has no
-            // second way in.
-            if (a.view.settings_search.text().len == 0) kit.kbdHint(c, k, "⌘F");
-        }
-        space(c, 8);
-        const rows = ui.div(c).column().wFull().grow().h(0).gap(2).scrollY();
-        defer rows.end();
-        const query = std.mem.trim(u8, a.view.settings_search.text(), " \t\r\n");
-        if (query.len > 0) {
-            var buf: [catalog.max_found]catalog.Found = undefined;
-            const found = catalog.search(query, &buf);
-            // Before Clear, which empties the field `query` is in.
-            const direct = @import("builtin").os.tag == .macos and catalog.matchesComputerUse(query);
-            if (found.len == 0) {
-                const e = ui.div(c).column().wFull().px(8).py(6).gap(4);
-                defer e.end();
-                ui.text(c, "No matching settings", st(c, 12, .{ .color = k.muted }));
-                ui.text(c, "Try links, updates, privacy or text size.", st(c, 11, .{ .color = k.muted, .wrap = true }));
-            }
             {
-                const info = ui.div(c).row().wFull().px(8).py(4).itemsCenter();
-                defer info.end();
-                ui.text(c, c.print("{d} {s}", .{ found.len, if (found.len == 1) "result" else "results" }), st(c, 11, .{ .color = k.muted }));
-                ui.spacer(c);
-                if (ghost(c, k, "Clear")) {
-                    a.view.settings_search.clear();
-                    a.view.settings_search_focus = true;
-                    a.redraw();
+                const f = ui.div(c).row().grow().w(0);
+                defer f.end();
+                ui.key(c, "settings-search-field");
+                const field_id = c.peekId(null);
+                if (a.view.settings_search_focus) {
+                    c.focus = field_id;
+                    c.changed = true;
+                    a.view.settings_search_focus = false;
                 }
-            }
-            for (found, 0..) |f, i| {
-                const s = f.section;
-                const cua = direct and s == .harnesses and f.title == null;
-                const pressed = if (f.title) |title|
-                    settingRow(c, k, s, title, nav_w)
-                else
-                    navRow(c, k, s, s == a.settings.section, if (cua) .computer_use else .result, nav_w);
-                // Return in the field opens the first.
-                if (pressed or (submitted and i == 0)) openFound(a, f, cua);
-            }
-        } else {
-            var group: []const u8 = "";
-            for (Section.all) |s| {
-                if (!std.mem.eql(u8, group, s.group())) {
-                    group = s.group();
-                    const h = ui.div(c).row().px(8).pt(12).pb(4);
-                    defer h.end();
-                    ui.text(c, group, st(c, 11, .{ .weight = .medium, .color = k.metadata(0.6) }));
+                var anim_h = std.hash.Wyhash.init(field_id);
+                const salt: u32 = 0;
+                anim_h.update(std.mem.asBytes(&salt));
+                _ = c.anims.remove(anim_h.final());
+                if (searching and c.focus == field_id and a.view.settings_search.preedit == null) {
+                    if (searchKey(c, .up, ui.Shortcut.up)) move = -1;
+                    if (searchKey(c, .down, ui.Shortcut.down)) move = 1;
+                    submit = c.shortcut(.{ .key = ui.Shortcut.enter });
                 }
-                if (navRow(c, k, s, s == a.settings.section, .section, nav_w)) show(a, s);
+                const input = ui.textField(c, &a.view.settings_search, .{ .placeholder = "Search settings", .placeholder_color = k.muted, .width = .fill, .bare = true, .size = 13, .line_height = 21 });
+                focused = input.focused;
+                submit = (submit or input.submitted) and !input.composing;
+                if (focused) _ = s.border(k.accent);
             }
+            if (a.view.settings_search.text().len == 0) kit.kbdHint(c, k, if (@import("builtin").os.tag == .macos) "⌘F" else "Ctrl+F");
+        }
+        space(c, 6);
+        const query = std.mem.trim(u8, a.view.settings_search.text(), " \t\r\n");
+        const hash = std.hash.Wyhash.hash(0, query);
+        const changed = state.last != hash;
+        state.last = hash;
+        if (changed) state.cursor = 0;
+        {
+            ui.key(c, "settings-sections");
+            const rows = ui.div(c).column().wFull().grow().h(0).gap(1).scrollY();
+            defer rows.end();
+            const rail = Rail{ .width = nav_w, .scroll_id = rows.id(), .state = state };
+            if (changed) {
+                _ = c.scroll.remove(rows.id());
+                // The old rectangles belong to the filtered list until the next layout.
+                state.reveal_selection = query.len == 0;
+                if (state.reveal_selection) c.frameIn(0);
+            }
+            if (query.len > 0) {
+                var hits: [catalog.max_found]catalog.Found = undefined;
+                const found = catalog.searchForDevice(query, a.view.agents.target == null, &hits);
+                const direct = catalog.matchesComputerUse(query);
+                const count = found.len;
+                if (count > 0) {
+                    state.cursor = @min(state.cursor, count - 1);
+                    if (move < 0) state.cursor = (state.cursor + count - 1) % count;
+                    if (move > 0) state.cursor = (state.cursor + 1) % count;
+                }
+                {
+                    const info = ui.div(c).row().wFull().pl(8).h(32).itemsCenter();
+                    defer info.end();
+                    if (count > 0) ui.text(c, c.print("{d} {s}", .{ count, if (count == 1) "result" else "results" }), st(c, 12, .{ .color = k.muted, .tabular = true }));
+                    ui.spacer(c);
+                    const clear = ui.div(c).row().px(8).h(32).itemsCenter().rounded(6).hover(k.hover).control();
+                    defer clear.end();
+                    ui.text(c, "Clear", st(c, 12, .{ .color = k.text }));
+                    if (@import("control_behavior.zig").activate(c, clear, k, "Clear search", true, false)) return clearSearch(a);
+                }
+                if (count == 0) {
+                    const e = ui.div(c).column().wFull().px(8).py(6).gap(4);
+                    defer e.end();
+                    ui.text(c, "No matching settings", st(c, 13, .{ .weight = .medium, .color = k.text }));
+                    ui.text(c, "Try links, updates, privacy or text size.", st(c, 12, .{ .color = k.muted, .wrap = true }));
+                }
+                for (found, 0..) |hit, i| {
+                    const active = focused and i == state.cursor;
+                    const cua = direct and hit.section == .harnesses and hit.title == null;
+                    if (rail.row(c, k, hit, if (cua) .computer_use else .result, active, active and move != 0) or (active and submit)) {
+                        openFound(a, hit, cua);
+                        return;
+                    }
+                }
+            } else {
+                var group: []const u8 = "";
+                for (Section.all) |s| {
+                    if (s == .about) continue;
+                    if (!std.mem.eql(u8, group, s.group())) {
+                        group = s.group();
+                        const h = ui.div(c).row().px(8).pt(10).pb(4);
+                        defer h.end();
+                        ui.text(c, group, st(c, 12, .{ .weight = .medium, .color = k.muted }));
+                    }
+                    const selected = s == a.settings.section;
+                    if (rail.row(c, k, .{ .section = s }, .section, selected, selected and state.reveal_selection and !changed)) show(a, s);
+                }
+                if (!changed) state.reveal_selection = false;
+            }
+        }
+        if (query.len == 0) {
+            space(c, 8);
+            const footer = Rail{ .width = nav_w, .scroll_id = 0, .state = state };
+            if (footer.row(c, k, .{ .section = .about }, .section, a.settings.section == .about, false)) show(a, .about);
         }
     }
     // A running cloud sandbox stays in view on every settings page too.
     if (!a.offscreen) @import("view_sandbox_strip.zig").strip(c, a, k, 4);
 }
 
-fn navRow(c: *ui.Context, k: theme.Colors, s: Section, selected: bool, kind: enum { section, result, computer_use }, width: f32) bool {
-    ui.key(c, s.key());
-    var r = ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8);
-    if (selected) {
-        r = r.bg(k.selected);
-    } else {
-        r = r.hover(k.hover);
-    }
-    r = kit.pressFeedback(r.control());
-    c.node(r.index).style.min_height = 32;
-    defer r.end();
-    const cua = kind == .computer_use;
-    const label = if (cua) "Computer Use" else s.label();
-    const activated = @import("control_behavior.zig").activate(c, r, k, label, true, selected);
-    // The keyboard's ring, 2 points: `activate` already put the row on the
-    // Tab path once. A second focusable registration (`kit.focusRing`) listed
-    // it twice, and Tab stopped on it for good.
-    if (c.focus == r.id() and c.keyboard_modality) _ = r.border(k.accent).borderW(2);
-    const bar_h = ui.motion.springNumber(c, "nav-bar-h", if (selected) @as(f32, 14) else 0, .spatial, .fast);
-    if (bar_h > 0.5) {
-        _ = c.leaf(.{ .width = .{ .px = 2.5 }, .height = .{ .px = bar_h }, .radius = 1.25, .background = k.accent.alpha(@min(bar_h / 14.0, 1.0)) }, .none, null);
-    }
-    const hot = r.hovered();
-    icons.icon(c, if (cua) .monitor else s.icon(), 16, if (selected) k.text else k.muted, 0);
-    // Give wrapped descriptions their actual width before intrinsic height
-    // measurement; a zero-width grow column overestimates the scroll row.
-    const text = ui.div(c).column().w(@max(80, width - 64)).gap(2).pt(kit.capNudge(13));
-    defer text.end();
-    ui.text(c, label, st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = if (selected or hot) k.text else k.muted }));
-    if (kind != .section) ui.text(c, if (cua) "Mac permissions and agent input" else catalog.description(s), st(c, 11, .{ .color = k.muted, .wrap = true }));
-    return activated;
-}
+const Rail = struct {
+    width: f32,
+    scroll_id: u64,
+    state: *NavState,
 
-/// A search result that is one setting: its title, and the page it's on.
-fn settingRow(c: *ui.Context, k: theme.Colors, s: Section, title: []const u8, width: f32) bool {
-    ui.key(c, c.print("setting-{s}", .{title}));
-    const r = kit.pressFeedback(ui.div(c).row().wFull().px(8).py(7).gap(8).itemsCenter().rounded(8).hover(k.hover).control());
-    c.node(r.index).style.min_height = 32;
-    defer r.end();
-    const activated = @import("control_behavior.zig").activate(c, r, k, c.print("{s}, {s}", .{ title, s.label() }), true, false);
-    icons.icon(c, s.icon(), 16, k.muted, 0);
-    const text = ui.div(c).column().w(@max(80, width - 64)).gap(2).pt(kit.capNudge(13));
-    defer text.end();
-    ui.text(c, title, st(c, 13, .{ .wrap = true, .color = if (r.hovered()) k.text else k.muted }));
-    ui.text(c, s.label(), st(c, 11, .{ .color = k.muted, .wrap = true }));
-    return activated;
-}
+    fn row(rail: Rail, c: *ui.Context, k: theme.Colors, hit: catalog.Found, kind: enum { section, result, computer_use }, selected: bool, reveal: bool) bool {
+        const label = if (kind == .computer_use) "Computer Use" else hit.title orelse hit.section.label();
+        const detail: ?[]const u8 = switch (kind) {
+            .section => null,
+            .computer_use => "Mac permissions and agent input",
+            .result => if (hit.title != null) hit.section.label() else catalog.description(hit.section),
+        };
+        ui.key(c, if (hit.title) |title| c.print("setting-{s}-{s}", .{ hit.section.key(), title }) else hit.section.key());
+        const r = kit.pressFeedback(ui.div(c).row().wFull().px(8).py(if (detail != null) 7 else 5).gap(8).itemsCenter().rounded(7).bg(if (selected) k.selected else .transparent).hover(if (selected) k.selected else k.hover).control());
+        c.node(r.index).style.min_height = 32;
+        defer r.end();
+        const activated = @import("control_behavior.zig").activate(c, r, k, if (hit.title != null) c.print("{s}, {s}", .{ label, hit.section.label() }) else label, true, selected);
+        const focused = c.focus == r.id() and c.keyboard_modality;
+        if (rail.scroll_id != 0 and (reveal or (focused and rail.state.focused_row != r.id()))) @import("view_menu_kit.zig").revealRow(c, rail.scroll_id, r);
+        if (focused) rail.state.focused_row = r.id();
+        const color = if (selected or r.hovered()) k.text else k.muted;
+        icons.icon(c, if (kind == .computer_use) .monitor else hit.section.icon(), 16, color, 0);
+        {
+            const reserve: f32 = if (detail != null and selected) 84 else 60;
+            const text = ui.div(c).column().w(@max(80, rail.width - reserve)).gap(2).pt(kit.capNudge(13));
+            defer text.end();
+            ui.text(c, label, st(c, 13, .{ .weight = if (selected) .medium else .regular, .color = color, .wrap = true }));
+            if (detail) |hint| ui.text(c, hint, st(c, 12, .{ .color = k.muted, .wrap = true }));
+        }
+        if (detail != null and selected) {
+            ui.spacer(c);
+            kit.kbdHint(c, k, "↵");
+        }
+        return activated;
+    }
+};
 
 /// The open section's page.
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
@@ -345,6 +390,8 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
                 a.view.agents.computer_use = .first;
             }
         }
+        if (a.view.agents.computer_use == .normal or a.settings.section != .harnesses)
+            ui.key(c, a.settings.section.key());
         ui.scroll(c, page_style);
         defer ui.end(c);
         const scroll_id = c.node(c.stack.items[c.stack.items.len - 1]).id;
@@ -377,12 +424,33 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
             .browsing => browsing(c, a, k),
             .archived => @import("view_settings_archived.zig").page(c, a, k),
             .devices => @import("view_settings_devices.zig").page(c, a, k),
+            .about => @import("view_settings_about.zig").page(c, a, k),
             .shortcuts => @import("view_settings_shortcuts.zig").page(c, a, k),
             .appearance => @import("view_settings_appearance.zig").page(c, a, k),
             .mcp => @import("view_settings_mcp.zig").page(c, a, k),
             .extensions => @import("view_settings_extensions.zig").page(c, a, k),
             .github_ci => @import("view_settings_github_ci.zig").page(c, a, k),
-            .harnesses => @import("view_settings_agents.zig").page(c, a, k),
+            .harnesses => {
+                const first = c.focusable_ids.items.len;
+                @import("view_settings_agents.zig").page(c, a, k);
+                const last = c.state(struct { id: u64 = 0 }, "agents-focus");
+                // Reveal a new keyboard stop (or the chooser opened below it)
+                // only once, so scrolling by hand still works with focus held.
+                const here = c.keyboard_modality and c.focus != 0 and
+                    std.mem.indexOfScalar(u64, c.focusable_ids.items[first..], c.focus) != null;
+                const id = if (a.view.agents.title_menu != null) a.view.popup.scroll else c.focus;
+                if (!here) {
+                    last.id = 0;
+                } else if (last.id != id) {
+                    if (c.rects.get(id)) |r| {
+                        // Leave room for the label above and two lines of help below.
+                        const above = 32;
+                        const below = 52;
+                        @import("view_menu_kit.zig").revealRect(c, scroll_id, .{ .x = r.x, .y = r.y - above, .w = r.w, .h = r.h + above + below });
+                        last.id = id;
+                    } else c.frameIn(0); // The list's first layout is still ahead.
+                }
+            },
             .agents => @import("view_settings_accounts.zig").page(c, a, k),
             .usage => @import("view_settings_usage.zig").pageView(c, a, k),
         }
@@ -633,7 +701,7 @@ const testing = std.testing;
 
 test "a search finds sections by name; the starting folder's parent rule" {
     var buf: [Section.all.len]Section = undefined;
-    const found = matches("not", &buf);
+    const found = matches("notif", &buf);
     try testing.expectEqual(@as(usize, 1), found.len);
     try testing.expectEqual(Section.notifications, found[0]);
     try testing.expectEqual(@as(usize, 0), matches("zzz", &buf).len);

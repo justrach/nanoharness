@@ -318,7 +318,7 @@ test "ux start: setup says where signing in is, not a menu it isn't in" {
     h.a.view.setup.?.step = setup.questions;
     h.t.settle(1);
     try testing.expect(!h.t.containsText("account menu"));
-    try testing.expect(h.t.containsText("Settings › Accounts"));
+    try testing.expect(h.t.containsText("Settings › Provider accounts"));
 }
 
 test "ux start: Tab reaches setup's buttons and answers, and Return or Space presses them" {

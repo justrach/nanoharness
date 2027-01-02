@@ -39,11 +39,19 @@ fn onChild(_: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
 /// Calls `handler(ctx)` on the main thread whenever `fd` can be read
 /// (and at end of file). The handler reads what is there.
 pub fn readable(fd: std.posix.fd_t, ctx: ?*anyopaque, handler: Handler) !Watch {
+    return watchFd(fd, 1, ctx, handler); // G_IO_IN
+}
+
+/// Watch only while a nonblocking write has bytes left to send.
+pub fn writable(fd: std.posix.fd_t, ctx: ?*anyopaque, handler: Handler) !Watch {
+    return watchFd(fd, 4, ctx, handler); // G_IO_OUT
+}
+
+fn watchFd(fd: std.posix.fd_t, condition: c_uint, ctx: ?*anyopaque, handler: Handler) !Watch {
     if (!gtk.load()) return error.GtkMissing;
     const s = try std.heap.c_allocator.create(Source);
     s.* = .{ .ctx = ctx, .handler = handler };
-    // G_IO_IN | G_IO_HUP | G_IO_ERR
-    s.id = gtk.api.g_unix_fd_add(fd, 1 | 16 | 8, onFd, s);
+    s.id = gtk.api.g_unix_fd_add(fd, condition | 16 | 8, onFd, s); // also G_IO_HUP | G_IO_ERR
     return .{ .source = s };
 }
 

@@ -11,10 +11,74 @@ const behavior = @import("control_behavior.zig");
 const max_options = 5;
 
 const State = struct {
-    ids: [max_options]u64 = @splat(0),
-    active: u8 = 0,
-    selected: u8 = 0,
+    id: u64 = 0,
+    active: usize = 0,
+    selected: ?usize = null,
     recover: bool = false,
+};
+
+/// Keyboard behavior shared by segments and wrapping pills. Only the active
+/// option is in the Tab order. A stored custom value can have no matching
+/// preset, and hardware limits can disable the tail of a list.
+pub const Roving = struct {
+    state: *State,
+    available: usize,
+    move_focus: bool,
+
+    pub fn begin(c: *ui.Context, group: ui.Div, name: []const u8, selected: ?usize, available: usize, vertical: bool) Roving {
+        c.addA11y(group.index, .group, name, "", false, true);
+        const s = c.state(State, "roving-focus");
+        const focused = s.id != 0 and s.id == c.focus;
+        if (available == 0) {
+            if (focused) s.recover = true;
+            return .{ .state = s, .available = 0, .move_focus = false };
+        }
+        if (s.id == 0 or s.selected != selected or s.active >= available) {
+            const at = selected orelse 0;
+            s.active = if (at < available) at else 0;
+        }
+        s.selected = selected;
+        const recover = s.recover and c.focus == 0;
+        s.recover = false;
+        if (focused) {
+            if (keyPress(c, .left, ui.Shortcut.left) or (vertical and keyPress(c, .up, ui.Shortcut.up)))
+                s.active = (s.active + available - 1) % available;
+            if (keyPress(c, .right, ui.Shortcut.right) or (vertical and keyPress(c, .down, ui.Shortcut.down)))
+                s.active = (s.active + 1) % available;
+            if (keyPress(c, .home, ui.Shortcut.home)) s.active = 0;
+            if (keyPress(c, .end, ui.Shortcut.end)) s.active = available - 1;
+        }
+        return .{ .state = s, .available = available, .move_focus = focused or recover };
+    }
+
+    pub fn activate(g: Roving, c: *ui.Context, k: theme.Colors, b: ui.Div, i: usize, role: ui.A11yRole, label: []const u8, selected: bool) bool {
+        c.addA11y(b.index, role, label, "", selected, i < g.available);
+        if (i >= g.available) return false;
+        const s = g.state;
+        // Focus can be assigned directly to any option. Adopt it as the
+        // group's Tab stop before handling Return or Space, unless an arrow
+        // is already moving focus away from this option.
+        if (!g.move_focus and c.focus == b.id() and i != s.active) {
+            s.active = i;
+            c.changed = true;
+        }
+        const active = i == s.active;
+        if (active) {
+            s.id = b.id();
+            if (g.move_focus and c.focus != s.id) {
+                c.focus = s.id;
+                c.changed = true;
+            }
+        }
+        const interaction = c.interact(b.index, .{ .focusable = active });
+        behavior.indicate(c, b, k, interaction.focused);
+        if (!interaction.clicked) return false;
+        s.active = i;
+        s.id = b.id();
+        c.focus = s.id;
+        c.changed = true;
+        return true;
+    }
 };
 
 /// One choice: its words, an optional glyph before them, and the face its
@@ -113,36 +177,7 @@ fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
         .tabs => well.gap(tab_gap),
     };
     defer group.end();
-    c.addA11y(group.index, .group, key, "", false, true);
-    const sel_u8: u8 = @intCast(selected);
-    const s = c.state(State, "roving-focus");
-    if (s.ids[0] == 0 or s.selected != sel_u8 or s.active >= options.len) s.active = sel_u8;
-    s.selected = sel_u8;
-    const focused = std.mem.indexOfScalar(u64, s.ids[0..options.len], c.focus);
-    if (!enabled and focused != null) s.recover = true;
-    if (enabled) {
-        if (s.recover) {
-            if (c.focus == 0) c.focus = s.ids[s.active];
-            s.recover = false;
-        }
-        if (focused) |at| {
-            s.active = @intCast(at);
-            var next = at;
-            if (keyPress(c, .left, ui.Shortcut.left) or (stacked and keyPress(c, .up, ui.Shortcut.up))) {
-                next = (at + options.len - 1) % options.len;
-            }
-            if (keyPress(c, .right, ui.Shortcut.right) or (stacked and keyPress(c, .down, ui.Shortcut.down))) {
-                next = (at + 1) % options.len;
-            }
-            if (keyPress(c, .home, ui.Shortcut.home)) next = 0;
-            if (keyPress(c, .end, ui.Shortcut.end)) next = options.len - 1;
-            s.active = @intCast(next);
-            if (next != at) {
-                c.focus = s.ids[next];
-                c.changed = true;
-            }
-        }
-    }
+    const focus = Roving.begin(c, group, key, selected, if (enabled) options.len else 0, stacked);
     var chosen: ?usize = null;
     for (options, 0..) |o, i| {
         ui.key(c, o.label);
@@ -169,19 +204,8 @@ fn pickImpl(c: *ui.Context, k: theme.Colors, key: []const u8, options: []const O
             b = b.bg(.transparent);
         }
         defer b.end();
-        s.ids[i] = b.id();
-        c.addA11y(b.index, role, o.label, "", is_selected, enabled);
-        if (enabled) {
-            if (!is_selected and look != .tabs) _ = b.hover(k.ink(if (k.dark) 0.05 else 0.045));
-            const interaction = c.interact(b.index, .{ .focusable = i == @as(usize, s.active) });
-            behavior.indicate(c, b, k, interaction.focused);
-            if (interaction.clicked) {
-                s.active = @intCast(i);
-                c.focus = b.id();
-                chosen = i;
-                c.changed = true;
-            }
-        }
+        if (enabled and !is_selected and look != .tabs) _ = b.hover(k.ink(if (k.dark) 0.05 else 0.045));
+        if (focus.activate(c, k, b, i, role, o.label, is_selected)) chosen = i;
         const hot = enabled and look == .tabs and b.hovered();
         const color = if (!enabled) k.faint else if (is_selected or hot) k.text else k.muted;
         if (o.icon) |name| {

@@ -30,16 +30,17 @@ pub const Section = enum {
     devices,
     usage,
     archived,
+    about,
 
     /// The sidebar's order (`SettingsSection::ALL`).
     pub const all = std.enums.values(Section);
 
     pub fn label(s: Section) []const u8 {
         return switch (s) {
-            .account => "Account",
+            .account => "Profile & sync",
             .devices => "Devices",
             .harnesses => "Agents",
-            .agents => "Accounts",
+            .agents => "Provider accounts",
             .appearance => "Appearance",
             .files => "Files",
             .browsing => "Links & browsing",
@@ -47,6 +48,7 @@ pub const Section = enum {
             .shortcuts => "Shortcuts",
             .usage => "Usage",
             .archived => "Archived sessions",
+            .about => "About & Updates",
             .mcp => "MCP servers",
             .extensions => "Extensions",
             .github_ci => "GitHub CI",
@@ -56,10 +58,10 @@ pub const Section = enum {
     /// The heading it sits under in the sidebar.
     pub fn group(s: Section) []const u8 {
         return switch (s) {
-            .account => "Account",
-            .appearance, .notifications, .shortcuts, .files, .browsing => "General",
-            .harnesses, .agents, .mcp, .extensions, .github_ci => "Agents",
+            .account, .appearance, .notifications, .shortcuts, .files, .browsing => "General",
+            .harnesses, .agents, .mcp, .extensions, .github_ci => "Agents & tools",
             .devices, .usage, .archived => "Devices and data",
+            .about => "CodeGraff",
         };
     }
 
@@ -76,6 +78,7 @@ pub const Section = enum {
             .notifications => .bell,
             .shortcuts => .keyboard,
             .archived => .@"archive-minimalistic",
+            .about => .refresh,
             .mcp, .extensions => .@"remote-server",
             .github_ci => .@"pull-request",
         };
@@ -134,7 +137,7 @@ pub const Prefs = struct {
     // Appshots page; the file keeps them as they were.
     appshots_enabled: bool = false,
     appshot_sound_enabled: bool = true,
-    // Settings › Devices. Installation defaults on, independently of the legacy restart switch.
+    // Settings › About & Updates. Installation defaults on, independently of the legacy restart switch.
     automatically_install_updates: bool = true,
     restart_to_install_updates: bool = true,
     // Sidebar `#star-banner` dismissal.
@@ -1364,7 +1367,7 @@ test "sections in the GPUI app's order, groups and saved keys" {
     try testing.expectEqualStrings("General", Section.browsing.group());
     try testing.expectEqual(icons.Name.global, Section.browsing.icon());
     try testing.expectEqual(@as(?Section, .browsing), Section.fromKey("browsing"));
-    try testing.expectEqualStrings("Accounts", Section.agents.label());
+    try testing.expectEqualStrings("Provider accounts", Section.agents.label());
     try testing.expectEqualStrings("Agents", Section.harnesses.label());
     try testing.expectEqualStrings("Devices and data", Section.archived.group());
     try testing.expectEqual(@as(?Section, .github_ci), Section.fromKey("github-ci"));

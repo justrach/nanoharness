@@ -296,9 +296,9 @@ fn dedicatedMeta(c: *ui.Context, k: theme.Colors, info: computer.Info) Dedicated
     else
         status;
     const tip_text = if (info.spec.cpu > 0)
-        c.print("{s} · {d} vCPU · {d} GiB RAM · {d} GiB disk — manage in Settings › Accounts", .{ status, info.spec.cpu, info.spec.memory_gib, info.spec.disk_gib })
+        c.print("{s} · {d} vCPU · {d} GiB RAM · {d} GiB disk — manage in Settings › Provider accounts", .{ status, info.spec.cpu, info.spec.memory_gib, info.spec.disk_gib })
     else
-        c.print("{s} — manage in Settings › Accounts", .{status});
+        c.print("{s} — manage in Settings › Provider accounts", .{status});
     return .{
         .status = status,
         .detail = detail,
@@ -398,7 +398,7 @@ pub fn computers(c: *ui.Context, a: *App, k: theme.Colors) void {
             c.print("{s} · {s}", .{ label, @import("runners.zig").formatRate(c.alloc(), sb.price_per_hour_micro_usd.?) catch "" })
         else
             label;
-        const hint = c.print("{s} — manage in Settings › Accounts", .{line});
+        const hint = c.print("{s} — manage in Settings › Provider accounts", .{line});
         renderComputerCard(c, a, k, c.print("cloud-computer-{s}", .{sb.id}), heading, line, hint, mood, tone, live, temp, text_w);
     }
 }

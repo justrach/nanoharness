@@ -16,6 +16,16 @@ def setup_directives():
 
 
 class WindowsInstallerTests(unittest.TestCase):
+    def test_package_checks_and_stages_engine_from_cargos_target_directory(self):
+        script = source("scripts/package-windows.ps1")
+        # A custom target can leave a stale binary in the checkout, or no
+        # target folder at all for the WebView2 download.
+        self.assertRegex(script, r"\$targetDir = \(cargo metadata .*\)\.target_directory")
+        self.assertIn('$engineExe = Join-Path $targetDir "$CargoProfile/harness-engine.exe"', script)
+        self.assertIn("ReadAllBytes($engineExe)", script)
+        self.assertIn("Copy-Item -LiteralPath $engineExe", script)
+        self.assertIn("New-Item -ItemType Directory", script.split("Invoke-WebRequest", 1)[0])
+
     def test_package_builds_setup_instead_of_renaming_the_launcher(self):
         script = source("scripts/package-windows.ps1")
         self.assertIsNone(re.search(r'(?im)^\s*Copy-Item .*harness\.exe.*\$stage\.exe', script),

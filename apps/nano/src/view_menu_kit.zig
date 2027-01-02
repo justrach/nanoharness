@@ -166,7 +166,7 @@ pub fn step(cursor: ?usize, count: usize, nav: Nav) Step {
 
 /// The menus that share `View.popup`, one open at a time: a cursor drawn
 /// by another menu than last time starts over.
-pub const Owner = enum(u8) { none, space, theme, theme_dark, accounts_device, agents_device, ci_size, diff_scope, actions, drafts, account_usage, artifact_switcher };
+pub const Owner = enum(u8) { none, space, theme, theme_dark, accounts_device, agents_device, title_harness, title_model, ci_size, diff_scope, actions, drafts, account_usage, artifact_switcher };
 
 /// A menu that had no cursor of its own: where the keys are, how many rows
 /// it drew last, and a Return waiting for this frame's rows. Fresh, its
@@ -239,8 +239,12 @@ pub const MenuCursor = struct {
 /// Scrolls `scroll_id` just far enough to show `d`, from where each was
 /// last drawn (the palette's `reveal`).
 pub fn revealRow(c: *ui.Context, scroll_id: u64, d: ui.Div) void {
-    const box = c.rects.get(scroll_id) orelse return;
     const r = c.rects.get(c.node(d.index).id) orelse return;
+    revealRect(c, scroll_id, r);
+}
+
+pub fn revealRect(c: *ui.Context, scroll_id: u64, r: ui.Rect) void {
+    const box = c.rects.get(scroll_id) orelse return;
     const now = c.scroll.get(scroll_id) orelse 0;
     var to = now;
     if (r.y < box.y) to = now - (box.y - r.y) else if (r.y + r.h > box.y + box.h) to = now + (r.y + r.h - box.y - box.h);

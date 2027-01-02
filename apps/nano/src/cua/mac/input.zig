@@ -101,13 +101,13 @@ fn prepare(t: Target, x: f64, y: f64) Target {
 }
 
 pub const Gate = struct {
-    stopped: *const std.atomic.Value(bool),
+    reply: *const @import("../mcp.zig").Reply,
     live: ?*const std.atomic.Value(bool) = null,
     actor: ?*const std.atomic.Value(u64) = null,
     conn: u64 = 0,
 
     pub fn allowed(g: Gate) bool {
-        if (g.stopped.load(.acquire)) return false;
+        if (g.reply.cancelledByStop()) return false;
         if (g.live) |live| if (!live.load(.acquire)) return false;
         if (g.actor) |actor| if (actor.load(.acquire) != g.conn) return false;
         return true;

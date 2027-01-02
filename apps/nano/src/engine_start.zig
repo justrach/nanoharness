@@ -16,6 +16,7 @@ const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const App = @import("app.zig").App;
 const engine_cli = @import("engine_cli.zig");
+const engine_binary = @import("engine_binary.zig");
 const Allocator = std.mem.Allocator;
 const Map = std.process.Environ.Map;
 
@@ -153,9 +154,11 @@ fn directEngineCandidatesFor(gpa: Allocator, env: *const Map, self_exe: ?[]const
         out.deinit(gpa);
     }
     if (env.get("HARNESS_ENGINE_BIN")) |p| if (p.len > 0) try out.append(gpa, try gpa.dupe(u8, p));
-    if (self_exe) |exe| if (std.fs.path.dirname(exe)) |dir| {
+    const exe_dir = if (self_exe) |exe| std.fs.path.dirname(exe) else null;
+    if (exe_dir) |dir| {
         try out.append(gpa, try std.fs.path.join(gpa, &.{ dir, engine_name }));
-    };
+    }
+    try engine_binary.appendConfigured(gpa, &out, env, exe_dir, engine_name);
     try appendInstalledApps(gpa, &out, env, "harness-engine");
     if (env.get("PATH")) |path| {
         var dirs = std.mem.tokenizeScalar(u8, path, if (os == .windows) ';' else ':');
@@ -168,7 +171,7 @@ fn findFirstExecutable(gpa: Allocator, list: [][]u8) ?[]u8 {
     defer gpa.free(list);
     var found: ?[]u8 = null;
     for (list) |p| {
-        if (found == null and executable(gpa, p)) found = p else gpa.free(p);
+        if (found == null and engine_binary.executable(gpa, p)) found = p else gpa.free(p);
     }
     return found;
 }
@@ -185,18 +188,6 @@ pub fn find(gpa: Allocator, io: std.Io, env: *const Map) ?[]u8 {
     }
     const list = candidates(gpa, io, env) catch return null;
     return findFirstExecutable(gpa, list);
-}
-
-fn executable(gpa: Allocator, path: []const u8) bool {
-    const z = gpa.dupeSentinel(u8, path, 0) catch return false;
-    defer gpa.free(z);
-    if (comptime builtin.os.tag == .windows) {
-        const w = struct {
-            extern "c" fn _access(p: [*:0]const u8, mode: c_int) c_int;
-        };
-        return w._access(z, 0) == 0;
-    }
-    return std.c.access(z, std.c.X_OK) == 0;
 }
 
 /// After the connection drops (or never came up): look now, then every
@@ -663,6 +654,30 @@ test "Windows portable Nano finds its sibling and PATH harness executables" {
     try testing.expectEqualStrings(sibling, got[0]);
     try testing.expectEqualStrings(path_first, got[5]);
     try testing.expectEqualStrings(path_second, got[6]);
+}
+
+test "CARGO_TARGET_DIR in a Windows checkout follows the bundled engine and precedes PATH" {
+    var storage = std.heap.ArenaAllocator.init(testing.allocator);
+    defer storage.deinit();
+    const arena = storage.allocator();
+    var env = Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("HARNESS_ENGINE_BIN", "override.exe");
+    try env.put("CARGO_TARGET_DIR", "Cargo output");
+    try env.put("PATH", "tools");
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, ".", arena);
+    const dir = try std.fs.path.join(arena, &.{ root, "apps", "nano", "zig-out", "bin" });
+    const exe = try std.fs.path.join(arena, &.{ dir, "harness-nano.exe" });
+    const got = try directEngineCandidatesFor(arena, &env, exe, .windows);
+    try testing.expectEqualStrings("override.exe", got[0]);
+    try testing.expectEqualStrings(try std.fs.path.join(arena, &.{ dir, "harness-engine.exe" }), got[1]);
+    try testing.expectEqualStrings(try std.fs.path.join(arena, &.{ "tools", "harness-engine.exe" }), got[got.len - 1]);
+    for ([_][]const u8{ "app-dev", "dist", "release", "debug", "headless" }) |profile| {
+        const want = try std.fs.path.join(arena, &.{ root, "Cargo output", profile, "harness-engine.exe" });
+        for (got[2 .. got.len - 1]) |path| {
+            if (std.mem.eql(u8, path, want)) break;
+        } else return error.MissingConfiguredEngine;
+    }
 }
 
 test "direct engine candidates prefer sibling harness-engine binary" {

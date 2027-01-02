@@ -1,0 +1,29 @@
+{
+  "width": 1280, "height": 915, "scale": 1, "surface": "opaque",
+  "uiMode": "developer", "lightTheme": "codegraff-light", "dark": false,
+  "openSettings": "harnesses",
+  "devices": [
+    {"id": "one", "name": "Studio Mac", "platform": "macos", "createdAt": "2026-01-01T00:00:00Z"},
+    {"id": "two", "name": "Build machine", "platform": "linux", "createdAt": "2026-01-02T00:00:00Z"}
+  ],
+  "replies": {
+    "ListHarnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+    "GetGraffDraftSubagents": true,
+    "GetGraffCompactAt": 70,
+    "GetTitleSettings": {"harness": "graff", "model": null},
+    "ListModels": [{"id": "fast-1", "label": "Fast One"}],
+    "GetKeepAwake": {"supported": true, "enabled": false},
+    "GetAutonomy": {"autonomy": "workspace", "chosen": true},
+    "GetNativeFlintStatus": {"platformSupported": false}
+  },
+  "steps": [
+    {"wait": 0.3}, {"expect": "Studio Mac"}, {"expectNot": "Build machine"},
+    {"key": "tab"}, {"key": "tab"}, {"key": "tab"}, {"key": "tab"}, {"key": "tab"},
+    {"key": "tab"}, {"key": "tab"}, {"key": "tab"}, {"key": "tab"}, {"key": "tab"},
+    {"key": "tab"}, {"key": "tab"}, {"key": "tab"}, {"key": "tab"}, {"key": "tab"},
+    {"key": "tab"}, {"snap": "device-focus"}, {"key": "enter"}, {"expect": "Build machine"},
+    {"press": "down"}, {"snap": "menu"}, {"press": "enter"},
+    {"expect": "Build machine"}, {"expectNot": "Studio Mac"},
+    {"expectNot": "isn't in this scene"}, {"snap": "selected"}
+  ]
+}

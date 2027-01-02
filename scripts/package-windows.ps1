@@ -8,12 +8,14 @@ if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTT
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
+    # Cargo resolves both CARGO_TARGET_DIR and build.target-dir from config.
+    $targetDir = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json -AsHashtable).target_directory
+    if ($LASTEXITCODE -ne 0 -or -not $targetDir) { throw 'Cannot locate the Cargo target directory' }
     # Strip this machine's paths from the engine, as scripts/cargo-remap-paths.sh
     # does for the other platforms: cfg(all()) flags join the static CRT flag in
     # .cargo/config.toml instead of replacing it. The last matching prefix wins.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
-    $remaps = @(@($HOME, '~'), @($cargoHome, 'cargo'))
-    if ($env:CARGO_TARGET_DIR) { $remaps += , @($env:CARGO_TARGET_DIR, 'target') }
+    $remaps = @(@($HOME, '~'), @($cargoHome, 'cargo'), @($targetDir, 'target'))
     $remaps += , @($root, '')
     foreach ($index in Get-ChildItem -LiteralPath (Join-Path $cargoHome 'registry\src') -Directory -ErrorAction SilentlyContinue) {
         $remaps += , @($index.FullName, '')
@@ -25,7 +27,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Windows engine build failed' }
     # The CRT is statically linked (.cargo/config.toml); a leftover
     # VCRUNTIME140 import would break clean installs without the VC++ redist.
-    $engineExe = "./target/$CargoProfile/harness-engine.exe"
+    $engineExe = Join-Path $targetDir "$CargoProfile/harness-engine.exe"
     if ([System.Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($engineExe)) -match 'VCRUNTIME140') {
         throw 'harness-engine.exe still imports VCRUNTIME140.dll — expected a static CRT'
     }
@@ -35,6 +37,7 @@ try {
     $sdk = Join-Path $root "target/webview2-$sdkVersion"
     $loader = Join-Path $sdk 'build/native/x64/WebView2Loader.dll'
     if (-not (Test-Path -LiteralPath $loader)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $sdk -Parent) | Out-Null
         $archive = "$sdk.zip"
         Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$sdkVersion/microsoft.web.webview2.$sdkVersion.nupkg" -OutFile $archive
         Expand-Archive -LiteralPath $archive -DestinationPath $sdk -Force

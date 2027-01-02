@@ -409,8 +409,16 @@ test "NanoAttention startFlint sends clamped 32K context when switching to Glimm
         a.deinit();
     }
     a.offscreen = true;
-    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa, "{}", .{});
+    const replies =
+        \\{"GetKeepAwake":{"supported":true,"enabled":false}}
+    ;
+    a.engine.scene = try std.json.parseFromSlice(std.json.Value, a.gpa, replies, .{});
     a.engine.state = .connected;
+    // Connecting inserts the keep-awake card above NanoAttention. Resolve
+    // its reply before targeting the precision control by its on-screen rect.
+    t.frame(); // Issue GetKeepAwake. The next frame delivers its reply.
+    t.settle(0.2);
+    try testing.expectEqual(@as(?bool, false), a.view.agents.awake.enabled);
 
     // On a 48 GB Mac, Glimmer INT4 is at 64K, while switching to INT8 caps max context at 32K.
     try testing.expectEqual(@as(u32, 65_536), flint.effectiveContextFor(&a.view.agents.flint_status, .glimmer, null));

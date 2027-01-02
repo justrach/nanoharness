@@ -765,7 +765,7 @@ fn copy(a: *const App, s: *const Setup) [2][]const u8 {
             else if (cg.pending)
                 "Return to your browser to finish signing in before using CodeGraff models."
             else
-                "To use CodeGraff models, sign in with Codegraff in Settings › Accounts." },
+                "To use CodeGraff models, sign in with Codegraff in Settings › Provider accounts." },
     };
 }
 

@@ -11,6 +11,7 @@ const kit = @import("view_kit.zig");
 const set = @import("view_settings.zig");
 const shots = @import("view_settings_appshots.zig");
 const groups = @import("control_group.zig");
+const behavior = @import("control_behavior.zig");
 const workspace = @import("workspace.zig");
 const agents = @import("agents.zig");
 const page = @import("view_settings_agents.zig");
@@ -58,6 +59,17 @@ fn eqlOpt(x: ?[]const u8, y: ?[]const u8) bool {
     return std.mem.eql(u8, x.?, y.?);
 }
 
+/// The trigger keeps focus while a menu is open. Some windows send Return
+/// as a key and Space as text instead of offering a shortcut to MenuCursor.
+/// Let the focused control consume those events, then pick the highlighted row.
+fn toggleMenu(c: *ui.Context, a: *App, k: theme.Colors, trigger: ui.Div, label: []const u8, enabled: bool, open: bool) bool {
+    const pick = open and c.focus == trigger.id() and (c.input.key == .enter or std.mem.eql(u8, c.input.chars, " "));
+    if (!behavior.activate(c, trigger, k, label, enabled, open)) return false;
+    if (!pick) return true;
+    a.view.popup.pick = a.view.popup.at != null;
+    return false;
+}
+
 pub fn switcher(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.view.agents;
     const effective: ?[]const u8 = p.target orelse a.device_id;
@@ -67,17 +79,22 @@ pub fn switcher(c: *ui.Context, a: *App, k: theme.Colors) void {
     };
     const open = p.device_menu;
     ui.key(c, "agents-device-switcher");
-    var t = ui.div(c).row().h(28).px(8).gap(6).itemsCenter().rounded(6);
+    var t = ui.div(c).row().h(28).px(8).gap(6).itemsCenter().rounded(6).control();
     t = if (open) t.bg(k.ink(0.06)) else t.hover(k.ink(0.04));
     defer t.end();
     if (c.rects.get(c.node(t.index).id)) |r| p.device_anchor = r;
     icons.icon(c, platformIcon(if (selected) |d| d.platform else "macos"), 16, k.muted, 0);
-    kit.ellipsisText(c, if (selected) |d| d.name else "This device", set.st(c, 12.5, .{ .weight = .medium, .color = k.text }), 240);
+    const name = if (selected) |d| d.name else "This device";
+    kit.ellipsisText(c, name, set.st(c, 12.5, .{ .weight = .medium, .color = k.text }), 240);
     kit.dot(c, 6, if (eqlOpt(effective, a.device_id)) k.success else k.ink(0.2));
     icons.icon(c, .@"sort-vertical", 14, k.muted.alpha(if (open) 0.9 else 0.4), 0);
-    if (t.clicked()) {
+    if (open and a.view.popup.owner != .agents_device) c.focus = t.id();
+    if (toggleMenu(c, a, k, t, c.print("Device, {s}", .{name}), true, open)) {
+        p.title_menu = null;
         p.device_menu = !open;
         a.redraw();
+    } else if (open and c.keyboard_modality and c.focus != t.id()) {
+        p.device_menu = false;
     }
 }
 
@@ -116,6 +133,7 @@ pub fn deviceMenu(c: *ui.Context, a: *App, k: theme.Colors, at: ui.Rect) void {
         const local = eqlOpt(d.id, a.device_id);
         const r = ui.div(c).row().wFull().px(8).py(5).gap(10).itemsCenter().rounded(7);
         defer r.end();
+        c.addA11y(r.index, .option, d.name, if (local) "You" else "", active, true);
         // One lit row, the keys' and the pointer's; the device shown is checked.
         const it = cur.row(r, if (k.is_harp) k.active else k.selected, active);
         const hot = it.lit;
@@ -344,12 +362,17 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer ctx_row.end();
         ui.text(c, "Context", set.st(c, 12, .{ .weight = .medium, .color = k.text }));
         set.space(c, 2);
-        for (flint.context_presets) |preset| {
+        const available = for (flint.context_presets, 0..) |preset, i| {
+            if (preset > max_ctx) break i;
+        } else flint.context_presets.len;
+        const chosen = std.mem.indexOfScalar(u32, &flint.context_presets, ctx);
+        const focus = groups.Roving.begin(c, ctx_row, "Context", chosen, if (running or p.flint_busy) 0 else available, false);
+        for (flint.context_presets, 0..) |preset, i| {
             const allowed = preset <= max_ctx;
-            const selected = ctx == preset;
+            const selected = chosen == i;
             const interactive = allowed and !running and !p.flint_busy;
             ui.key(c, c.print("native-flint-ctx-{d}", .{preset}));
-            var pill = ui.div(c).row().roundedFull();
+            var pill = ui.div(c).row().roundedFull().control();
             pill = if (selected)
                 pill.px(9).py(3).bg(k.success.alpha(0.14))
             else
@@ -363,7 +386,7 @@ pub fn nativeFlintCard(c: *ui.Context, a: *App, k: theme.Colors) void {
                 k.text
             else
                 k.muted }));
-            if (interactive and !selected and pill.clicked()) {
+            if (focus.activate(c, k, pill, i, .radio_button, flint.contextLabel(preset), selected) and !selected) {
                 p.flint_context = preset;
                 a.redraw();
             }
@@ -697,38 +720,48 @@ fn titleRow(c: *ui.Context, a: *App, k: theme.Colors, is_model: bool, w: f32) vo
     else
         agents.titleHarnessLabel(p.title_harness);
     const interactive = !p.title_saving and (!is_model or p.title_harness != null);
-    ui.key(c, if (is_model) "title-model" else "title-harness");
+    const name = if (is_model) "Title model" else "Title harness";
     set.space(c, 12);
-    title(c, k, if (is_model) "Title model" else "Title harness", w);
+    title(c, k, name, w);
     {
-        var g = ui.div(c).row().wFull().px(10).py(6).rounded(8);
+        ui.key(c, if (is_model) "title-model" else "title-harness");
+        var g = ui.div(c).row().wFull().px(10).py(6).rounded(8).control();
         if (interactive) g = g.hover(k.ink(0.06)) else g = g.opacity(0.5);
         defer g.end();
         ui.text(c, label, set.st(c, 12, .{ .color = if (interactive and g.hovered()) k.text else k.muted }));
-        if (interactive and g.clicked()) {
+        if (toggleMenu(c, a, k, g, c.print("{s}, {s}", .{ name, label }), interactive, p.title_menu == is_model)) {
+            p.device_menu = false;
             p.title_menu = if (p.title_menu == is_model) null else is_model;
             a.redraw();
+        } else if (p.title_menu == is_model and (!interactive or (c.keyboard_modality and c.focus != g.id()))) {
+            p.title_menu = null;
         }
     }
     if (p.title_menu != is_model) return;
+    ui.key(c, if (is_model) "title-model-options" else "title-harness-options");
     const list = ui.div(c).column().wFull().maxH(240).scrollY();
     defer list.end();
+    c.addA11y(list.index, .listbox, name, "", false, true);
+    const cur = &a.view.popup;
+    cur.begin(if (is_model) .title_model else .title_harness);
+    defer cur.end();
+    cur.scroll = list.id();
     // "Automatic", then each model, or each agent on, installed and able
     // to title.
-    if (choiceRow(c, k, "Automatic", p.title_model == null and (is_model or p.title_harness == null))) {
+    if (choiceRow(c, a, k, "Automatic", p.title_model == null and (is_model or p.title_harness == null))) {
         loadTitles(a, .{ .harness = if (is_model) p.title_harness else null, .model = null });
     }
     if (is_model) {
         if (p.models == .ready) if (p.title_models) |ms| for (ms.items) |m| {
-            const on = if (p.title_model) |cur| std.mem.eql(u8, cur, m.id) else false;
+            const on = if (p.title_model) |model| std.mem.eql(u8, model, m.id) else false;
             ui.key(c, c.print("title-choice-model-{s}", .{m.id}));
-            if (choiceRow(c, k, m.label, on)) loadTitles(a, .{ .harness = p.title_harness, .model = m.id });
+            if (choiceRow(c, a, k, m.label, on)) loadTitles(a, .{ .harness = p.title_harness, .model = m.id });
         };
     } else if (p.phase == .ready) for (p.descriptors()) |d| {
         if (!(agents.descriptorEnabled(d) and d.installed and agents.supportsTitles(d.id) and d.id != .mock)) continue;
         ui.key(c, c.print("title-choice-harness-{s}", .{d.id.wire()}));
         const selected = p.title_harness == d.id;
-        if (choiceRow(c, k, d.name, selected)) {
+        if (choiceRow(c, a, k, d.name, selected)) {
             if (selected) {
                 p.title_menu = null;
                 a.redraw();
@@ -737,11 +770,12 @@ fn titleRow(c: *ui.Context, a: *App, k: theme.Colors, is_model: bool, w: f32) vo
     };
 }
 
-/// `menu_row`: the selected wash when chosen or under the pointer.
-fn choiceRow(c: *ui.Context, k: theme.Colors, label: []const u8, active: bool) bool {
-    var r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7);
-    r = if (active) r.bg(k.selected) else r.hover(k.selected);
+fn choiceRow(c: *ui.Context, a: *App, k: theme.Colors, label: []const u8, active: bool) bool {
+    const r = ui.div(c).row().wFull().px(8).py(6).gap(10).itemsCenter().rounded(7).control();
     defer r.end();
-    ui.text(c, label, set.st(c, 13, .{ .color = if (active or r.hovered()) k.text else k.text.alpha(0.9) }));
-    return r.clicked();
+    c.addA11y(r.index, .option, label, "", active, true);
+    const it = a.view.popup.row(r, k.selected, active);
+    ui.text(c, label, set.st(c, 13, .{ .color = if (active or it.lit) k.text else k.text.alpha(0.9) }));
+    if (active) icons.icon(c, .check, 12, k.muted, 0);
+    return it.picked;
 }
