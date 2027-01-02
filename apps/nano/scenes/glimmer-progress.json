@@ -1,0 +1,47 @@
+{
+  "width": 1120,
+  "height": 760,
+  "uiMode": "developer",
+  "surface": "opaque",
+  "dark": false,
+  "spaces": [{"id": "project", "deviceId": "local", "path": "/synthetic/notes"}],
+  "devices": [{"id": "local", "name": "Studio", "platform": "macos"}],
+  "chats": [
+    {
+      "id": "notes",
+      "title": "Release notes",
+      "deviceId": "local",
+      "spaceId": "project",
+      "archived": false,
+      "config": {"harness": "graff", "model": "nanoattention/muse-glimmer-1.5-30b"}
+    }
+  ],
+  "sessions": [{"chatId": "notes", "status": "working", "updatedAt": "2099-01-01T00:00:00Z"}],
+  "open": "notes",
+  "transcripts": {
+    "notes": [
+      {
+        "id": "prompt",
+        "role": "user",
+        "parts": [{"id": "p", "kind": "text", "text": "Summarize the changes in these release notes."}]
+      }
+    ]
+  },
+  "replies": {
+    "GetNativeGlimmerProgress": {"model": "glimmer", "phase": "prefill", "current": 137, "total": 512}
+  },
+  "steps": [
+    {"wait": 0.2},
+    {"expectExact": "Local Glimmer · Reading prompt · 137/512 tokens"},
+    {"expectNot": "Working out the next step"},
+    {"snap": "prefill"},
+    {"press": "ctrl+cmd+f"},
+    {"wait": 0.2},
+    {"expectExact": "Local Glimmer · Reading prompt · 137/512 tokens"},
+    {"snap": "prefill-fullscreen"},
+    {"sessionsNow": [{"chatId": "notes", "status": "idle"}]},
+    {"wait": 0.2},
+    {"expectNot": "Local Glimmer"},
+    {"snap": "idle"}
+  ]
+}
