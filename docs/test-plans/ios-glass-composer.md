@@ -11,6 +11,15 @@
 
 Use a portrait iPhone simulator with the hardware keyboard disconnected. Run the two `HarnessUITests/MobilePolishTests` methods and the three `HarnessTests/TranscriptLayoutTests` methods in the table alongside `testRowsRemainRealizedBeneathTopSafeArea` and `testAccessibilityPagesThroughVirtualizedHistory`. The UI tests use `-demo -huge -phoneSplit off` and the system keyboard. Inspect the saved `glass-*` attachments at rest, in history with the keyboard up, after jumping to the latest reply, and after dismissing the keyboard. Check the glass edge, button spacing and blurred rows in history. At the latest reply the area behind the keyboard can be empty.
 
+## Spelling in the app composer
+
+Run these `HarnessUITests/MobilePolishTests` on a portrait iPhone with the English software keyboard and auto-capitalization enabled. They tap individual system keys in an empty demo chat. On iOS 27, pressing Space after `Helo` can produce the same edits as choosing `Help` explicitly. Only the app's “Use Hello” button should change that choice.
+
+| ID | User action | Expected result | Layer | Test |
+|---|---|---|---|---|
+| GC-7 | Type `Hello` and `Help` separately, then press Space and dismiss the keyboard. Repeat with `Helllo`, tapping “Use Hello” before Space. | Only the typo offers a 44 pt button. After acceptance the button disappears and the keyboard stays up. The draft keeps the correct word and one trailing space. | iPhone UI | `testComposerSpellingBeforeSpace` |
+| GC-8 | Type `Helo`, press Space, tap “Use Hello”, type `z` without refocusing, then dismiss the keyboard. | The 44 pt action is available before Space and after iOS leaves `Helo` or substitutes `Help`. No automatic override. Acceptance preserves the separator, the caret stays at the end and the final draft is exactly `Hello z`. | iPhone UI | `testComposerSpellingAfterSpace` |
+
 ## App transcript mutation checks
 
 Four changes to `NativeTranscriptTable.swift` ran together against synthetic history. The existing tests detected three. The VoiceOver paging clamp survived `testAccessibilityPagesThroughVirtualizedHistory`, which pages away from the tail first. GC-6 caught it in isolation. All four mutations were detected, with zero survivors. The transcript source was restored byte for byte after each run. All five selected transcript layout tests passed after restoration.
