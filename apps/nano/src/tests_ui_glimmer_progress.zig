@@ -209,3 +209,102 @@ test "glimmer progress: a late local reply cannot become the remote chat's progr
     try expectProgress(&h, "Local Glimmer · Generating · 42 tokens");
     try testing.expect(!h.t.containsText(read_label));
 }
+
+test "glimmer progress: a stalled replacement sample drops the previous counter" {
+    var h: Harness = undefined;
+    try start(&h, prefill ++ "," ++ decode);
+    defer h.deinit();
+    step(&h, 0);
+    try expectProgress(&h, read_label);
+    h.a.engine.hold = true;
+    step(&h, 1.1);
+    try calls(&h, 2, null);
+    step(&h, 1.1);
+    try calls(&h, 2, null);
+    try testing.expect(!h.t.containsText("Local Glimmer"));
+    try testing.expect(h.t.containsText(fallback));
+}
+
+test "glimmer progress: a new turn on the same working chat cannot reuse its old sample" {
+    var h: Harness = undefined;
+    try start(&h, prefill ++ "," ++ decode);
+    defer h.deinit();
+    step(&h, 0);
+    try expectProgress(&h, read_label);
+    h.a.engine.hold = true;
+    h.a.sessions.items[0].started_ms = h.a.sessions.items[0].started_ms.? + 1;
+    step(&h, 0.1);
+    try testing.expect(!h.t.containsText("Local Glimmer"));
+    try testing.expect(h.t.containsText(fallback));
+    try calls(&h, 2, null);
+}
+
+test "glimmer progress: malformed counts and phases clear progress without inventing a counter" {
+    inline for (.{
+        "[]",
+        "{}",
+        "{\"model\":\"glimmer\",\"phase\":\"decode\",\"current\":-1,\"total\":0}",
+        "{\"model\":\"glimmer\",\"phase\":\"prefill\",\"current\":11,\"total\":10}",
+        "{\"model\":\"glimmer\",\"phase\":\"decode\",\"current\":1.5,\"total\":10}",
+        "{\"model\":\"glimmer\",\"phase\":\"prefill\",\"current\":1,\"total\":\"10\"}",
+        "{\"model\":\"glimmer\",\"phase\":\"قراءة · \\u202e\",\"current\":1,\"total\":10}",
+        "{\"model\":\"glimmer\",\"phase\":\"decode\",\"current\":18446744073709551615,\"total\":0}",
+    }) |bad| {
+        var h: Harness = undefined;
+        try start(&h, prefill ++ "," ++ bad);
+        defer h.deinit();
+        step(&h, 0);
+        try expectProgress(&h, read_label);
+        step(&h, 1.1);
+        try calls(&h, 2, null);
+        try testing.expect(!h.t.containsText("Local Glimmer"));
+        try testing.expect(h.t.containsText(fallback));
+    }
+}
+
+test "glimmer progress: stopping, leaving, other agents and offline stop polling" {
+    const Mode = enum { stopping, settings, other_agent, offline };
+    for ([_]Mode{ .stopping, .settings, .other_agent, .offline }) |mode| {
+        var h: Harness = undefined;
+        try start(&h, prefill ++ "," ++ decode);
+        defer h.deinit();
+        step(&h, 0);
+        try expectProgress(&h, read_label);
+        h.a.engine.hold = true;
+        switch (mode) {
+            .stopping => @import("app_optimistic.zig").interruptChat(&h.a, "a"),
+            .settings => h.a.view.settings_open = true,
+            .other_agent => h.a.chats.items[0].harness = "codex",
+            .offline => h.a.engine.state = .disconnected,
+        }
+        step(&h, 2);
+        try calls(&h, 1, null);
+        try testing.expect(!h.t.containsText("Local Glimmer"));
+        if (mode == .stopping) {
+            try testing.expect(h.a.optimistic.isStopping("a"));
+            continue;
+        }
+        h.a.view.settings_open = false;
+        h.a.chats.items[0].harness = "graff";
+        h.a.engine.state = .connected;
+        h.a.engine_start.connection_generation += 1;
+        step(&h, 0);
+        try calls(&h, 2, null);
+        try testing.expect(!h.t.containsText("Local Glimmer"));
+    }
+}
+
+test "glimmer progress: an unsupported engine stays quiet until a new connection" {
+    var h: Harness = undefined;
+    try start(&h, "{\"$err\":\"unsupported method\"}," ++ prefill);
+    defer h.deinit();
+    step(&h, 0);
+    try calls(&h, 1, null);
+    try testing.expect(h.t.containsText(fallback));
+    step(&h, 5);
+    try calls(&h, 1, null);
+    h.a.engine_start.connection_generation += 1;
+    step(&h, 0);
+    try calls(&h, 2, null);
+    try expectProgress(&h, read_label);
+}
