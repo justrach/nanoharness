@@ -309,3 +309,25 @@ test "local click: the chip names the action when Graff returns an empty catalog
     try testing.expect(label.x >= chip.x and label.y >= chip.y);
     try testing.expect(label.x + label.w <= chip.x + chip.w and label.y + label.h <= chip.y + chip.h);
 }
+
+test "local click: an external override preserves the catalog and bypasses managed activation" {
+    if (!mac) return;
+    const models =
+        \\[{"id":"demo/cloud","label":"Cloud Demo","reasoningLevels":["high"]},
+        \\ {"id":"nanoattention/inkling-2-mini","label":"External Inkling","reasoningLevels":[]}]
+    ;
+    const external = machine ++
+        \\"modelKind":"inkling","state":"stopped","externalOverride":true}
+    ;
+    var h: Harness = undefined;
+    try h.init(models, external, inkling);
+    defer h.deinit();
+    try h.open();
+    const row = h.inside("External Inkling") orelse return error.MissingExternalChoice;
+    try testing.expect(h.inside(Kind.inkling.label()) == null);
+    try testing.expect(h.inside(Kind.glimmer_int8.label()) == null);
+    h.click(row);
+    try testing.expectEqual(@as(usize, 0), h.count("EnsureNativeModel"));
+    try h.selected("nanoattention/inkling-2-mini");
+    try testing.expectEqualStrings("External Inkling", h.a.modelLabel(h.a.target().model));
+}
