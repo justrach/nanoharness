@@ -622,7 +622,7 @@ fn keycap(c: *ui.Context, k: theme.Colors, text: []const u8) void {
 }
 
 const error_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .wrap = true };
-const update_tip = "Update CodeGraff on the selected Mac.";
+const update_tip = "Update CodeGraff on the selected Mac, then try again.";
 
 fn localErrorHeight(c: *ui.Context, message: []const u8, width: f32, limit: f32) f32 {
     var lines = c.text.wrap(message, error_style, @max(40, width - 28)).len;

@@ -134,11 +134,11 @@ pub const State = struct {
             if (!std.mem.eql(u8, ch.device_id orelse continue, s.device.?)) continue;
             if (!std.mem.eql(u8, ch.harness orelse "graff", "graff")) continue;
             const used = Kind.fromModelId(ch.model orelse continue) orelse continue;
-            if (used != kind) return s.fail(a, "Another chat is using this Mac’s local model. Wait for it to finish.");
+            if (used != kind) return s.fail(a, "Another chat is using this Mac’s local model. Wait for it to finish, then switch.");
         }
         s.message.clearRetainingCapacity();
         s.request = a.send_(requests.ensureNativeModel(kind.wire(), s.target(a)), .of(App, a, onChosen)) orelse
-            return s.fail(a, "Couldn’t reach this Mac. Reconnect and try again.");
+            return s.fail(a, "Couldn’t reach the selected Mac. Check the connection and try again.");
         s.choosing = kind;
         a.redraw();
     }
@@ -153,7 +153,7 @@ pub const State = struct {
         if (p.pending != null or p.stage != null or p.comparison.count != 0) return;
         if (r == .err) return s.fail(a, r.err);
         if (r != .ok or !confirmed(r.ok, kind))
-            return s.fail(a, "This Mac didn’t confirm the selected model. Check its local model settings.");
+            return s.fail(a, "The Mac didn’t confirm the switch. Check Settings → Agents → NanoAttention on that Mac.");
         if (a.selected == null and !std.mem.eql(u8, a.new_harness, "graff")) a.setHarness("graff");
         a.pickModel(kind.modelId());
         a.view.focus_composer = true;
