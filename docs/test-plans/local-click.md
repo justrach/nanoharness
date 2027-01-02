@@ -20,9 +20,27 @@ The desktop tests drive nanoui's actual composer, model picker and RPC handlers 
 | LC-12 | Opens installed INT4 and INT8 choices at UI size 20 in a 760 × 480 window or fullscreen, Light or Dark | The visible row retains the precision suffix inside its clip bounds, and its accessible name remains the exact full model name. | UI tree and layout | `managed precision stays visible at maximum UI scale` |
 | LC-13 | Receives the real missing-runtime error at UI size 20 in the same narrow layouts | The complete reason remains inside the picker and its clipping ancestors. The prior model and draft are unchanged. | UI tree and failure | `the runtime failure fits inside the picker at maximum UI scale` |
 | LC-14 | Selects managed Glimmer INT8 in a narrow new draft at UI size 20 | The selected composer chip visibly retains INT8 and the exact INT8 route stays selected. | UI tree and layout | `the selected composer chip keeps its INT8 suffix at maximum UI scale` |
+| LC-15 | Searches for a non-matching right-to-left name and activates Manage local models through accessibility, locally and on a second Mac | Settings opens the selected Mac's NanoAttention page. The draft and model remain unchanged, with no activation, download or stop request. | UI, accessibility and routing | `empty search opens local model settings through accessibility on the chosen Mac` |
+| LC-16 | Opens the composer chip while host status is held and a stale INT4 route is cached, tries to use it, then receives status and chooses installed Inkling | The previous choice stays put while status is pending and the installed choice can still be activated afterward. | UI and delayed RPC | `a stale catalog route cannot bypass a pending host status` |
+| LC-17 | Receives running state and the requested kind with a different model ID | The route is refused, the previous model remains selected, and the error names Settings → Agents → NanoAttention. | Confirmation and failure | `a running reply with the right kind but wrong route never selects it` |
 
 ## Narrow layout reproduction
 
 Before the layout fix, the combined filtered run passed 36/38 tests. LC-12 failed because the visible Glimmer row lost its precision suffix. LC-13 failed because the complete runtime reason extended beyond a clipped ancestor. LC-14's narrow draft case already passed. The snapshot pass separately reproduced the composer clipping in existing chats with two and three panes; LC-14 does not claim that split coverage.
 
 The tests use only synthetic checkpoints and scripted engine replies, including the engine's missing-runtime error. Precision assertions allow a shortened visible name or separate suffix badge while retaining the exact accessible name. They check actual visible text and clip bounds rather than requiring one particular layout.
+
+
+## Mutation and attack results
+
+The clean-production focused run passed all 41 tests, including LC-15 through LC-17 and the added settings-path assertions in LC-7. The raw unknown-method and busy diagnostics remain asserted unchanged. No additional production defect was confirmed by these attack cases.
+
+Three independent changes to `local_picker.zig` were then tested together in one combined build. The result was **37 passed, 4 failed**. Each path produced its own observed failure; separate single-mutation builds were not run.
+
+| Mutation | Observed failure |
+|---|---|
+| Accept any string model ID after kind and running-state confirmation | LC-17 selected Inkling instead of retaining the cloud route. |
+| Reverse the other-working-model refusal predicate | LC-5 sent an activation request instead of refusing before the RPC. |
+| Drop the selected remote device from outgoing requests | LC-9 omitted the selected Mac from status requests; LC-15 opened local settings instead of the chosen Mac's settings. |
+
+All three changes were restored to the committed production baseline before the full-suite handoff. The production diff was checked clean across the picker, native-model rules and composer files. The newly added tests and this plan are the only breaker changes. No publishing or Computer Use was performed.

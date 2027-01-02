@@ -255,6 +255,7 @@ test "local click: failed or mismatched starts never select the requested route"
         try testing.expectEqualStrings("demo/cloud", h.a.target().model.?);
         if (std.mem.indexOf(u8, reply, "Unknown method") != null) try testing.expect(h.t.containsText("Unknown method EnsureNativeModel"));
         if (std.mem.indexOf(u8, reply, "Another local") != null) try testing.expect(h.t.containsText("Another local turn is running"));
+        if (std.mem.eql(u8, reply, glimmer) or std.mem.eql(u8, reply, stopped)) try testing.expect(h.t.containsText("Settings → Agents → NanoAttention"));
     }
 }
 
@@ -443,4 +444,95 @@ test "local click: the selected composer chip keeps its INT8 suffix at maximum U
         }
         try testing.expect(found);
     };
+}
+
+test "local click: empty search opens local model settings through accessibility on the chosen Mac" {
+    if (!mac) return;
+    for ([_]?[]const u8{ null, "peer" }) |device| {
+        var h: Harness = undefined;
+        try h.init(cloud, stopped, inkling);
+        defer h.deinit();
+        if (device) |id| {
+            h.a.pickDraftDevice(id);
+            h.draw();
+        }
+        h.a.togglePicker();
+        h.draw();
+        h.t.typeText("غير موجود");
+        h.draw();
+        const manage = for (h.t.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, "Manage local models")) break item;
+        } else return error.MissingManageLocalModels;
+        try testing.expect(manage.enabled);
+        h.t.ctx.a11yPress(h.t.ctx.node(manage.node_index).id);
+        h.t.frame();
+        h.draw();
+        try testing.expect(h.a.view.settings_open and h.a.settings.section == .harnesses);
+        try testing.expect(h.a.picker == .none);
+        if (device) |id| {
+            try testing.expectEqualStrings(id, h.a.view.agents.target orelse return error.MissingSettingsHost);
+            try testing.expectEqualStrings(id, h.a.draftDevice().?);
+        } else try testing.expect(h.a.view.agents.target == null);
+        inline for (.{ "EnsureNativeModel", "StopNativeFlint", "StartNativeFlint", "StartNativeModelDownload" }) |method| {
+            try testing.expectEqual(@as(usize, 0), h.count(method));
+        }
+        try testing.expectEqualStrings("demo/cloud", h.a.target().model.?);
+        try testing.expectEqualStrings(draft, h.a.composer.text());
+    }
+}
+
+test "local click: a stale catalog route cannot bypass a pending host status" {
+    if (!mac) return;
+    const stale =
+        \\[{"id":"demo/cloud","label":"Cloud Demo","reasoningLevels":["high"]},
+        \\ {"id":"nanoattention/muse-glimmer-1.5-30b","label":"Stale INT4 route","billing":"local"}]
+    ;
+    var h: Harness = undefined;
+    try h.init(stale, stopped, inkling);
+    defer h.deinit();
+    h.a.engine.hold = true;
+    try h.open();
+    h.t.typeText("Stale INT4 route");
+    h.draw();
+    try testing.expect(h.count("GetNativeFlintStatus") > 0);
+    if (h.inside("Stale INT4 route")) |row| {
+        h.click(row);
+        if (h.a.view.model_picker.stage != null) {
+            h.t.key(.enter);
+            h.draw();
+        }
+    }
+    try testing.expectEqualStrings("demo/cloud", h.a.target().model.?);
+    try testing.expectEqual(@as(usize, 0), h.count("EnsureNativeModel"));
+    try h.noSideEffects();
+    try h.release();
+    if (h.a.view.model_picker.stage != null) {
+        h.t.key(.enter);
+        h.draw();
+    }
+    try testing.expectEqualStrings("demo/cloud", h.a.target().model.?);
+    if (h.a.picker != .none) {
+        h.a.togglePicker();
+        h.draw();
+    }
+    h.a.togglePicker();
+    h.draw();
+    try h.choose(.inkling);
+    try h.ensureRequest(.inkling);
+    try h.selected("nanoattention/inkling-2-mini");
+}
+
+test "local click: a running reply with the right kind but wrong route never selects it" {
+    if (!mac) return;
+    const wrong = machine ++
+        \\"modelKind":"inkling","modelId":"inkling-2-mini-wrong","state":"running"}
+    ;
+    var h: Harness = undefined;
+    try h.init(cloud, stopped, wrong);
+    defer h.deinit();
+    try h.open();
+    try h.choose(.inkling);
+    try h.ensureRequest(.inkling);
+    try testing.expectEqualStrings("demo/cloud", h.a.target().model.?);
+    try testing.expect(h.t.containsText("Settings → Agents → NanoAttention"));
 }
