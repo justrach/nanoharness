@@ -331,3 +331,116 @@ test "local click: an external override preserves the catalog and bypasses manag
     try h.selected("nanoattention/inkling-2-mini");
     try testing.expectEqualStrings("External Inkling", h.a.modelLabel(h.a.target().model));
 }
+
+fn narrowLarge(h: *Harness, dark: bool, fullscreen: bool) void {
+    h.a.dark = dark;
+    h.a.settings.setUiFontSize(20);
+    if (fullscreen) h.a.applyFullScreenState(true);
+    h.a.view.sidebar_open = true;
+    h.t.resize(760, 480);
+    h.draw();
+}
+
+fn descendant(h: *Harness, child: u32, parent: u32) bool {
+    var at = child;
+    while (at != std.math.maxInt(u32)) : (at = h.t.ctx.nodes.items[at].parent) {
+        if (at == parent) return true;
+    }
+    return false;
+}
+
+fn visibleText(h: *Harness, index: u32) !void {
+    const nodes = h.t.ctx.nodes.items;
+    const node = nodes[index];
+    const r = node.rect;
+    try testing.expect(r.w > 0 and r.h > 0);
+    try testing.expect(r.x >= 0 and r.y >= 0 and r.x + r.w <= h.t.ctx.size.w + 1 and r.y + r.h <= h.t.ctx.size.h + 1);
+    if (!node.content.text.style.wrap) {
+        try testing.expect(h.t.ctx.text.width(node.content.text.str, node.content.text.style) <= r.w + 1);
+    }
+    var at = node.parent;
+    while (at != std.math.maxInt(u32)) : (at = nodes[at].parent) {
+        const box = nodes[at];
+        if (!box.style.clip and !box.style.scroll) continue;
+        try testing.expect(r.x >= box.rect.x - 1 and r.y >= box.rect.y - 1);
+        try testing.expect(r.x + r.w <= box.rect.x + box.rect.w + 1 and r.y + r.h <= box.rect.y + box.rect.h + 1);
+    }
+}
+
+test "local click: managed precision stays visible at maximum UI scale" {
+    if (!mac) return;
+    const both = machine ++
+        \\"glimmerCheckpointValid":true,"glimmerCheckpointDir":"/synthetic/glimmer-int4","modelKind":"inkling","state":"stopped"}
+    ;
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |fullscreen| {
+        var h: Harness = undefined;
+        try h.init(cloud, both, glimmer);
+        defer h.deinit();
+        narrowLarge(&h, dark, fullscreen);
+        try h.open();
+        for ([_]Kind{ .glimmer, .glimmer_int8 }, [_][]const u8{ "INT4", "INT8" }) |kind, precision| {
+            const row = for (h.t.ctx.a11y_items.items) |item| {
+                if (std.mem.eql(u8, item.label, kind.label())) break item.node_index;
+            } else return error.MissingExactLocalModelName;
+            const bounds = h.t.ctx.nodes.items[row].rect;
+            var found = false;
+            for (h.t.ctx.nodes.items, 0..) |node, index| {
+                if (node.content != .text or std.mem.indexOf(u8, node.content.text.str, precision) == null or !descendant(&h, @intCast(index), row)) continue;
+                try visibleText(&h, @intCast(index));
+                try testing.expect(node.rect.y >= bounds.y - 1 and node.rect.y + node.rect.h <= bounds.y + bounds.h + 1);
+                found = true;
+            }
+            try testing.expect(found);
+        }
+    };
+}
+
+test "local click: the runtime failure fits inside the picker at maximum UI scale" {
+    if (!mac) return;
+    const reason = "Native Glimmer runtime (`nano-glimmer`) was not found in this app bundle or PATH (set NANO_GLIMMER_BIN).";
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |fullscreen| {
+        var h: Harness = undefined;
+        try h.init(cloud, stopped, "{\"$err\":\"" ++ reason ++ "\"}");
+        defer h.deinit();
+        narrowLarge(&h, dark, fullscreen);
+        h.a.togglePicker();
+        h.draw();
+        h.t.typeText("Glimmer");
+        h.draw();
+        h.t.key(.enter);
+        h.draw();
+        try h.ensureRequest(.glimmer_int8);
+        try testing.expectEqualStrings("demo/cloud", h.a.target().model.?);
+        const note = for (h.t.ctx.nodes.items, 0..) |node, index| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, reason)) break index;
+        } else return error.MissingRuntimeFailure;
+        try visibleText(&h, @intCast(note));
+    };
+}
+
+test "local click: the selected composer chip keeps its INT8 suffix at maximum UI scale" {
+    if (!mac) return;
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |fullscreen| {
+        var h: Harness = undefined;
+        try h.init(cloud, stopped, glimmer);
+        defer h.deinit();
+        narrowLarge(&h, dark, fullscreen);
+        h.a.togglePicker();
+        h.draw();
+        h.t.typeText("Glimmer");
+        h.draw();
+        h.t.key(.enter);
+        h.draw();
+        try h.selected("nanoattention/muse-glimmer-1.5-30b-int8");
+        const chip = h.a.view.chip_anchor orelse return error.MissingSelectedChip;
+        var found = false;
+        for (h.t.ctx.nodes.items, 0..) |node, index| {
+            if (node.content != .text or std.mem.indexOf(u8, node.content.text.str, "INT8") == null) continue;
+            const r = node.rect;
+            if (r.x < chip.x or r.y < chip.y or r.x + r.w > chip.x + chip.w + 1 or r.y + r.h > chip.y + chip.h + 1) continue;
+            try visibleText(&h, @intCast(index));
+            found = true;
+        }
+        try testing.expect(found);
+    };
+}

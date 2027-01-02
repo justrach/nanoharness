@@ -17,3 +17,12 @@ The desktop tests drive nanoui's actual composer, model picker and RPC handlers 
 | LC-9 | Starts a draft on a second Mac and chooses Inkling | Both status and activation name the selected Mac. The result stays on that host. | UI and routing | `a remote draft checks and starts on the chosen Mac` |
 | LC-10 | Waits for Graff to finish returning an empty catalog | The chip visibly says “Choose model” so the user can discover the installed choices. | UI tree | `the chip names the action when Graff returns an empty catalog` |
 | LC-11 | Picks External Inkling from Graff on a Mac with an external endpoint override and installed weights | The catalog keeps its label and route. No managed choices appear and the click sends no activation request. | UI and routing | `an external override preserves the catalog and bypasses managed activation` |
+| LC-12 | Opens installed INT4 and INT8 choices at UI size 20 in a 760 × 480 window or fullscreen, Light or Dark | The visible row retains the precision suffix inside its clip bounds, and its accessible name remains the exact full model name. | UI tree and layout | `managed precision stays visible at maximum UI scale` |
+| LC-13 | Receives the real missing-runtime error at UI size 20 in the same narrow layouts | The complete reason remains inside the picker and its clipping ancestors. The prior model and draft are unchanged. | UI tree and failure | `the runtime failure fits inside the picker at maximum UI scale` |
+| LC-14 | Selects managed Glimmer INT8 in a narrow new draft at UI size 20 | The selected composer chip visibly retains INT8 and the exact INT8 route stays selected. | UI tree and layout | `the selected composer chip keeps its INT8 suffix at maximum UI scale` |
+
+## Narrow layout reproduction
+
+Before the layout fix, the combined filtered run passed 36/38 tests. LC-12 failed because the visible Glimmer row lost its precision suffix. LC-13 failed because the complete runtime reason extended beyond a clipped ancestor. LC-14's narrow draft case already passed. The snapshot pass separately reproduced the composer clipping in existing chats with two and three panes; LC-14 does not claim that split coverage.
+
+The tests use only synthetic checkpoints and scripted engine replies, including the engine's missing-runtime error. Precision assertions allow a shortened visible name or separate suffix badge while retaining the exact accessible name. They check actual visible text and clip bounds rather than requiring one particular layout.
