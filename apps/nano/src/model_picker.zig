@@ -100,6 +100,7 @@ pub const ScalarTransition = struct {
 };
 
 pub const State = struct {
+    local: @import("local_picker.zig").State = .{},
     comparison: @import("compare_models.zig").Selection = .{},
     query: ui.TextBuffer = .{},
     starred: bool = false,
@@ -194,6 +195,7 @@ pub const State = struct {
     }
 
     pub fn deinit(s: *State, gpa: Allocator) void {
+        s.local.clear(gpa);
         s.comparison.clear(gpa);
         @import("text_buffer.zig").deinit(&s.query);
         for (s.favorites.items) |f| {
@@ -542,15 +544,17 @@ pub fn rows(a: *const App, gpa: Allocator) ![]Row {
     if (p.starred) {
         // As shown: a row unstarred meanwhile keeps its place.
         const starred = if (p.starred_snapshot) p.shown_starred.items else p.favorites.items;
+        const graff = try p.local.merge(gpa, modelsFor(a, "graff"));
         for (0..4) |b_rank| for (starred) |f| {
             if (a.selected != null and !std.mem.eql(u8, f.harness, harness)) continue;
-            for (modelsFor(a, f.harness)) |m| if (billingRank(m.billing) == b_rank and std.mem.eql(u8, m.id, f.model) and searchRank(query, m) != null) {
+            const catalog = if (std.mem.eql(u8, f.harness, "graff")) graff else modelsFor(a, f.harness);
+            for (catalog) |m| if (billingRank(m.billing) == b_rank and std.mem.eql(u8, m.id, f.model) and searchRank(query, m) != null) {
                 try out.append(gpa, .{ .harness = f.harness, .model = m });
             };
         };
         return out.toOwnedSlice(gpa);
     }
-    const models = a.models.items;
+    const models = if (std.mem.eql(u8, harness, "graff")) try p.local.merge(gpa, a.models.items) else a.models.items;
     if (query.len > 0) {
         for (0..4) |b_rank| for (0..3) |rank| for (models) |m| {
             if (billingRank(m.billing) != b_rank) continue;

@@ -44,6 +44,14 @@ pub fn openComputerUse(a: *App) void {
     open(a);
 }
 
+pub fn openLocalModels(a: *App, device: ?[]const u8) void {
+    show(a, .harnesses);
+    @import("view_settings_agents.zig").setTarget(a, device);
+    a.view.settings_reveal = @import("native_flint.zig").name;
+    a.view.settings_reveal_at = null;
+    open(a);
+}
+
 /// Leave room for 288 points of controls plus the card and page insets.
 /// Only the direct Computer Use destination can replace the settings rail.
 pub fn compactComputerUse(a: *const App, width: f32) bool {

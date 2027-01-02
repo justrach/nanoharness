@@ -692,9 +692,9 @@ pub const DownloadAction = enum {
     /// What the card says when the engine can't be asked.
     fn offlineText(x: DownloadAction) []const u8 {
         return switch (x) {
-            .start => "Couldn't start the download: Engine not connected",
-            .pause => "Couldn't pause the download: Engine not connected",
-            .cancel => "Couldn't cancel the download: Engine not connected",
+            .start => "CodeGraff is not connected. Reconnect to start the download.",
+            .pause => "Couldn’t pause while offline. The download may still be running. Reconnect to check.",
+            .cancel => "Couldn’t cancel while offline. Reconnect to check the download and try again.",
         };
     }
 

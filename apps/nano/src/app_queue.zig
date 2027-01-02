@@ -458,7 +458,7 @@ fn onQueuedSteer(a: *App, id: u64, r: rpc.Reply) void {
             const row = if (v == .object) (if (v.object.get("id")) |x| (if (x == .string and x.string.len > 0) x.string else null) else null) else null;
             const rid = row orelse {
                 stays(a);
-                return a.setNotice("Send failed: queue did not return an id");
+                return a.setNotice("Couldn’t confirm the message was queued. Check the queue and chat before sending it again.");
             };
             a.request(requests.steerQueuedNow(s.chat, rid, s.host), .of(App, a, onSteered));
         },
@@ -513,7 +513,7 @@ fn onSent(a: *App, _: u64, r: rpc.Reply) void {
     };
     if (refused) {
         stays(a);
-        a.setNotice("Couldn't send that message");
+        a.setNotice("Send now didn’t go through. Check the queue and chat before trying again.");
     }
     a.redraw();
 }

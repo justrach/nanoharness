@@ -238,7 +238,9 @@ test "NanoAttention card states each model's setup honestly" {
         try t.clickText("Inkling 2 Mini");
         t.settle(0.1);
         try testing.expect(t.hasText("Runtime missing"));
-        try testing.expect(t.containsText("Bundled `nano` runtime was not found"));
+        try testing.expect(t.containsText("CodeGraff couldn’t find `nano`"));
+        try testing.expect(t.containsText("Reinstall CodeGraff"));
+        try testing.expect(t.containsText("NANO_BINARY"));
         try testing.expect(!@import("native_flint.zig").canStartFor(&a.view.agents.flint_status, .inkling, 32_768, false));
     }
     {

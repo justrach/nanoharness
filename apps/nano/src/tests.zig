@@ -84,6 +84,7 @@ test {
     _ = @import("tests_selection_speech.zig");
     _ = @import("tests_composer_selection.zig");
     _ = @import("tests_ui_picker.zig");
+    _ = @import("tests_ui_local_click.zig");
     _ = @import("tests_ui_history.zig");
     _ = @import("tests_ui_compact.zig");
     _ = @import("tests_ui_prompt_history.zig");

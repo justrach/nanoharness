@@ -135,6 +135,8 @@ pub fn cases(gpa: std.mem.Allocator) ![]Case {
         try case(gpa, "inspect Native Flint status and RAM tier", r.nativeFlintStatus(null), false),
         try case(gpa, "read local Glimmer progress", r.nativeGlimmerProgress(null), false),
         try case(gpa, "read Glimmer progress on a selected device", r.nativeGlimmerProgress("$DEVICE"), false),
+        try case(gpa, "choose installed Glimmer INT8", r.ensureNativeModel("glimmer_int8", null), false),
+        try case(gpa, "choose installed Inkling on a selected device", r.ensureNativeModel("inkling", "$DEVICE"), false),
         try case(gpa, "start Native Flint with nonexistent synthetic checkpoint", r.startNativeFlint("$DIR/no-flint-weights", 8192, null), false),
         try case(gpa, "start Native Inkling with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-inkling-weights", 8192, "inkling", null), false),
         try case(gpa, "start Native Qwen4 with nonexistent synthetic checkpoint", r.startNativeModel("$DIR/no-qwen4-weights", 8192, "qwen4", null), false),

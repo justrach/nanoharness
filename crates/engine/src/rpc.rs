@@ -2339,6 +2339,7 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_GRAFF_COMPACT_AT
             | methods::GET_NATIVE_GLIMMER_PROGRESS
             | methods::GET_NATIVE_FLINT_STATUS
+            | methods::ENSURE_NATIVE_MODEL
             | methods::START_NATIVE_FLINT
             | methods::STOP_NATIVE_FLINT
             | methods::GET_DICTATION_STATUS
@@ -3298,6 +3299,32 @@ impl EngineRpc {
                 })?;
                 RpcReply::value(&flint.status())
             }
+            methods::ENSURE_NATIVE_MODEL => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields, rename_all = "camelCase")]
+                struct EnsureModel {
+                    model_kind: crate::flint_policy::NativeModelKind,
+                    #[serde(default, rename = "targetDeviceId")]
+                    _device: Option<String>,
+                }
+                if !params.is_object() {
+                    return Err(RpcError::BadParams(
+                        "Expected an object with modelKind.".into(),
+                    ));
+                }
+                let p: EnsureModel = parse_params(params)?;
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed(
+                        "Local models aren’t available here. Choose a model from another provider."
+                            .into(),
+                    )
+                })?;
+                let status = flint
+                    .ensure_model(p.model_kind)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
             methods::START_NATIVE_FLINT => {
                 let flint = self.flint.as_ref().ok_or_else(|| {
                     RpcError::Failed("Native Flint is unavailable on this engine".into())
@@ -3445,9 +3472,15 @@ impl EngineRpc {
                     .registry
                     .resolve(p.harness)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let models = crate::model_catalogs::list(self.repos.data_dir(), harness, p.force)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let mut models =
+                    crate::model_catalogs::list(self.repos.data_dir(), harness, p.force)
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if p.harness == HarnessId::Graff
+                    && let Some(flint) = &self.flint
+                {
+                    flint.reconcile_graff_models(&mut models);
+                }
                 RpcReply::value(&models)
             }
             methods::LIST_SKILLS => {

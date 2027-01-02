@@ -112,6 +112,8 @@ pub const INKLING_KNOBS: &[&str] = &[
 #[serde(rename_all = "camelCase")]
 pub struct NativeFlintStatus {
     pub platform_supported: bool,
+    #[serde(default)]
+    pub external_override: bool,
     pub ram_supported: bool,
     pub ram_tier: RamTier,
     pub total_ram_gb: u32,
@@ -235,6 +237,8 @@ impl<T: FlintTokenizer, W: FlintWorker> DynBackend for FlintBackend<T, W> {
     }
 }
 
+const MODEL_BUSY: &str = "A local reply is in progress. Wait for it to finish, then switch models.";
+
 struct RunningServer {
     addr: SocketAddr,
     #[allow(dead_code)]
@@ -243,11 +247,21 @@ struct RunningServer {
     context: u32,
     checkpoint_dir: PathBuf,
     cancel: CancellationToken,
+    gate: Arc<Semaphore>,
     backend: Arc<Mutex<Box<dyn DynBackend>>>,
 }
 
 impl RunningServer {
+    fn retire_if_idle(&self) -> bool {
+        let Ok(_permit) = self.gate.try_acquire() else {
+            return false;
+        };
+        self.gate.close();
+        true
+    }
+
     fn stop(self) {
+        self.gate.close();
         self.cancel.cancel();
         if let Ok(mut guard) = self.backend.lock() {
             guard.close();
@@ -257,10 +271,27 @@ impl RunningServer {
 
 struct Inner {
     generation: u64,
+    closing: usize,
     state: NativeFlintState,
     server: Option<RunningServer>,
     last_error: Option<String>,
 }
+
+impl Inner {
+    fn take_server(&mut self) -> Option<RunningServer> {
+        let server = self.server.take()?;
+        self.closing += 1;
+        Some(server)
+    }
+}
+
+type LocalHttpServer = (
+    SocketAddr,
+    String,
+    CancellationToken,
+    Arc<Mutex<Box<dyn DynBackend>>>,
+    Arc<Semaphore>,
+);
 
 #[path = "glimmer_session.rs"]
 mod glimmer_session;
@@ -302,7 +333,26 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
     }
 }
 
+fn external_nanoattention() -> bool {
+    std::env::var_os("GRAFF_NANOATTENTION_URL").is_some()
+        || std::env::var_os("NANOATTENTION_API_KEY").is_some()
+}
+
 impl FlintManager {
+    /// Graff caches its single-model catalog across loopback server restarts.
+    /// Read the current server after discovery, without probing checkpoints or
+    /// taking the inference lock. Explicit process overrides own their catalog.
+    pub(crate) fn reconcile_graff_models(&self, models: &mut Vec<harness_proto::Model>) {
+        if external_nanoattention() {
+            return;
+        }
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(server) = &guard.server else { return };
+        let (kind, context) = (server.model_kind, server.context);
+        drop(guard);
+        reconcile_nanoattention(models, kind, context);
+    }
+
     fn glimmer_progress_slot(&self) -> GlimmerProgressSlot {
         self.glimmer_progress.clone()
     }
@@ -338,6 +388,7 @@ impl FlintManager {
             glimmer_progress: Arc::default(),
             inner: Mutex::new(Inner {
                 generation: 0,
+                closing: 0,
                 state: NativeFlintState::Stopped,
                 server: None,
                 last_error: None,
@@ -568,6 +619,7 @@ impl FlintManager {
 
         NativeFlintStatus {
             platform_supported: assessment.platform_supported,
+            external_override: external_nanoattention(),
             ram_supported: assessment.ram_supported,
             ram_tier: assessment.tier,
             total_ram_gb: assessment.total_ram_gb,
@@ -624,6 +676,50 @@ impl FlintManager {
     }
 
     pub async fn start(&self, params: StartNativeFlintParams) -> Result<NativeFlintStatus, String> {
+        self.start_inner(params, None).await
+    }
+
+    /// A picker click may reuse a server or replace an idle one. Unlike a
+    /// Settings restart, it must never interrupt an already admitted request.
+    pub async fn ensure_model(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        if external_nanoattention() {
+            return Err(
+                "This Mac uses a custom NanoAttention provider. Choose one of its models.".into(),
+            );
+        }
+        let generation = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.closing != 0 || guard.state == NativeFlintState::Starting {
+                return Err(
+                    "A local model is starting or stopping. Wait a moment, then try again.".into(),
+                );
+            }
+            if let Some(server) = &guard.server {
+                if server.model_kind == kind {
+                    drop(guard);
+                    return Ok(self.status());
+                }
+                if server.gate.available_permits() == 0 {
+                    return Err(MODEL_BUSY.into());
+                }
+            }
+            guard.generation
+        };
+        self.start_inner(
+            StartNativeFlintParams {
+                model_kind: Some(kind),
+                ..Default::default()
+            },
+            Some(generation),
+        )
+        .await
+    }
+
+    async fn start_inner(
+        &self,
+        params: StartNativeFlintParams,
+        ensure_generation: Option<u64>,
+    ) -> Result<NativeFlintStatus, String> {
         let requested_kind = params
             .model_kind
             .or_else(|| self.registry.native_model_kind())
@@ -685,6 +781,17 @@ impl FlintManager {
             Some(explicit) => explicit,
             None => clamp_context_for_assessment(&assessment, self.registry.native_flint_context()),
         };
+        let requested_ctx = if ensure_generation.is_some() {
+            crate::flint_policy::CONTEXT_PRESETS
+                .into_iter()
+                .rev()
+                .find(|&size| {
+                    size <= requested_ctx && size <= checkpoint_cfg.max_position_embeddings
+                })
+                .unwrap_or(requested_ctx)
+        } else {
+            requested_ctx
+        };
         let context = validate_context_for_model_assessment(
             &assessment,
             effective_kind,
@@ -693,29 +800,22 @@ impl FlintManager {
         )?;
         if context > checkpoint_cfg.max_position_embeddings {
             return Err(format!(
-                "Requested context {context} exceeds checkpoint max_position_embeddings ({}).",
+                "This model supports up to {} tokens. Lower Context from {context} in Settings → Agents → NanoAttention.",
                 checkpoint_cfg.max_position_embeddings
             ));
         }
 
         let binary = resolve_runtime_binary(effective_kind, &self.data_dir).ok_or_else(|| {
-            match effective_kind {
-                NativeModelKind::Flint => {
-                    "Native Flint runtime (`flint`) was not found in this app bundle or PATH (set FLINT_BINARY).".to_string()
-                }
-                NativeModelKind::Inkling => {
-                    "Native Inkling runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
-                }
-                NativeModelKind::Qwen4 => {
-                    "Native Qwen4 runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
-                }
-                NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {
-                    "Native Glimmer runtime (`nano-glimmer`) was not found in this app bundle or PATH (set NANO_GLIMMER_BIN).".to_string()
-                }
-                NativeModelKind::Spark => {
-                    "Native Muse-Spark runtime (`nano-spark`) was not found in this app bundle or PATH (set NANO_SPARK_BIN).".to_string()
-                }
-            }
+            let (binary, setting) = match effective_kind {
+                NativeModelKind::Flint => ("flint", "FLINT_BINARY"),
+                NativeModelKind::Inkling | NativeModelKind::Qwen4 => ("nano", "NANO_BINARY"),
+                NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => ("nano-glimmer", "NANO_GLIMMER_BIN"),
+                NativeModelKind::Spark => ("nano-spark", "NANO_SPARK_BIN"),
+            };
+            format!(
+                "CodeGraff couldn’t find `{binary}`, which runs {}. Reinstall CodeGraff on the selected Mac. For a development build, set {setting}.",
+                effective_kind.label()
+            )
         })?;
 
         let draft_dir = match effective_kind {
@@ -735,29 +835,33 @@ impl FlintManager {
             None
         };
 
-        self.registry.set_native_model_prefs(
-            effective_kind,
-            Some(checkpoint_dir.display().to_string()),
-            Some(context),
-        );
-
-        // Stop any existing server before starting a fresh one, advancing the
-        // lifecycle generation so an in-flight start cancelled by stop() or a
-        // newer start() cannot resurrect stale state.
-        let (start_gen, previous) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            guard.generation = guard.generation.wrapping_add(1);
-            let generation = guard.generation;
-            guard.state = NativeFlintState::Starting;
-            guard.last_error = None;
-            if guard.server.is_some() {
-                self.registry.set_graff_native_flint(None);
-            }
-            (generation, guard.server.take())
+        // Explicit restarts retire the old worker immediately. Picker requests
+        // prepare the lazy backend first, keeping the current model available
+        // if the new tokenizer is invalid or loopback setup fails.
+        let save_prefs = || {
+            self.registry.set_native_model_prefs(
+                effective_kind,
+                Some(checkpoint_dir.display().to_string()),
+                Some(context),
+            )
         };
-        if let Some(prev) = previous {
-            prev.stop();
-        }
+        let start_gen = if let Some(generation) = ensure_generation {
+            generation
+        } else {
+            let (generation, previous) = {
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                save_prefs();
+                guard.generation = guard.generation.wrapping_add(1);
+                guard.state = NativeFlintState::Starting;
+                guard.last_error = None;
+                if guard.server.is_some() {
+                    self.registry.set_graff_native_flint(None);
+                }
+                (guard.generation, guard.take_server())
+            };
+            self.close_previous(previous);
+            generation
+        };
 
         match start_native_backend(
             binary,
@@ -771,58 +875,69 @@ impl FlintManager {
         )
         .await
         {
-            Ok((addr, api_key, cancel, backend)) => {
-                let url = format!("http://{addr}/v1/chat/completions");
-                let superseded = {
+            Ok((addr, api_key, cancel, backend, gate)) => {
+                let server = RunningServer {
+                    addr,
+                    api_key: api_key.clone(),
+                    model_kind: effective_kind,
+                    context,
+                    checkpoint_dir: checkpoint_dir.clone(),
+                    cancel,
+                    backend,
+                    gate,
+                };
+                let previous = {
                     let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                     if guard.generation != start_gen {
-                        Some(RunningServer {
-                            addr,
-                            api_key,
-                            model_kind: effective_kind,
-                            context,
-                            checkpoint_dir,
-                            cancel,
-                            backend,
-                        })
-                    } else {
-                        guard.state = NativeFlintState::Running;
-                        guard.last_error = None;
-                        guard.server = Some(RunningServer {
-                            addr,
-                            api_key: api_key.clone(),
-                            model_kind: effective_kind,
-                            context,
-                            checkpoint_dir,
-                            cancel,
-                            backend,
-                        });
-                        // Publish before status can observe Running. A stop must
-                        // never clear a newer server's credentials after unlocking.
-                        self.registry.set_graff_native_flint(Some(NativeFlintEnv {
-                            url,
-                            api_key,
-                            context,
-                        }));
-                        None
+                        drop(guard);
+                        server.stop();
+                        return Err(
+                            "Another request changed the local model. Choose your model again."
+                                .into(),
+                        );
                     }
+                    if ensure_generation.is_some() {
+                        // An HTTP request could arrive while loading the tokenizer.
+                        // Acquire and close atomically with respect to admission.
+                        if let Some(old) = &guard.server
+                            && !old.retire_if_idle()
+                        {
+                            drop(guard);
+                            server.stop();
+                            return Err(MODEL_BUSY.into());
+                        }
+                        guard.generation = guard.generation.wrapping_add(1);
+                        save_prefs();
+                    }
+                    let previous = guard.take_server();
+                    guard.server = Some(server);
+                    guard.state = NativeFlintState::Running;
+                    guard.last_error = None;
+                    self.registry.set_graff_native_flint(Some(NativeFlintEnv {
+                        url: format!("http://{addr}/v1/chat/completions"),
+                        api_key,
+                        context,
+                    }));
+                    previous
                 };
-                if let Some(stale) = superseded {
-                    stale.stop();
-                    return Err("Start was cancelled by a newer stop or start request.".into());
-                }
+                self.close_previous(previous);
                 Ok(self.status())
             }
             Err(err) => {
-                {
-                    let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                    if guard.generation == start_gen {
-                        guard.state = NativeFlintState::Error;
-                        guard.last_error = Some(err.clone());
-                    }
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if ensure_generation.is_none() && guard.generation == start_gen {
+                    guard.state = NativeFlintState::Error;
+                    guard.last_error = Some(err.clone());
                 }
                 Err(err)
             }
+        }
+    }
+
+    fn close_previous(&self, previous: Option<RunningServer>) {
+        if let Some(prev) = previous {
+            prev.stop();
+            self.inner.lock().unwrap_or_else(|p| p.into_inner()).closing -= 1;
         }
     }
 
@@ -833,11 +948,9 @@ impl FlintManager {
             guard.state = NativeFlintState::Stopped;
             guard.last_error = None;
             self.registry.set_graff_native_flint(None);
-            guard.server.take()
+            guard.take_server()
         };
-        if let Some(prev) = previous {
-            prev.stop();
-        }
+        self.close_previous(previous);
         self.status()
     }
 
@@ -852,6 +965,45 @@ impl FlintManager {
     pub fn assessment(&self) -> FlintRamAssessment {
         self.assessment_for(NativeModelKind::Flint, None)
     }
+}
+
+/// The managed endpoint serves exactly one model. Keep the provider's place
+/// in Graff's order and prefer its exact model metadata over an older row.
+fn reconcile_nanoattention(
+    models: &mut Vec<harness_proto::Model>,
+    kind: NativeModelKind,
+    context: u32,
+) {
+    let native = |m: &harness_proto::Model| m.id.starts_with("nanoattention/");
+    let slot = models.iter().position(native).unwrap_or(models.len());
+    let id = format!("nanoattention/{}", kind.model_id());
+    let mut active = if let Some(i) = models.iter().position(|m| m.id == id) {
+        models.remove(i)
+    } else {
+        // Graff advertises one effort ladder for the whole local provider.
+        // Do not invent capabilities when the first listing has no local row.
+        let provider = models.get(slot);
+        harness_proto::Model {
+            id,
+            label: kind.model_id().to_owned(),
+            description: None,
+            reasoning_levels: provider
+                .map(|m| m.reasoning_levels.clone())
+                .unwrap_or_default(),
+            options: provider.map(|m| m.options.clone()).unwrap_or_default(),
+            maker: None,
+            billing: None,
+            context: None,
+        }
+    };
+    active.billing = Some("local".into());
+    active.context = Some(context.into());
+    active.description = Some(format!(
+        "nanoattention · {} context",
+        harness_proto::context_label(context.into())
+    ));
+    models.retain(|m| !native(m));
+    models.insert(slot, active);
 }
 
 impl Drop for FlintManager {
@@ -1367,15 +1519,7 @@ async fn start_native_backend(
     progress: GlimmerProgressSlot,
     draft_dir: Option<PathBuf>,
     shaders_dir: Option<PathBuf>,
-) -> Result<
-    (
-        SocketAddr,
-        String,
-        CancellationToken,
-        Arc<Mutex<Box<dyn DynBackend>>>,
-    ),
-    String,
-> {
+) -> Result<LocalHttpServer, String> {
     let tok_path = checkpoint_dir.join("tokenizer.json");
     let model_kind = cfg.model_kind;
     let tokenizer = tokio::task::spawn_blocking(move || {
@@ -1451,33 +1595,17 @@ async fn start_native_backend(
     _progress: GlimmerProgressSlot,
     _draft_dir: Option<PathBuf>,
     _shaders_dir: Option<PathBuf>,
-) -> Result<
-    (
-        SocketAddr,
-        String,
-        CancellationToken,
-        Arc<Mutex<Box<dyn DynBackend>>>,
-    ),
-    String,
-> {
+) -> Result<LocalHttpServer, String> {
     Err("Native Flint currently requires macOS on Apple Silicon (arm64).".into())
 }
 
 async fn spawn_http_server(
     backend: Box<dyn DynBackend>,
     cancel: CancellationToken,
-) -> Result<
-    (
-        SocketAddr,
-        String,
-        CancellationToken,
-        Arc<Mutex<Box<dyn DynBackend>>>,
-    ),
-    String,
-> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|e| format!("could not bind Native Flint loopback port: {e}"))?;
+) -> Result<LocalHttpServer, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| {
+        format!("The local server couldn’t open a port. Try starting it again. ({e})")
+    })?;
     let addr = listener
         .local_addr()
         .map_err(|e| format!("could not read loopback address: {e}"))?;
@@ -1485,6 +1613,7 @@ async fn spawn_http_server(
     let shared_backend = Arc::new(Mutex::new(backend));
     let gate = Arc::new(Semaphore::new(1));
 
+    let admission = gate.clone();
     let loop_cancel = cancel.clone();
     let loop_backend = shared_backend.clone();
     let loop_key = api_key.clone();
@@ -1505,7 +1634,7 @@ async fn spawn_http_server(
         }
     });
 
-    Ok((addr, api_key, cancel, shared_backend))
+    Ok((addr, api_key, cancel, shared_backend, admission))
 }
 
 fn check_bearer(auth_header: Option<&str>, api_key: &str) -> bool {
@@ -1709,11 +1838,11 @@ async fn handle_connection(
         }
     };
 
-    let Ok(_permit) = gate.try_acquire_owned() else {
+    let Ok(permit) = gate.try_acquire_owned() else {
         return write_json(
             &mut stream,
             429,
-            &json!({"error": {"message": "one native sequence is already running", "type": "rate_limit_error"}}),
+            &json!({"error": {"message": "Another local reply is in progress. Wait for it to finish before sending again.", "type": "rate_limit_error"}}),
         )
         .await;
     };
@@ -1764,7 +1893,12 @@ async fn handle_connection(
 
     let include_usage = validated.include_usage;
     let b = backend.clone();
+    // A disconnected SSE reader can leave blocking inference alive. Hold
+    // admission until both inference and delivery have finished.
+    let admission = Arc::new(permit);
+    let worker_admission = admission.clone();
     let mut task = tokio::task::spawn_blocking(move || {
+        let _permit = worker_admission;
         let mut guard = b.lock().unwrap_or_else(|p| p.into_inner());
         guard.complete(&validated)
     });
@@ -1810,6 +1944,8 @@ async fn handle_connection(
 #[path = "glimmer_resident_tests.rs"]
 mod glimmer_resident_tests;
 
+#[cfg(test)]
+mod ensure_native_model_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1903,6 +2039,128 @@ mod tests {
         fn close(&mut self, _graceful: bool) {}
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_models_uses_running_nanoattention_even_when_graff_still_lists_inkling() {
+        use harness_rpc::RpcService;
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let exe = data.path().join("fake-graff");
+        std::fs::write(
+            &exe,
+            r#"#!/usr/bin/python3 -I
+import json, pathlib, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    if "id" not in r:
+        continue
+    result = {
+        "initialize": {"protocolVersion": 1},
+        "session/new": {"sessionId": "fixture"},
+        "graff/models": {"models": [
+            {"provider": "other", "name": "inkling-2-mini", "cost": "api",
+             "authenticated": True, "context": 65536, "maker": "other"},
+            {"provider": "nanoattention", "name": "inkling-2-mini", "cost": "local",
+             "authenticated": True, "context": 32768, "effortLevels": ["none", "low", "high", "xhigh"]},
+        ]},
+    }[r["method"]]
+    if r["method"] == "graff/models" and pathlib.Path(__file__).with_name("first-start").exists():
+        result["models"].pop()
+    elif r["method"] == "graff/models" and r.get("params", {}).get("force"):
+        result["models"].append({
+            "provider": "nanoattention", "name": "muse-glimmer-1.5-30b-int8",
+            "authenticated": True, "cost": "local", "context": 16384,
+            "maker": "meta", "effortLevels": ["low", "high"], "orchestratorSupported": True,
+        })
+    print(json.dumps({"jsonrpc": "2.0", "id": r["id"], "result": result}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(
+            harness_adapters::AcpHarness::graff().with_executable(&exe),
+        ));
+        let core = crate::EngineCore::assemble(data.path(), registry, crate::HarnessId::Mock, None)
+            .unwrap();
+        // Keep status probes on synthetic paths. A saved choice alone must not
+        // override Graff when the managed server is stopped.
+        for preset in [
+            NativeModelKind::Flint,
+            NativeModelKind::Inkling,
+            NativeModelKind::Qwen4,
+            NativeModelKind::Glimmer,
+            NativeModelKind::GlimmerInt8,
+            NativeModelKind::Spark,
+        ] {
+            core.registry.set_native_model_prefs(
+                preset,
+                Some(data.path().display().to_string()),
+                None,
+            );
+        }
+        let rpc = core.rpc_service();
+        let list =
+            |force: bool| rpc.handle("ListModels", json!({"harness": "graff", "force": force}));
+        let before = list(false).await.unwrap().into_value().unwrap();
+        assert_eq!(before[1]["id"], "nanoattention/inkling-2-mini");
+        let refreshed = list(true).await.unwrap().into_value().unwrap();
+        assert_eq!(refreshed[2]["maker"], "meta");
+
+        // Only the live server changed. Graff still has its previous disk snapshot.
+        let kind = NativeModelKind::GlimmerInt8;
+        let backend = FlintBackend::new_for_model(
+            ByteTok,
+            Box::new(|| -> Result<SlowMockWorker, String> { unreachable!() }),
+            kind,
+            8192,
+            vec![255],
+            300,
+        );
+        {
+            let mut inner = core.flint.inner.lock().unwrap();
+            inner.state = NativeFlintState::Running;
+            inner.server = Some(RunningServer {
+                addr: "127.0.0.1:9001".parse().unwrap(),
+                api_key: "fixture".into(),
+                model_kind: kind,
+                context: 8192,
+                checkpoint_dir: data.path().into(),
+                cancel: CancellationToken::new(),
+                gate: Arc::new(Semaphore::new(1)),
+                backend: Arc::new(Mutex::new(Box::new(backend))),
+            });
+        }
+        for force in [false, true] {
+            let now = list(force).await.unwrap().into_value().unwrap();
+            assert_eq!(now.as_array().unwrap().len(), 2);
+            assert_eq!(now[0], before[0]);
+            assert_eq!(now[1]["id"], "nanoattention/muse-glimmer-1.5-30b-int8");
+            assert_eq!(now[1]["label"], kind.model_id());
+            assert_eq!(now[1]["billing"], "local");
+            assert_eq!(now[1]["context"], 8192);
+            assert_eq!(now[1]["description"], "nanoattention · 8k context");
+            let provider = if force { &refreshed[2] } else { &before[1] };
+            assert_eq!(now[1]["reasoningLevels"], provider["reasoningLevels"]);
+            assert_eq!(now[1]["options"], provider["options"]);
+            assert_eq!(now[1]["maker"], provider["maker"]);
+        }
+        // A discovery process started just before activation can have no local rows.
+        let marker = exe.with_file_name("first-start");
+        std::fs::write(&marker, "").unwrap();
+        let first = list(false).await.unwrap().into_value().unwrap();
+        assert_eq!(first[0], before[0]);
+        assert_eq!(first[1]["id"], "nanoattention/muse-glimmer-1.5-30b-int8");
+        assert_eq!(first[1]["context"], 8192);
+        assert_eq!(first[1]["billing"], "local");
+        assert_eq!(first[1]["reasoningLevels"], json!([]));
+        std::fs::remove_file(marker).unwrap();
+        core.flint.stop();
+        assert_eq!(list(false).await.unwrap().into_value().unwrap(), before);
+        core.shutdown().await;
+    }
+
     #[tokio::test]
     async fn loopback_http_enforces_auth_serves_models_and_returns_429_on_overlap() {
         let backend: Box<dyn DynBackend> = Box::new(FlintBackend::new(
@@ -1917,9 +2175,10 @@ mod tests {
             vec![255],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
-            .await
-            .unwrap();
+        let (addr, api_key, cancel, _shared, _gate) =
+            spawn_http_server(backend, CancellationToken::new())
+                .await
+                .unwrap();
         let client = reqwest::Client::new();
 
         // /health requires no auth
@@ -2243,9 +2502,10 @@ mod tests {
             vec![254],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
-            .await
-            .unwrap();
+        let (addr, api_key, cancel, _shared, _gate) =
+            spawn_http_server(backend, CancellationToken::new())
+                .await
+                .unwrap();
         let client = reqwest::Client::new();
 
         let models: Value = client
@@ -2488,9 +2748,10 @@ mod tests {
             vec![253],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
-            .await
-            .unwrap();
+        let (addr, api_key, cancel, _shared, _gate) =
+            spawn_http_server(backend, CancellationToken::new())
+                .await
+                .unwrap();
         let client = reqwest::Client::new();
         let http_resp = client
             .post(format!("http://{addr}/v1/chat/completions"))

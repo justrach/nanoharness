@@ -70,6 +70,11 @@ pub fn modelLabel(a: *const App, id: ?[]const u8) []const u8 {
         if (chatAvailability(a) == .unavailable) return chat_mode.unavailable_chip;
     }
     if (modelOf(a, id)) |m| return m.label;
+    if (id) |want| {
+        if (@import("native_flint.zig").ModelKind.fromModelId(want)) |kind| return kind.label();
+    } else if (std.mem.eql(u8, target(a).harness, "graff")) {
+        if (a.view.model_picker.catalogs.get("graff")) |cat| if (cat.loaded and !cat.failed) return "Choose model";
+    }
     return id orelse harnessName(a, target(a).harness);
 }
 
@@ -400,7 +405,7 @@ fn sendChatConfig(a: *App, ch: workspace.Chat, model: ?[]const u8, reasoning: ?[
         .chatMode = if (ch.chat_mode) true else null,
     }), .of(App, a, App.onNotice));
     if (sent == null) {
-        a.setNotice("The config change couldn't be sent. Reconnect and try again.");
+        a.setNotice("This chat’s settings didn’t change. Reconnect and try again.");
         return false;
     }
     return true;

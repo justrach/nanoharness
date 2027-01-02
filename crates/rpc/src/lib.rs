@@ -80,6 +80,7 @@ pub mod methods {
     /// Silicon macOS: status + RAM assessment, explicit start, explicit stop.
     pub const GET_NATIVE_GLIMMER_PROGRESS: &str = "GetNativeGlimmerProgress";
     pub const GET_NATIVE_FLINT_STATUS: &str = "GetNativeFlintStatus";
+    pub const ENSURE_NATIVE_MODEL: &str = "EnsureNativeModel";
     pub const START_NATIVE_FLINT: &str = "StartNativeFlint";
     pub const STOP_NATIVE_FLINT: &str = "StopNativeFlint";
     /// On-device dictation model lifecycle & audio transcription

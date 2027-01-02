@@ -837,8 +837,10 @@ fn measureChip(c: *ui.Context, a: *const App, max_w_override: ?f32) ChipMeasure 
     const chat_harness = if (selected_chat) |ch| ch.harness != null else false;
     const mode_text = if (selected_chat) |ch| modeLabel(ch.acp_mode) else null;
     const unresolved = a.harnesses.items.len == 0 and !chat_harness and a.harnesses_failed;
-    const label_loading = !unresolved and a.models.items.len == 0 and t.model == null;
-    const failed = if (label_loading) (if (a.view.model_picker.catalogs.get(t.harness)) |cat| cat.failed else false) else false;
+    const catalog = a.view.model_picker.catalogs.get(t.harness);
+    const known_empty = std.mem.eql(u8, t.harness, "graff") and catalog != null and catalog.?.loaded and !catalog.?.failed;
+    const label_loading = !unresolved and a.models.items.len == 0 and t.model == null and !known_empty;
+    const failed = label_loading and catalog != null and catalog.?.failed;
     const comparing = a.selected == null and a.view.model_picker.comparison.confirmed();
     const label_text = if (comparing) comparisonLabel(c, a) else if (!unresolved and !label_loading) a.modelLabel(t.model) else "";
     const suffix_text: ?[]const u8 = if (!comparing and !unresolved and !label_loading) (if (t.reasoning) |level| rules.reasoningLabel(level) else null) else null;
@@ -961,7 +963,19 @@ pub fn chipWithMax(c: *ui.Context, a: *App, k: theme.Colors, max_w_override: ?f3
         if (live_suffix) |sfx| changed = kit.rollTextWhen(c, "composer-effort-suffix", sfx, suffix_st, roll) or changed;
         if (changed) a.view.roll_model_label = false;
     } else {
-        kit.ellipsisText(c, live_label, label_st, label_room);
+        const native = @import("native_flint.zig");
+        const local = native.ModelKind.fromModelId(live_t.model orelse "");
+        const label = if (local) |kind| blk: {
+            if (std.mem.eql(u8, live_label, kind.label()) or
+                std.mem.eql(u8, live_label, kind.modelId()[native.provider.len + 1 ..]))
+            {
+                if (c.text.width(kind.shortLabel(), label_st) <= label_room) break :blk kind.shortLabel();
+                if (kind == .glimmer_int8) break :blk "INT8";
+                if (kind == .glimmer) break :blk "INT4";
+            }
+            break :blk live_label;
+        } else live_label;
+        kit.ellipsisText(c, label, label_st, label_room);
     }
     if (show_mode) _ = kit.rollTextWhen(c, "composer-agent-mode", m.mode_text.?, suffix_st, false);
     return drawn_w;

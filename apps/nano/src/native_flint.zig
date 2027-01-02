@@ -100,6 +100,24 @@ pub const ModelKind = enum {
         };
     }
 
+    /// Unlike the settings parser, an unrelated catalog ID must never default to Flint.
+    pub fn fromModelId(id: []const u8) ?ModelKind {
+        if (!std.mem.startsWith(u8, id, provider ++ "/")) return null;
+        for (all) |kind| if (std.mem.eql(u8, kind.modelId(), id)) return kind;
+        if (std.mem.eql(u8, id, glimmer_model ++ "-int4")) return .glimmer;
+        return null;
+    }
+
+    /// Keep the precision visible when the full catalog label would truncate.
+    pub fn shortLabel(self: ModelKind) []const u8 {
+        return switch (self) {
+            .glimmer => "Glimmer INT4",
+            .glimmer_int8 => "Glimmer INT8",
+            .spark => "Muse-Spark",
+            else => self.label(),
+        };
+    }
+
     pub fn binaryName(self: ModelKind) []const u8 {
         return switch (self) {
             .flint => "flint",
@@ -204,6 +222,7 @@ pub const RamTier = enum {
 
 pub const Status = struct {
     platform_supported: bool = false,
+    external_override: bool = false,
     ram_supported: bool = false,
     ram_tier: RamTier = .unsupported_platform,
     total_ram_gb: u32 = 0,
@@ -276,6 +295,7 @@ pub const Status = struct {
         if (v != .object) return error.UnexpectedShape;
         const o = v.object;
         self.platform_supported = boolField(o, "platformSupported", false);
+        self.external_override = boolField(o, "externalOverride", false);
         self.ram_supported = boolField(o, "ramSupported", false);
         self.ram_tier = RamTier.parse(strField(o, "ramTier") orelse "unsupported_platform");
         self.total_ram_gb = u32Field(o, "totalRamGb", 0);
@@ -701,7 +721,7 @@ pub fn statusBadge(st: *const Status, busy: bool) []const u8 {
 /// about it; empty while nothing has failed.
 pub fn failureText(st: *const Status) []const u8 {
     if (st.state != .@"error") return "";
-    return if (st.err.items.len > 0) st.err.items else "The local server stopped unexpectedly. Turn it on again to retry.";
+    return if (st.err.items.len > 0) st.err.items else "The local server stopped unexpectedly. Turn it back on and try again.";
 }
 
 pub fn ramSummaryFor(buf: []u8, st: *const Status, kind: ModelKind, selected_context: u32) []const u8 {
@@ -1025,7 +1045,7 @@ test "NanoAttention states each model's setup honestly" {
     // Failed: the engine's reason, or a remedy when it gave none.
     st.state = .@"error";
     try testing.expectEqualStrings("Error", statusBadgeFor(&st, .inkling, false, false));
-    try testing.expect(std.mem.indexOf(u8, failureText(&st), "Turn it on again") != null);
+    try testing.expectEqualStrings("The local server stopped unexpectedly. Turn it back on and try again.", failureText(&st));
     try st.err.appendSlice(testing.allocator, "Native Inkling runtime (`nano`) was not found (set NANO_BINARY).");
     defer st.err.deinit(testing.allocator);
     try testing.expectEqualStrings(st.err.items, failureText(&st));

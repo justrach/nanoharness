@@ -653,6 +653,7 @@ test "native download card says the engine is not connected instead of ignoring 
     try t.clickText("Resume");
     settle(&a, &t);
     try testing.expectEqual(@as(usize, 0), sent(&a, "StartNativeModelDownload"));
+    try testing.expect(t.containsText("Reconnect"));
     if (!t.containsText("not connected") and !t.containsText("offline")) {
         std.debug.print("Resume is shown with the engine disconnected, and clicking it changes nothing and says nothing\n", .{});
         return error.SilentClick;
