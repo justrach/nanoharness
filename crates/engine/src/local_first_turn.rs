@@ -134,6 +134,15 @@ fn generate(
     req: &ValidatedRequest,
     replies: &[&str],
 ) -> (Result<Value, AdapterError>, Vec<String>) {
+    generate_with_context(kind, req, replies, 32_768)
+}
+
+fn generate_with_context(
+    kind: NativeModelKind,
+    req: &ValidatedRequest,
+    replies: &[&str],
+    context: u32,
+) -> (Result<Value, AdapterError>, Vec<String>) {
     let tokenizer = Bytes(if kind == Inkling {
         "<|content_model_end_sampling|>"
     } else {
@@ -157,7 +166,7 @@ fn generate(
             })
         }),
         kind,
-        32_768,
+        context,
         vec![0],
         256,
     );
@@ -246,6 +255,53 @@ fn inkling_retries_a_broken_shell_invocation() {
     assert_call(out.unwrap(), "shell", json!({"command":"printf ready"}));
 }
 
+fn assert_invalid_inkling_payload(payload: &str) {
+    let req = request(Inkling, vec![tool("shell", "command")], json!("auto"));
+    let invalid = format!(
+        "<|message_model|>shell<|content_invoke_tool_json|>{payload}<|end_message|><|content_model_end_sampling|>"
+    );
+    let (out, prompts) = generate(Inkling, &req, &[&invalid, INKLING_CALL]);
+    assert_correction(&prompts, "shell", "command");
+    assert!(!prompts[1].contains("STALE"));
+    assert_call(out.unwrap(), "shell", json!({"command":"printf ready"}));
+}
+
+#[test]
+fn inkling_rejects_positional_invocation() {
+    assert_invalid_inkling_payload(r#"["shell",{"command":"printf STALE"}]"#);
+}
+
+#[test]
+fn inkling_rejects_duplicate_invocation_fields() {
+    for payload in [
+        r#"{"name":"other","name":"shell","args":{"command":"printf STALE"}}"#,
+        r#"{"name":"shell","args":{},"args":{"command":"printf STALE"}}"#,
+        r#"{"name":"shell","args":{"command":"one","command":"printf STALE"}}"#,
+        r#"{"name":"shell","args":{"comm\u0061nd":"one","command":"printf STALE"}}"#,
+    ] {
+        assert_invalid_inkling_payload(payload);
+    }
+}
+
+#[test]
+fn correction_respects_exact_context_capacity() {
+    let req = request(Inkling, vec![tool("shell", "command")], json!("required"));
+    let replies = [INKLING_TEXT, INKLING_CALL];
+    let (out, prompts) = generate(Inkling, &req, &replies);
+    assert_correction(&prompts, "shell", "command");
+    assert_call(out.unwrap(), "shell", json!({"command":"printf ready"}));
+    let tokenizer = Bytes("<|content_model_end_sampling|>");
+    let capacity = tokenizer.encode(&prompts[1]).unwrap().len() as u32 + req.budget;
+    let (out, prompts) = generate_with_context(Inkling, &req, &replies, capacity);
+    assert_correction(&prompts, "shell", "command");
+    assert_call(out.unwrap(), "shell", json!({"command":"printf ready"}));
+    let (out, prompts) = generate_with_context(Inkling, &req, &[INKLING_TEXT], capacity - 1);
+    let err = out.unwrap_err();
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("context"));
+    assert_eq!(prompts.len(), 1);
+}
+
 #[test]
 fn required_and_forced_choices_survive_correction() {
     let forced = json!({"type":"function","function":{"name":"shell"}});
@@ -314,6 +370,59 @@ fn glimmer_rejects_misdirected_or_partial_batches() {
             assert!(parsed.tool_calls.is_empty(), "{raw}");
         }
     }
+}
+
+#[test]
+fn glimmer_rejects_ambiguous_atem_envelopes() {
+    // Both recipients accept code, so a mismatch cannot fail on schema alone.
+    let tools = [tool("rlm", "code"), tool("notes", "code")];
+    let block = GLIMMER_CALL
+        .split_once("<|message|>")
+        .unwrap()
+        .1
+        .trim_end_matches("<|eot|>");
+    for invalid in [
+        GLIMMER_CALL.replace("to=rlm", "to=notes"),
+        GLIMMER_CALL.replace(block, &format!("{block}\n{block}")),
+        GLIMMER_CALL.replace("print", "<atem:invoke name=\"notes\">print"),
+        GLIMMER_CALL.replace(
+            "</atem:invoke>",
+            r#"<atem:parameter name="code">two</atem:parameter></atem:invoke>"#,
+        ),
+        GLIMMER_CALL.replace("</atem:function_calls>", "</atem:function_calls> extra"),
+    ] {
+        let parsed = parse_glimmer_completion(&invalid, &tools, true).unwrap();
+        assert!(parsed.tool_calls.is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn glimmer_parallel_limit_applies_to_both_attempts() {
+    let mut req = request(Glimmer, vec![tool("rlm", "code")], json!("auto"));
+    let pair = format!(
+        "{}<|eom|><|start|>assistant{}",
+        GLIMMER_CALL
+            .trim_end_matches("<|eot|>")
+            .replace("ready", "STALE"),
+        GLIMMER_CALL,
+    );
+    let (out, prompts) = generate(Glimmer, &req, &[&pair]);
+    assert_eq!(prompts.len(), 1);
+    let out = out.unwrap();
+    let calls = out["choices"][0]["message"]["tool_calls"]
+        .as_array()
+        .unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0]["id"], calls[1]["id"]);
+
+    req.parallel_tool_calls = false;
+    let (out, prompts) = generate(Glimmer, &req, &[&pair, GLIMMER_CALL]);
+    assert_correction(&prompts, "rlm", "code");
+    assert!(!prompts[1].contains("STALE"));
+    assert_call(out.unwrap(), "rlm", json!({"code":r#"print("ready")"#}));
+    let (out, prompts) = generate(Glimmer, &req, &[&pair, &pair]);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(out.unwrap_err().status, 502);
 }
 
 #[test]
