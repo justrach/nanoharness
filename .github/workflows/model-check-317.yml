@@ -1,0 +1,40 @@
+name: Verify public model downloads twice
+on:
+  push:
+    branches: [codex/verify-model-downloads-317]
+    paths: ['.github/model-check/**', '.github/workflows/model-check-317.yml']
+permissions:
+  contents: read
+jobs:
+  download:
+    name: Download and delete ${{ matrix.model }} twice
+    if: github.repository == 'justrach/nanoharness'
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [glimmer, glimmer_int8, qwen4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Make room on the disposable GitHub VM
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=$(jq '[.parts[].files[].size] | add + 4000000000' crates/engine/manifests/${{ matrix.model }}.json)
+          for sdk in /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL; do
+            free=$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)
+            if (( free >= required )); then break; fi
+            sudo rm -rf -- "$sdk"
+          done
+          df -h "$RUNNER_TEMP"
+      - name: Run the app downloader with a fresh temporary models directory
+        shell: bash
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          scripts/heavy-build.sh cargo run --locked --release --manifest-path .github/model-check/Cargo.toml -- "${{ matrix.model }}"
