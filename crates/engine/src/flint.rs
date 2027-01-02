@@ -235,6 +235,8 @@ impl<T: FlintTokenizer, W: FlintWorker> DynBackend for FlintBackend<T, W> {
     }
 }
 
+const MODEL_BUSY: &str = "A local model is answering. Wait for it to finish before switching.";
+
 struct RunningServer {
     addr: SocketAddr,
     #[allow(dead_code)]
@@ -243,11 +245,21 @@ struct RunningServer {
     context: u32,
     checkpoint_dir: PathBuf,
     cancel: CancellationToken,
+    gate: Arc<Semaphore>,
     backend: Arc<Mutex<Box<dyn DynBackend>>>,
 }
 
 impl RunningServer {
+    fn retire_if_idle(&self) -> bool {
+        let Ok(_permit) = self.gate.try_acquire() else {
+            return false;
+        };
+        self.gate.close();
+        true
+    }
+
     fn stop(self) {
+        self.gate.close();
         self.cancel.cancel();
         if let Ok(mut guard) = self.backend.lock() {
             guard.close();
@@ -257,10 +269,27 @@ impl RunningServer {
 
 struct Inner {
     generation: u64,
+    closing: usize,
     state: NativeFlintState,
     server: Option<RunningServer>,
     last_error: Option<String>,
 }
+
+impl Inner {
+    fn take_server(&mut self) -> Option<RunningServer> {
+        let server = self.server.take()?;
+        self.closing += 1;
+        Some(server)
+    }
+}
+
+type LocalHttpServer = (
+    SocketAddr,
+    String,
+    CancellationToken,
+    Arc<Mutex<Box<dyn DynBackend>>>,
+    Arc<Semaphore>,
+);
 
 #[path = "glimmer_session.rs"]
 mod glimmer_session;
@@ -354,6 +383,7 @@ impl FlintManager {
             glimmer_progress: Arc::default(),
             inner: Mutex::new(Inner {
                 generation: 0,
+                closing: 0,
                 state: NativeFlintState::Stopped,
                 server: None,
                 last_error: None,
@@ -640,6 +670,43 @@ impl FlintManager {
     }
 
     pub async fn start(&self, params: StartNativeFlintParams) -> Result<NativeFlintStatus, String> {
+        self.start_inner(params, None).await
+    }
+
+    /// A picker click may reuse a server or replace an idle one. Unlike a
+    /// Settings restart, it must never interrupt an already admitted request.
+    pub async fn ensure_model(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        let generation = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.closing != 0 || guard.state == NativeFlintState::Starting {
+                return Err("A local model is starting or stopping. Try again in a moment.".into());
+            }
+            if let Some(server) = &guard.server {
+                if server.model_kind == kind {
+                    drop(guard);
+                    return Ok(self.status());
+                }
+                if server.gate.available_permits() == 0 {
+                    return Err(MODEL_BUSY.into());
+                }
+            }
+            guard.generation
+        };
+        self.start_inner(
+            StartNativeFlintParams {
+                model_kind: Some(kind),
+                ..Default::default()
+            },
+            Some(generation),
+        )
+        .await
+    }
+
+    async fn start_inner(
+        &self,
+        params: StartNativeFlintParams,
+        ensure_generation: Option<u64>,
+    ) -> Result<NativeFlintStatus, String> {
         let requested_kind = params
             .model_kind
             .or_else(|| self.registry.native_model_kind())
@@ -701,6 +768,17 @@ impl FlintManager {
             Some(explicit) => explicit,
             None => clamp_context_for_assessment(&assessment, self.registry.native_flint_context()),
         };
+        let requested_ctx = if ensure_generation.is_some() {
+            crate::flint_policy::CONTEXT_PRESETS
+                .into_iter()
+                .rev()
+                .find(|&size| {
+                    size <= requested_ctx && size <= checkpoint_cfg.max_position_embeddings
+                })
+                .unwrap_or(requested_ctx)
+        } else {
+            requested_ctx
+        };
         let context = validate_context_for_model_assessment(
             &assessment,
             effective_kind,
@@ -751,29 +829,33 @@ impl FlintManager {
             None
         };
 
-        self.registry.set_native_model_prefs(
-            effective_kind,
-            Some(checkpoint_dir.display().to_string()),
-            Some(context),
-        );
-
-        // Stop any existing server before starting a fresh one, advancing the
-        // lifecycle generation so an in-flight start cancelled by stop() or a
-        // newer start() cannot resurrect stale state.
-        let (start_gen, previous) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            guard.generation = guard.generation.wrapping_add(1);
-            let generation = guard.generation;
-            guard.state = NativeFlintState::Starting;
-            guard.last_error = None;
-            if guard.server.is_some() {
-                self.registry.set_graff_native_flint(None);
-            }
-            (generation, guard.server.take())
+        // Explicit restarts retire the old worker immediately. Picker requests
+        // prepare the lazy backend first, keeping the current model available
+        // if the new tokenizer is invalid or loopback setup fails.
+        let save_prefs = || {
+            self.registry.set_native_model_prefs(
+                effective_kind,
+                Some(checkpoint_dir.display().to_string()),
+                Some(context),
+            )
         };
-        if let Some(prev) = previous {
-            prev.stop();
-        }
+        let start_gen = if let Some(generation) = ensure_generation {
+            generation
+        } else {
+            let (generation, previous) = {
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                save_prefs();
+                guard.generation = guard.generation.wrapping_add(1);
+                guard.state = NativeFlintState::Starting;
+                guard.last_error = None;
+                if guard.server.is_some() {
+                    self.registry.set_graff_native_flint(None);
+                }
+                (guard.generation, guard.take_server())
+            };
+            self.close_previous(previous);
+            generation
+        };
 
         match start_native_backend(
             binary,
@@ -787,58 +869,66 @@ impl FlintManager {
         )
         .await
         {
-            Ok((addr, api_key, cancel, backend)) => {
-                let url = format!("http://{addr}/v1/chat/completions");
-                let superseded = {
+            Ok((addr, api_key, cancel, backend, gate)) => {
+                let server = RunningServer {
+                    addr,
+                    api_key: api_key.clone(),
+                    model_kind: effective_kind,
+                    context,
+                    checkpoint_dir: checkpoint_dir.clone(),
+                    cancel,
+                    backend,
+                    gate,
+                };
+                let previous = {
                     let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                     if guard.generation != start_gen {
-                        Some(RunningServer {
-                            addr,
-                            api_key,
-                            model_kind: effective_kind,
-                            context,
-                            checkpoint_dir,
-                            cancel,
-                            backend,
-                        })
-                    } else {
-                        guard.state = NativeFlintState::Running;
-                        guard.last_error = None;
-                        guard.server = Some(RunningServer {
-                            addr,
-                            api_key: api_key.clone(),
-                            model_kind: effective_kind,
-                            context,
-                            checkpoint_dir,
-                            cancel,
-                            backend,
-                        });
-                        // Publish before status can observe Running. A stop must
-                        // never clear a newer server's credentials after unlocking.
-                        self.registry.set_graff_native_flint(Some(NativeFlintEnv {
-                            url,
-                            api_key,
-                            context,
-                        }));
-                        None
+                        drop(guard);
+                        server.stop();
+                        return Err("Start was cancelled by a newer stop or start request.".into());
                     }
+                    if ensure_generation.is_some() {
+                        // An HTTP request could arrive while loading the tokenizer.
+                        // Acquire and close atomically with respect to admission.
+                        if let Some(old) = &guard.server
+                            && !old.retire_if_idle()
+                        {
+                            drop(guard);
+                            server.stop();
+                            return Err(MODEL_BUSY.into());
+                        }
+                        guard.generation = guard.generation.wrapping_add(1);
+                        save_prefs();
+                    }
+                    let previous = guard.take_server();
+                    guard.server = Some(server);
+                    guard.state = NativeFlintState::Running;
+                    guard.last_error = None;
+                    self.registry.set_graff_native_flint(Some(NativeFlintEnv {
+                        url: format!("http://{addr}/v1/chat/completions"),
+                        api_key,
+                        context,
+                    }));
+                    previous
                 };
-                if let Some(stale) = superseded {
-                    stale.stop();
-                    return Err("Start was cancelled by a newer stop or start request.".into());
-                }
+                self.close_previous(previous);
                 Ok(self.status())
             }
             Err(err) => {
-                {
-                    let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                    if guard.generation == start_gen {
-                        guard.state = NativeFlintState::Error;
-                        guard.last_error = Some(err.clone());
-                    }
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if ensure_generation.is_none() && guard.generation == start_gen {
+                    guard.state = NativeFlintState::Error;
+                    guard.last_error = Some(err.clone());
                 }
                 Err(err)
             }
+        }
+    }
+
+    fn close_previous(&self, previous: Option<RunningServer>) {
+        if let Some(prev) = previous {
+            prev.stop();
+            self.inner.lock().unwrap_or_else(|p| p.into_inner()).closing -= 1;
         }
     }
 
@@ -849,11 +939,9 @@ impl FlintManager {
             guard.state = NativeFlintState::Stopped;
             guard.last_error = None;
             self.registry.set_graff_native_flint(None);
-            guard.server.take()
+            guard.take_server()
         };
-        if let Some(prev) = previous {
-            prev.stop();
-        }
+        self.close_previous(previous);
         self.status()
     }
 
@@ -1422,15 +1510,7 @@ async fn start_native_backend(
     progress: GlimmerProgressSlot,
     draft_dir: Option<PathBuf>,
     shaders_dir: Option<PathBuf>,
-) -> Result<
-    (
-        SocketAddr,
-        String,
-        CancellationToken,
-        Arc<Mutex<Box<dyn DynBackend>>>,
-    ),
-    String,
-> {
+) -> Result<LocalHttpServer, String> {
     let tok_path = checkpoint_dir.join("tokenizer.json");
     let model_kind = cfg.model_kind;
     let tokenizer = tokio::task::spawn_blocking(move || {
@@ -1506,30 +1586,14 @@ async fn start_native_backend(
     _progress: GlimmerProgressSlot,
     _draft_dir: Option<PathBuf>,
     _shaders_dir: Option<PathBuf>,
-) -> Result<
-    (
-        SocketAddr,
-        String,
-        CancellationToken,
-        Arc<Mutex<Box<dyn DynBackend>>>,
-    ),
-    String,
-> {
+) -> Result<LocalHttpServer, String> {
     Err("Native Flint currently requires macOS on Apple Silicon (arm64).".into())
 }
 
 async fn spawn_http_server(
     backend: Box<dyn DynBackend>,
     cancel: CancellationToken,
-) -> Result<
-    (
-        SocketAddr,
-        String,
-        CancellationToken,
-        Arc<Mutex<Box<dyn DynBackend>>>,
-    ),
-    String,
-> {
+) -> Result<LocalHttpServer, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|e| format!("could not bind Native Flint loopback port: {e}"))?;
@@ -1540,6 +1604,7 @@ async fn spawn_http_server(
     let shared_backend = Arc::new(Mutex::new(backend));
     let gate = Arc::new(Semaphore::new(1));
 
+    let admission = gate.clone();
     let loop_cancel = cancel.clone();
     let loop_backend = shared_backend.clone();
     let loop_key = api_key.clone();
@@ -1560,7 +1625,7 @@ async fn spawn_http_server(
         }
     });
 
-    Ok((addr, api_key, cancel, shared_backend))
+    Ok((addr, api_key, cancel, shared_backend, admission))
 }
 
 fn check_bearer(auth_header: Option<&str>, api_key: &str) -> bool {
@@ -1764,7 +1829,7 @@ async fn handle_connection(
         }
     };
 
-    let Ok(_permit) = gate.try_acquire_owned() else {
+    let Ok(permit) = gate.try_acquire_owned() else {
         return write_json(
             &mut stream,
             429,
@@ -1819,7 +1884,12 @@ async fn handle_connection(
 
     let include_usage = validated.include_usage;
     let b = backend.clone();
+    // A disconnected SSE reader can leave blocking inference alive. Hold
+    // admission until both inference and delivery have finished.
+    let admission = Arc::new(permit);
+    let worker_admission = admission.clone();
     let mut task = tokio::task::spawn_blocking(move || {
+        let _permit = worker_admission;
         let mut guard = b.lock().unwrap_or_else(|p| p.into_inner());
         guard.complete(&validated)
     });
@@ -2049,6 +2119,7 @@ for line in sys.stdin:
                 context: 8192,
                 checkpoint_dir: data.path().into(),
                 cancel: CancellationToken::new(),
+                gate: Arc::new(Semaphore::new(1)),
                 backend: Arc::new(Mutex::new(Box::new(backend))),
             });
         }
@@ -2095,9 +2166,10 @@ for line in sys.stdin:
             vec![255],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
-            .await
-            .unwrap();
+        let (addr, api_key, cancel, _shared, _gate) =
+            spawn_http_server(backend, CancellationToken::new())
+                .await
+                .unwrap();
         let client = reqwest::Client::new();
 
         // /health requires no auth
@@ -2421,9 +2493,10 @@ for line in sys.stdin:
             vec![254],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
-            .await
-            .unwrap();
+        let (addr, api_key, cancel, _shared, _gate) =
+            spawn_http_server(backend, CancellationToken::new())
+                .await
+                .unwrap();
         let client = reqwest::Client::new();
 
         let models: Value = client
@@ -2666,9 +2739,10 @@ for line in sys.stdin:
             vec![253],
             300,
         ));
-        let (addr, api_key, cancel, _shared) = spawn_http_server(backend, CancellationToken::new())
-            .await
-            .unwrap();
+        let (addr, api_key, cancel, _shared, _gate) =
+            spawn_http_server(backend, CancellationToken::new())
+                .await
+                .unwrap();
         let client = reqwest::Client::new();
         let http_resp = client
             .post(format!("http://{addr}/v1/chat/completions"))

@@ -2339,6 +2339,7 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_GRAFF_COMPACT_AT
             | methods::GET_NATIVE_GLIMMER_PROGRESS
             | methods::GET_NATIVE_FLINT_STATUS
+            | methods::ENSURE_NATIVE_MODEL
             | methods::START_NATIVE_FLINT
             | methods::STOP_NATIVE_FLINT
             | methods::GET_DICTATION_STATUS
@@ -3297,6 +3298,24 @@ impl EngineRpc {
                     RpcError::Failed("Native Flint is unavailable on this engine".into())
                 })?;
                 RpcReply::value(&flint.status())
+            }
+            methods::ENSURE_NATIVE_MODEL => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields, rename_all = "camelCase")]
+                struct EnsureModel {
+                    model_kind: crate::flint_policy::NativeModelKind,
+                    #[serde(default, rename = "targetDeviceId")]
+                    _device: Option<String>,
+                }
+                let p: EnsureModel = parse_params(params)?;
+                let flint = self.flint.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Local models are unavailable on this engine".into())
+                })?;
+                let status = flint
+                    .ensure_model(p.model_kind)
+                    .await
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
             }
             methods::START_NATIVE_FLINT => {
                 let flint = self.flint.as_ref().ok_or_else(|| {
