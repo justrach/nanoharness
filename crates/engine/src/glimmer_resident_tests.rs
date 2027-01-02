@@ -32,6 +32,8 @@ pause()
 if select.select([sys.stdin], [], [], 0)[0]:
     sys.exit("received command before READY")
 print("READY", flush=True)
+if os.path.exists("stall"):
+    signal.pause()  # A large prompt cannot finish writing to this pipe.
 for command in sys.stdin:
     record("commands", command.rstrip("\n"))
     if command == "QUIT\n":
@@ -46,7 +48,10 @@ for command in sys.stdin:
         os.unlink("fail")
         if mode == "eof":
             sys.exit(11)
-        print("ERROR synthetic refusal", flush=True)
+        if mode == "error":
+            print("ERROR synthetic refusal", flush=True)
+        else:
+            print(mode, flush=True)
         continue
     print("DECODE 1", flush=True)
     pause()
@@ -207,6 +212,80 @@ fn error_frame_clears_progress_and_restarts_worker() {
 #[test]
 fn unexpected_eof_clears_progress_and_restarts_worker() {
     check_recovery("eof");
+}
+
+#[test]
+fn invalid_counts_or_empty_output_fail_and_clear_the_session() {
+    // The fixture has already sent PREFILL 2 2. A valid result after each
+    // bad frame makes ignoring it observable instead of waiting for EOF.
+    for frame in [
+        "PREFILL 2 3",
+        "PREFILL 3 2",
+        "PREFILL 1 2",
+        "DECODE 0",
+        "DECODE 5",
+        "DECODE 2\nDECODE 1",
+        "DECODE 1\nPREFILL 2 2",
+        "DECODE 3",
+        "GEN_TOKENS ",
+        "GEN_TOKENS ,",
+        "GEN_TOKENS 1,2,3,4,5",
+    ] {
+        check_recovery(&format!("{frame}\nGEN_TOKENS 42,200008"));
+    }
+}
+
+#[test]
+fn missing_token_in_a_result_never_silently_shortens_the_history() {
+    check_recovery("GEN_TOKENS 42,,200008");
+}
+
+#[tokio::test]
+async fn stop_reaps_a_stalled_child_during_loading_or_a_large_prompt_write() {
+    for loading in [true, false] {
+        let dir = fixture();
+        let root = dir.path();
+        if loading {
+            assert!(
+                Command::new("mkfifo")
+                    .arg(root.join("gate"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            fs::write(root.join("stall"), "").unwrap();
+        }
+        let slot: GlimmerProgressSlot = Arc::default();
+        let mut child = worker(root, NativeModelKind::Glimmer, slot.clone());
+        let cancel = child.cancel.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            child.request(&request(1, &vec![123_456; 65_536], 4, true))
+        });
+        let phase = if loading { "loading" } else { "prefill" };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !root.join("waiting").exists()
+                || slot
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|p| p.phase != phase)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker never entered the requested phase");
+        cancel.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("Stop waited for the hung child")
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("stopped"), "{error}");
+        assert!(slot.lock().unwrap().is_none());
+        assert_reaped(root, 1);
+    }
 }
 
 #[test]
