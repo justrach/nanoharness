@@ -2808,6 +2808,10 @@ pub fn sse_events(result: &Value, include_usage: bool) -> Vec<Value> {
 }
 
 #[cfg(test)]
+#[path = "local_first_turn.rs"]
+mod local_first_turn;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
