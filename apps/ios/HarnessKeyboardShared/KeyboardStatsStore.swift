@@ -113,10 +113,19 @@ final class KeyboardStatsStore: @unchecked Sendable {
     private let lock = NSLock()
     private var current: KeyboardStatsSnapshot
     private var pendingSaveWork: DispatchWorkItem?
+    private var lastLoadedModificationDate: Date?
+    private var hasUnflushedLocalMutation = false
+
+    /// Counts JSON file reads after init. Tests use this to pin the hot path.
+    private(set) var testingDiskLoadCount = 0
+    /// When true, every mutation rereads the file, matching the pre-fix path.
+    var testingForceReloadEveryMutation = false
 
     init(fileURL: URL = KeyboardAppGroup.statsFileURL) {
         self.fileURL = fileURL
         self.current = Self.load(from: fileURL) ?? KeyboardStatsSnapshot()
+        self.lastLoadedModificationDate = Self.modificationDate(of: fileURL)
+        self.testingDiskLoadCount = 0
     }
 
     func snapshot(reloadFromDisk: Bool = false) -> KeyboardStatsSnapshot {
@@ -129,9 +138,11 @@ final class KeyboardStatsStore: @unchecked Sendable {
     }
 
     func recordCharacter(at date: Date = Date(), debounced: Bool = true) {
-        mutate(at: date, debounced: debounced) { totals, bucket in
-            totals.charactersTyped += 1
-            bucket.charactersTyped += 1
+        KeyboardLatency.measure(.stats) {
+            mutate(at: date, debounced: debounced) { totals, bucket in
+                totals.charactersTyped += 1
+                bucket.charactersTyped += 1
+            }
         }
     }
 
@@ -187,21 +198,29 @@ final class KeyboardStatsStore: @unchecked Sendable {
         lock.lock()
         pendingSaveWork?.cancel()
         pendingSaveWork = nil
+        hasUnflushedLocalMutation = false
         let snap = current
         let url = fileURL
         lock.unlock()
         Self.write(snap, to: url)
+        lock.lock()
+        lastLoadedModificationDate = Self.modificationDate(of: url)
+        lock.unlock()
     }
 
     func reset() {
         lock.lock()
         pendingSaveWork?.cancel()
         pendingSaveWork = nil
+        hasUnflushedLocalMutation = false
         current = KeyboardStatsSnapshot()
         let snap = current
         let url = fileURL
         lock.unlock()
         Self.write(snap, to: url)
+        lock.lock()
+        lastLoadedModificationDate = Self.modificationDate(of: url)
+        lock.unlock()
     }
 
     // MARK: - Export & Import
@@ -281,6 +300,10 @@ final class KeyboardStatsStore: @unchecked Sendable {
         lock.unlock()
 
         Self.write(result, to: url)
+        lock.lock()
+        lastLoadedModificationDate = Self.modificationDate(of: url)
+        hasUnflushedLocalMutation = false
+        lock.unlock()
         return result
     }
 
@@ -293,9 +316,7 @@ final class KeyboardStatsStore: @unchecked Sendable {
     ) {
         let day = KeyboardStatsSnapshot.dayKey(for: date)
         lock.lock()
-        if let disk = Self.load(from: fileURL), disk.updatedAt > current.updatedAt {
-            current = disk
-        }
+        reloadFromDiskIfNeededLocked()
         var bucket = current.daily[day] ?? KeyboardStatsTotals()
         transform(&current.totals, &bucket)
         current.daily[day] = bucket
@@ -310,6 +331,7 @@ final class KeyboardStatsStore: @unchecked Sendable {
         let url = fileURL
 
         if debounced {
+            hasUnflushedLocalMutation = true
             pendingSaveWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 self?.flush()
@@ -320,9 +342,40 @@ final class KeyboardStatsStore: @unchecked Sendable {
         } else {
             pendingSaveWork?.cancel()
             pendingSaveWork = nil
+            hasUnflushedLocalMutation = false
             lock.unlock()
             Self.write(snapshot, to: url)
+            lock.lock()
+            lastLoadedModificationDate = Self.modificationDate(of: url)
+            lock.unlock()
         }
+    }
+
+    private func reloadFromDiskIfNeededLocked() {
+        if testingForceReloadEveryMutation {
+            testingDiskLoadCount += 1
+            if let disk = Self.load(from: fileURL) {
+                current = disk
+                lastLoadedModificationDate = Self.modificationDate(of: fileURL)
+            }
+            return
+        }
+        let diskMTime = Self.modificationDate(of: fileURL)
+        let pending = pendingSaveWork != nil || hasUnflushedLocalMutation
+        guard KeyboardStatsPersistence.shouldReloadFromDisk(
+            hasUnflushedLocalMutation: pending,
+            diskModificationDate: diskMTime,
+            lastLoadedModificationDate: lastLoadedModificationDate
+        ) else { return }
+        testingDiskLoadCount += 1
+        if let disk = Self.load(from: fileURL) {
+            current = disk
+            lastLoadedModificationDate = diskMTime
+        }
+    }
+
+    private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
     }
 
     private static func load(from url: URL) -> KeyboardStatsSnapshot? {

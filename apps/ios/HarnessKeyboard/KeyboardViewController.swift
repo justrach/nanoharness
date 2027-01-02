@@ -1,5 +1,6 @@
 // Adapted from anomalyco/hex (MIT, Copyright (c) 2026 Christopher Langton).
 
+import os
 import UIKit
 
 @MainActor
@@ -9,7 +10,12 @@ final class KeyboardViewController: UIInputViewController {
     private var heightConstraint: NSLayoutConstraint?
     private var presenceTimer: Timer?
 
+    private var launchSignpost: OSSignpostIntervalState?
+    private var launchStartedAt: CFTimeInterval = 0
+
     override func loadView() {
+        launchStartedAt = CACurrentMediaTime()
+        launchSignpost = KeyboardLatency.begin(.launch)
         let root = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
         root.allowsSelfSizing = true
         self.inputView = root
@@ -128,6 +134,14 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidAppear(animated)
         dictation.keyboardVisible = true
         dictation.consumePendingTranscriptIfAny()
+        if let launchSignpost {
+            KeyboardLatency.end(.launch, launchSignpost)
+            self.launchSignpost = nil
+            KeyboardLatency.logLaunch(
+                durationMs: (CACurrentMediaTime() - launchStartedAt) * 1000,
+                availableMemoryBytes: KeyboardLatency.availableMemoryBytes()
+            )
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -177,7 +191,6 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
-        dictation.consumePendingTranscriptIfAny()
         refreshHostEnvironment()
         fullKeyboardView?.textContextDidChange()
     }

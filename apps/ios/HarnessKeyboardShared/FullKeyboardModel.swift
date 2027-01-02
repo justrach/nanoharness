@@ -57,6 +57,10 @@ struct FullKeyboardModel: Equatable, Sendable {
         page == .letters && shift != .off
     }
 
+    var visualKeyState: KeyboardVisualKeyState {
+        KeyboardVisualKeyState(page: page, shift: shift)
+    }
+
     func displayedLabel(for key: String) -> String {
         guard page == .letters else { return key }
         return shift == .off ? key.lowercased() : key.uppercased()

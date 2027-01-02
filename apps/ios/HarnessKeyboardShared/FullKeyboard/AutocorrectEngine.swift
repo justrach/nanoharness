@@ -31,9 +31,16 @@ protocol KeyboardSpellChecking: AnyObject {
 final class UIKitSpellChecker: KeyboardSpellChecking {
     private let checker = UITextChecker()
     private let language = "en_US"
+    private let cacheLimit = 256
+    private var validCache: [String: Bool] = [:]
+    private var guessCache: [String: [String]] = [:]
+    private var completionCache: [String: [String]] = [:]
+    private(set) var uncachedLookups = 0
 
     func isWordValid(_ word: String) -> Bool {
         guard !word.isEmpty else { return false }
+        if let cached = validCache[word] { return cached }
+        uncachedLookups += 1
         let ns = word as NSString
         let range = checker.rangeOfMisspelledWord(
             in: word,
@@ -42,19 +49,36 @@ final class UIKitSpellChecker: KeyboardSpellChecking {
             wrap: false,
             language: language
         )
-        return range.location == NSNotFound
+        let valid = range.location == NSNotFound
+        remember(&validCache, key: word, value: valid)
+        return valid
     }
 
     func guesses(for word: String) -> [String] {
         guard !word.isEmpty else { return [] }
+        if let cached = guessCache[word] { return cached }
+        uncachedLookups += 1
         let ns = word as NSString
-        return checker.guesses(forWordRange: NSRange(location: 0, length: ns.length), in: word, language: language) ?? []
+        let guesses = checker.guesses(forWordRange: NSRange(location: 0, length: ns.length), in: word, language: language) ?? []
+        remember(&guessCache, key: word, value: guesses)
+        return guesses
     }
 
     func completions(for prefix: String) -> [String] {
         guard !prefix.isEmpty else { return [] }
+        if let cached = completionCache[prefix] { return cached }
+        uncachedLookups += 1
         let ns = prefix as NSString
-        return checker.completions(forPartialWordRange: NSRange(location: 0, length: ns.length), in: prefix, language: language) ?? []
+        let completions = checker.completions(forPartialWordRange: NSRange(location: 0, length: ns.length), in: prefix, language: language) ?? []
+        remember(&completionCache, key: prefix, value: completions)
+        return completions
+    }
+
+    private func remember<Value>(_ cache: inout [String: Value], key: String, value: Value) {
+        if cache.count >= cacheLimit {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[key] = value
     }
 }
 
