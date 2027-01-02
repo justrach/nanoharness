@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDelegate {
     weak var view: UITextView?
+    let spelling = ComposerSpelling()
     var textChanged: (String) -> Void = { _ in }
     var focusChanged: (Bool) -> Void = { _ in }
     var onManualEdit: (() -> Void)?
@@ -66,6 +67,7 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
 
     func apply(text: String, selectedOffset: Int? = nil, dimmedRange: NSRange? = nil) {
         guard let view else { return }
+        if view.text != text || dimmedRange != nil || selectedOffset != nil { spelling.clear() }
         let total = text.utf16.count
         if let dimmedRange {
             let loc = min(max(dimmedRange.location, 0), total)
@@ -122,16 +124,32 @@ final class ComposerEditorController: NSObject, UITextViewDelegate, UITextDropDe
         applying = false
     }
 
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange,
+                  replacementText text: String) -> Bool {
+        if !applying { spelling.willChange(textView, range: range, replacement: text) }
+        return true
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        if textView.selectedRange != NSRange(location: textView.textStorage.length, length: 0) {
+            spelling.clear()
+        }
+    }
+
     func textViewDidChange(_ textView: UITextView) {
         guard !applying else { return }
         lastDimmedRange = nil
+        spelling.changed(textView)
         textChanged(textView.text)
         onManualEdit?()
         textView.invalidateIntrinsicContentSize()
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) { focusChanged(true) }
-    func textViewDidEndEditing(_ textView: UITextView) { focusChanged(false) }
+    func textViewDidEndEditing(_ textView: UITextView) {
+        spelling.clear()
+        focusChanged(false)
+    }
 }
 
 final class ComposerTextView: UITextView {

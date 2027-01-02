@@ -268,8 +268,27 @@ struct ComposerShell<Chips: View>: View {
     /// strip gets a row of its own rather than hiding the tier behind the mic.
     private var pickerStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.spaceSM) { chips }
-                .padding(.trailing, Theme.spaceMD)
+            HStack(spacing: Theme.spaceSM) {
+                if focused, dimmedRange == nil, dictation?.isActive != true, let choice = editor.spelling.offer {
+                    Button {
+                        if let view = editor.view { editor.spelling.accept(choice, in: view) }
+                    } label: {
+                        Label(choice.replacement, systemImage: "text.badge.checkmark")
+                            .font(Theme.sans(14, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(Theme.accent.opacity(0.17), in: Capsule())
+                            .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("composer-spelling")
+                    .accessibilityLabel("Use \(choice.replacement)")
+                }
+                chips
+            }
+            .padding(.trailing, Theme.spaceMD)
         }
         .mask {
             HStack(spacing: 0) {
