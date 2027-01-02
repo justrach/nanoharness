@@ -20,6 +20,7 @@ const workspace = @import("workspace.zig");
 const agents = @import("agents.zig");
 const rows = @import("view_settings_agents_rows.zig");
 const cards = @import("view_settings_agents_cards.zig");
+const keep_awake = @import("view_settings_keep_awake.zig");
 const setup = @import("view_setup.zig");
 const App = @import("app.zig").App;
 const Allocator = std.mem.Allocator;
@@ -74,6 +75,7 @@ pub const Page = struct {
     device_menu: bool = false,
     device_anchor: ?ui.Rect = null,
     list_call: ?u64 = null,
+    awake: keep_awake.State = .{},
     /// graff's child agents (`GetGraffDraftSubagents`).
     draft: Phase = .idle,
     draft_on: bool = false,
@@ -142,6 +144,7 @@ pub const Page = struct {
     flint_poll_at: f64 = 0,
 
     pub fn deinit(p: *Page, gpa: Allocator) void {
+        p.awake.reset(gpa);
         if (p.list) |*l| l.deinit();
         if (p.title_models) |*m| m.deinit();
         for ([_]*std.ArrayList(u8){ &p.failure, &p.err, &p.install_notice, &p.titles_failure, &p.models_failure, &p.flint_custom_dir, &p.flint_err, &p.flint_opened_url }) |l| l.deinit(gpa);
@@ -931,6 +934,7 @@ pub fn setTarget(a: *App, target: ?[]const u8) void {
     if (same) return a.redraw();
     cancelSignIn(a);
     clearFailure(a);
+    p.awake.reset(a.gpa);
     inline for (.{ "list_call", "draft_call", "compact_call", "autonomy_call", "titles_call", "models_call", "install_call" }) |f| @field(p, f) = null;
     p.autonomy = .idle;
     p.autonomy_saving = false;
@@ -988,6 +992,7 @@ pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
     if (p.err.items.len > 0) _ = errorStrip(c, k, p.err.items, set.inner_w);
     if (p.install_notice.items.len > 0) set.subtitle(c, k, p.install_notice.items, false);
     if (@import("view_setup.zig").enabled) cards.accessCard(c, a, k);
+    keep_awake.card(c, a, k);
     switch (p.phase) {
         .idle, .loading => {
             const cd = set.card(c, k);

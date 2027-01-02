@@ -123,6 +123,10 @@
     "reasoningLevels": []
    }
   ],
+  "GetKeepAwake": {
+   "enabled": false,
+   "supported": false
+  },
   "GetNativeFlintStatus": {
    "$seq": [
     {

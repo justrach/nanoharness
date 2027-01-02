@@ -55,7 +55,7 @@ const st_complete =
 /// A scripted engine's replies: the agents list, and `rest` (method: reply
 /// pairs, comma first) for the requests under test.
 fn replies(comptime status: []const u8, comptime rest: []const u8) []const u8 {
-    return "{\"ListHarnesses\":" ++ mock_harnesses ++ ",\"GetNativeFlintStatus\":" ++ status ++ rest ++ "}";
+    return "{\"ListHarnesses\":" ++ mock_harnesses ++ ",\"GetKeepAwake\":{\"supported\":false,\"enabled\":false},\"GetNativeFlintStatus\":" ++ status ++ rest ++ "}";
 }
 
 /// Settings › Agents on a connected, scripted engine whose native status is
@@ -365,7 +365,7 @@ test "native download card follows the engine until the download ends" {
     if (comptime builtin.os.tag != .macos) return;
     var a: App = undefined;
     var t: ui.Tester = undefined;
-    try open(&a, &t, st_downloading, "{\"ListHarnesses\":" ++ mock_harnesses ++ ",\"GetNativeFlintStatus\":{\"$seq\":[" ++ st_downloading ++ "," ++ st_downloading_later ++ "," ++ st_complete ++ "]}}");
+    try open(&a, &t, st_downloading, replies("{\"$seq\":[" ++ st_downloading ++ "," ++ st_downloading_later ++ "," ++ st_complete ++ "]}", ""));
     defer {
         t.deinit();
         a.deinit();
@@ -546,7 +546,7 @@ test "native download card keeps asking while a file is verified" {
     if (comptime builtin.os.tag != .macos) return;
     var a: App = undefined;
     var t: ui.Tester = undefined;
-    try open(&a, &t, st_verifying, "{\"ListHarnesses\":" ++ mock_harnesses ++ ",\"GetNativeFlintStatus\":{\"$seq\":[" ++ st_verifying ++ "," ++ st_verifying ++ "," ++ st_complete ++ "]}}");
+    try open(&a, &t, st_verifying, replies("{\"$seq\":[" ++ st_verifying ++ "," ++ st_verifying ++ "," ++ st_complete ++ "]}", ""));
     defer {
         t.deinit();
         a.deinit();
