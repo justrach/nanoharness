@@ -60,6 +60,12 @@ async fn malformed_or_absent_kind_cannot_default_to_flint() {
         json!({"modelKind":null}),
         json!({"modelKind":0}),
         json!({"modelKind":"unknown","targetDeviceId":core.device_id}),
+        json!(["flint"]),
+        json!(["qwen4", "fixture-device"]),
+        json!({"modelKind":"flint", "context":8192}),
+        json!({"modelKind":"qwen4", "checkpointDir":"synthetic"}),
+        json!({"modelKind":"غير معروف"}),
+        json!({"modelKind":"x".repeat(8192)}),
     ] {
         let err = core
             .rpc_service()
@@ -281,6 +287,103 @@ mod apple {
             );
         }
         core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wrong_weights_preserve_the_active_model() {
+        let root = tempfile::tempdir().unwrap();
+        let core = fixture(root.path());
+        let before = running(&core).await;
+        core.registry.set_native_checkpoint_dir(
+            Qwen4,
+            root.path().join(Flint.as_str()).display().to_string(),
+        );
+        let reply = ensure(&core, Qwen4).await;
+        assert!(matches!(reply, Err(RpcError::Failed(_))), "{reply:?}");
+        assert_eq!(core.flint.status().endpoint_url, before.endpoint_url);
+        assert_eq!(core.registry.native_model_kind(), Some(Flint));
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn exact_context_limit_is_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let core = fixture(root.path());
+        core.registry
+            .set_native_model_prefs(Flint, None, Some(131_072));
+        let started = ensure(&core, Flint).await.unwrap();
+        assert_eq!(started.context, 131_072);
+        assert_eq!(core.registry.native_flint_context(), Some(131_072));
+        core.shutdown().await;
+    }
+
+    // Keep the tokenizer task queued behind a held blocking worker. The first
+    // poll has checked the current model, but cannot publish its replacement.
+    fn interrupt_preparation(stop: bool) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let core = fixture(root.path());
+            let before = running(&core).await;
+            let (entered, ready) = oneshot::channel();
+            let (release, hold) = mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+            ready.await.unwrap();
+            let mut pending = Box::pin(core.flint.ensure_model(Qwen4));
+            tokio::select! {
+                biased;
+                result = &mut pending => panic!("expected pending preparation, got {result:?}"),
+                () = std::future::ready(()) => {}
+            }
+            let permit = if stop {
+                core.flint.stop();
+                None
+            } else {
+                let guard = core.flint.inner.lock().unwrap();
+                let gate = guard.server.as_ref().unwrap().gate.clone();
+                Some(gate.try_acquire_owned().unwrap())
+            };
+            let generation = core.flint.inner.lock().unwrap().generation;
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            let result = pending.await;
+            drop(permit);
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(core.flint.inner.lock().unwrap().generation, generation);
+            assert_eq!(core.registry.native_model_kind(), Some(Flint));
+            assert_eq!(core.registry.native_flint_context(), Some(8_192));
+            if stop {
+                assert_eq!(core.flint.status().state, NativeFlintState::Stopped);
+                assert!(
+                    core.registry
+                        .graff_native_flint_slot()
+                        .read()
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert_eq!(core.flint.status().endpoint_url, before.endpoint_url);
+                assert_eq!(ensure(&core, Qwen4).await.unwrap().model_kind, Qwen4);
+            }
+            core.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn stop_during_preparation_prevents_late_publication() {
+        interrupt_preparation(true);
+    }
+
+    #[test]
+    fn admission_during_preparation_protects_the_old_model() {
+        interrupt_preparation(false);
     }
 
     struct HeldBackend {
