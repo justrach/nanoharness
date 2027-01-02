@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct SessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.pageSession) private var pageSession
     /// Open another session beside this one, or close this pane: set only on a Max-class iPhone (SplitScreen).
     @Environment(\.splitScreen) private var splitScreen
@@ -784,18 +785,28 @@ struct SessionView: View {
             }
             .motionAnimation(Motion.fadeQuick, value: pillShows(chat))
             .background {
-                LinearGradient(
-                    stops: [
-                        .init(color: page.opacity(0), location: 0),
-                        .init(color: page.opacity(0.45), location: 0.25),
-                        .init(color: page.opacity(0.72), location: 0.6),
-                        .init(color: page, location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .padding(.top, verticalSizeClass == .compact ? 0 : -24)
-                .ignoresSafeArea(.container, edges: .bottom)
-                .allowsHitTesting(false)
+                // Soften the transition as a message scrolls beneath the
+                // dock. The card supplies its own glass and the status row
+                // stays legible even high above a multiline draft.
+                let fade: CGFloat = verticalSizeClass == .compact ? 0 : 24
+                Rectangle()
+                    .fill(reduceTransparency ? AnyShapeStyle(page) : AnyShapeStyle(.ultraThinMaterial))
+                    .mask {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: fade)
+                            Color.black
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        // Blend into the page behind the home indicator.
+                        LinearGradient(colors: [page.opacity(0), page],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: fade)
+                    }
+                    .padding(.top, -fade)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .allowsHitTesting(false)
             }
         }
         // Keep cover-display text and the attachment circle away from the physical

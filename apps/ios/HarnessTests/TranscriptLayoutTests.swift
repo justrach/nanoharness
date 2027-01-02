@@ -275,6 +275,8 @@ final class TranscriptLayoutTests: XCTestCase {
             }
         }
         await settle()
+        XCTAssertTrue(table.indexPathsForVisibleRows?.contains(path) == true,
+                      "The closing row must stay realized through the final streaming append")
         XCTAssertEqual(table.rectForRow(at: path).height, closedHeight, accuracy: 1)
         let peakHeight = heights.max()!
         XCTAssertTrue(heights.contains { $0 > closedHeight + 1 && $0 < peakHeight - 1 },
@@ -548,6 +550,62 @@ final class TranscriptLayoutTests: XCTestCase {
             await settle()
             assertTailVisible()
         }
+    }
+
+    func testHistoryRendersUnderKeyboardWithoutExpandingTouchOrVoiceOverArea() async throws {
+        await mount(turns: 24)
+        let table = try XCTUnwrap(harness.scroll.nativeScrollView as? TranscriptTableView)
+        let viewport = try XCTUnwrap(table.superview as? TranscriptViewport)
+        let initialBottom = viewport.convert(viewport.bounds, to: window).maxY
+        let initialHeight = harness.composerHeight
+        harness.composerHeight = 400 // Allow for the glass card and a portrait software keyboard.
+        await settle()
+        assertTailVisible()
+
+        harness.scroll.interactionEpoch &+= 1
+        harness.scroll.pinned = false
+        harness.scroll.userScrolling = true
+        harness.scroll.userDragging = true
+        table.setContentOffset(CGPoint(x: 0, y: table.contentOffset.y - 1_200), animated: false)
+        await settle()
+
+        let readable = viewport.convert(viewport.bounds, to: window)
+        let painted = table.convert(table.bounds, to: window)
+        XCTAssertEqual(initialBottom - readable.maxY, harness.composerHeight - initialHeight, accuracy: 1)
+        XCTAssertEqual(table.logicalViewportHeight, readable.height, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(painted.minY, 0, "Keep the header underlay")
+        XCTAssertGreaterThanOrEqual(painted.maxY, window.bounds.maxY - 1,
+                                    "History should continue to the bottom edge behind the keyboard")
+        XCTAssertFalse(viewport.clipsToBounds)
+        let underlay = table.visibleCells.filter {
+            let rect = table.convert($0.frame, to: window)
+            return rect.minY > readable.maxY && rect.intersects(window.bounds)
+        }
+        let last = try XCTUnwrap(underlay.max { $0.frame.maxY < $1.frame.maxY },
+                                 "Realize rows under the keyboard while reading history")
+        XCTAssertGreaterThanOrEqual(table.convert(last.frame, to: window).maxY, window.bounds.maxY - 1)
+        let accessible = try XCTUnwrap(viewport.accessibilityElements as? [UITableViewCell])
+        XCTAssertFalse(accessible.isEmpty)
+        for cell in underlay {
+            XCTAssertFalse(accessible.contains { $0 === cell })
+            let rect = table.convert(cell.frame, to: window).intersection(window.bounds)
+            let point = viewport.convert(CGPoint(x: rect.midX, y: rect.midY), from: window)
+            XCTAssertNil(viewport.hitTest(point, with: nil), "Underlay rows are visual only")
+        }
+    }
+
+    func testVoiceOverAtLatestWithKeyboardCannotPageBackwards() async throws {
+        await mount(turns: 24)
+        harness.composerHeight = 400
+        await settle()
+        assertTailVisible()
+        let table = try XCTUnwrap(harness.scroll.nativeScrollView as? TranscriptTableView)
+        let viewport = try XCTUnwrap(table.superview as? TranscriptViewport)
+        let latest = table.contentOffset.y
+        XCTAssertGreaterThan(table.contentInset.bottom, 300)
+        XCTAssertFalse(viewport.accessibilityScroll(.up), "No later page exists at the latest reply")
+        XCTAssertEqual(table.contentOffset.y, latest, accuracy: 0.5)
+        XCTAssertTrue(harness.scroll.pinned)
     }
 
     func testRowsRemainRealizedBeneathTopSafeArea() async {

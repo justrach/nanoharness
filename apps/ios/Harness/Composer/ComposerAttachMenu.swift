@@ -12,10 +12,8 @@ enum ComposerAttachSource: Equatable, Sendable {
     case pasteImage
 }
 
-/// The composer's `+` menu. Uses a fixed glass circle visual under a
-/// transparent native `Menu` so the UIKit menu lift/clip never distorts the
-/// glass rim, and keeps the `"Attach photos"` accessibility label expected by
-/// existing UI tests.
+/// The plus shares the composer's glass. Keep its visual outside the
+/// transparent native menu so the system lift leaves the glyph in place.
 struct ComposerAttachMenu: View {
     var cameraAvailable: Bool = CameraCapture.isAvailable
     var singleLine = false
@@ -32,7 +30,6 @@ struct ComposerAttachMenu: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(enabled ? Theme.textMuted : Theme.textFaint)
                 .frame(width: diameter, height: diameter)
-                .glassEffect(.regular.interactive(), in: Circle())
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 

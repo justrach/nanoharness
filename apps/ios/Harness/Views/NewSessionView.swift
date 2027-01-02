@@ -970,8 +970,7 @@ struct ZeronModelTierPill: View {
                             .foregroundStyle(Theme.textFaint)
                     }
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, reasoningLabel == nil ? 10 : 6)
+                .padding(.trailing, 6)
                 .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                 .contentShape(Rectangle())
             }
@@ -992,38 +991,43 @@ struct ZeronModelTierPill: View {
                             .foregroundStyle(Theme.textFaint)
                     }
                     .padding(.leading, 6)
-                    .padding(.trailing, 10)
                     .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ChipPressButtonStyle())
             }
         }
-        .glassEffect(.regular.interactive(), in: Capsule())
     }
 }
 
 /// Steer vs Queue follow-up toggle chip in the composer toolbar row (#787).
 struct ComposerSteerChip: View {
     let steersNow: Bool
+    let running: Bool
     let action: () -> Void
+
+    private var label: String { steersNow ? "Steer" : "Queue" }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: steersNow ? "bolt.fill" : "clock")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: running ? 11 : 15, weight: .semibold))
                     .foregroundStyle(steersNow ? Theme.accent : Theme.textMuted)
-                Text(steersNow ? "Steer" : "Queue")
-                    .font(Theme.sans(13, weight: .medium))
-                    .foregroundStyle(steersNow ? Theme.text.opacity(0.92) : Theme.textMuted)
-                    .lineLimit(1)
+                // Spell out the delivery mode when a follow-up can use it.
+                if running {
+                    Text(label)
+                        .font(Theme.sans(13, weight: .medium))
+                        .foregroundStyle(steersNow ? Theme.text.opacity(0.92) : Theme.textMuted)
+                        .lineLimit(1)
+                }
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: Theme.hitTarget)
-            .glassEffect(.regular.interactive(), in: Capsule())
+            .padding(.horizontal, running ? 8 : 0)
+            .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(ChipPressButtonStyle())
+        .accessibilityLabel(label)
         .accessibilityIdentifier("composer-steer-mode")
     }
 }

@@ -271,6 +271,135 @@ final class MobilePolishTests: XCTestCase {
         }
     }
 
+    func testGlassComposerInLightMode() { checkGlassComposer(mode: "light") }
+    func testGlassComposerInDarkMode() { checkGlassComposer(mode: "dark") }
+
+    // Tap actual keys. typeText bypasses the keyboard's word replacements.
+    private func tapKey(_ label: String, on keyboard: XCUIElement) {
+        let match = NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", label, label)
+        let key = keyboard.keys.matching(match).firstMatch
+        if key.exists && key.isHittable {
+            key.tap()
+        } else {
+            let button = keyboard.buttons.matching(match).firstMatch
+            XCTAssertTrue(button.isHittable, "No software key for \(label)")
+            button.tap()
+        }
+    }
+
+    private func typeOpeningWord(_ word: String) -> XCUIElement {
+        launch(["-route", "chat:chat-tabs", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
+        waitUntilHittable(composer, timeout: 12)
+        XCTAssertTrue((composer.value as? String ?? "").isEmpty)
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let lesson = app.otherElements["UIContinuousPathIntroductionView"].firstMatch
+        if lesson.exists {
+            lesson.buttons["Continue"].tap()
+            XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertGreaterThan(keyboard.frame.height, 135)
+        for letter in word { tapKey(String(letter), on: keyboard) }
+        XCTAssertEqual(composer.value as? String, word)
+        return keyboard
+    }
+
+    private func dismissAndCheckDraft(_ expected: String, keyboard: XCUIElement) {
+        let start = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, expected)
+        XCTAssertFalse(app.buttons["composer-spelling"].exists)
+    }
+
+    func testComposerSpellingBeforeSpace() {
+        for word in ["Hello", "Help", "Helllo"] {
+            let keyboard = typeOpeningWord(word)
+            let choice = app.buttons["composer-spelling"]
+            if word == "Helllo" {
+                capture("glass-spelling-before-space")
+                assertTapTarget(choice)
+                XCTAssertEqual(choice.label, "Use Hello")
+                choice.tap()
+                XCTAssertTrue(choice.waitForNonExistence(timeout: 3))
+                XCTAssertEqual(composer.value as? String, "Hello")
+            } else {
+                XCTAssertFalse(choice.exists, word)
+            }
+            XCTAssertTrue(keyboard.isHittable)
+            tapKey("space", on: keyboard)
+            XCTAssertFalse(choice.exists, word)
+            dismissAndCheckDraft(word == "Help" ? "Help " : "Hello ", keyboard: keyboard)
+            app.terminate()
+        }
+    }
+
+    func testComposerSpellingAfterSpace() throws {
+        let keyboard = typeOpeningWord("Helo")
+        let choice = app.buttons["composer-spelling"]
+        capture("glass-spelling-before")
+        waitUntilHittable(choice)
+        XCTAssertEqual(choice.label, "Use Hello")
+        tapKey("space", on: keyboard)
+        // The English keyboard can replace Helo with Help. A gray inline
+        // prediction can follow the space in the accessibility value.
+        let draft = try XCTUnwrap(composer.value as? String)
+        XCTAssertTrue(draft.hasPrefix("Help ") || draft.hasPrefix("Helo "), draft)
+        capture("glass-spelling-after-space")
+        assertTapTarget(choice)
+        XCTAssertEqual(choice.label, "Use Hello")
+        choice.tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertTrue(try XCTUnwrap(composer.value as? String).hasPrefix("Hello "))
+        // The next real key must land after the original separator without refocusing.
+        tapKey("z", on: keyboard)
+        dismissAndCheckDraft("Hello z", keyboard: keyboard)
+    }
+
+    private func checkGlassComposer(mode: String) {
+        launch(["-route", "chat:chat-tabs", "-huge", "-theme.mode", mode,
+                "-theme.light", "codegraff-light", "-theme.dark", "codegraff-dark"])
+        waitUntilHittable(tail, timeout: 12)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        capture("glass-\(mode)-idle")
+
+        let transcript = app.otherElements["transcript"]
+        scrollIntoHistory(transcript)
+        let jump = app.buttons["jump-to-latest"]
+        waitUntilHittable(jump)
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        waitUntilHittable(keyboard)
+        let draft = "Can we keep the keyboard open\nwhile reviewing these changes?"
+        composer.typeText(draft)
+        let send = app.buttons["composer-send"]
+        waitUntilHittable(send)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(jump.isHittable)
+        XCTAssertEqual(composer.value as? String, draft)
+        capture("glass-\(mode)-keyboard")
+        XCTAssertLessThanOrEqual(composer.frame.maxY, send.frame.minY + 1)
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44 - 0.01)
+
+        jump.tap()
+        waitUntilHittable(tail)
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertLessThanOrEqual(tail.frame.maxY, transcript.frame.maxY + 1)
+        XCTAssertLessThanOrEqual(transcript.frame.maxY, composer.frame.minY + 1)
+        XCTAssertEqual(composer.value as? String, draft)
+        capture("glass-\(mode)-latest")
+
+        tail.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, draft)
+        XCTAssertTrue(send.isHittable)
+        capture("glass-\(mode)-dismissed")
+    }
+
     func testJumpToLatestWithKeyboardUpPreservesTheDraftAndFocus() {
         launch(["-route", "chat:chat-tabs", "-huge"])
         waitUntilHittable(tail, timeout: 8)

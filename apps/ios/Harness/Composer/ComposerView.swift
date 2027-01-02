@@ -210,7 +210,7 @@ struct ComposerShell<Chips: View>: View {
                     }
                 }
                 input
-                    .padding(.leading, expanded && !singleLine ? 4 : (singleLine && expanded ? 0 : 13))
+                    .padding(.leading, expanded && !singleLine ? 8 : (singleLine && expanded ? 0 : 13))
                     .padding(.trailing, expanded && !singleLine ? 4 : 0)
                     .padding(.vertical, expanded && !singleLine ? 4 : 5)
                     .frame(minWidth: editorMinWidth,
@@ -243,14 +243,14 @@ struct ComposerShell<Chips: View>: View {
                     if showsVoiceButton { voiceButton }
                     actionButton
                 }
-                .padding(.top, expanded && !singleLine && !compact ? 8 : 0)
+                .padding(.top, expanded && !singleLine && !compact ? 6 : 0)
             }
         }
-        .padding(.horizontal, expanded && !singleLine ? 12 : 5)
-        .padding(.vertical, expanded && !singleLine && !compact ? 12 : 5)
-        // Pure native Liquid Glass (`FrameSchedule.lean`:
-        // `native_glass_preserves_specular_refraction`): no interior opaque fill
-        // and no stroke over the glass rim.
+        .padding(.horizontal, expanded && !singleLine ? 8 : 5)
+        .padding(.vertical, expanded && !singleLine && !compact ? 8 : 5)
+        // A single native glass surface surrounds the editor and toolbar.
+        // Keep the rim free of strokes and opaque fills (FrameSchedule.lean,
+        // native_glass_preserves_specular_refraction).
         .glassEffect(.regular.interactive(), in: surfaceShape)
         // The whole glass surface focuses the editor, not just the TextField's
         // own text box: the collapsed pill is mostly padding, and a tap that
@@ -268,7 +268,27 @@ struct ComposerShell<Chips: View>: View {
     /// strip gets a row of its own rather than hiding the tier behind the mic.
     private var pickerStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.spaceSM) { chips }
+            HStack(spacing: Theme.spaceSM) {
+                if focused, dimmedRange == nil, dictation?.isActive != true, let choice = editor.spelling.offer {
+                    Button {
+                        if let view = editor.view { editor.spelling.accept(choice, in: view) }
+                    } label: {
+                        Label(choice.replacement, systemImage: "text.badge.checkmark")
+                            .font(Theme.sans(14, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(Theme.accent.opacity(0.17), in: Capsule())
+                            .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("composer-spelling")
+                    .accessibilityLabel("Use \(choice.replacement)")
+                }
+                chips
+            }
+            .padding(.trailing, Theme.spaceMD)
         }
         .mask {
             HStack(spacing: 0) {
@@ -338,7 +358,6 @@ struct ComposerShell<Chips: View>: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(Theme.textMuted)
                 .frame(width: singleLine ? 40 : 44, height: singleLine ? 40 : 44)
-                .glassEffect(.regular.interactive(), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle(scale: 0.94))
@@ -427,7 +446,6 @@ struct ComposerShell<Chips: View>: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .frame(width: singleLine ? 40 : 44, height: singleLine ? 40 : 44)
-                    .glassEffect(.regular.interactive(), in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(PressScaleButtonStyle(scale: 0.94))
@@ -647,7 +665,6 @@ struct ComposerView: View {
             .foregroundStyle(Theme.textMuted)
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .glassEffect(.regular.interactive(), in: Capsule())
             .contentShape(Capsule())
             .frame(maxWidth: 220)
             .fixedSize(horizontal: false, vertical: true)
@@ -882,7 +899,7 @@ struct ComposerView: View {
                 }
                 // The chip says what a follow-up does now: Steer only when it
                 // would steer (#432); a chosen Steer that can't says Queue.
-                ComposerSteerChip(steersNow: currentDelivery.chipLabel == "Steer") {
+                ComposerSteerChip(steersNow: currentDelivery.chipLabel == "Steer", running: runLive) {
                     steerOverride = !effectiveSteersNow
                 }
                 ForEach(currentModel.options) { option in

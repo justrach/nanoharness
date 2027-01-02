@@ -103,7 +103,12 @@ final class TranscriptViewport: UIView {
         let oldRunway = table.tableFooterView?.frame.height ?? 0
         let following = table.followsBottom
         let height = max(bounds.height, window?.bounds.height ?? bounds.height)
-        table.setViewport(size: bounds.size, renderHeight: height)
+        // Keep a window of rows ending at the readable bottom. Taking the
+        // glass underlay out of that window recycles a collapsing tool row
+        // mid-animation, caching its unfinished height. Extend below it so
+        // the upper rows and keyboard animation keep their original anchor.
+        let bottom = window.map { max(0, $0.bounds.maxY - convert(bounds, to: $0).maxY) } ?? 0
+        table.setViewport(size: bounds.size, renderHeight: height, underlay: min(bottom, height))
         table.layoutIfNeeded()
         let heightDelta = oldHeight - bounds.height
         if abs(heightDelta) > 0.01 {
@@ -235,19 +240,20 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
     }
 
     var followsBottom: Bool { follow.pinned && !userOwnsScroll }
-    var logicalViewportHeight: CGFloat { max(0, bounds.height - contentInset.top) }
+    var logicalViewportHeight: CGFloat { max(0, bounds.height - contentInset.top - contentInset.bottom) }
     private var viewportHeight: CGFloat { logicalViewportHeight }
 
-    func setViewport(size: CGSize, renderHeight: CGFloat) {
+    func setViewport(size: CGSize, renderHeight: CGFloat, underlay bottomInset: CGFloat) {
         let topInset = max(0, renderHeight - size.height)
-        let nextFrame = CGRect(x: 0, y: -topInset, width: size.width, height: renderHeight)
+        let nextFrame = CGRect(x: 0, y: -topInset, width: size.width, height: renderHeight + bottomInset)
         // UIKit reconstructs frame from bounds/center. Fractional safe-area
         // values can differ by floating-point noise; resetting an unchanged
         // offset here would cancel the native send animation.
         guard abs(frame.minY - nextFrame.minY) > 0.01
             || abs(frame.width - nextFrame.width) > 0.01
             || abs(frame.height - nextFrame.height) > 0.01
-            || abs(contentInset.top - topInset) > 0.01 else { return }
+            || abs(contentInset.top - topInset) > 0.01
+            || abs(contentInset.bottom - bottomInset) > 0.01 else { return }
         if abs(measuredWidth - size.width) > 0.5 {
             measuredHeights.removeAll(keepingCapacity: true)
             measuredWidth = size.width
@@ -259,10 +265,9 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         // Avoid a second spring inside UIKit's self-sizing rows.
         UIView.performWithoutAnimation {
             frame = nextFrame
-            contentInset.top = topInset
-            verticalScrollIndicatorInsets.top = topInset
-            let target = min(max(-topInset, logicalOffset - topInset),
-                             max(-topInset, contentSize.height - bounds.height))
+            contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+            verticalScrollIndicatorInsets = contentInset
+            let target = min(max(-topInset, logicalOffset - topInset), tailTarget)
             cancelFollowAnimation()
             setContentOffset(CGPoint(x: 0, y: target), animated: false)
             layoutIfNeeded()
@@ -280,7 +285,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         default: return false
         }
         let target = min(max(-contentInset.top, contentOffset.y + step * max(44, viewportHeight - 80)),
-                         max(-contentInset.top, contentSize.height - bounds.height))
+                         tailTarget)
         guard abs(target - contentOffset.y) > 0.5 else { return false }
         cancelFollowAnimation()
         follow.interactionEpoch &+= 1
@@ -289,7 +294,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         layoutIfNeeded()
         // Paging up through history is user scrolling too — grow the window.
         scheduleTopGrowth()
-        if step > 0, contentSize.height - bounds.height - contentOffset.y <= TranscriptView.stickThreshold {
+        if step > 0, contentEnd - contentOffset.y <= TranscriptView.stickThreshold {
             follow.arm()
             follow.resetRowLimit()
             goToLatest(animated: false)
@@ -529,7 +534,8 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
                       offset: rect.minY - top, height: rect.height)
     }
 
-    private var tailTarget: CGFloat { max(-contentInset.top, contentSize.height - bounds.height) }
+    private var contentEnd: CGFloat { contentSize.height + contentInset.bottom - bounds.height }
+    private var tailTarget: CGFloat { max(-contentInset.top, contentEnd) }
 
     private func restore(_ anchor: Anchor) {
         guard let index = rows.firstIndex(where: { $0.id == anchor.id }) else { return }
@@ -540,7 +546,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
         // settling its own measurement is not a collapse.
         let shrank = rows[index].version != anchor.version && rect.height < anchor.height - 0.5
         let visibleOffset = shrank ? max(anchor.offset, -max(0, rect.height - 44)) : anchor.offset
-        let target = min(max(-contentInset.top, rect.minY - visibleOffset - contentInset.top), max(-contentInset.top, contentSize.height - bounds.height))
+        let target = min(max(-contentInset.top, rect.minY - visibleOffset - contentInset.top), tailTarget)
         guard abs(contentOffset.y - target) > 0.5 else { return }
         cancelFollowAnimation()
         setContentOffset(CGPoint(x: 0, y: target), animated: false)
@@ -709,7 +715,7 @@ final class TranscriptTableView: UITableView, UITableViewDataSource, UITableView
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         perfFrames.refresh()
         let geometry = TranscriptGeometry(contentHeight: contentSize.height, viewportHeight: viewportHeight,
-            offset: contentOffset.y + contentInset.top, bottom: contentSize.height - contentOffset.y - bounds.height)
+            offset: contentOffset.y + contentInset.top, bottom: contentEnd - contentOffset.y)
         // The pan, not contentOffset, owns intent. Streaming self-sizing and
         // bounce recovery both move contentOffset without a finger reversal.
         let translation = panGestureRecognizer.translation(in: self).y
