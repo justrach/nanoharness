@@ -738,6 +738,7 @@ impl FlintManager {
             checkpoint_dir.clone(),
             checkpoint_cfg,
             context,
+            self.hardware.total_ram_bytes,
             draft_dir,
             shaders_dir,
         )
@@ -911,6 +912,7 @@ fn session_args(
     context: u32,
     model_kind: NativeModelKind,
     draft_dir: Option<&Path>,
+    total_ram_bytes: u64,
 ) -> Vec<std::ffi::OsString> {
     let mut args = vec![
         std::ffi::OsString::from("session"),
@@ -929,9 +931,17 @@ fn session_args(
             args.push("2".into());
         }
         NativeModelKind::Inkling => {
-            for knob in INKLING_KNOBS {
+            // Inkling's 4096-token prefill can exhaust Metal memory on a 48 GiB
+            // Mac. Keep the default when the host memory probe returns zero.
+            let small_batch = (1..=48 * crate::flint_policy::GIB).contains(&total_ram_bytes);
+            for &knob in INKLING_KNOBS {
+                let value = if small_batch && knob.starts_with("batch=") {
+                    "batch=512"
+                } else {
+                    knob
+                };
                 args.push("--knob".into());
-                args.push((*knob).into());
+                args.push(value.into());
             }
         }
         NativeModelKind::Qwen4 => {
@@ -1228,9 +1238,17 @@ impl ChildFlintWorker {
         context: u32,
         model_kind: NativeModelKind,
         draft_dir: Option<&Path>,
+        total_ram_bytes: u64,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(binary);
-        cmd.args(session_args(checkpoint_dir, context, model_kind, draft_dir))
+        let args = session_args(
+            checkpoint_dir,
+            context,
+            model_kind,
+            draft_dir,
+            total_ram_bytes,
+        );
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -1311,6 +1329,7 @@ async fn start_native_backend(
     checkpoint_dir: PathBuf,
     cfg: crate::flint_policy::CheckpointConfig,
     context: u32,
+    total_ram_bytes: u64,
     draft_dir: Option<PathBuf>,
     shaders_dir: Option<PathBuf>,
 ) -> Result<
@@ -1368,6 +1387,7 @@ async fn start_native_backend(
                     context,
                     model_kind,
                     draft_dir.as_deref(),
+                    total_ram_bytes,
                 )
             }),
             model_kind,
@@ -1385,6 +1405,7 @@ async fn start_native_backend(
     _checkpoint_dir: PathBuf,
     _cfg: crate::flint_policy::CheckpointConfig,
     _context: u32,
+    _total_ram_bytes: u64,
     _draft_dir: Option<PathBuf>,
     _shaders_dir: Option<PathBuf>,
 ) -> Result<
@@ -2215,7 +2236,7 @@ mod tests {
             (65_536, "0"),
             (131_072, "0"),
         ] {
-            let args = session_args(Path::new("flint"), context, NativeModelKind::Flint, None);
+            let args = session_args(Path::new("flint"), context, NativeModelKind::Flint, None, 0);
             assert_eq!(
                 args,
                 [
@@ -2234,8 +2255,28 @@ mod tests {
     }
 
     #[test]
+    fn inkling_session_args_limit_prefill_on_48_gib_macs() {
+        let dir = Path::new("inkling");
+        for (ram, expected) in [
+            (48 * GIB, "512"),
+            (32 * GIB, "512"),
+            (48 * GIB + 1, "4096"),
+            (64 * GIB, "4096"),
+            (0, "4096"),
+        ] {
+            let args = session_args(dir, 16_384, NativeModelKind::Inkling, None, ram);
+            let batches: Vec<_> = args
+                .iter()
+                .filter_map(|arg| arg.to_str()?.strip_prefix("batch="))
+                .collect();
+            assert_eq!(batches, [expected], "Inkling 16K prefill with {ram} bytes");
+        }
+    }
+
+    #[test]
     fn inkling_session_args_keep_only_inkling_knobs() {
-        let args = session_args(Path::new("inkling"), 16_384, NativeModelKind::Inkling, None);
+        let dir = Path::new("inkling");
+        let args = session_args(dir, 16_384, NativeModelKind::Inkling, None, 64 * GIB);
         let mut expected = vec!["session", "inkling", "--context", "16384"];
         expected.extend(INKLING_KNOBS.iter().flat_map(|&knob| ["--knob", knob]));
         assert_eq!(args, expected);
@@ -2246,7 +2287,7 @@ mod tests {
         let dir = Path::new("/tmp/qwen4-35b-a3b-mlx-4bit");
         let draft = Path::new("/tmp/qwen4-35b-a3b-dflash2");
 
-        let no_draft = session_args(dir, 65_536, NativeModelKind::Qwen4, None);
+        let no_draft = session_args(dir, 65_536, NativeModelKind::Qwen4, None, 48 * GIB);
         assert_eq!(
             no_draft
                 .iter()
@@ -2262,7 +2303,7 @@ mod tests {
             ]
         );
 
-        let with_draft = session_args(dir, 131_072, NativeModelKind::Qwen4, Some(draft));
+        let with_draft = session_args(dir, 131_072, NativeModelKind::Qwen4, Some(draft), 64 * GIB);
         assert_eq!(
             with_draft
                 .iter()
@@ -2523,7 +2564,7 @@ mod tests {
         let dir = Path::new("/tmp/muse-spark-open-816b-a42b");
         let draft = Path::new("/tmp/muse-spark-open-dflash2");
 
-        let no_draft = session_args(dir, 65_536, NativeModelKind::Spark, None);
+        let no_draft = session_args(dir, 65_536, NativeModelKind::Spark, None, 256 * GIB);
         assert_eq!(
             no_draft
                 .iter()
@@ -2537,7 +2578,7 @@ mod tests {
             ]
         );
 
-        let with_draft = session_args(dir, 131_072, NativeModelKind::Spark, Some(draft));
+        let with_draft = session_args(dir, 131_072, NativeModelKind::Spark, Some(draft), 512 * GIB);
         assert_eq!(
             with_draft
                 .iter()
