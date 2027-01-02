@@ -112,6 +112,8 @@ pub const INKLING_KNOBS: &[&str] = &[
 #[serde(rename_all = "camelCase")]
 pub struct NativeFlintStatus {
     pub platform_supported: bool,
+    #[serde(default)]
+    pub external_override: bool,
     pub ram_supported: bool,
     pub ram_tier: RamTier,
     pub total_ram_gb: u32,
@@ -331,14 +333,17 @@ fn validate_expected_checkpoint(dir: &Path, expected: NativeModelKind) -> (bool,
     }
 }
 
+fn external_nanoattention() -> bool {
+    std::env::var_os("GRAFF_NANOATTENTION_URL").is_some()
+        || std::env::var_os("NANOATTENTION_API_KEY").is_some()
+}
+
 impl FlintManager {
     /// Graff caches its single-model catalog across loopback server restarts.
     /// Read the current server after discovery, without probing checkpoints or
     /// taking the inference lock. Explicit process overrides own their catalog.
     pub(crate) fn reconcile_graff_models(&self, models: &mut Vec<harness_proto::Model>) {
-        if std::env::var_os("GRAFF_NANOATTENTION_URL").is_some()
-            || std::env::var_os("NANOATTENTION_API_KEY").is_some()
-        {
+        if external_nanoattention() {
             return;
         }
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -614,6 +619,7 @@ impl FlintManager {
 
         NativeFlintStatus {
             platform_supported: assessment.platform_supported,
+            external_override: external_nanoattention(),
             ram_supported: assessment.ram_supported,
             ram_tier: assessment.tier,
             total_ram_gb: assessment.total_ram_gb,
@@ -676,6 +682,11 @@ impl FlintManager {
     /// A picker click may reuse a server or replace an idle one. Unlike a
     /// Settings restart, it must never interrupt an already admitted request.
     pub async fn ensure_model(&self, kind: NativeModelKind) -> Result<NativeFlintStatus, String> {
+        if external_nanoattention() {
+            return Err(
+                "This Mac uses a custom NanoAttention provider. Choose one of its models.".into(),
+            );
+        }
         let generation = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.closing != 0 || guard.state == NativeFlintState::Starting {

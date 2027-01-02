@@ -3307,6 +3307,11 @@ impl EngineRpc {
                     #[serde(default, rename = "targetDeviceId")]
                     _device: Option<String>,
                 }
+                if !params.is_object() {
+                    return Err(RpcError::BadParams(
+                        "Expected an object with modelKind.".into(),
+                    ));
+                }
                 let p: EnsureModel = parse_params(params)?;
                 let flint = self.flint.as_ref().ok_or_else(|| {
                     RpcError::Failed("Local models are unavailable on this engine".into())
