@@ -592,6 +592,20 @@ final class TranscriptLayoutTests: XCTestCase {
         }
     }
 
+    func testVoiceOverAtLatestWithKeyboardCannotPageBackwards() async throws {
+        await mount(turns: 24)
+        harness.composerHeight = 400
+        await settle()
+        assertTailVisible()
+        let table = try XCTUnwrap(harness.scroll.nativeScrollView as? TranscriptTableView)
+        let viewport = try XCTUnwrap(table.superview as? TranscriptViewport)
+        let latest = table.contentOffset.y
+        XCTAssertGreaterThan(table.contentInset.bottom, 300)
+        XCTAssertFalse(viewport.accessibilityScroll(.up), "No later page exists at the latest reply")
+        XCTAssertEqual(table.contentOffset.y, latest, accuracy: 0.5)
+        XCTAssertTrue(harness.scroll.pinned)
+    }
+
     func testRowsRemainRealizedBeneathTopSafeArea() async {
         await mount(turns: 600)
         let table = harness.scroll.nativeScrollView as! TranscriptTableView
