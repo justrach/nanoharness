@@ -920,8 +920,11 @@ fn session_args(
     ];
     match model_kind {
         NativeModelKind::Flint => {
+            // nanoattention v0.3.95 restricts MLX attention at 16K and above
+            // to M3 Ultra with GQA8. Standard staged attention works across Macs.
+            let mlx_attention = if context < 16_384 { "1" } else { "0" };
             args.push("--mlx-attention".into());
-            args.push("1".into());
+            args.push(mlx_attention.into());
             args.push("--staged-row-tile".into());
             args.push("2".into());
         }
@@ -2201,6 +2204,41 @@ mod tests {
         assert_eq!(resp["choices"][0]["message"]["content"], "inkling ok");
 
         cancel.cancel();
+    }
+
+    #[test]
+    fn flint_session_args_use_standard_attention_from_16k() {
+        for (context, mlx) in [
+            (8_192, "1"),
+            (16_384, "0"),
+            (32_768, "0"),
+            (65_536, "0"),
+            (131_072, "0"),
+        ] {
+            let args = session_args(Path::new("flint"), context, NativeModelKind::Flint, None);
+            assert_eq!(
+                args,
+                [
+                    "session",
+                    "flint",
+                    "--context",
+                    &context.to_string(),
+                    "--mlx-attention",
+                    mlx,
+                    "--staged-row-tile",
+                    "2",
+                ],
+                "Flint launch arguments for {context} tokens"
+            );
+        }
+    }
+
+    #[test]
+    fn inkling_session_args_keep_only_inkling_knobs() {
+        let args = session_args(Path::new("inkling"), 16_384, NativeModelKind::Inkling, None);
+        let mut expected = vec!["session", "inkling", "--context", "16384"];
+        expected.extend(INKLING_KNOBS.iter().flat_map(|&knob| ["--knob", knob]));
+        assert_eq!(args, expected);
     }
 
     #[test]
