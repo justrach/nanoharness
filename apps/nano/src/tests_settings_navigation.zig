@@ -136,8 +136,17 @@ test "settings navigation keeps search and Back reachable on short windows and r
     try testing.expectEqual(@as(usize, 0), h.a.view.settings_search.text().len);
     h.t.typeText("hourly updates");
     h.t.settle(0.1);
-    try testing.expect(h.t.hasText("Connected computers and app updates"));
+    try testing.expect(h.t.hasText("App version, automatic updates and release notes"));
+    try testing.expect(!h.t.hasText("Connected computers, pairing and remote control"));
     try snap(&h, "compact-search");
+    try h.t.clickText("About & Updates");
+    h.t.settle(0.2);
+    try testing.expectEqual(Section.about, h.a.settings.section);
+    try testing.expectEqualStrings("", h.a.view.settings_search.text());
+    h.press(.{ .key = 'f', .cmd = true });
+    h.t.typeText("connected computers");
+    h.t.settle(0.1);
+    try testing.expect(h.t.hasText("Connected computers, pairing and remote control"));
     try h.t.clickText("Devices");
     h.t.settle(0.1);
     try testing.expectEqual(Section.devices, h.a.settings.section);
@@ -227,6 +236,12 @@ fn visitSettings(h: *Harness) !void {
     try testing.expectEqualStrings("theme", h.a.view.settings_search.text());
 }
 
+fn clearSettingsQuery(h: *Harness) !void {
+    h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
+    try testing.expect(h.a.view.settings_open);
+    try testing.expectEqualStrings("", h.a.view.settings_search.text());
+}
+
 test "reading flow Settings returns to the inline review caret on Escape and Back" {
     for ([_]bool{ false, true }) |back| {
         var h: Harness = undefined;
@@ -237,6 +252,7 @@ test "reading flow Settings returns to the inline review caret on Escape and Bac
         if (back) {
             try h.t.clickText("Back");
         } else {
+            try clearSettingsQuery(&h);
             h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
         }
         h.t.settle(0.2);
@@ -255,6 +271,7 @@ test "reading flow Settings respects a composer caret alongside a review and dro
     try startReviewDraft(&h);
     try visitSettings(&h);
     @import("app_panels.zig").cancelCommentDraft(&h.a);
+    try clearSettingsQuery(&h);
     h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
     try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
     h.t.typeText("Ask.");
@@ -266,6 +283,7 @@ test "reading flow Settings respects a composer caret alongside a review and dro
     h.t.key(.left);
     try testing.expectEqual(h.a.view.composer_id, h.t.ctx.focus);
     try visitSettings(&h);
+    try clearSettingsQuery(&h);
     h.press(.{ .key = @import("nanoui").ui.Shortcut.escape });
     h.t.typeText(" again");
     try testing.expectEqualStrings("Ask again.", h.a.composer.text());

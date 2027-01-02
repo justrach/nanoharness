@@ -16,7 +16,7 @@ const App = @import("app.zig").App;
 const phi: f32 = 1.618;
 
 pub fn page(c: *ui.Context, a: *App, k: theme.Colors) void {
-    set.header(c, k, "Account", null);
+    set.header(c, k, @import("settings.zig").Section.account.label(), null);
     set.subtitle(c, k, if (a.account.user == null)
         "Sign in with CodeGraff to sync sessions across devices and unlock your numbered CodeGraff member card."
     else if (a.account.scope == .synced)

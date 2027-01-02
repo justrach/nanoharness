@@ -5,7 +5,7 @@
   "scale": 2,
   "surface": "opaque",
   "workspaceScope": "local",
-  "openSettings": "devices",
+  "openSettings": "about",
   "env": {"DO_NOT_TRACK": "1"},
   "devices": [{"id": "dev-syn", "name": "Studio"}],
   "spaces": [{"id": "s", "deviceId": "dev-syn", "path": "/work/fieldnotes", "gitDetected": true}],

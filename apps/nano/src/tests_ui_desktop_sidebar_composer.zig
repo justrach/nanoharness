@@ -761,7 +761,7 @@ test "desktop parity settings default to project groups and clamp saved sidebar 
     s.setNumber("sidebarWidth", 300);
     try testing.expectEqual(@as(f32, 300), s.sidebarWidth());
     try testing.expectEqualStrings("General", settings.Section.appearance.group());
-    try testing.expectEqualStrings("Agents", settings.Section.agents.group());
+    try testing.expectEqualStrings("Agents & tools", settings.Section.agents.group());
     try testing.expectEqualStrings("Devices and data", settings.Section.archived.group());
 }
 
@@ -1694,12 +1694,13 @@ test "sidebar star banner, right-click menu, bottom account row, and compact mod
     try testing.expect(h.a.view.last_opened_url == null);
     try testing.expect(!h.t.hasText("Star on GitHub"));
 
-    // Clicking Sign in in bottom sidebar account row opens Settings directly on the Account section
+    // Clicking Sign in in the bottom sidebar row opens Settings directly on Profile & sync
     // with aligned Settings panels at y == 42, single Back to chats + esc hints, and no duplicate Back button.
     try h.t.clickText("Sign in");
     h.t.settle(0.4);
     try testing.expect(h.a.view.settings_open);
     try testing.expectEqual(settings.Section.account, h.a.settings.section);
+    try testing.expect(h.t.hasText("Profile & sync"));
     try testing.expect(h.t.hasText("CodeGraff Account"));
     try testing.expect(h.t.hasText("Yours when you sign in"));
     try testing.expect(h.t.hasText("Back to chats"));

@@ -64,7 +64,6 @@ pub const Mac = struct {
     gpa: std.mem.Allocator,
     queue: objc.dispatch_queue_t,
     sessions: Sessions,
-    stopped: std.atomic.Value(bool) = .init(false),
     whole_screen: std.atomic.Value(bool) = .init(false),
     /// The connection that may act without a turn token. Zero grants nobody access.
     actor: std.atomic.Value(u64) = .init(0),
@@ -186,6 +185,43 @@ fn openSettings(pane: []const u8) void {
     _ = nanoui.shell.openUrl(url);
 }
 
+test "cua queue macOS screenshot checks Stop before target resolution" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    var host: @import("../../cua_host.zig").Host = .init(gpa);
+    defer host.deinit();
+    // A synthetic backend holds the real admission until this test runs
+    // perform directly. PID zero always fails before any platform read.
+    const Pending = struct {
+        reply: ?*mcp.Reply = null,
+
+        fn call(ptr: *anyopaque, _: tools.Tool, _: tools.Args, reply: *mcp.Reply) void {
+            const pending: *@This() = @ptrCast(@alignCast(ptr));
+            pending.reply = reply;
+        }
+    };
+    var pending: Pending = .{};
+    host.hub.backend = .{ .ptr = &pending, .call = Pending.call };
+    host.hub.handle(1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"screenshot\",\"arguments\":{\"pid\":0}}}");
+    const reply = pending.reply orelse return error.ExpectedQueuedCall;
+    defer reply.fail("test complete");
+    var mac: Mac = .{ .gpa = gpa, .queue = undefined, .sessions = .{ .gpa = gpa }, .self_pid = 42 };
+    defer mac.deinit();
+    const job = try Job.create(&mac, .screenshot, .of(null), reply);
+    defer {
+        job.out.deinit();
+        job.arena.deinit();
+        gpa.destroy(job);
+    }
+    job.pid = 0;
+    job.session = try mac.sessions.get(1);
+    host.setStopped(true);
+    host.setStopped(false);
+    try job.perform();
+    try testing.expect(job.failed);
+    try testing.expect(std.mem.indexOf(u8, job.out.written(), "stop") != null or std.mem.indexOf(u8, job.out.written(), "Stop") != null);
+}
+
 const Job = struct {
     mac: *Mac,
     session: *Session = undefined,
@@ -279,17 +315,15 @@ const Job = struct {
     }
 
     fn inputGate(j: *const Job) input.Gate {
-        if (j.reply.turn_input_token) |token| return .{ .stopped = &j.mac.stopped, .live = &token.live };
-        return .{ .stopped = &j.mac.stopped, .actor = &j.mac.actor, .conn = j.reply.conn };
+        if (j.reply.turn_input_token) |token| return .{ .reply = j.reply, .live = &token.live };
+        return .{ .reply = j.reply, .actor = &j.mac.actor, .conn = j.reply.conn };
     }
 
     fn perform(j: *Job) !void {
         const w = &j.out.writer;
         const m = j.mac;
-        if (j.tool.kind() == .act) {
-            if (m.stopped.load(.acquire)) return j.fail("Computer Use is stopped: the user pressed Stop.", .{});
-            if (!j.inputGate().allowed()) return j.fail("Input ended before this ran.", .{});
-        }
+        if (j.reply.cancelledByStop()) return j.fail(mcp.stopped_message, .{});
+        if (j.tool.kind() == .act and !j.inputGate().allowed()) return j.fail("Input ended before this ran.", .{});
         if (rules.requiresAccessibility(j.tool) and !accessibility()) {
             return j.fail("Harness has no Accessibility permission, which this tool needs: ask the user to grant it in Harness Settings › Agents › Computer Use.", .{});
         }

@@ -35,7 +35,6 @@ const LiveState = struct {
     plat: if (mac) backend_mod.Mac else backend_mod.None,
     server: server_mod.Server,
     hotkey: ?HotKey = null,
-    stop_flag: ?*std.atomic.Value(bool) = null,
     whole_flag: ?*std.atomic.Value(bool) = null,
     raise: ?*const fn (window: *nanoui.Window, on: bool) void = null,
     hidden: bool = false,
@@ -128,7 +127,6 @@ pub const Host = struct {
         h.hub.control = .{ .ptr = h, .func = onControlHook };
 
         if (comptime mac) {
-            l.stop_flag = &l.plat.stopped;
             l.whole_flag = &l.plat.whole_screen;
             h.hub.actor_flag = &l.plat.actor;
             h.permission_app = backend_mod.permissionAppName(&l.display_name);
@@ -216,12 +214,8 @@ pub const Host = struct {
     }
 
     pub fn setStopped(h: *Host, stopped: bool) void {
-        h.hub.policy.stopped = stopped;
-        if (stopped) {
-            h.connection = .{};
-            h.hub.turn_input_grants.revoke(h.gpa);
-        }
-        if (h.live) |l| if (l.stop_flag) |f| f.store(stopped, .release);
+        h.hub.setStopped(stopped);
+        if (stopped) h.connection = .{};
         h.notifyRedraw();
     }
 

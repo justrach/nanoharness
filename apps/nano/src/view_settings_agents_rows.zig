@@ -9,6 +9,7 @@ const ui = nanoui.ui;
 const theme = @import("theme.zig");
 const icons = @import("icons.zig");
 const set = @import("view_settings.zig");
+const groups = @import("control_group.zig");
 const kit = @import("view_kit.zig");
 const shots = @import("view_settings_appshots.zig");
 const agents = @import("agents.zig");
@@ -297,6 +298,10 @@ fn compact(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
         // The pills wrap 6 apart, both ways.
         const lines = ui.div(c).column().gap(6);
         defer lines.end();
+        const chosen = for (agents.compact_choices, 0..) |ch, i| {
+            if (ready and p.compact_pct == ch.pct) break i;
+        } else null;
+        const focus = groups.Roving.begin(c, lines, "Compact context at", chosen, if (busy) 0 else agents.compact_choices.len, false);
         var at: usize = 0;
         const total = agents.compact_choices.len + 1;
         while (at < total) {
@@ -315,16 +320,17 @@ fn compact(c: *ui.Context, a: *App, k: theme.Colors, w: f32) void {
                     continue;
                 }
                 const ch = agents.compact_choices[ix - 1];
-                const selected = ready and p.compact_pct == ch.pct;
+                const selected = chosen == ix - 1;
                 ui.key(c, c.print("graff-compact-at-{d}", .{ix - 1}));
-                var pill = ui.div(c).row().roundedFull();
+                var pill = ui.div(c).row().roundedFull().control();
                 // `badge_active` has no edge, so it's 2 smaller each way.
                 pill = if (selected) pill.px(8).py(2).bg(k.success.alpha(0.12)) else pill.px(9).py(3).border(k.border).borderW(1);
                 if (busy) pill = pill.opacity(0.35);
                 defer pill.end();
                 const hot = !busy and !selected and pill.hovered();
                 ui.text(c, ch.label, set.st(c, 10.5, .{ .color = if (selected) successMuted(k).alpha(0.9) else if (hot) k.text else k.muted }));
-                if (!busy and !selected and pill.clicked()) page.loadCompact(a, .{ .save = ch.pct });
+                if (focus.activate(c, k, pill, ix - 1, .radio_button, ch.label, selected) and !selected)
+                    page.loadCompact(a, .{ .save = ch.pct });
             }
             at = end;
         }

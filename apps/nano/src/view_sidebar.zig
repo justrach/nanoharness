@@ -872,7 +872,7 @@ fn emptySessions(c: *ui.Context, a: *const App, k: theme.Colors, state: EmptySta
         .loading => {},
         .local => {
             ui.text(c, "Sign in to sync chats.", hint_style);
-            ui.text(c, "Settings → Account", .{ .size = 12, .line_height = 16, .weight = theme.ui_medium_weight, .color = k.text });
+            ui.text(c, "Settings → Profile & sync", .{ .size = 12, .line_height = 16, .weight = theme.ui_medium_weight, .color = k.text });
         },
         .filtered => {
             const quick = a.settings.uiMode() != .zen and a.settings.hierarchyProfile().shows_multi_axis_filters;

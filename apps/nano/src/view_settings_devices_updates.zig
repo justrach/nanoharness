@@ -72,7 +72,7 @@ pub fn summary(a: Allocator, s: Status) Summary {
             else if (!host.automatic)
                 "Automatic downloads are disabled on this computer. Update from its desktop app; remote restarts aren't offered."
             else
-                "This computer's desktop app installs its own updates. Enable automatic restarts in its Settings → Devices; it waits for idle chats and unsaved work.";
+                "Manage this computer’s desktop app in Settings → About & Updates on that computer.";
             return .{ .line = line, .can_queue = false };
         },
         .manual => return .{

@@ -539,3 +539,237 @@ test "cua refusal: agent MCP connection without control hook cannot reach nanocu
     hub.handle(1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"nanocua/ask\",\"params\":{\"what\":\"input\"}}");
     try testing.expect(wire.saw("-32601"));
 }
+
+/// A worker queue paused between admission and execution. Keep one real
+/// reply alive so Stop can arrive before the worker starts or delivers it.
+const Deferred = struct {
+    pending: ?*mcp.Reply = null,
+
+    fn call(ptr: *anyopaque, _: tools.Tool, _: tools.Args, reply: *mcp.Reply) void {
+        const q: *Deferred = @ptrCast(@alignCast(ptr));
+        std.debug.assert(q.pending == null);
+        q.pending = reply;
+    }
+
+    fn admit(q: *Deferred, host: *cua_host.Host, comptime name: []const u8) !*mcp.Reply {
+        host.hub.backend = .{ .ptr = q, .call = call };
+        host.hub.handle(1, "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"" ++ name ++ "\"}}");
+        const reply = q.pending orelse return error.ExpectedQueuedCall;
+        q.pending = null;
+        return reply;
+    }
+};
+
+test "cua queue Stop cancels admitted tools even across Resume" {
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    host.hub.clock = Wire.clock;
+    var q: Deferred = .{};
+    inline for (.{ "list_apps", "get_ui_tree", "screenshot", "click" }) |name| {
+        host.setInput(true);
+        const queued = try q.admit(&host, name);
+        defer queued.fail("cancelled");
+        try testing.expect(!queued.cancelledByStop());
+        host.setStopped(true);
+        try testing.expect(queued.cancelledByStop());
+        host.setStopped(false);
+        try testing.expect(queued.cancelledByStop());
+        host.setInput(true);
+        const fresh = try q.admit(&host, name);
+        defer fresh.text("fresh");
+        try testing.expect(!fresh.cancelledByStop());
+    }
+    try testing.expectEqual(@as(usize, 0), host.hub.pending);
+}
+
+test "cua queue Stop withholds in-flight read results after Resume" {
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    var wire: Wire = .{ .gpa = testing.allocator };
+    defer wire.deinit();
+    host.hub.clock = Wire.clock;
+    host.hub.sink = .{ .ptr = &wire, .send = Wire.send };
+    var q: Deferred = .{};
+    const captured = try q.admit(&host, "screenshot");
+    host.setStopped(true);
+    host.setStopped(false);
+    captured.finish(&.{
+        .{ .image = .{ .data = "U3ludGhldGlj", .mime = "image/jpeg" } },
+        .{ .text = "synthetic capture detail" },
+    }, false, .ok);
+    try testing.expectEqual(@as(usize, 0), host.hub.pending);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, wire.sent.items, "\n"));
+    try testing.expect(wire.saw("\"id\":17"));
+    try testing.expect(wire.saw("\"isError\":true"));
+    try testing.expect(!wire.saw("U3ludGhldGlj") and !wire.saw("synthetic capture detail"));
+    const logged = host.hub.log.newest(0) orelse return error.MissingActivity;
+    try testing.expect(logged.status == .denied or logged.status == .failed);
+    try testing.expect(std.mem.indexOf(u8, logged.detail(), "synthetic capture detail") == null);
+}
+
+test "cua queue Resume cannot revive old input from the same actor" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    const Gate = @import("cua/mac/input.zig").Gate;
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    host.hub.clock = Wire.clock;
+    var q: Deferred = .{};
+    var actor = std.atomic.Value(u64).init(0);
+    host.hub.actor_flag = &actor;
+    host.setInput(true);
+    const queued = try q.admit(&host, "click");
+    defer queued.fail("cancelled");
+    const old: Gate = .{ .reply = queued, .actor = &actor, .conn = queued.conn };
+    try testing.expect(old.allowed());
+    host.setStopped(true);
+    host.setStopped(false);
+    host.setInput(true);
+    const fresh = try q.admit(&host, "click");
+    defer fresh.text("fresh");
+    const current: Gate = .{ .reply = fresh, .actor = &actor, .conn = fresh.conn };
+    try testing.expect(current.allowed());
+    try testing.expect(!old.allowed());
+}
+
+const server_mod = @import("cua/server.zig");
+const Peer = struct {
+    id: u64,
+    fd: c_int,
+
+    fn connect(server: *server_mod.Server) !Peer {
+        var pair: [2]c_int = undefined;
+        try testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &pair));
+        errdefer for (pair) |fd| {
+            _ = std.c.close(fd);
+        };
+        const small: c_int = 8192;
+        try testing.expectEqual(0, std.c.setsockopt(pair[0], std.c.SOL.SOCKET, std.c.SO.SNDBUF, &small, @sizeOf(c_int)));
+        // Only a blocking regression reaches the timeout. No peer can
+        // drain a byte until send returns to the test on this thread.
+        const cutoff: std.c.timeval = .{ .sec = 0, .usec = 150_000 };
+        try testing.expectEqual(0, std.c.setsockopt(pair[0], std.c.SOL.SOCKET, std.c.SO.SNDTIMEO, &cutoff, @sizeOf(std.c.timeval)));
+        return .{ .id = try server.adopt(pair[0]), .fd = pair[1] };
+    }
+
+    fn checkResponsive(p: Peer, sink: mcp.Sink) !void {
+        sink.send(sink.ptr, p.id, "ping");
+        var buf: [16]u8 = undefined;
+        const n = std.c.recv(p.fd, &buf, buf.len, std.c.MSG.DONTWAIT);
+        try testing.expectEqual(5, n);
+        try testing.expectEqualStrings("ping\n", buf[0..5]);
+    }
+
+    fn expectReply(p: Peer, expected: []const u8) !void {
+        const received = try testing.allocator.alloc(u8, expected.len + 1);
+        defer testing.allocator.free(received);
+        var used: usize = 0;
+        for (0..1000) |_| {
+            const n = std.c.recv(p.fd, received[used..].ptr, received.len - used, std.c.MSG.DONTWAIT);
+            if (n > 0) used += @intCast(n);
+            if (used >= expected.len or n == 0) break;
+            @import("nanoui").runFor(0.001);
+        }
+        try testing.expectEqual(expected.len, used);
+        try testing.expectEqualSlices(u8, expected, received[0..used]);
+    }
+};
+
+test "cua queue adopted socket is nonblocking before the first partial write" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    var server: server_mod.Server = .{ .gpa = testing.allocator, .hub = &host.hub };
+    defer server.deinit();
+    const peer = try Peer.connect(&server);
+    defer _ = std.c.close(peer.fd);
+    // A per-send DONTWAIT flag alone can still leave a partial macOS
+    // write waiting for the entire send timeout. Check the descriptor
+    // itself without depending on timing or scheduling load.
+    const connection = server.conns.get(peer.id) orelse return error.MissingConnection;
+    const flags = std.c.fcntl(connection.fd, std.c.F.GETFL);
+    try testing.expect(flags >= 0);
+    const options: std.c.O = @bitCast(flags);
+    try testing.expect(options.NONBLOCK);
+}
+
+test "cua queue a stalled reader cannot block another client or lose partial replies" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    var server: server_mod.Server = .{ .gpa = testing.allocator, .hub = &host.hub };
+    defer server.deinit();
+    const first = try Peer.connect(&server);
+    defer _ = std.c.close(first.fd);
+    const second = try Peer.connect(&server);
+    defer _ = std.c.close(second.fd);
+    const line = try testing.allocator.alloc(u8, 128 << 10);
+    defer testing.allocator.free(line);
+    for (line, 0..) |*b, i| b.* = @intCast('A' + i % 23);
+    const expected = try std.mem.concat(testing.allocator, u8, &.{ line, "\nnext\n" });
+    defer testing.allocator.free(expected);
+    const sink = server.sink();
+    sink.send(sink.ptr, first.id, line);
+    @memset(line, 'x'); // The caller owns and may reuse the reply buffer.
+    sink.send(sink.ptr, first.id, "next");
+    try testing.expectEqual(2, server.clients());
+    try second.checkResponsive(sink);
+
+    try first.expectReply(expected);
+    try testing.expectEqual(2, server.clients());
+}
+
+test "cua queue turn handshake stays between earlier and later replies" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    var server: server_mod.Server = .{ .gpa = testing.allocator, .hub = &host.hub };
+    defer server.deinit();
+    const peer = try Peer.connect(&server);
+    defer _ = std.c.close(peer.fd);
+    const line = try testing.allocator.alloc(u8, 64 << 10);
+    defer testing.allocator.free(line);
+    @memset(line, 'a');
+    const sink = server.sink();
+    sink.send(sink.ptr, peer.id, line);
+    const hello = turn_input.hello ++ "\n";
+    try testing.expectEqual(@as(isize, hello.len), std.c.send(peer.fd, hello.ptr, hello.len, std.c.MSG.NOSIGNAL));
+    for (0..1000) |_| {
+        @import("nanoui").runFor(0.001);
+        const conn = server.conns.get(peer.id) orelse return error.DroppedHandshake;
+        if (conn.turn_scoped) break;
+    } else return error.TurnScopeTimeout;
+    sink.send(sink.ptr, peer.id, "");
+    sink.send(sink.ptr, peer.id, "مرحبا");
+    const expected = try std.mem.concat(testing.allocator, u8, &.{ line, "\n", turn_input.ack, "\nمرحبا\n" });
+    defer testing.allocator.free(expected);
+    try peer.expectReply(expected);
+    try peer.checkResponsive(sink);
+}
+
+test "cua queue overflow disconnects only the stalled client" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var host: cua_host.Host = .init(testing.allocator);
+    defer host.deinit();
+    var server: server_mod.Server = .{ .gpa = testing.allocator, .hub = &host.hub };
+    defer server.deinit();
+    const first = try Peer.connect(&server);
+    defer _ = std.c.close(first.fd);
+    const second = try Peer.connect(&server);
+    defer _ = std.c.close(second.fd);
+    host.setInput(true);
+    host.hub.policy.admit(.click, first.id);
+    const line = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(line);
+    @memset(line, 'A');
+    const sink = server.sink();
+    sink.send(sink.ptr, first.id, line);
+    try testing.expectEqual(2, server.clients());
+    for (0..32) |_| {
+        sink.send(sink.ptr, first.id, line);
+        if (server.clients() == 1) break;
+    }
+    try testing.expectEqual(1, server.clients());
+    try testing.expectEqual(0, host.hub.policy.actor());
+    try testing.expect(!host.hub.policy.allow_input);
+    try second.checkResponsive(sink);
+}

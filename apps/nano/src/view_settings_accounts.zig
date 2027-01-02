@@ -612,20 +612,26 @@ pub fn overlays(c: *ui.Context, a: *App, k: theme.Colors) void {
     login.dialog(c, a, k);
 }
 
-/// "Accounts" and its count, Refresh, the device switcher.
+/// Keep Refresh and the device switcher together below a narrow heading.
 fn header(c: *ui.Context, a: *App, k: theme.Colors) void {
     const p = &a.view.accounts;
-    const h = ui.div(c).row().wFull().gap(10).itemsCenter();
+    const narrow = set.inner_w < 480;
+    const h = if (narrow) ui.div(c).column().wFull().gap(4) else ui.div(c).row().wFull().gap(10).itemsCenter();
     defer h.end();
     var count: ?usize = null;
     if (p.snapshot.get()) |s| {
         const n = s.accounts.len + @intFromBool(if (p.usage.get()) |u| u != null else false);
         if (n > 0) count = n;
     }
-    set.header(c, k, "Accounts", count);
-    ui.spacer(c);
-    if (rows.ghost(c, k, .{ .label = "Refresh", .icon = .refresh, .size = 12.5, .dim = p.snapshot.phase == .loading })) load(a, .refresh);
-    switcher(c, a, k);
+    set.header(c, k, @import("settings.zig").Section.agents.label(), count);
+    if (!narrow) ui.spacer(c);
+    const actions = ui.div(c).row().gap(10).itemsCenter();
+    defer actions.end();
+    const refresh = rows.Ghost{ .label = "Refresh", .icon = .refresh, .size = 12.5, .dim = p.snapshot.phase == .loading };
+    if (rows.ghost(c, k, refresh)) load(a, .refresh);
+    // Switcher padding, three gaps, the two icons and the presence dot.
+    const available = set.inner_w - rows.ghostW(c, refresh) - 10 - 70;
+    switcher(c, a, k, @min(200, available - if (narrow) @as(f32, 0) else 220));
 }
 
 /// The devices in a stable order: when added, then id.
@@ -656,7 +662,7 @@ fn effective(a: *App) ?[]const u8 {
 
 /// The switcher (`render_device_switcher`): platform, name, presence dot,
 /// the sort glyph; a press opens the device list.
-fn switcher(c: *ui.Context, a: *App, k: theme.Colors) void {
+fn switcher(c: *ui.Context, a: *App, k: theme.Colors, label_width: f32) void {
     const p = &a.view.accounts;
     const eff = effective(a);
     var selected: ?@import("workspace.zig").Device = null;
@@ -668,7 +674,7 @@ fn switcher(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer t.end();
     p.menu_anchor = c.rects.get(c.node(t.index).id);
     icons.icon(c, platformIcon(if (selected) |d| d.platform else "macos"), 16, k.muted, 0);
-    kit.ellipsisText(c, if (selected) |d| d.name else "This device", st(c, 12.5, .{ .weight = .medium, .color = k.text }), 200);
+    kit.ellipsisText(c, if (selected) |d| d.name else "This device", st(c, 12.5, .{ .weight = .medium, .color = k.text }), label_width);
     const local = if (eff) |e| eqOpt(a.device_id, e) else a.device_id == null;
     kit.dot(c, 6, if (local) k.success else k.ink(0.2));
     icons.icon(c, .@"sort-vertical", 14, k.muted.alpha(if (p.menu) 0.9 else 0.4), 0);

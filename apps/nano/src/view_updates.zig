@@ -370,7 +370,7 @@ pub const UpdateSummary = struct {
     action: UpdateAction,
 };
 
-/// Pure status line and button for Settings › Devices (`update_summary` in
+/// Pure status line and button for Settings › About & Updates (`update_summary` in
 /// `crates/ui/src/settings/devices.rs`).
 pub fn updateSummary(buf: []u8, a: *const App, now_ms: i64) UpdateSummary {
     const latest = appUpdateVersion(a);

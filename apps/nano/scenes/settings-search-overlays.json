@@ -1,0 +1,23 @@
+{
+  "width": 900, "height": 600, "scale": 1, "surface": "opaque",
+  "uiMode": "developer", "lightTheme": "codegraff-light", "dark": false,
+  "openSettings": "files",
+  "replies": {
+    "ListAgentAccounts": {"accounts": [], "warnings": []},
+    "ListGraffLogins": [],
+    "BrowseLinkStatus": {"paired": false, "browseRunning": false},
+    "CodegraffUsage": null,
+    "CodegraffJobs": {"jobs": []}
+  },
+  "steps": [
+    {"type": "theme"}, {"key": "enter"}, {"wait": 0.3},
+    {"click": "Codegraff Light"}, {"wait": 0.3}, {"snap": "theme-menu"},
+    {"press": "cmd+f"}, {"type": "account"}, {"press": "down"},
+    {"wait": 0.2}, {"snap": "search"},
+    {"press": "enter"}, {"wait": 0.3}, {"snap": "after"},
+    {"expectNotExact": "Clear"}, {"expectExact": "Settings / Agents & tools"},
+    {"expectExact": "Provider accounts"},
+    {"press": "cmd+f"}, {"type": "theme"}, {"key": "enter"},
+    {"wait": 0.3}, {"expectExact": "Codegraff Light"}
+  ]
+}

@@ -9,6 +9,7 @@ const turn_input = @import("turn_input.zig");
 
 pub const protocol_version = "2025-06-18";
 pub const version = "0.1.0";
+pub const stopped_message = "This call was cancelled when the user stopped Computer Use.";
 
 /// Where replies go: the server's connection `conn`, one line each.
 pub const Sink = struct {
@@ -47,6 +48,8 @@ pub const Hub = struct {
     sink: Sink,
     backend: Backend,
     policy: policy.Policy = .{},
+    // The worker can observe Stop even if the user already pressed Resume.
+    stop_generation: std.atomic.Value(u64) = .init(0),
     turn_input_grants: turn_input.Grants = .{},
     log: policy.Log = .{},
     /// Seconds, for the log.
@@ -80,6 +83,14 @@ pub const Hub = struct {
     pub fn setInput(h: *Hub, on: bool) void {
         h.policy.setInput(on);
         h.syncActor();
+    }
+
+    pub fn setStopped(h: *Hub, stopped: bool) void {
+        h.policy.stopped = stopped;
+        if (stopped) {
+            _ = h.stop_generation.fetchAdd(1, .release);
+            h.turn_input_grants.revoke(h.gpa);
+        }
     }
 
     fn syncActor(h: *Hub) void {
@@ -133,10 +144,16 @@ pub const Hub = struct {
         const sum = summarize(&sum_buf, args_v);
         const seq = h.log.add(tool, sum, h.clock());
         const reply = h.gpa.create(Reply) catch return;
-        reply.* = .{ .hub = h, .conn = conn, .seq = seq, .id = h.gpa.dupe(u8, id) catch {
-            h.gpa.destroy(reply);
-            return;
-        } };
+        reply.* = .{
+            .hub = h,
+            .conn = conn,
+            .seq = seq,
+            .generation = h.stop_generation.load(.monotonic),
+            .id = h.gpa.dupe(u8, id) catch {
+                h.gpa.destroy(reply);
+                return;
+            },
+        };
         h.pending += 1;
         h.notify();
         const whole_screen = tools.Args.of(args_v).boolean("whole_screen") orelse false;
@@ -188,8 +205,13 @@ pub const Reply = struct {
     hub: *Hub,
     conn: u64,
     seq: u64,
+    generation: u64,
     id: []u8,
     turn_input_token: ?*turn_input.Token = null,
+
+    pub fn cancelledByStop(r: *const Reply) bool {
+        return r.generation != r.hub.stop_generation.load(.acquire);
+    }
 
     pub fn inputExpired(r: *const Reply) bool {
         const token = r.turn_input_token orelse return false;
@@ -215,7 +237,7 @@ pub const Reply = struct {
         r.text(std.fmt.bufPrint(&buf, fmt, args) catch fmt);
     }
 
-    pub fn finish(r: *Reply, content: []const Content, is_error: bool, status: policy.Status) void {
+    pub fn finish(r: *Reply, result: []const Content, is_error: bool, status: policy.Status) void {
         const h = r.hub;
         defer {
             if (r.turn_input_token) |token| token.release(h.gpa);
@@ -224,6 +246,10 @@ pub const Reply = struct {
             h.gpa.destroy(r);
             h.notify();
         }
+        // Stop can also arrive between a platform read and delivery on the
+        // main thread. Discard the old result before logging or encoding it.
+        const cancelled = r.cancelledByStop();
+        const content: []const Content = if (cancelled) &.{.{ .text = stopped_message }} else result;
         var detail: []const u8 = "";
         for (content) |c| if (c == .text) {
             detail = c.text;
@@ -231,10 +257,10 @@ pub const Reply = struct {
         } else {
             detail = "image";
         };
-        h.log.finish(r.seq, status, detail, h.clock());
+        h.log.finish(r.seq, if (cancelled) .denied else status, detail, h.clock());
         var aw: std.Io.Writer.Allocating = .init(h.gpa);
         defer aw.deinit();
-        writeResult(&aw.writer, r.id, content, is_error) catch return;
+        writeResult(&aw.writer, r.id, content, cancelled or is_error) catch return;
         h.sink.send(h.sink.ptr, r.conn, aw.written());
     }
 };

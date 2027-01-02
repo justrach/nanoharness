@@ -3,7 +3,7 @@
 For Windows x64, run `CodeGraff-windows-x86_64.exe` from the
 [latest release](https://github.com/justrach/nanoharness/releases/latest)
 and open **CodeGraff** from Start. Setup installs for the current user.
-Use **Settings → Devices** to check for updates and restart the installed app.
+Use **Settings → About & Updates** to check for updates and restart the installed app.
 The portable ZIP also works without installation. Update portable copies
 manually. Keep `harness-update.json` beside `harness.exe` in both cases.
 
@@ -20,10 +20,14 @@ zig build -Dtarget=x86_64-windows-msvc
 .\zig-out\bin\harness-nano.exe
 ```
 
-`harness-nano.exe` starts `harness.exe headless` from its own folder when no
-engine answers, and `harness.exe` finds `harness-engine.exe` beside it or in the
-repository's `target\debug` (or `release`, `dist`, `app-dev`). Close the app
-before rebuilding.
+When no engine answers, `harness-nano.exe` can run `harness-engine.exe`
+directly or start it through `harness.exe headless`. Both launchers check
+`HARNESS_ENGINE_BIN`, a bundled engine beside the launcher, then
+`CARGO_TARGET_DIR`. They look for builds in `app-dev`, `dist`, `release`,
+`debug` and `headless`, in that order. For a relative `CARGO_TARGET_DIR`,
+the development layout above checks the checkout root first and the current
+working directory second. The CLI also checks the repository's default
+`target` folder. Close the app before rebuilding.
 
 Install Inno Setup 6.3 or newer, then build both packages with PowerShell 7.
 
@@ -31,8 +35,9 @@ Install Inno Setup 6.3 or newer, then build both packages with PowerShell 7.
 ./scripts/package-windows.ps1 -ReleasesUrl https://github.com/justrach/nanoharness/releases/latest/download
 ```
 
-It builds the engine with the `headless` profile and the app with
-`-Doptimize=ReleaseSafe`, downloads the WebView2 SDK's `WebView2Loader.dll`, and
+It builds the engine with the `headless` profile and takes it from Cargo's
+configured target directory. It builds the app with `-Doptimize=ReleaseSafe`,
+downloads the WebView2 SDK's `WebView2Loader.dll`, and
 writes `target/package/harness-<version>-windows-x86_64.zip` holding
 `harness.exe`, `harness-nano.exe`, `harness-engine.exe`, `WebView2Loader.dll`,
 `harness-update.json` and the license notices.

@@ -1,0 +1,33 @@
+{
+  "width": 900, "height": 600, "scale": 1, "surface": "opaque",
+  "uiMode": "developer", "lightTheme": "codegraff-light", "dark": false,
+  "openSettings": "files",
+  "replies": {
+    "ListHarnesses": [{"id": "graff", "name": "Graff", "installed": true, "enabled": true}],
+    "ListModels": [{"id": "fast-1", "label": "Fast One"}],
+    "ListAgentAccounts": {"accounts": [], "warnings": []},
+    "ListGraffLogins": [],
+    "BrowseLinkStatus": {"paired": false, "browseRunning": false},
+    "CodegraffUsage": null,
+    "CodegraffJobs": {"jobs": []},
+    "GetGraffDraftSubagents": true,
+    "GetGraffCompactAt": 70,
+    "GetTitleSettings": {"harness": "graff", "model": null},
+    "GetKeepAwake": {"supported": true, "enabled": false},
+    "GetAutonomy": {"autonomy": "workspace", "chosen": true},
+    "GetNativeFlintStatus": {"platformSupported": false}
+  },
+  "steps": [
+    {"type": "autonomy"}, {"expectExact": "Access"}, {"snap": "search"},
+    {"key": "enter"}, {"wait": 0.3}, {"expectNotExact": "Clear"},
+    {"expectExact": "Access"}, {"snap": "access"},
+    {"press": "cmd+f"}, {"type": "session titles"}, {"key": "enter"},
+    {"wait": 0.3}, {"expectNotExact": "Clear"}, {"expectExact": "Session titles"},
+    {"snap": "titles"},
+    {"press": "cmd+f"}, {"type": "account"}, {"press": "down"},
+    {"snap": "accounts"}, {"press": "enter"}, {"wait": 0.3},
+    {"expectNotExact": "Clear"}, {"expectExact": "Settings / Agents & tools"},
+    {"expectExact": "Provider accounts"}, {"expectNot": "isn't in this scene"},
+    {"snap": "provider-accounts"}
+  ]
+}

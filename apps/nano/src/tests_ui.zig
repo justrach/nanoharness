@@ -274,12 +274,12 @@ test "sidebar first sync: a provider login alone explains where to sync" {
     h.a.account.codegraff.signed_in = true;
     try sidebarChats(&h, 0);
     try testing.expect(h.t.hasText("Local sessions only"));
-    try testing.expect(h.t.hasText("Settings → Account"));
+    try testing.expect(h.t.hasText("Settings → Profile & sync"));
     try testing.expect(!h.t.hasText("Loading sessions…"));
     h.a.account.scope = .synced;
     h.t.settle(1);
     try testing.expect(!h.t.hasText("Local sessions only"));
-    try testing.expect(!h.t.hasText("Settings → Account"));
+    try testing.expect(!h.t.hasText("Settings → Profile & sync"));
 }
 
 test "sidebar first sync: reconnect waits for a fresh snapshot after an empty local list" {
@@ -2585,7 +2585,7 @@ test "Settings › Accounts: without an engine, as the GPUI app's: loading cards
     openAccounts(&h);
     // accounts-by-agent AB-U10: graff's group says it couldn't check, and
     // offers no sign-in that can't work without an engine.
-    for ([_][]const u8{ "Accounts", "Refresh", "CodeGraff", "View usage", "graff", "Couldn't check: Engine not connected", "Engine not connected", "Click to retry" }) |want| {
+    for ([_][]const u8{ "Provider accounts", "Refresh", "CodeGraff", "View usage", "graff", "Couldn't check: Engine not connected", "Engine not connected", "Click to retry" }) |want| {
         if (!h.t.hasText(want)) std.debug.print("missing: {s}\n", .{want});
         try testing.expect(h.t.hasText(want));
     }
@@ -3381,7 +3381,7 @@ test "bottom-docked checkout and ref popovers open upward above the composer foo
     try testing.expect(branch_nodes > 0 and branch_nodes < 24);
 }
 
-test "Settings Devices and the sidebar footer surface desktop app updates and hourly checks" {
+test "Settings About & Updates and the sidebar show local updates while Devices keeps the remote badge" {
     var h: Harness = undefined;
     try h.init();
     defer h.deinit();
@@ -3401,11 +3401,19 @@ test "Settings Devices and the sidebar footer surface desktop app updates and ho
     // Sidebar footer surfaces the update row immediately when a newer release is known.
     try testing.expect(h.t.hasText("Update to v99.0.0"));
 
-    // Open Settings -> Devices and verify the update card, hourly policy and remote badge.
+    // Devices still offers details for an older remote host.
     h.a.settings.setSection(.devices);
     @import("view_settings.zig").open(&h.a);
     h.t.settle(1);
-    h.snap("settings-devices-update-card");
+    h.snap("settings-devices-remote-update");
+    try testing.expect(h.t.hasText("Update available · Details"));
+    try testing.expect(!h.t.hasText("CodeGraff v99.0.0 is available."));
+    const automatic = if (@import("builtin").os.tag == .windows) "Download updates automatically" else "Install updates automatically";
+    try testing.expect(!h.t.hasText(automatic));
+
+    h.a.settings.setSection(.about);
+    h.t.settle(1);
+    h.snap("settings-about-update-card");
     try testing.expect(h.t.hasText("CodeGraff v99.0.0 is available."));
     try testing.expect(h.t.hasText("Update to v99.0.0"));
     // How often it checks is in the switch's own line, not a row with
@@ -3413,7 +3421,8 @@ test "Settings Devices and the sidebar footer surface desktop app updates and ho
     try testing.expect(!h.t.hasText("Automatic update checks"));
     try testing.expect(h.t.containsText("checks for updates every hour") or h.t.containsText("checks hourly"));
     try testing.expect(!h.t.hasText("Restart automatically to install updates"));
-    try testing.expect(h.t.hasText("Update available · Details"));
+    try testing.expect(h.t.hasText(automatic));
+    try testing.expect(!h.t.hasText("Update available · Details"));
 }
 
 test "model picker row context badges stay valid through paint and clicking Models back button with reasoning slider never panics" {

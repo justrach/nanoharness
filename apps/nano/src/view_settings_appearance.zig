@@ -155,9 +155,6 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         // A `grow().w(0)` column was measured at zero width, a character a
         // line, and kept that height, so the row stood ~1,000 points tall.
         ui.key(c, "settings-mode-preset");
-        const r = set.row(c, k, true, false);
-        defer r.end();
-        set.tile(c, k, if (dev) .terminal else .@"magic-stick-3");
         const desc = if (customized)
             c.print("Customized {s} layout · individual parts overridden", .{ui_mode.label()})
         else switch (ui_mode) {
@@ -174,8 +171,9 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             .{ .label = "Design", .icon = .@"palette-search" },
         };
         const trailing = (if (customized) compactActionWidth(c, "Reset") + 8 else 0) + kbdHintWidth(c, chord) + 8 + groups.width(c, &opts);
-        words(c, k, "Mode preset", desc, trailing);
-        const right = ui.div(c).row().grow().justifyEnd().gap(8).itemsCenter();
+        const r = choiceRow(c, k, true, if (dev) .terminal else .@"magic-stick-3", "Mode preset", desc, trailing);
+        defer r.end();
+        const right = rowEnd(c, r).gap(8);
         defer right.end();
         if (customized) {
             if (compactAction(c, k, "Reset", true)) {
@@ -190,7 +188,7 @@ fn workspaceModeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
             .developer => 1,
             .design => 2,
         };
-        if (groups.pick(c, k, "Workspace mode", &opts, current, true, .radio_button, .settings)) |i| {
+        if (groups.pickFit(c, k, "Workspace mode", &opts, current, true, .radio_button, .settings, availableWidth())) |i| {
             a.applyUiMode(modes[i]);
         }
     }
@@ -221,8 +219,29 @@ fn words(c: *ui.Context, k: theme.Colors, title: []const u8, meta: []const u8, t
 /// A row's trailing control, pinned to the row's end: it takes the room the
 /// words leave, so the control ends on the card's content edge however the
 /// words' width was worked out (a spacer would add a gap of its own).
-fn rowEnd(c: *ui.Context) ui.Div {
-    return ui.div(c).row().grow().justifyEnd().itemsCenter();
+fn rowEnd(c: *ui.Context, row: ui.Div) ui.Div {
+    const end = ui.div(c).row().justifyEnd().itemsCenter();
+    return if (c.node(row.index).style.direction == .column) end.wFull().wrapRows(8) else end.grow();
+}
+
+/// Leave the card border, row padding and fullscreen window gutters free.
+fn availableWidth() f32 {
+    return @max(0, set.inner_w - 2 - 2 * 20 - 2 * 6);
+}
+
+/// If the tile, gaps and control leave less than a readable line for the
+/// caption, give the control its own line inside the same padded row.
+fn choiceRow(c: *ui.Context, k: theme.Colors, first: bool, icon: icons.Name, title: []const u8, meta: []const u8, trailing: f32) ui.Div {
+    const row = set.row(c, k, first, false);
+    const stacked = availableWidth() < 36 + 2 * 14 + 136 + trailing;
+    if (stacked) {
+        _ = row.column().itemsEnd().gap(10);
+        _ = ui.div(c).row().wFull().gap(14).itemsCenter();
+    }
+    set.tile(c, k, icon);
+    words(c, k, title, meta, if (stacked) 0 else trailing);
+    if (stacked) ui.end(c);
+    return row;
 }
 
 /// A group's caption, 32 below what's above, 12 above its content.
@@ -363,10 +382,8 @@ fn themeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         }
     }
     inline for (.{ .{ .sun, "Light theme", false }, .{ .moon, "Dark theme", true } }) |t| {
-        const r = set.row(c, k, false, false);
+        const r = choiceRow(c, k, false, t[0], t[1], "Used whenever this appearance is active.", 218);
         defer r.end();
-        set.tile(c, k, t[0]);
-        words(c, k, t[1], "Used whenever this appearance is active.", 218);
         const id = a.settings.themeId(t[2]);
         const v = themes.find(id);
         const open = a.view.theme_menu != null and a.view.theme_menu.? == t[2];
@@ -381,13 +398,11 @@ fn themeCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         if (open) a.view.theme_anchor = rect.at;
     }
     {
-        const r = set.row(c, k, false, false);
-        defer r.end();
-        set.tile(c, k, .tuning);
         const chosen = if (a.settings.accent()) |n| presetNamed(n) else null;
         const meta = if (chosen) |p| c.print("{s} · Controls, glyphs, selections, code, and activity.", .{p.label}) else "Theme default · Uses the palette's intended color.";
-        words(c, k, "Accent color", meta, 10 + 8 * 30 + 7 * 6);
-        const sw = ui.div(c).row().pl(10).gap(6);
+        const r = choiceRow(c, k, false, .tuning, "Accent color", meta, 10 + 8 * 30 + 7 * 6);
+        defer r.end();
+        const sw = rowEnd(c, r).gap(6);
         defer sw.end();
         if (swatch(c, k, null, chosen == null)) a.settings.setAccent(null);
         for (presets) |p| if (swatch(c, k, p, chosen != null and std.mem.eql(u8, chosen.?.name, p.name))) a.settings.setAccent(p.name);
@@ -632,18 +647,16 @@ fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     defer cd.end();
     {
         ui.key(c, "settings-reduce-motion");
-        const r = set.row(c, k, true, false);
-        defer r.end();
         const pref = a.settings.reduceMotion();
-        set.tile(c, k, .@"magic-stick-3");
         const copy = reduceMotionCaption(pref, c.system_reduce_motion);
         const prefs = [_]settings_mod.ReduceMotion{ .system, .on, .off };
         const opts = [_]groups.Option{ .{ .label = "System" }, .{ .label = "On" }, .{ .label = "Off" } };
-        words(c, k, "Reduce motion", copy, groups.width(c, &opts));
-        const end = rowEnd(c);
+        const r = choiceRow(c, k, true, .@"magic-stick-3", "Reduce motion", copy, groups.width(c, &opts));
+        defer r.end();
+        const end = rowEnd(c, r);
         defer end.end();
         const at = std.mem.indexOfScalar(settings_mod.ReduceMotion, &prefs, pref) orelse 0;
-        if (groups.pick(c, k, "Reduce motion", &opts, at, true, .radio_button, .settings)) |i| if (prefs[i] != pref) {
+        if (groups.pickFit(c, k, "Reduce motion", &opts, at, true, .radio_button, .settings, availableWidth())) |i| if (prefs[i] != pref) {
             a.settings.setText("reduceMotion", @tagName(prefs[i]));
             applyReduceMotion(c, a);
             c.changed = true;
@@ -652,19 +665,17 @@ fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
     }
     {
         ui.key(c, "settings-motion-scheme");
-        const r = set.row(c, k, false, false);
-        defer r.end();
         const scheme = a.settings.motionScheme();
-        set.tile(c, k, .tuning);
         const copy = motionSchemeCaption(scheme, c.reduced_motion);
         const schemes = [_]settings_mod.MotionScheme{ .standard, .expressive, .crisp };
         var opts: [3]groups.Option = undefined;
         for (schemes, 0..) |s, i| opts[i] = .{ .label = s.label() };
-        words(c, k, "Motion physics", copy, groups.width(c, &opts));
-        const end = rowEnd(c);
+        const r = choiceRow(c, k, false, .tuning, "Motion physics", copy, groups.width(c, &opts));
+        defer r.end();
+        const end = rowEnd(c, r);
         defer end.end();
         const at = std.mem.indexOfScalar(settings_mod.MotionScheme, &schemes, scheme) orelse 0;
-        if (groups.pick(c, k, "Motion physics", &opts, at, true, .radio_button, .settings)) |i| if (schemes[i] != scheme) {
+        if (groups.pickFit(c, k, "Motion physics", &opts, at, true, .radio_button, .settings, availableWidth())) |i| if (schemes[i] != scheme) {
             a.settings.setMotionScheme(schemes[i]);
             c.motion_scheme = schemes[i].uiScheme();
             a.view.motion_preview_on = !a.view.motion_preview_on;
@@ -676,14 +687,12 @@ fn motionCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         // Full strength: Test works whatever the setting, and with Reduce
         // motion on the words say so rather than a dimmed row.
         ui.key(c, "settings-motion-preview-row");
-        const r = set.row(c, k, false, false);
-        defer r.end();
         const scheme = a.settings.motionScheme();
-        set.tile(c, k, .@"action-play");
         const track_w: f32 = 92;
         const preview_w: f32 = 20 + track_w + 8 + @ceil(c.text.width("Test", .{ .size = 11.5, .weight = .medium }));
-        words(c, k, "Live preview", motionPreviewCaption(scheme, c.reduced_motion), preview_w);
-        const trailing = ui.div(c).row().grow().justifyEnd();
+        const r = choiceRow(c, k, false, .@"action-play", "Live preview", motionPreviewCaption(scheme, c.reduced_motion), preview_w);
+        defer r.end();
+        const trailing = rowEnd(c, r);
         defer trailing.end();
         ui.key(c, "settings-motion-preview");
         const btn = ui.div(c).row().h(32).px(10).gap(8).itemsCenter().rounded(8).borderW(1).control();
@@ -768,16 +777,14 @@ fn typographyCard(c: *ui.Context, a: *App, k: theme.Colors) void {
         defer cd.end();
         {
             ui.key(c, "settings-ui-font");
-            const r = set.row(c, k, true, false);
-            defer r.end();
-            set.tile(c, k, .pen);
             const opts = fontOptions();
-            words(c, k, "Interface font", "Menus, sidebars, and conversation text.", groups.width(c, &opts));
-            const end = rowEnd(c);
+            const r = choiceRow(c, k, true, .pen, "Interface font", "Menus, sidebars, and conversation text.", groups.width(c, &opts));
+            defer r.end();
+            const end = rowEnd(c, r);
             defer end.end();
             const current = a.settings.uiFontFamily();
             const at = std.mem.indexOfScalar(settings_mod.UiFontFamily, &font_families, current) orelse 0;
-            if (groups.pick(c, k, "Interface font", &opts, at, true, .radio_button, .settings)) |i| if (font_families[i] != current) {
+            if (groups.pickFit(c, k, "Interface font", &opts, at, true, .radio_button, .settings, availableWidth())) |i| if (font_families[i] != current) {
                 a.settings.setUiFontFamily(font_families[i]);
                 applyUiFont(c, a);
                 c.changed = true;
@@ -797,7 +804,7 @@ fn readingPreview(c: *ui.Context, a: *App, k: theme.Colors, width: f32) void {
     const panel = ui.div(c).column().wFull().gap(6).itemsCenter();
     defer panel.end();
     {
-        const note = ui.div(c).row().wFull().justifyBetween();
+        const note = ui.div(c).row().wFull().gap(8).wrapRows(2).justifyBetween();
         defer note.end();
         // Match view_markdown.markdown's 15-point prose, including system zoom.
         const px = @round(15 * c.text.zoom * 10) / 10;
@@ -829,15 +836,13 @@ fn sizeReadoutWidth(c: *ui.Context) f32 {
 fn textSizeRow(c: *ui.Context, a: *App, k: theme.Colors) void {
     const settings_mod = @import("settings.zig");
     ui.key(c, "settings-ui-font-size");
-    const r = set.row(c, k, false, false);
-    defer r.end();
-    set.tile(c, k, .@"expand-arrows");
     // Spelled out: a combo's keys are joined by "-", so `chordBadge` can't
     // name the minus key.
     const mod = if (@import("builtin").os.tag == .macos) "⌘" else "Ctrl+";
     const readout_w = sizeReadoutWidth(c);
-    words(c, k, "Text size", c.print("Scale text across the app with {s}= or {s}-.", .{ mod, mod }), 2 * 2 + 2 * 2 + 2 * stepper_button + readout_w);
-    const end = rowEnd(c);
+    const r = choiceRow(c, k, false, .@"expand-arrows", "Text size", c.print("Scale text across the app with {s}= or {s}-.", .{ mod, mod }), 2 * 2 + 2 * 2 + 2 * stepper_button + readout_w);
+    defer r.end();
+    const end = rowEnd(c, r);
     defer end.end();
     const size = a.settings.uiFontSize();
     const sizes = settings_mod.ui_font_sizes;
@@ -875,7 +880,6 @@ fn stepButton(c: *ui.Context, k: theme.Colors, key: []const u8, glyph: icons.Nam
     return @import("control_behavior.zig").activate(c, b, k, label, enabled, false);
 }
 
-const slider_w: f32 = 168;
 const slider_knob: f32 = 14;
 
 /// Held while a drag is under way: the width shown, written on release.
@@ -886,13 +890,13 @@ const WidthDrag = struct { dragging: bool = false, draft: f32 = 0 };
 /// the setting once, when it ends; VoiceOver's steps write each.
 fn widthRow(c: *ui.Context, a: *App, k: theme.Colors) f32 {
     ui.key(c, "settings-transcript-width");
-    const r = set.row(c, k, false, false);
-    defer r.end();
-    set.tile(c, k, .@"wrap-text");
     const value_w = @ceil(c.text.width("1200 px", kit.tabular(.{ .size = 12, .weight = .medium }))) + 4;
     const reset_w = compactActionWidth(c, "Reset to default");
-    words(c, k, "Conversation width", "Maximum width for messages and the composer.", slider_w + 12 + value_w + 12 + reset_w);
-    const ctl = ui.div(c).row().grow().justifyEnd().gap(12).itemsCenter();
+    const extra = 12 + value_w + 12 + reset_w;
+    const slider_w = std.math.clamp(availableWidth() - extra, 80, 168);
+    const r = choiceRow(c, k, false, .@"wrap-text", "Conversation width", "Maximum width for messages and the composer.", slider_w + extra);
+    defer r.end();
+    const ctl = rowEnd(c, r).gap(12);
     defer ctl.end();
     const width = transcriptWidth(a);
     const drag = c.state(WidthDrag, "transcript-width-drag");
@@ -1051,6 +1055,43 @@ const window_sizes = [_]struct { w: f32, h: f32 }{
     .{ .w = 1728, .h = 1117 },
     .{ .w = 1200, .h = 1900 },
 };
+
+test "appearance: narrow controls stay inside each card in light and dark" {
+    for ([_]bool{ false, true }) |dark| for ([_]bool{ false, true }) |full_screen| {
+        var f: PageFixture = undefined;
+        try f.init(640, 600, dark, full_screen);
+        defer f.deinit();
+        const c = &f.t.ctx;
+        for ([_]f32{ 640, 900, 1280 }) |width| {
+            f.t.resize(width, 600);
+            f.t.settle(0.2);
+            const preview_title = f.t.findText("Message preview · 15 px") orelse return error.MissingMessagePreview;
+            const note = f.t.findText("Code and terminal use Nanosans Mono.") orelse return error.MissingPreviewCaption;
+            try testing.expect(note.y >= preview_title.y + preview_title.h or note.x >= preview_title.x + preview_title.w + 8);
+            for ([_][]const u8{ "Light theme", "Dark theme", "Accent color", "Interface font", "Text size", "Conversation width", "Mode preset", "Motion physics" }) |label| {
+                const title = textIndex(c, label) orelse return error.MissingAppearanceLabel;
+                var row = title;
+                while (true) {
+                    const parent = c.node(row).parent;
+                    if (parent == std.math.maxInt(u32)) return error.MissingAppearanceCard;
+                    if (c.node(parent).style.radius == 12 and c.node(parent).style.border != null) break;
+                    row = parent;
+                }
+                const bounds = c.node(row).rect;
+                var last = c.node(row).first_child;
+                while (c.node(last).next != std.math.maxInt(u32)) last = c.node(last).next;
+                const control = c.node(last).rect;
+                if (control.x + control.w > bounds.x + bounds.w)
+                    std.debug.print("{s} control right {d}, row right {d}\n", .{ label, control.x + control.w, bounds.x + bounds.w });
+                try testing.expect(control.w > 0 and control.h > 0);
+                try testing.expect(control.x >= bounds.x and control.x + control.w <= bounds.x + bounds.w);
+                try testing.expect(control.y >= bounds.y and control.y + control.h <= bounds.y + bounds.h);
+                if (std.mem.eql(u8, label, "Accent color")) try testing.expect(control.h < 40);
+                if (width == 1280) try testing.expect(c.node(row).style.direction == .row);
+            }
+        }
+    };
+}
 
 test "appearance: the Workspace mode row is one row tall at every window size" {
     // Its words were in a `grow().w(0)` column: measured at zero width, a

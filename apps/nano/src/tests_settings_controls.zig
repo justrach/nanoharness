@@ -246,7 +246,8 @@ test "settings controls: settings page header has no second search entry; Cmd+F 
     h.t.settle(0.1);
     h.t.typeText("hourly updates");
     h.t.settle(0.1);
-    try testing.expect(h.t.hasText("Connected computers and app updates"));
+    try testing.expect(h.t.hasText("About & Updates"));
+    try testing.expect(h.t.hasText("App version, automatic updates and release notes"));
 }
 
 test "settings controls: appearance draws the backdrop studio once: no Open studio, chips stay inline" {

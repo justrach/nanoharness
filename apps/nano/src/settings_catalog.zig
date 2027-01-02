@@ -18,7 +18,8 @@ pub fn description(section: Section) []const u8 {
         .mcp => "Connect tools and MCP servers",
         .extensions => "Trusted native plugin panels and actions",
         .github_ci => "Repositories, CI runners and checks",
-        .devices => "Connected computers and app updates",
+        .devices => "Connected computers, pairing and remote control",
+        .about => "App version, automatic updates and release notes",
         .usage => "Local model usage, token counts by CodeGraff, Codex and Antigravity",
         .archived => "Find and restore archived conversations",
     };
@@ -45,18 +46,19 @@ pub fn matchesComputerUse(query: []const u8) bool {
 
 fn keywords(section: Section) []const u8 {
     return switch (section) {
-        .account => "profile member card join date sign in out cloud sync avatar",
+        .account => "account profile member card join date sign in out cloud sync avatar",
         .appearance => "font typeface typography text size zoom conversation width reading colors dark light compact animation reduce motion before after design preview comparison visual diff switch theme default system auto",
         .notifications => "privacy telemetry metrics responsiveness scroll statistics consent sound volume banner",
         .shortcuts => "keys hotkey keybinding enter return stop escape",
         .files => "hidden ignored directory starting folder editor save wrap",
         .browsing => "browser native internal external GitHub pull request PR issue transcript URL link opening",
-        .harnesses => "models context compaction titles installed agent nanoattention flint inkling qwen4 local metal transcription parakeet cohere dictation voice claude codex " ++ keep_awake_label ++ " " ++ keep_awake_words ++ " " ++ computer_use,
+        .harnesses => "models context compaction titles installed agent nanoattention flint inkling qwen4 local metal claude codex " ++ keep_awake_label ++ " " ++ keep_awake_words ++ " " ++ computer_use,
         .agents => "login log in authentication credentials account token subscription billing claude codex api key limit remaining quota credits",
         .mcp => "integration tools protocol server",
         .extensions => "plugins extensions native panels controls callbacks github runners workers",
         .github_ci => "continuous integration build test runner repository GitHub concurrent jobs",
-        .devices => "update release version hourly install automatic background download restart computer host remote desktop control relay approve approval chip pair pairing device key",
+        .about => "update check upgrade hourly install automatic background download restart changelog build codegraff",
+        .devices => "computer host remote desktop control relay approve approval chip pair pairing device key",
         .usage => "tokens model usage token counts local usage codex",
         .archived => "archive restore recover sessions chats history",
     };
@@ -83,6 +85,8 @@ pub const rows = [_]Row{
     .{ .section = .appearance, .title = "Interface font", .words = "typeface typography" },
     .{ .section = .appearance, .title = "Text size", .words = "bigger smaller larger font zoom interface scale" },
     .{ .section = .appearance, .title = "Conversation width", .words = "wider narrower column" },
+    .{ .section = .appearance, .title = "Theme", .words = "themes colors palette" },
+    .{ .section = .appearance, .title = "Conversation" },
     .{ .section = .appearance, .title = "Default system theme", .words = "dark mode light mode auto" },
     .{ .section = .appearance, .title = "Light theme", .words = "light mode colors" },
     .{ .section = .appearance, .title = "Dark theme", .words = "dark mode night colors" },
@@ -122,16 +126,16 @@ pub const rows = [_]Row{
     .{ .section = .files, .title = "Show all files", .words = "hidden ignored" },
     .{ .section = .files, .title = "New project starting folder", .words = "default directory location" },
     .{ .section = .browsing, .title = "Open GitHub links in CodeGraff", .words = "browser" },
-    .{ .section = .harnesses, .title = "Transcription", .words = "dictation voice microphone" },
+    .{ .section = .harnesses, .title = "Transcription", .words = "dictation voice microphone parakeet cohere speech" },
     .{ .section = .harnesses, .title = "Experimental Graff ACP child agents", .words = "subagents" },
     .{ .section = .harnesses, .title = "Experimental: Bots", .words = "routines" },
     .{ .section = .harnesses, .title = "Session titles", .words = "chat names rename" },
     .{ .section = .harnesses, .title = "Title harness", .words = "chat names agent" },
     .{ .section = .harnesses, .title = "Title model", .words = "chat names" },
-    .{ .section = .harnesses, .title = "Access", .words = "autonomy permission permissions approval approve ask" },
+    .{ .section = .harnesses, .title = "Access", .words = "autonomy full read only permission permissions approval approve ask" },
     .{ .section = .harnesses, .title = keep_awake_label, .words = keep_awake_words },
     .{ .section = .harnesses, .title = "First-run setup", .words = "onboarding welcome replay" },
-    .{ .section = .devices, .title = if (windows) "Download updates automatically" else "Install updates automatically", .words = "upgrade new version" },
+    .{ .section = .about, .title = if (windows) "Download updates automatically" else "Install updates automatically", .words = "upgrade new version" },
     .{ .section = .devices, .title = "Device pairing", .words = "pair phone" },
     .{ .section = .devices, .title = "Allow remote control", .words = "phone relay" },
     .{ .section = .archived, .title = @import("archive_close.zig").settings_title, .words = "tab archiving" },
@@ -146,15 +150,23 @@ pub const max_found = std.enums.values(Section).len + rows.len + shortcuts.all.l
 /// them in their title, then in what else they are called; the pages about
 /// them; and the shortcuts named so.
 pub fn search(query: []const u8, buf: *[max_found]Found) []Found {
+    return searchForDevice(query, true, buf);
+}
+
+pub fn searchForDevice(query: []const u8, local: bool, buf: *[max_found]Found) []Found {
     var n: usize = 0;
     const whole = std.mem.trim(u8, query, " \t\r\n");
     const by_title = namesARow(whole);
     for (0..6) |rank| {
         for (Section.all) |s| {
-            const at: usize = if (named(s.label(), "", whole)) 1 else 4;
+            // Account used to be the name of the sync page. Keep that
+            // shortcut ahead of the provider list, including while typing.
+            const profile = s == .account and std.ascii.startsWithIgnoreCase("account", whole);
+            const at: usize = if (profile or named(s.label(), "", whole)) 1 else 4;
             if (at == rank and matches(s, whole)) add(buf, &n, .{ .section = s });
         }
         if (by_title) for (rows) |r| {
+            if ((!local or !@import("dictation_local.zig").supported) and std.mem.eql(u8, r.title, "Transcription")) continue;
             const at: usize = if (std.ascii.eqlIgnoreCase(r.title, whole)) 0 else if (named(r.title, "", whole)) 2 else 3;
             if (at == rank and named(r.title, r.words, whole)) add(buf, &n, .{ .section = r.section, .title = r.title });
         };
@@ -196,8 +208,8 @@ test "settings discovery searches task words across section metadata" {
     try t.expect(matches(.browsing, "GitHub links"));
     try t.expect(matches(.browsing, "external PR"));
     try t.expect(matches(.notifications, "privacy telemetry"));
-    try t.expect(matches(.devices, "hourly updates"));
-    try t.expect(matches(.devices, "automatic updates"));
+    try t.expect(matches(.about, "hourly updates"));
+    try t.expect(matches(.about, "automatic updates"));
     try t.expect(matches(.devices, "remote control"));
     try t.expect(matches(.devices, "pair a device"));
     try t.expect(matches(.appearance, "font motion"));
@@ -222,6 +234,10 @@ test "settings discovery finds each setting by its own title, first" {
     const t = std.testing;
     var buf: [max_found]Found = undefined;
     for (rows) |r| {
+        if (!@import("dictation_local.zig").supported and std.mem.eql(u8, r.title, "Transcription")) {
+            try t.expect(firstFor(r.title, &buf) == null);
+            continue;
+        }
         const f = firstFor(r.title, &buf) orelse return error.MissingSetting;
         try t.expectEqual(r.section, f.section);
         try t.expectEqualStrings(r.title, f.title orelse return error.FoundOnlyThePage);

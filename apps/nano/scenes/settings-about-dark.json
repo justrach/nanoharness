@@ -1,0 +1,65 @@
+{
+  "width": 1200,
+  "height": 780,
+  "dark": true,
+  "scale": 1,
+  "surface": "opaque",
+  "uiMode": "developer",
+  "workspaceScope": "local",
+  "openSettings": "about",
+  "devices": [
+    {
+      "id": "dev-syn",
+      "name": "Studio",
+      "platform": "macos"
+    }
+  ],
+  "updates": {
+    "desktopUpdate": true,
+    "appCanInstall": true
+  },
+  "steps": [
+    {
+      "expectExact": "About & Updates"
+    },
+    {
+      "expectExact": "Check for updates"
+    },
+    {
+      "expectExact": "Release notes"
+    },
+    {
+      "expect": "checks for updates every hour"
+    },
+    {
+      "expectNotExact": "Automatic update checks"
+    },
+    {
+      "expectNotExact": "Allow remote control"
+    },
+    {
+      "snap": "about-window"
+    },
+    {
+      "resize": [
+        760,
+        780
+      ]
+    },
+    {
+      "wait": 0.2
+    },
+    {
+      "snap": "about-narrow"
+    },
+    {
+      "fullScreen": true
+    },
+    {
+      "wait": 0.3
+    },
+    {
+      "snap": "about-fullscreen"
+    }
+  ]
+}

@@ -10,7 +10,7 @@ checker. Checks do not force a restart or interrupt a conversation.
 Installed macOS bundles can use the existing verified update path. Other desktop
 installations must not be presented as automatically replaceable when their
 packaging does not support it. Developer/source builds are report-only. See
-Settings → Devices for update status and the explicit install/restart action.
+Settings → About & Updates for update status and the explicit install/restart action.
 
 ## Enable responsiveness sharing
 
