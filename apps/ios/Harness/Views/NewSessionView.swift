@@ -970,8 +970,7 @@ struct ZeronModelTierPill: View {
                             .foregroundStyle(Theme.textFaint)
                     }
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, reasoningLabel == nil ? 10 : 6)
+                .padding(.trailing, 6)
                 .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                 .contentShape(Rectangle())
             }
@@ -992,14 +991,12 @@ struct ZeronModelTierPill: View {
                             .foregroundStyle(Theme.textFaint)
                     }
                     .padding(.leading, 6)
-                    .padding(.trailing, 10)
                     .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ChipPressButtonStyle())
             }
         }
-        .glassEffect(.regular.interactive(), in: Capsule())
     }
 }
 

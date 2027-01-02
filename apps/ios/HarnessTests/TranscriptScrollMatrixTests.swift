@@ -253,8 +253,13 @@ final class TranscriptScrollMatrixTests: XCTestCase {
         assertNoOverscroll(context, file: file, line: line)
     }
 
+    // Match UIScrollView's drag limits, including the offscreen portion behind the composer.
+    private var contentEnd: CGFloat {
+        table.contentSize.height - table.bounds.height + table.adjustedContentInset.bottom
+    }
+
     private func assertNoOverscroll(_ context: String, file: StaticString = #filePath, line: UInt = #line) {
-        let maxOffset = max(-table.contentInset.top, table.contentSize.height - table.bounds.height)
+        let maxOffset = max(-table.contentInset.top, contentEnd)
         XCTAssertLessThanOrEqual(table.contentOffset.y, maxOffset + 1, "[\(context)] offset past content end", file: file, line: line)
         XCTAssertGreaterThanOrEqual(table.contentOffset.y, -table.contentInset.top - 1, "[\(context)] offset before content start", file: file, line: line)
     }
@@ -280,7 +285,7 @@ final class TranscriptScrollMatrixTests: XCTestCase {
     private func drag(by delta: CGFloat, steps: Int = 6) async {
         table.scrollViewWillBeginDragging(table)
         let start = table.contentOffset.y
-        let maxOffset = max(-table.contentInset.top, table.contentSize.height - table.bounds.height)
+        let maxOffset = max(-table.contentInset.top, contentEnd)
         for step in 1...steps {
             let y = min(max(-table.contentInset.top, start + delta * CGFloat(step) / CGFloat(steps)), maxOffset)
             // A synthetic offset write does not deliver a real pan sample.
@@ -288,9 +293,9 @@ final class TranscriptScrollMatrixTests: XCTestCase {
             let old = TranscriptGeometry(contentHeight: table.contentSize.height,
                 viewportHeight: table.logicalViewportHeight,
                 offset: table.contentOffset.y + table.contentInset.top,
-                bottom: table.contentSize.height - table.contentOffset.y - table.bounds.height)
+                bottom: contentEnd - table.contentOffset.y)
             let next = TranscriptGeometry(contentHeight: old.contentHeight, viewportHeight: old.viewportHeight,
-                offset: y + table.contentInset.top, bottom: table.contentSize.height - y - table.bounds.height)
+                offset: y + table.contentInset.top, bottom: contentEnd - y)
             harness.scroll.observe(old: old, new: next, dragDelta: y - table.contentOffset.y)
             table.setContentOffset(CGPoint(x: 0, y: y), animated: false)
             try? await Task.sleep(for: .milliseconds(16))
@@ -352,7 +357,7 @@ final class TranscriptScrollMatrixTests: XCTestCase {
         await mount(Self.corpora[1])
         XCTAssertTrue(table.bounces)
         XCTAssertTrue(table.alwaysBounceVertical)
-        let bottom = max(-table.contentInset.top, table.contentSize.height - table.bounds.height)
+        let bottom = max(-table.contentInset.top, contentEnd)
         table.scrollViewWillBeginDragging(table)
         table.panGestureRecognizer.setTranslation(CGPoint(x: 0, y: -60), in: table)
         table.setContentOffset(CGPoint(x: 0, y: bottom + 40), animated: false)

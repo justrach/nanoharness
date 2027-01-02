@@ -515,7 +515,6 @@ struct InlineDictationMicButton: View {
         }
         .frame(width: diameter, height: diameter)
         .background(backgroundFill, in: Circle())
-        .glassEffect(isTapRecording || (isHoldRecording && !slidingToCancel) ? .regular : .regular.interactive(), in: Circle())
         .scaleEffect(isHoldRecording && !slidingToCancel ? 1.12 : 1.0)
         .animation(.easeOut(duration: 0.14), value: isHoldRecording)
         .animation(.easeOut(duration: 0.14), value: isTapRecording)
