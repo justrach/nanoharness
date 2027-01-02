@@ -14,8 +14,8 @@ final class ComposerEditorTests: XCTestCase {
             let host = UIHostingController(rootView: shell)
             return host.sizeThatFits(in: CGSize(width: 390, height: 844)).height
         }
-        // Two 12 pt insets, 8 pt above the toolbar and the 44 pt Send button.
-        let chrome: CGFloat = 12 + 12 + 8 + 44
+        // Two 8 pt insets, 6 pt above the toolbar and the 44 pt Send button.
+        let chrome: CGFloat = 8 + 8 + 6 + 44
         let oneLine = height("Draft")
         XCTAssertEqual(oneLine - chrome, 44, accuracy: 1)
         let multiline = height("One\nTwo\nThree")
