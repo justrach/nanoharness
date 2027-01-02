@@ -1,0 +1,18 @@
+{
+  "width": 1200, "height": 780, "scale": 2,
+  "surface": "opaque", "dark": false,
+  "openSettings": "notifications", "record": true,
+  "steps": [
+    {"wait": 0.65},
+    {"expect": "Task completed"},
+    {"snap": "on"},
+    {"click": "Task completed"},
+    {"wait": 0.016},
+    {"wait": 0.016},
+    {"snap": "moving"},
+    {"wait": 0.016},
+    {"snap": "moving-later"},
+    {"wait": 0.75},
+    {"snap": "off"}
+  ]
+}

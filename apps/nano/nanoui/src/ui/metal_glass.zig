@@ -12,7 +12,7 @@ const MTLSize = extern struct { w: objc.NSUInteger, h: objc.NSUInteger, d: objc.
 
 /// What `glass.metal`'s kernels read (its GlassBackdrop).
 const BackdropArgs = extern struct {
-    area: [4]i32,
+    area: [4]i32 align(16), // Metal int4.
     size: [2]i32,
     down: i32,
     radius: i32,

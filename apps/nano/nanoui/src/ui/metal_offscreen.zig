@@ -8,6 +8,7 @@ const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const types = @import("types.zig");
 const metal = @import("metal.zig");
+const metal4 = @import("metal4.zig");
 const Renderer = metal.Renderer;
 const Instance = metal.Instance;
 const Pixels = metal.Pixels;
@@ -39,12 +40,13 @@ pub const Timing = struct {
 pub fn drawTimed(self: *Renderer, target: objc.Object, instances: []const Instance, atlas: objc.Object, size: types.Size, clear: types.Color) Timing {
     const pool = objc.Pool.push();
     defer pool.pop();
+    if (metal4.submit(self, null, target, instances, atlas, size, clear, false)) |timing| return timing;
     _ = objc.dispatch_semaphore_wait(self.in_flight, objc.DISPATCH_TIME_FOREVER);
     defer _ = objc.dispatch_semaphore_signal(self.in_flight);
     const t0 = cf.CACurrentMediaTime();
     const held = &self.held[self.next_buffer];
     self.frame_textures.release(held);
-    const buffer = self.upload(instances);
+    const buffer = self.upload(instances, null);
     const cmd = self.encode(target, buffer, instances, atlas, size, clear, held);
     objc.msg(void, cmd, "commit", .{});
     const t1 = cf.CACurrentMediaTime();
@@ -52,6 +54,23 @@ pub fn drawTimed(self: *Renderer, target: objc.Object, instances: []const Instan
     self.frame_textures.release(held);
     const gpu_s = objc.msg(f64, cmd, "GPUEndTime", .{}) - objc.msg(f64, cmd, "GPUStartTime", .{});
     return .{ .encode_ms = (t1 - t0) * 1000, .gpu_ms = gpu_s * 1000 };
+}
+
+/// Screenshots must still work when an app owns the entire buffer ring
+/// and has yet to commit its commands. Keep the private fallback buffer.
+fn drawReadback(self: *Renderer, texture: objc.Object, instances: []const Instance, atlas: objc.Object, size: types.Size, clear: types.Color) void {
+    if (metal4.submit(self, null, texture, instances, atlas, size, clear, false) != null) return;
+    const buffer: ?objc.Object = if (instances.len == 0) null else objc.msg(objc.Object, self.device, "newBufferWithLength:options:", .{
+        @as(objc.NSUInteger, self.packedLen(instances)), @as(objc.NSUInteger, 0),
+    });
+    defer if (buffer) |b| objc.release(b);
+    if (buffer) |b| self.pack(@ptrCast(objc.msg(*anyopaque, b, "contents", .{})), instances);
+    var held: std.ArrayList(*anyopaque) = .empty;
+    defer held.deinit(self.frame_textures.gpa);
+    const cmd = self.encode(texture, buffer, instances, atlas, size, clear, &held);
+    objc.msg(void, cmd, "commit", .{});
+    objc.msg(void, cmd, "waitUntilCompleted", .{});
+    self.frame_textures.release(&held);
 }
 
 /// Draws into a new offscreen texture and returns its BGRA pixels,
@@ -68,17 +87,7 @@ pub fn drawOffscreen(self: *Renderer, gpa: std.mem.Allocator, instances: []const
     objc.msg(void, desc, "setStorageMode:", .{@as(objc.NSUInteger, 0)}); // shared
     const texture = objc.msg(objc.Object, self.device, "newTextureWithDescriptor:", .{desc});
     defer objc.release(texture);
-    const buffer: ?objc.Object = if (instances.len == 0) null else objc.msg(objc.Object, self.device, "newBufferWithLength:options:", .{
-        @as(objc.NSUInteger, self.packedLen(instances)), @as(objc.NSUInteger, 0),
-    });
-    defer if (buffer) |b| objc.release(b);
-    if (buffer) |b| self.pack(@ptrCast(objc.msg(*anyopaque, b, "contents", .{})), instances);
-    var held: std.ArrayList(*anyopaque) = .empty;
-    defer held.deinit(self.frame_textures.gpa);
-    const cmd = self.encode(texture, buffer, instances, atlas, size, clear, &held);
-    objc.msg(void, cmd, "commit", .{});
-    objc.msg(void, cmd, "waitUntilCompleted", .{});
-    self.frame_textures.release(&held);
+    drawReadback(self, texture, instances, atlas, size, clear);
     const bytes = try gpa.alloc(u8, w * h * 4);
     const Region = extern struct { x: usize, y: usize, z: usize, w: usize, h: usize, d: usize };
     objc.msg(void, texture, "getBytes:bytesPerRow:fromRegion:mipmapLevel:", .{
@@ -100,11 +109,13 @@ pub fn encodeInto(self: *Renderer, cmd: objc.Object, target: objc.Object, instan
     const pool = objc.Pool.push();
     defer pool.pop();
     if (objc.msg(objc.NSUInteger, target, "pixelFormat", .{}) != metal.pixel_format) return false;
+    // An app-owned command buffer must stay on its original queue.
+    if (self.modern) |*q| q.drain();
     if (objc.dispatch_semaphore_wait(self.in_flight, dispatch_time(0, std.time.ns_per_s)) != 0) return false;
     // The slot's last frame is done: its pixel buffers can go.
     const held = &self.held[self.next_buffer];
     self.frame_textures.release(held);
-    const buffer = self.upload(instances);
+    const buffer = self.upload(instances, null);
     self.encodeIn(cmd, target, buffer, instances, atlas, size, clear, held);
     // The GPU done with it, the ring's slot is free again.
     const slot = self.next_done;
@@ -145,17 +156,7 @@ pub fn drawOffscreenLinear(self: *Renderer, gpa: std.mem.Allocator, instances: [
     objc.msg(void, desc, "setStorageMode:", .{@as(objc.NSUInteger, 0)}); // shared
     const texture = objc.msg(objc.Object, self.device, "newTextureWithDescriptor:", .{desc});
     defer objc.release(texture);
-    const buffer: ?objc.Object = if (instances.len == 0) null else objc.msg(objc.Object, self.device, "newBufferWithLength:options:", .{
-        @as(objc.NSUInteger, self.packedLen(instances)), @as(objc.NSUInteger, 0),
-    });
-    defer if (buffer) |b| objc.release(b);
-    if (buffer) |b| self.pack(@ptrCast(objc.msg(*anyopaque, b, "contents", .{})), instances);
-    var held: std.ArrayList(*anyopaque) = .empty;
-    defer held.deinit(self.frame_textures.gpa);
-    const cmd = self.encode(texture, buffer, instances, atlas, size, clear, &held);
-    objc.msg(void, cmd, "commit", .{});
-    objc.msg(void, cmd, "waitUntilCompleted", .{});
-    self.frame_textures.release(&held);
+    drawReadback(self, texture, instances, atlas, size, clear);
     const halves = try gpa.alloc(f16, w * h * 4);
     defer gpa.free(halves);
     const Region = extern struct { x: usize, y: usize, z: usize, w: usize, h: usize, d: usize };

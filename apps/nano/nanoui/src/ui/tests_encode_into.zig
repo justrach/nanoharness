@@ -22,11 +22,13 @@ const card: [16 * 8 * 4]u8 = blk: {
 
 const Scene = struct {
     n: u32 = 0,
+    plain: bool = false,
     fn view(s: *Scene, c: *ui.Context) void {
         const root = ui.div(c).column().sizeFull().p(8).gap(6);
         defer root.end();
         ui.textf(c, .{ .size = 13 }, "Frame {d}", .{s.n});
         _ = c.leaf(.{ .width = .{ .px = 60 }, .height = .{ .px = 24 }, .radius = 8, .background = .hex(0x3070e0), .shadow = .{ .blur = 6 } }, .none, null);
+        if (s.plain) return;
         {
             ui.row(c, .{ .padding = .xy(8, 4), .radius = 6, .background = .hex(0x40a040), .group = true, .opacity = 0.5 });
             defer ui.end(c);
@@ -134,10 +136,24 @@ test "encodeInto refuses a target it can't draw and a ring the app never let go"
     }
     const refused = objc.msg(objc.Object, queue, "commandBuffer", .{});
     try testing.expect(!t.encodeInto(@ptrCast(refused), @ptrCast(target)));
+    // A single-pass snapshot must not wait for the app to commit its ring.
+    // Propagate any readback error only after releasing the held commands.
+    s.plain = true;
+    t.frame();
+    const pending = t.render(gpa);
     // Once they're committed and done, frames go through again.
     for (held) |c| objc.msg(void, c, "commit", .{});
     objc.msg(void, held[2], "waitUntilCompleted", .{});
     for (held) |c| objc.release(c);
+    const during = try pending;
+    defer during.deinit(gpa);
+    const after = try t.render(gpa);
+    defer after.deinit(gpa);
+    try testing.expectEqual(@as(usize, width * scale), during.width);
+    try testing.expectEqual(@as(usize, height * scale), during.height);
+    try testing.expectEqualSlices(u8, after.bytes, during.bytes);
+    s.plain = false;
+    t.frame();
     const cmd = objc.msg(objc.Object, queue, "commandBuffer", .{});
     try testing.expect(t.encodeInto(@ptrCast(cmd), @ptrCast(target)));
     objc.msg(void, cmd, "commit", .{});

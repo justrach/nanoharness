@@ -344,16 +344,20 @@ pub fn toggleSwitchTrack(c: *ui.Context, k: theme.Colors, on: bool) ui.Div {
     const raw_pos = ui.motion.springNumber(c, "toggle-thumb", target, .spatial, .fast);
     const t = std.math.clamp(ui.motion.springNumber(c, "toggle-color", target, .effects, .fast), 0, 1);
     const thumb_left = std.math.clamp(1 + 14 * raw_pos, 0.5, 15.5);
+    // Widen symmetrically around the spring's center. The thumb stays
+    // circular at either end, including during Expressive overshoot.
+    const travel = std.math.clamp(raw_pos, 0, 1);
+    const stretch = 12 * travel * (1 - travel);
     const off_bg = k.ink(if (k.dark) 0.18 else 0.13);
     const off_edge = k.ink(0.10);
     const track = ui.div(c).row().w(32).h(18).roundedFull()
         .bg(off_bg.mix(k.solid, t))
         .border(off_edge.mix(k.solid, t)).borderW(1)
-        .pl(thumb_left).itemsCenter();
+        .pl(thumb_left - stretch / 2).itemsCenter();
     defer track.end();
     const thumb_off = if (k.dark) ui.Color.white.alpha(0.88) else ui.Color.white;
     _ = c.leaf(.{
-        .width = .{ .px = 14 },
+        .width = .{ .px = 14 + stretch },
         .height = .{ .px = 14 },
         .radius = 7,
         .background = thumb_off.mix(k.on_solid, t),

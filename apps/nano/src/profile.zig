@@ -7,7 +7,9 @@
 //! texture kept across frames, as a window's drawable, never read back)
 //! only when something changed or moves, polled every 8 ms as GPUI's is;
 //! then 15 seconds settled. `phase=replay` and `phase=settled` on stderr
-//! mark the phases; `complete.png` is the settled frame.
+//! mark the phases. `complete.png` is the settled frame.
+//! Set NANO_PROFILE_FIXED=1 to time one draw per replay entry with its
+//! recorded timestamp, skipping sleeps and the idle observation period.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -31,6 +33,9 @@ pub fn main(init: std.process.Init) !void {
     const parsed = try json.parseFromSlice(json.Value, gpa, text, .{});
     defer parsed.deinit();
     const frames = parsed.value.array.items;
+
+    if (frames.len == 0) return error.EmptyReplay;
+    const fixed = std.mem.eql(u8, init.environ_map.get("NANO_PROFILE_FIXED") orelse "", "1");
 
     var a: App = .init(gpa, io, 1);
     defer a.deinit();
@@ -62,6 +67,8 @@ pub fn main(init: std.process.Init) !void {
     const Draw = struct {
         target: if (has_target) nanoui.objc.Object else void,
         frames: u64 = 0,
+        modern: u64 = 0,
+        instances: u64 = 0,
         build_ms: f64 = 0,
         encode_ms: f64 = 0,
         gpu_ms: f64 = 0,
@@ -98,8 +105,8 @@ pub fn main(init: std.process.Init) !void {
     var completed: ?f64 = null;
     var last_frame_ms: f64 = 0;
     while (true) {
-        const elapsed = ms.since(io, start);
-        while (next < frames.len and @as(f64, @floatFromInt(frames[next].object.get("at").?.integer - first_at)) <= elapsed) : (next += 1) {
+        const elapsed = if (fixed) @as(f64, @floatFromInt(frames[next].object.get("at").?.integer - first_at)) else ms.since(io, start);
+        while (next < frames.len and @as(f64, @floatFromInt(frames[next].object.get("at").?.integer - first_at)) <= elapsed) {
             a.transcript.apply(frames[next].object.get("frame").?) catch |e| {
                 std.debug.print("frame {d}: {t}\n", .{ next, e });
                 return e;
@@ -107,6 +114,8 @@ pub fn main(init: std.process.Init) !void {
             a.sessions.items[0] = replaySession(&a.transcript, a.nowMs());
             a.sessions.revision +%= 1;
             dirty = true;
+            next += 1;
+            if (fixed) break;
         }
         if (wake_at) |w| if (elapsed >= w) {
             dirty = true;
@@ -114,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
         if (dirty) {
             dirty = false;
             wake_at = null;
-            // Real time, as a window's frames have it.
+            // Use the same UI clock for both frame construction and the shader.
             t.dt = @floatCast(@max(0.001, (elapsed - last_frame_ms) / 1000));
             t.time = @floatCast(elapsed / 1000);
             last_frame_ms = elapsed;
@@ -124,11 +133,15 @@ pub fn main(init: std.process.Init) !void {
             if (has_target) {
                 t.renderer.syncImages(&t.text.images);
                 t.renderer.textures = t.ctx.textures.items;
+                t.renderer.gradients = t.ctx.gradients.items;
+                t.renderer.time = @floatCast(elapsed / 1000);
                 const timing = t.renderer.drawTimed(draw.target, t.instances.items, t.text.texture(), size, t.ctx.theme.background);
                 draw.encode_ms += timing.encode_ms;
                 draw.gpu_ms += timing.gpu_ms;
+                if (t.renderer.modern) |*m| draw.modern += @intFromBool(m.active);
             }
             draw.frames += 1;
+            draw.instances += t.instances.items.len;
             if (completed != null and debug_frames) std.debug.print("settled frame at {d:.0}ms animating={} frame_in={?d:.3}\n", .{ elapsed, t.ctx.animating, t.ctx.frame_in });
             if (t.ctx.animating) dirty = true else if (t.ctx.frame_in) |s| {
                 wake_at = elapsed + s * 1000;
@@ -140,11 +153,15 @@ pub fn main(init: std.process.Init) !void {
             var buf: [1024]u8 = undefined;
             t.screenshot(try std.fmt.bufPrint(&buf, "{s}/complete.png", .{out})) catch {};
         }
+        if (fixed) {
+            if (next >= frames.len) break;
+            continue;
+        }
         if (completed) |c| if (elapsed - c > 15_000) break;
         std.Io.sleep(io, .fromMilliseconds(8), .awake) catch {};
     }
     var buf: [1024]u8 = undefined;
-    const stats = try std.fmt.bufPrint(&buf, "{{\"framesDrawn\":{d},\"buildMs\":{d:.1},\"encodeMs\":{d:.1},\"gpuMs\":{d:.1},\"replayFrames\":{d}}}\n", .{ draw.frames, draw.build_ms, draw.encode_ms, draw.gpu_ms, frames.len });
+    const stats = try std.fmt.bufPrint(&buf, "{{\"framesDrawn\":{d},\"buildMs\":{d:.1},\"encodeMs\":{d:.1},\"gpuMs\":{d:.1},\"replayFrames\":{d},\"instances\":{d},\"metal4Frames\":{d}}}\n", .{ draw.frames, draw.build_ms, draw.encode_ms, draw.gpu_ms, frames.len, draw.instances, draw.modern });
     var path_buf: [1024]u8 = undefined;
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&path_buf, "{s}/nano-stats.json", .{out}), .data = stats });
     std.debug.print("{s}", .{stats});
