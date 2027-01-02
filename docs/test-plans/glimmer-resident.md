@@ -26,3 +26,5 @@ Two mutations tried, two killed, zero surviving. Both ran individually and were 
 | Publish every prefill and decode event as Glimmer INT4 | GR-7 expected Glimmer INT8 during its second request. |
 
 Eleven invalid frame sequences and both stop cases passed before the parser fix. GR-9 exposed a defect in the original implementation. The worker accepted `GEN_TOKENS 42,,200008` as two valid IDs and silently skipped the missing value.
+
+The parser now rejects the entire malformed result, clears progress and reaps the child. GR-9 verified that a fresh retry works. All ten cases passed in each of twenty consecutive runs.

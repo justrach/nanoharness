@@ -1051,9 +1051,6 @@ fn parse_glimmer_output(stdout: &str, stderr: &str) -> Result<ParsedGlimmerOutpu
     let mut tokens = Vec::new();
     for raw in gen_line.trim().split(',') {
         let piece = raw.trim();
-        if piece.is_empty() {
-            continue;
-        }
         let id = piece
             .parse::<u32>()
             .map_err(|e| format!("invalid nano-glimmer token id {piece:?}: {e}"))?;
