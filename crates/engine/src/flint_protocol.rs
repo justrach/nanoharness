@@ -1973,9 +1973,15 @@ pub fn normalize_messages(raw: Option<&Value>) -> Result<Vec<NormalizedMessage>,
             raw_assistant: None,
         });
     }
-    if !matches!(out.last().map(|m| m.role.as_str()), Some("user" | "tool")) {
+    // Graff can append a tool catalog or other context update after a tool
+    // result. Keep it in the prompt, but validate the last conversational turn.
+    let last_turn = out
+        .iter()
+        .map(|m| m.role.as_str())
+        .rfind(|role| !matches!(*role, "system" | "developer"));
+    if !matches!(last_turn, Some("user" | "tool")) {
         return Err(AdapterError::bad_request(
-            "last message must be a user message or tool observation",
+            "last conversational message must be a user message or tool observation",
         ));
     }
     Ok(out)
@@ -2995,6 +3001,48 @@ mod tests {
                 .unwrap()
                 > 0
         );
+    }
+
+    #[test]
+    fn inkling_accepts_context_updates_after_a_tool_observation() {
+        let payload = json!({"messages": [
+            {"role":"system","content":"Initial instructions"},
+            {"role":"user","content":"Fix the boundary"},
+            {"role":"assistant","tool_calls":[{"id":"call1","type":"function",
+                "function":{"name":"edit","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call1","content":"Edited parcel.py"},
+            {"role":"system","content":"New tools available"}
+        ]});
+        let req = validate_request_for_model(&payload, 512, NativeModelKind::Inkling).unwrap();
+        let rendered = render_inkling_chat_template(&req.messages, &[], "low");
+        assert!(rendered.ends_with(concat!(
+            "<|message_tool|>edit<|content_text|>Edited parcel.py<|end_message|>",
+            "<|message_system|><|content_text|>New tools available<|end_message|>"
+        )));
+    }
+
+    #[test]
+    fn trailing_context_preserves_the_last_conversational_role() {
+        let updates = [
+            json!({"role":"system","content":"Updated tools"}),
+            json!({"role":"developer","content":"Updated guidance"}),
+        ];
+        let with_updates = |mut items: Vec<Value>| {
+            items.extend_from_slice(&updates);
+            normalize_messages(Some(&Value::Array(items)))
+        };
+        let user = json!({"role":"user","content":"Run tests"});
+        let messages = with_updates(vec![user.clone()]).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].content, "Updated tools");
+        assert_eq!(messages[2].content, "Updated guidance");
+        assert!(with_updates(vec![]).is_err());
+        let reply = json!({"role":"assistant","content":"Done"});
+        assert!(with_updates(vec![user.clone(), reply]).is_err());
+        let pending = json!({"role":"assistant","tool_calls":[{"id":"pending","type":"function",
+            "function":{"name":"edit","arguments":"{}"}}]});
+        assert!(with_updates(vec![user, pending]).is_err());
+        assert!(with_updates(vec![json!({"role":"tool","content":"No ID"})]).is_err());
     }
 
     #[test]
