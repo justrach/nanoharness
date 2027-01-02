@@ -289,7 +289,34 @@ fn push_inkling_effort(out: &mut String, effort: &str) {
     out.push_str("<|end_message|>");
 }
 
-/// Faithful port of Inkling 2 Mini's `chat_template.jinja`.
+// Teach the wire format with a name and argument keys from this request.
+// In particular a flat tool name must never acquire a namespace in the example.
+fn tool_example(tools: &[Value]) -> Option<NormalizedToolCall> {
+    let tool = tools.first()?;
+    let function = tool.get("function").unwrap_or(tool);
+    let name = function.get("name")?.as_str()?;
+    let schema = &function["parameters"];
+    let mut arguments = Map::new();
+    if let Some(required) = schema["required"].as_array() {
+        for key in required.iter().filter_map(Value::as_str) {
+            let example = match schema["properties"][key]["type"].as_str() {
+                Some("integer" | "number") => json!(1),
+                Some("boolean") => json!(true),
+                Some("array") => json!([]),
+                Some("object") => json!({}),
+                _ => json!("..."),
+            };
+            arguments.insert(key.to_string(), example);
+        }
+    }
+    Some(NormalizedToolCall {
+        id: String::new(),
+        name: name.to_string(),
+        arguments,
+    })
+}
+
+/// Inkling 2 Mini's chat template with a native call example when tools are enabled.
 pub fn render_inkling_chat_template(
     messages: &[NormalizedMessage],
     tools: &[Value],
@@ -311,6 +338,15 @@ pub fn render_inkling_chat_template(
         out.push_str("<|message_system|>tool_declare<|content_xml|>");
         out.push_str(&serde_json::to_string(&Value::Array(specs)).unwrap_or_else(|_| "[]".into()));
         out.push_str("<|end_message|>");
+        if let Some(example) = tool_example(tools) {
+            out.push_str("<|message_system|><|content_text|>For a tool call, use the exact declared name followed by content_invoke_tool_json. Put each argument directly in args and match its declared type. Example format: ");
+            out.push_str(&inkling_text(&format!(
+                "{{\"name\":{},\"args\":{}}}",
+                json!(example.name),
+                Value::Object(example.arguments)
+            )));
+            out.push_str("<|end_message|>");
+        }
     }
 
     let mut call_names: HashMap<&str, &str> = HashMap::new();
@@ -609,9 +645,10 @@ fn push_glimmer_atem(out: &mut String, tc: &NormalizedToolCall) {
     out.push_str("</atem:invoke>\n</atem:function_calls>");
 }
 
-fn render_glimmer_tool_defs(tools: &[Value]) -> String {
+fn render_glimmer_tool_defs(tools: &[Value], spark: bool) -> String {
     let mut out = String::new();
-    out.push_str(
+    if spark {
+        out.push_str(
         "In this environment you have access to a set of tools you can use to answer the user's question.\n\n\
 You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n\
 <atem:function_calls>\n\
@@ -626,6 +663,9 @@ Here are the functions available in JSONSchema format:\n\
 {\"name\": \"\", \"description\": \"\"}\n\
 // Function schemas",
     );
+    } else {
+        out.push_str("Available functions and their JSON schemas:");
+    }
     for tool in tools {
         let func = tool.get("function").unwrap_or(tool);
         let name = func.get("name").and_then(Value::as_str).unwrap_or("");
@@ -660,6 +700,16 @@ Here are the functions available in JSONSchema format:\n\
         out.push_str(&glimmer_esc(&params_str));
         out.push('}');
     }
+    if !spark {
+        out.push_str("\n\nFor each tool call use the exact function name as both recipient and invoke name. Use one message per call. Write strings and scalars directly, lists and objects as JSON.");
+        if let Some(example) = tool_example(tools) {
+            out.push_str("\nExample format:\nto=");
+            out.push_str(&glimmer_esc_header(&example.name));
+            out.push('\n');
+            push_glimmer_atem(&mut out, &example);
+        }
+        return out;
+    }
     out.push_str(
         "\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:\n\
 (If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\n\
@@ -685,14 +735,21 @@ You can only invoke one tool call in a single message. To invoke multiple tools 
     out
 }
 
-fn render_glimmer_valid_recipients(tools: &[Value]) -> String {
+fn render_glimmer_valid_recipients(tools: &[Value], spark: bool) -> String {
     let mut recipients = vec!["\"self\"".to_string(), "\"commentary\"".to_string()];
     let mut out = String::from(
         "Use the appropriate recipient for each message:\n\n\
 - \"self\": private reasoning and tool planning.\n\
 - \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n",
     );
-    if let Some(first_tool) = tools.first() {
+    if !spark && !tools.is_empty() {
+        for tool in tools {
+            if let Some(name) = tool.get("function").unwrap_or(tool)["name"].as_str() {
+                recipients.push(json!(glimmer_esc_header(name)).to_string());
+            }
+        }
+        out.push_str("- Use the exact declared function name for a tool call.\n");
+    } else if let Some(first_tool) = tools.first() {
         let first_name = first_tool
             .get("function")
             .unwrap_or(first_tool)
@@ -714,11 +771,20 @@ fn render_glimmer_valid_recipients(tools: &[Value]) -> String {
     out
 }
 
-/// Faithful port of Muse-Glimmer-1.5-30B's `chat_template.jinja`.
+/// Muse-Glimmer-1.5-30B's chat template with request-specific ATEM guidance.
 pub fn render_glimmer_chat_template(
     messages: &[NormalizedMessage],
     tools: &[Value],
     reasoning_effort: &str,
+) -> String {
+    render_muse_chat_template(messages, tools, reasoning_effort, false)
+}
+
+fn render_muse_chat_template(
+    messages: &[NormalizedMessage],
+    tools: &[Value],
+    reasoning_effort: &str,
+    spark: bool,
 ) -> String {
     let mut instructions: Option<String> = None;
     let rest: &[NormalizedMessage] = if let Some(first) = messages.first()
@@ -747,7 +813,7 @@ pub fn render_glimmer_chat_template(
         sys_parts.push(instr.clone());
     }
     if !tools.is_empty() {
-        sys_parts.push(render_glimmer_tool_defs(tools));
+        sys_parts.push(render_glimmer_tool_defs(tools, spark));
     }
     if !instructions
         .as_deref()
@@ -760,7 +826,7 @@ pub fn render_glimmer_chat_template(
             glimmer_effort_strength(reasoning_effort)
         ));
     }
-    sys_parts.push(render_glimmer_valid_recipients(tools));
+    sys_parts.push(render_glimmer_valid_recipients(tools, spark));
 
     let mut call_names: HashMap<&str, &str> = HashMap::new();
     for m in messages {
@@ -1118,12 +1184,53 @@ fn tool_schemas_map(tools: &[Value]) -> HashMap<String, Value> {
     schemas
 }
 
-/// Port of `tools/inkling_tool_protocol.parse_completion`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InklingInvocation {
+    name: String,
+    #[serde(deserialize_with = "unique_arguments")]
+    args: Map<String, Value>,
+}
+
+// A normal JSON map would silently choose the last of two competing commands.
+fn unique_arguments<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Map<String, Value>, D::Error> {
+    struct Arguments;
+    impl<'de> serde::de::Visitor<'de> for Arguments {
+        type Value = Map<String, Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object with unique argument names")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut args = Map::new();
+            while let Some((key, val)) = map.next_entry()? {
+                if args.insert(key, val).is_some() {
+                    return Err(serde::de::Error::custom("duplicate argument"));
+                }
+            }
+            Ok(args)
+        }
+    }
+    d.deserialize_map(Arguments)
+}
+
+/// Preserve the plain-text fallback for standalone parser callers.
 pub fn parse_inkling_completion(
     text: &str,
     tools: &[Value],
     stopped: bool,
 ) -> Result<ParsedCompletion, AdapterError> {
+    Ok(parse_inkling_turn(text, tools, stopped).0)
+}
+
+// The extra flag distinguishes a rejected tool attempt from ordinary prose.
+fn parse_inkling_turn(text: &str, tools: &[Value], stopped: bool) -> (ParsedCompletion, bool) {
     const MESSAGE: &str = "<|message_model|>";
     const END: &str = "<|end_message|>";
     const THINKING: &str = "<|content_thinking|>";
@@ -1131,14 +1238,17 @@ pub fn parse_inkling_completion(
     const INVOKE: &str = "<|content_invoke_tool_json|>";
     const SAMPLING_END: &str = "<|content_model_end_sampling|>";
 
-    let cleaned = text.replace(SAMPLING_END, "");
+    let cleaned = text.strip_suffix(SAMPLING_END).unwrap_or(text);
     if !stopped {
-        return Ok(ParsedCompletion {
-            content: cleaned,
-            reasoning_content: String::new(),
-            tool_calls: Vec::new(),
-            finish_reason: "length",
-        });
+        return (
+            ParsedCompletion {
+                content: cleaned.to_string(),
+                reasoning_content: String::new(),
+                tool_calls: Vec::new(),
+                finish_reason: "length",
+            },
+            false,
+        );
     }
 
     let schemas = tool_schemas_map(tools);
@@ -1146,12 +1256,15 @@ pub fn parse_inkling_completion(
     let mut reasoning = String::new();
     let mut calls = Vec::new();
     let mut had_invalid = false;
+    let mut attempted = false;
 
-    for part in cleaned.split(MESSAGE) {
+    for (index, part) in cleaned.split(MESSAGE).enumerate() {
         if part.trim().is_empty() {
             continue;
         }
-        let Some(body) = part.strip_suffix(END) else {
+        attempted |=
+            !part.starts_with(THINKING) && !part.starts_with(TEXT) && part.contains(INVOKE);
+        let Some(body) = part.strip_suffix(END).filter(|_| index > 0) else {
             had_invalid = true;
             visible.push_str(part);
             continue;
@@ -1161,18 +1274,15 @@ pub fn parse_inkling_completion(
         } else if let Some(msg) = body.strip_prefix(TEXT) {
             visible.push_str(msg);
         } else if let Some((name, raw)) = body.split_once(INVOKE) {
-            let parsed_call = serde_json::from_str::<Value>(raw)
+            // Serde also accepts positional arrays for a struct. This wire
+            // format requires an object with explicit name and args fields.
+            let parsed_call = serde_json::from_str::<InklingInvocation>(raw)
                 .ok()
-                .and_then(|v| v.as_object().cloned())
                 .filter(|obj| {
-                    obj.len() == 2
-                        && obj.get("name").and_then(Value::as_str) == Some(name)
-                        && obj.get("args").is_some_and(Value::is_object)
+                    raw.trim_start().starts_with('{') && obj.name == name && !name.is_empty()
                 })
                 .and_then(|obj| {
-                    obj.get("args").and_then(Value::as_object).and_then(|args| {
-                        validate_json_tool_args(name, args, &schemas, calls.len()).ok()
-                    })
+                    validate_json_tool_args(name, &obj.args, &schemas, calls.len()).ok()
                 });
             if let Some(call) = parsed_call {
                 calls.push(call);
@@ -1194,12 +1304,15 @@ pub fn parse_inkling_completion(
     } else {
         "tool_calls"
     };
-    Ok(ParsedCompletion {
-        content: visible,
-        reasoning_content: reasoning,
-        tool_calls: calls,
-        finish_reason,
-    })
+    (
+        ParsedCompletion {
+            content: visible,
+            reasoning_content: reasoning,
+            tool_calls: calls,
+            finish_reason,
+        },
+        had_invalid && attempted,
+    )
 }
 
 fn strip_single_edge_newline(value: &str) -> &str {
@@ -1540,202 +1653,134 @@ fn coerce_glimmer_argument(raw: &str, schema: &Value) -> Result<Value, AdapterEr
 }
 
 fn parse_glimmer_invoke(
-    name: &str,
+    recipient: &str,
     body: &str,
     schemas: &HashMap<String, Value>,
     index: usize,
-) -> Result<Value, AdapterError> {
-    let schema = schemas
-        .get(name)
-        .ok_or_else(|| AdapterError::new(502, format!("unknown function call: {name}")))?;
-    let properties = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+) -> Option<Value> {
+    // One complete envelope per tool message. Never scan past stray text,
+    // salvage a partial call or infer an alias from a matching suffix.
+    let invocation = body
+        .trim()
+        .strip_prefix("<atem:function_calls>")?
+        .strip_suffix("</atem:function_calls>")?
+        .trim()
+        .strip_prefix("<atem:invoke name=\"")?
+        .strip_suffix("</atem:invoke>")?;
+    let (name, mut params) = invocation.split_once("\">")?;
+    if recipient.is_empty() || glimmer_unescape_attr(name) != recipient {
+        return None;
+    }
+    let schema = schemas.get(recipient)?;
     let additional = schema
         .get("additionalProperties")
-        .cloned()
-        .unwrap_or(Value::Bool(true));
-
+        .unwrap_or(&Value::Bool(false));
     let mut args = Map::new();
-    let mut pos = 0;
-    const PARAM_PREFIX: &str = "<atem:parameter name=\"";
-    const PARAM_CLOSE: &str = "</atem:parameter>";
-    while pos < body.len() {
-        let Some(rel) = body[pos..].find(PARAM_PREFIX) else {
-            break;
-        };
-        let key_start = pos + rel + PARAM_PREFIX.len();
-        let Some(quote_rel) = body[key_start..].find("\">") else {
-            return Err(AdapterError::new(502, "unclosed <atem:parameter> header"));
-        };
-        let key = glimmer_unescape_attr(&body[key_start..key_start + quote_rel]);
-        if key.is_empty() || args.contains_key(&key) {
-            return Err(AdapterError::new(
-                502,
-                "empty or duplicate <atem:parameter> key",
-            ));
+    while !params.trim_start().is_empty() {
+        let parameter = params
+            .trim_start()
+            .strip_prefix("<atem:parameter name=\"")?;
+        let (key, value) = parameter.split_once("\">")?;
+        let key = glimmer_unescape_attr(key);
+        let (raw, rest) = value.split_once("</atem:parameter>")?;
+        if key.is_empty()
+            || args.contains_key(&key)
+            || raw.contains("<atem:")
+            || raw.contains("</atem:")
+        {
+            return None;
         }
-        let val_start = key_start + quote_rel + 2;
-        let Some(close_rel) = body[val_start..].find(PARAM_CLOSE) else {
-            return Err(AdapterError::new(502, "unclosed <atem:parameter> value"));
-        };
-        let raw_val = &body[val_start..val_start + close_rel];
-        let arg_schema = properties.get(&key).unwrap_or(&additional);
+        let arg_schema = schema["properties"].get(&key).unwrap_or(additional);
         if arg_schema == &Value::Bool(false) {
-            return Err(AdapterError::new(
-                502,
-                format!("unexpected argument {key} for {name}"),
-            ));
+            return None;
         }
-        let coerced = coerce_glimmer_argument(raw_val, arg_schema)?;
-        args.insert(key, coerced);
-        pos = val_start + close_rel + PARAM_CLOSE.len();
+        args.insert(key, coerce_glimmer_argument(raw, arg_schema).ok()?);
+        params = rest;
     }
-
-    if let Some(required) = schema.get("required").and_then(Value::as_array) {
-        for req in required {
-            if let Some(req_key) = req.as_str()
-                && !args.contains_key(req_key)
-            {
-                return Err(AdapterError::new(
-                    502,
-                    format!("missing required argument {req_key} for {name}"),
-                ));
-            }
-        }
-    }
-
-    let serialized = serde_json::to_string(&Value::Object(args))
-        .map_err(|e| AdapterError::new(502, format!("could not encode tool arguments: {e}")))?;
-    Ok(json!({
-        "id": format!("call_{index}"),
-        "type": "function",
-        "function": {
-            "name": name,
-            "arguments": serialized,
-        }
-    }))
+    validate_json_tool_args(recipient, &args, schemas, index).ok()
 }
 
-/// Parser for Muse-Glimmer-1.5-30B multi-recipient turns (`to=self`,
-/// `to=commentary`, `to=user`, and `to=<tool>` with `<atem:function_calls>`).
+/// Parser for Muse multi-recipient turns. Only an explicit tool recipient
+/// can carry an executable ATEM block.
 pub fn parse_glimmer_completion(
     raw: &str,
     tools: &[Value],
     stopped: bool,
 ) -> Result<ParsedCompletion, AdapterError> {
-    const EOT: &str = "<|eot|>";
-    const EOM: &str = "<|eom|>";
-    const END_TEXT: &str = "<|end_of_text|>";
-    const START_ASST: &str = "<|start|>assistant";
-    const MSG_SEP: &str = "<|message|>";
-    const INVOKE_PREFIX: &str = "<atem:invoke name=\"";
-    const INVOKE_CLOSE: &str = "</atem:invoke>";
+    Ok(parse_glimmer_turn(raw, tools, stopped).0)
+}
 
+fn parse_glimmer_turn(raw: &str, tools: &[Value], stopped: bool) -> (ParsedCompletion, bool) {
     let cleaned = raw
-        .trim_end_matches(END_TEXT)
-        .trim_end_matches(EOT)
-        .trim_end_matches(END_TEXT);
-
+        .trim_end_matches("<|end_of_text|>")
+        .trim_end_matches("<|eot|>")
+        .trim_end_matches("<|end_of_text|>");
     let schemas = tool_schemas_map(tools);
-    let mut reasoning_parts: Vec<String> = Vec::new();
-    let mut visible_parts: Vec<String> = Vec::new();
-    let mut calls: Vec<Value> = Vec::new();
-    let mut had_invalid = false;
+    let mut reasoning = Vec::new();
+    let mut visible = Vec::new();
+    let mut calls = Vec::new();
+    let mut rejected = false;
 
-    for raw_seg in cleaned.split(EOM) {
-        let seg = raw_seg.trim_start();
-        let seg = seg.strip_prefix(START_ASST).unwrap_or(seg);
-        if seg.is_empty() {
+    for (index, segment) in cleaned.split("<|eom|>").enumerate() {
+        let segment = segment.trim_start();
+        let assistant = segment.strip_prefix("<|start|>assistant ");
+        let segment = assistant.unwrap_or(segment);
+        if segment.is_empty() {
             continue;
         }
-        let (recipient, body) = if let Some(msg_idx) = seg.find(MSG_SEP) {
-            let hdr = seg[..msg_idx].trim();
-            let recip = hdr.strip_prefix("to=").unwrap_or(hdr).trim();
-            (recip, &seg[msg_idx + MSG_SEP.len()..])
-        } else {
-            ("user", seg)
+        let Some((header, body)) = segment.split_once("<|message|>") else {
+            rejected |= segment.starts_with("to=") || segment.starts_with("<atem:");
+            visible.push(segment);
+            continue;
         };
-
-        if recipient == "self" {
-            if !body.is_empty() {
-                reasoning_parts.push(body.to_string());
-            }
-            continue;
-        }
-
-        if body.contains(INVOKE_PREFIX) {
-            if !stopped {
-                continue;
-            }
-            let mut pos = 0;
-            let mut parsed_any = false;
-            while pos < body.len() {
-                let Some(rel) = body[pos..].find(INVOKE_PREFIX) else {
-                    break;
-                };
-                let name_start = pos + rel + INVOKE_PREFIX.len();
-                let Some(quote_rel) = body[name_start..].find("\">") else {
-                    had_invalid = true;
-                    break;
-                };
-                let fn_name = glimmer_unescape_attr(&body[name_start..name_start + quote_rel]);
-                let inv_body_start = name_start + quote_rel + 2;
-                let Some(close_rel) = body[inv_body_start..].find(INVOKE_CLOSE) else {
-                    had_invalid = true;
-                    break;
-                };
-                let inv_body = &body[inv_body_start..inv_body_start + close_rel];
-                match parse_glimmer_invoke(&fn_name, inv_body, &schemas, calls.len()) {
-                    Ok(call) => {
-                        calls.push(call);
-                        parsed_any = true;
-                    }
-                    Err(_) => {
-                        had_invalid = true;
-                    }
+        match header.strip_prefix("to=") {
+            Some("self") => {
+                if !body.is_empty() {
+                    reasoning.push(body);
                 }
-                pos = inv_body_start + close_rel + INVOKE_CLOSE.len();
             }
-            if !parsed_any && !body.is_empty() {
-                visible_parts.push(body.to_string());
+            Some("user" | "commentary") => {
+                if !body.is_empty() {
+                    visible.push(body);
+                }
             }
-        } else if !body.is_empty() {
-            visible_parts.push(body.to_string());
+            None => {
+                rejected |= body.contains("<atem:");
+                visible.push(body);
+            }
+            Some(recipient) if stopped => {
+                if (index == 0 || assistant.is_some())
+                    && let Some(call) = parse_glimmer_invoke(recipient, body, &schemas, calls.len())
+                {
+                    calls.push(call);
+                } else {
+                    rejected = true;
+                    visible.push(body);
+                }
+            }
+            Some(_) => {}
         }
     }
 
-    let reasoning = reasoning_parts.join("\n");
-    let visible = visible_parts.join("\n");
-    if !stopped {
-        return Ok(ParsedCompletion {
-            content: visible,
-            reasoning_content: reasoning,
-            tool_calls: Vec::new(),
-            finish_reason: "length",
-        });
+    if rejected {
+        calls.clear();
     }
-    if had_invalid && calls.is_empty() {
-        return Ok(ParsedCompletion {
-            content: visible,
-            reasoning_content: reasoning,
-            tool_calls: Vec::new(),
-            finish_reason: "stop",
-        });
-    }
-    let finish_reason = if calls.is_empty() {
+    let finish_reason = if !stopped {
+        "length"
+    } else if calls.is_empty() {
         "stop"
     } else {
         "tool_calls"
     };
-    Ok(ParsedCompletion {
-        content: visible,
-        reasoning_content: reasoning,
-        tool_calls: calls,
-        finish_reason,
-    })
+    (
+        ParsedCompletion {
+            content: visible.join("\n"),
+            reasoning_content: reasoning.join("\n"),
+            tool_calls: calls,
+            finish_reason,
+        },
+        rejected,
+    )
 }
 
 /// Port of `flint_tool_protocol.parse_completion`.
@@ -2006,6 +2051,13 @@ pub fn validate_request(
     validate_request_for_model(payload, max_output, NativeModelKind::Flint)
 }
 
+fn supports_tool_correction(kind: NativeModelKind) -> bool {
+    matches!(
+        kind,
+        NativeModelKind::Inkling | NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8
+    )
+}
+
 pub fn validate_request_for_model(
     payload: &Value,
     max_output: u32,
@@ -2247,6 +2299,7 @@ pub fn validate_request_for_model(
                     "forced function is not available",
                 ));
             }
+            require_tool = supports_tool_correction(kind);
         }
         _ => return Err(AdapterError::bad_request("unsupported tool_choice")),
     }
@@ -2449,17 +2502,66 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             rendered_messages[rec.index].raw_assistant = Some(raw_assistant);
         }
 
+        if let Some(result) = self.complete_once(req, &rendered_messages)? {
+            return Ok(result);
+        }
+
+        // Greedy decoding needs a different prompt. Re-render the original
+        // conversation with the same tool permissions, never the rejected text.
+        let format = match self.model_kind {
+            NativeModelKind::Inkling => {
+                "Use content_invoke_tool_json. Match the tool name in both positions and put each argument directly in args with the declared type."
+            }
+            _ => {
+                "Match the recipient and ATEM invoke name exactly to the declared function. Send a complete function_calls block with one invoke."
+            }
+        };
+        let instruction = if req.require_tool {
+            "A tool call is required."
+        } else {
+            "If a tool is needed, send a fresh call."
+        };
+        let limit = if req.parallel_tool_calls {
+            ""
+        } else {
+            " Send at most one call."
+        };
+        rendered_messages.push(NormalizedMessage {
+            role: "developer".to_string(),
+            content: format!(
+                "The previous tool call was missing or invalid. No tool ran. {instruction}{limit} {format}"
+            ),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            raw_assistant: None,
+        });
+        self.complete_once(req, &rendered_messages)?.ok_or_else(|| {
+            AdapterError::new(
+                502,
+                "The local model failed to produce a valid tool call after one retry. No tool ran.",
+            )
+        })
+    }
+
+    // None means a stopped reply failed the tool contract. Worker failures,
+    // context errors and actual token-limit cuts never reach the retry path.
+    fn complete_once(
+        &mut self,
+        req: &ValidatedRequest,
+        rendered_messages: &[NormalizedMessage],
+    ) -> Result<Option<Value>, AdapterError> {
         let prompt_text = match self.model_kind {
-            NativeModelKind::Flint => render_chat_template(&rendered_messages, &req.tools, true),
+            NativeModelKind::Flint => render_chat_template(rendered_messages, &req.tools, true),
             NativeModelKind::Inkling => render_inkling_chat_template(
-                &rendered_messages,
+                rendered_messages,
                 &req.tools,
                 req.reasoning_effort
                     .as_deref()
                     .unwrap_or(DEFAULT_INKLING_EFFORT),
             ),
             NativeModelKind::Qwen4 => render_qwen4_chat_template(
-                &rendered_messages,
+                rendered_messages,
                 &req.tools,
                 req.reasoning_effort
                     .as_deref()
@@ -2467,19 +2569,20 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             ),
             NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {
                 render_glimmer_chat_template(
-                    &rendered_messages,
+                    rendered_messages,
                     &req.tools,
                     req.reasoning_effort
                         .as_deref()
                         .unwrap_or(DEFAULT_GLIMMER_EFFORT),
                 )
             }
-            NativeModelKind::Spark => render_glimmer_chat_template(
-                &rendered_messages,
+            NativeModelKind::Spark => render_muse_chat_template(
+                rendered_messages,
                 &req.tools,
                 req.reasoning_effort
                     .as_deref()
                     .unwrap_or(DEFAULT_SPARK_EFFORT),
+                true,
             ),
         };
         let ids = self
@@ -2521,7 +2624,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
         reused: usize,
         reset: bool,
         req: &ValidatedRequest,
-    ) -> Result<Value, AdapterError> {
+    ) -> Result<Option<Value>, AdapterError> {
         if self.worker.is_none() {
             let w = (self.worker_factory)()
                 .map_err(|e| AdapterError::new(502, format!("failed to launch flint: {e}")))?;
@@ -2589,10 +2692,6 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
 
         let resp = final_resp.ok_or_else(|| AdapterError::new(502, "no worker response"))?;
         let generated = resp.tokens.clone();
-        self.cached_ids = ids.to_vec();
-        self.cached_ids.extend_from_slice(&generated);
-        self.needs_reset = false;
-
         let raw = self
             .tokenizer
             .decode(&generated)
@@ -2612,29 +2711,46 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 .as_deref()
                 .unwrap_or(DEFAULT_QWEN4_EFFORT),
         ) != "off";
-        let mut parsed = match self.model_kind {
-            NativeModelKind::Flint => parse_completion(&text, &req.tools, resp.eos)?,
-            NativeModelKind::Inkling => parse_inkling_completion(&raw, &req.tools, resp.eos)?,
-            NativeModelKind::Qwen4 => {
-                parse_qwen4_completion(&raw, &req.tools, resp.eos, qwen4_thinking_prefilled)?
-            }
+        let (mut parsed, rejected) = match self.model_kind {
+            NativeModelKind::Flint => (parse_completion(&text, &req.tools, resp.eos)?, false),
+            NativeModelKind::Inkling => parse_inkling_turn(&raw, &req.tools, resp.eos),
+            NativeModelKind::Qwen4 => (
+                parse_qwen4_completion(&raw, &req.tools, resp.eos, qwen4_thinking_prefilled)?,
+                false,
+            ),
             NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 | NativeModelKind::Spark => {
-                parse_glimmer_completion(&raw, &req.tools, resp.eos)?
+                parse_glimmer_turn(&raw, &req.tools, resp.eos)
             }
         };
-        if resp.eos && req.require_tool && parsed.tool_calls.is_empty() {
+        let missing = req.require_tool && parsed.tool_calls.is_empty();
+        let multiple = !req.parallel_tool_calls && parsed.tool_calls.len() > 1;
+        if resp.eos
+            && !req.tools.is_empty()
+            && supports_tool_correction(self.model_kind)
+            && (rejected || missing || multiple)
+        {
+            // The worker committed rejected tokens. Reset its KV state without
+            // unloading the model, and never record or stream this assistant.
+            self.cached_ids.clear();
+            self.needs_reset = true;
+            return Ok(None);
+        }
+        if resp.eos && missing {
             return Err(AdapterError::new(
                 502,
                 "model did not produce the required function call",
             ));
         }
-        if !req.parallel_tool_calls && parsed.tool_calls.len() > 1 {
+        if multiple {
             return Err(AdapterError::new(
                 502,
                 "model produced multiple calls when disabled",
             ));
         }
 
+        self.cached_ids = ids.to_vec();
+        self.cached_ids.extend_from_slice(&generated);
+        self.needs_reset = false;
         let req_uuid = uuid::Uuid::new_v4().simple().to_string();
         let request_id = format!("chatcmpl-{req_uuid}");
         for (idx, call) in parsed.tool_calls.iter_mut().enumerate() {
@@ -2706,7 +2822,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
             .unwrap_or_default()
             .as_secs();
 
-        Ok(json!({
+        Ok(Some(json!({
             "id": request_id,
             "object": "chat.completion",
             "created": created,
@@ -2737,7 +2853,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 "effective_max_tokens": req.budget,
                 "sampling": "greedy",
             }
-        }))
+        })))
     }
 }
 
