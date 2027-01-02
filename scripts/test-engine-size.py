@@ -16,7 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "engine-size.sh"
-BUDGET = 15_400_000
+BUDGET = 14_900_000
 
 
 def budget_in_script() -> int:
@@ -144,6 +144,26 @@ class BuildTests(unittest.TestCase):
         self.assertIn("--profile headless -p harness-engine --bin harness-engine", build)
         self.assertIn("--remap-path-prefix=", build)
         self.assertIn("harness-engine is 1000 bytes, within", result.stderr)
+
+    def fake_uname(self, system: str) -> None:
+        uname = self.dir / "bin" / "uname"
+        uname.write_text(f"#!/bin/sh\necho {system}\n", encoding="utf-8")
+        uname.chmod(0o755)
+
+    def test_macos_builds_with_compact_unwind(self) -> None:
+        self.fake_uname("Darwin")
+        self.assertEqual(self.build(1000).returncode, 0)
+        build = self.log.read_text(encoding="utf-8").splitlines()[0]
+        self.assertIn("-Cllvm-args=-emit-compact-unwind-non-canonical", build)
+        # Cargo joins the two rustflags lists; neither replaces the other.
+        self.assertIn("--remap-path-prefix=", build)
+
+    def test_other_systems_build_without_the_macos_flag(self) -> None:
+        self.fake_uname("Linux")
+        self.assertEqual(self.build(1000).returncode, 0)
+        build = self.log.read_text(encoding="utf-8").splitlines()[0]
+        self.assertNotIn("compact-unwind", build)
+        self.assertIn("--remap-path-prefix=", build)
 
     def test_an_engine_over_the_budget_fails_the_build(self) -> None:
         result = self.build(BUDGET + 1)
