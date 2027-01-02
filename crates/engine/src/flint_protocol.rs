@@ -2539,7 +2539,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
         self.complete_once(req, &rendered_messages)?.ok_or_else(|| {
             AdapterError::new(
                 502,
-                "The local model failed to produce a valid tool call after one retry. No tool ran.",
+                "The model couldn’t prepare this step after two attempts. No action ran. Please try again.",
             )
         })
     }
@@ -2594,7 +2594,7 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
         }
         if ids.len() + (req.budget as usize) > (self.context as usize) {
             return Err(AdapterError::bad_request(
-                "prompt plus reserved committed output exceeds context",
+                "This chat exceeds context limits for the model. Shorten your message or start a new chat.",
             ));
         }
 
@@ -2626,8 +2626,15 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
         req: &ValidatedRequest,
     ) -> Result<Option<Value>, AdapterError> {
         if self.worker.is_none() {
-            let w = (self.worker_factory)()
-                .map_err(|e| AdapterError::new(502, format!("failed to launch flint: {e}")))?;
+            let w = (self.worker_factory)().map_err(|e| {
+                AdapterError::new(
+                    502,
+                    format!(
+                        "Couldn’t start {}. Check the model installation and try again. ({e})",
+                        self.model_kind.label()
+                    ),
+                )
+            })?;
             self.worker = Some(w);
         }
 
@@ -2646,12 +2653,15 @@ impl<T: FlintTokenizer, W: FlintWorker> FlintBackend<T, W> {
                 reset: reset && chunk_idx == 0,
                 return_logits: false,
             };
-            let resp = self
-                .worker
-                .as_mut()
-                .unwrap()
-                .request(&wreq)
-                .map_err(|e| AdapterError::new(502, format!("flint session error: {e}")))?;
+            let resp = self.worker.as_mut().unwrap().request(&wreq).map_err(|e| {
+                AdapterError::new(
+                    502,
+                    format!(
+                        "{} couldn’t finish this step. Try again. ({e})",
+                        self.model_kind.label()
+                    ),
+                )
+            })?;
 
             if resp.id != wreq.id
                 || resp.tokens.len() > wreq.max_tokens as usize

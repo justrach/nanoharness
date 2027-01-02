@@ -339,7 +339,9 @@ fn a_failed_correction_stops_after_one_retry() {
     ] {
         let (out, prompts) = generate(Inkling, &req, &[INKLING_TEXT, &second]);
         assert_eq!(prompts.len(), 2, "{second}");
-        assert_eq!(out.unwrap_err().status, 502, "{second}");
+        let err = out.unwrap_err();
+        assert_eq!(err.status, 502, "{second}");
+        assert!(err.message.contains("No action ran") && err.message.contains("try again"));
     }
     let req = request(GlimmerInt8, vec![tool("rlm", "code")], json!("required"));
     let wrong = GLIMMER_CALL.replace("rlm", "rlm.rlm");

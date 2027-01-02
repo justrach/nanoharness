@@ -122,6 +122,7 @@ fn one_token_over_with_reserved_output_is_rejected_before_worker_launch() {
     let err = backend.complete(&request(126_977)).unwrap_err();
     assert_eq!(err.status, 400);
     assert!(err.message.contains("exceeds context"), "{err}");
+    assert!(err.message.contains("start a new chat"), "{err}");
 }
 
 #[cfg(fire_native)]

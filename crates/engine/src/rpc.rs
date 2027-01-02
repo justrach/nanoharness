@@ -3314,7 +3314,10 @@ impl EngineRpc {
                 }
                 let p: EnsureModel = parse_params(params)?;
                 let flint = self.flint.as_ref().ok_or_else(|| {
-                    RpcError::Failed("Local models are unavailable on this engine".into())
+                    RpcError::Failed(
+                        "Local models aren’t available here. Choose a model from another provider."
+                            .into(),
+                    )
                 })?;
                 let status = flint
                     .ensure_model(p.model_kind)

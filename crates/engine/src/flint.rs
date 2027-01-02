@@ -237,7 +237,7 @@ impl<T: FlintTokenizer, W: FlintWorker> DynBackend for FlintBackend<T, W> {
     }
 }
 
-const MODEL_BUSY: &str = "A local model is answering. Wait for it to finish before switching.";
+const MODEL_BUSY: &str = "A local reply is in progress. Wait for it to finish, then switch models.";
 
 struct RunningServer {
     addr: SocketAddr,
@@ -690,7 +690,9 @@ impl FlintManager {
         let generation = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.closing != 0 || guard.state == NativeFlintState::Starting {
-                return Err("A local model is starting or stopping. Try again in a moment.".into());
+                return Err(
+                    "A local model is starting or stopping. Wait a moment, then try again.".into(),
+                );
             }
             if let Some(server) = &guard.server {
                 if server.model_kind == kind {
@@ -798,29 +800,22 @@ impl FlintManager {
         )?;
         if context > checkpoint_cfg.max_position_embeddings {
             return Err(format!(
-                "Requested context {context} exceeds checkpoint max_position_embeddings ({}).",
+                "This model supports up to {} tokens. Lower Context from {context} in Settings → Agents → NanoAttention.",
                 checkpoint_cfg.max_position_embeddings
             ));
         }
 
         let binary = resolve_runtime_binary(effective_kind, &self.data_dir).ok_or_else(|| {
-            match effective_kind {
-                NativeModelKind::Flint => {
-                    "Native Flint runtime (`flint`) was not found in this app bundle or PATH (set FLINT_BINARY).".to_string()
-                }
-                NativeModelKind::Inkling => {
-                    "Native Inkling runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
-                }
-                NativeModelKind::Qwen4 => {
-                    "Native Qwen4 runtime (`nano`) was not found in this app bundle or beside `flint` (set NANO_BINARY).".to_string()
-                }
-                NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => {
-                    "Native Glimmer runtime (`nano-glimmer`) was not found in this app bundle or PATH (set NANO_GLIMMER_BIN).".to_string()
-                }
-                NativeModelKind::Spark => {
-                    "Native Muse-Spark runtime (`nano-spark`) was not found in this app bundle or PATH (set NANO_SPARK_BIN).".to_string()
-                }
-            }
+            let (binary, setting) = match effective_kind {
+                NativeModelKind::Flint => ("flint", "FLINT_BINARY"),
+                NativeModelKind::Inkling | NativeModelKind::Qwen4 => ("nano", "NANO_BINARY"),
+                NativeModelKind::Glimmer | NativeModelKind::GlimmerInt8 => ("nano-glimmer", "NANO_GLIMMER_BIN"),
+                NativeModelKind::Spark => ("nano-spark", "NANO_SPARK_BIN"),
+            };
+            format!(
+                "CodeGraff couldn’t find `{binary}`, which runs {}. Reinstall CodeGraff on the selected Mac. For a development build, set {setting}.",
+                effective_kind.label()
+            )
         })?;
 
         let draft_dir = match effective_kind {
@@ -896,7 +891,10 @@ impl FlintManager {
                     if guard.generation != start_gen {
                         drop(guard);
                         server.stop();
-                        return Err("Start was cancelled by a newer stop or start request.".into());
+                        return Err(
+                            "Another request changed the local model. Choose your model again."
+                                .into(),
+                        );
                     }
                     if ensure_generation.is_some() {
                         // An HTTP request could arrive while loading the tokenizer.
@@ -1605,9 +1603,9 @@ async fn spawn_http_server(
     backend: Box<dyn DynBackend>,
     cancel: CancellationToken,
 ) -> Result<LocalHttpServer, String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|e| format!("could not bind Native Flint loopback port: {e}"))?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| {
+        format!("The local server couldn’t open a port. Try starting it again. ({e})")
+    })?;
     let addr = listener
         .local_addr()
         .map_err(|e| format!("could not read loopback address: {e}"))?;
@@ -1844,7 +1842,7 @@ async fn handle_connection(
         return write_json(
             &mut stream,
             429,
-            &json!({"error": {"message": "one native sequence is already running", "type": "rate_limit_error"}}),
+            &json!({"error": {"message": "Another local reply is in progress. Wait for it to finish before sending again.", "type": "rate_limit_error"}}),
         )
         .await;
     };
