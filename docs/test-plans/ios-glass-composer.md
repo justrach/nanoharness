@@ -19,6 +19,23 @@ Run these `HarnessUITests/MobilePolishTests` on a portrait iPhone with the Engli
 |---|---|---|---|---|
 | GC-7 | Type `Hello` and `Help` separately, then press Space and dismiss the keyboard. Repeat with `Helllo`, tapping “Use Hello” before Space. | Only the typo offers a 44 pt button. After acceptance the button disappears and the keyboard stays up. The draft keeps the correct word and one trailing space. | iPhone UI | `testComposerSpellingBeforeSpace` |
 | GC-8 | Type `Helo`, press Space, tap “Use Hello”, type `z` without refocusing, then dismiss the keyboard. | The 44 pt action is available before Space and after iOS leaves `Helo` or substitutes `Help`. No automatic override. Acceptance preserves the separator, the caret stays at the end and the final draft is exactly `Hello z`. | iPhone UI | `testComposerSpellingAfterSpace` |
+| GC-9 | Check valid words, a partially flagged word, mixed case, duplicate dictionary guesses and invalid candidates | Only complete misspellings qualify. Keep the requested language and initial capital. Count each valid suggestion once. | Dictionary stub | `testDictionaryFiltersAndCapitalization` |
+| GC-10 | Rank missing or extra doubled letters, transposed pairs and ambiguous candidates | Prefer a unique repair with an intact suffix. Preserve dictionary order for ties and first-letter swaps such as `adres` with `address` and `dares`. | Ranking rule | `testUniqueRepairsAndTies` |
+| GC-11 | Edit English prose after an emoji, then vary the language, focus, selection, typing settings and type of text | Match the exact UTF-16 word range only at the end. Ignore marked text, commands, code, paths, handles and ineligible lengths. | UIKit text view | `testFinalWordRequiresFocusedEnglishProse` |
+| GC-12 | Simulate iOS replacing `Helo` with `Help` before Space. Tap after moving the caret, with an obsolete choice, or with the current choice. | Only the current offer at the original caret can replace the word. Preserve the emoji and separator, clear the offer and place the caret at the end after acceptance. | UIKit text view | `testTapRevalidatesOfferAndCaret` |
+
+## App spelling mutation checks
+
+Run `-only-testing:HarnessTests/ComposerSpellingTests` on the iPhone simulator. GC-12 uses the English system dictionary and observes the offer before tapping. The other checks use synthetic dictionary entries or text view state.
+
+Against `5179bb1f`, each temporary copy of the app rule or model in the test target had one change. All four controls passed against the production source. **21 tried, 21 killed, 0 surviving.** The temporary copies were removed after the run.
+
+| Mutants | Individual changes | Observed failure |
+|---|---|---|
+| 1–5 · GC-9 | Skip deduplication, ignore the flagged range, allow mixed case, discard capitalization, or accept misspelled candidates | Duplicate guesses favored `Help`. Valid and partial words received offers, mixed case passed, the capital was lost or a rejected guess appeared. |
+| 6–10 · GC-10 | Accept ambiguous doubles, accept ambiguous swaps, allow first-letter swaps, or drop the suffix check separately for swaps and doubles | Ties favored a later candidate, `dares` displaced `address`, or `hellx` counted as a repair. |
+| 11–18 · GC-11 | Remove each guard separately for focus, marked text, selection, English input, commands, inline code, autocorrection and spell checking | The final token became eligible in each excluded state. |
+| 19–21 · GC-12 | Skip offer identity, skip the caret check, or discard the original typed word | An obsolete choice changed the draft, a tap replaced text after moving the caret, or the offer never arrived after iOS substituted `Help`. |
 
 ## App transcript mutation checks
 
